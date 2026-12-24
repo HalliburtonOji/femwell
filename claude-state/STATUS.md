@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-24 - LC34 LIVE
+>
+> - **Done:** GitHub main fast-forwarded to `1efe095` (Lifestyle `59ceb34`, Today `d3a41e8`, Director `1122406`). Base44 connector synced and published checkpoint `6a56eda9e3316ffeaeeef77b`, reporting the exact Git commit. Both live origins serve `index-BiHko2hC.js`. Local 1,047/1,047 tests, production build, scoped lint and 360/390/430 fixture reviews passed. Laptop CLI device sign-in verified. The authorised account's temporary episode Save was confirmed in a fresh CLI session and the original list restored. The independent fixture review confirmed Play, Save, return, reload and resume from 0:31.
+> - **Next:** verify signed-in FemWell UI playback and keeps. The browser requires its own member login. LC35 is isolated in `codex/lifestyle-lc35` for Today calendar → selected day and hour → logger → confirmed return and clean surfaces. Automation stays paused.
+>
 > ### CURRENT STATE - 2026-12-24 - LC34 LIFESTYLE REVIEW BRANCH
 >
 > - **Done:** `1122406` records Halli's delegated Product Director and independent verification roles. `59ceb34` links published Kindred, Delight, Money and time picks with exact return, corrects Listen selection and reconciles nine failing tests. `d3a41e8` cleans Today sheets and restores article return. Review branch `codex/lifestyle-lc34` on `834b7f3`, **staged**. Both live origins still served `index-hSMNbVru.js`. Local build `index-meG9akO5.js`, scoped lint, **1,047/1,047** across 82 test files and mobile checks passed. [LC34 evidence](critique/lifestyle-lc34-2026-12-24.md) includes all eleven rooms, 48 topics, 18 exact preview endings and 360/390/430 taps with fixtures. Seven published texts matched Base44 records. No production writes.

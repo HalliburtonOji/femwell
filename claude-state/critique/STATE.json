@@ -86,8 +86,8 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC34 reviewed. Next signed-in Listen play, Save, return and shared Planner secondary surfaces.",
-    "status": "codex/lifestyle-lc34 staged, sources 59ceb34 and d3a41e8. Both live origins index-hSMNbVru.js. CLI sign-in pending. Scheduler PAUSED.",
+    "atom": "LC34 live. Next signed-in Listen UI verification and LC35 calendar, schedule and logger.",
+    "status": "Main 1efe095 deployed as index-BiHko2hC.js on both origins. CLI verified and temporary keep restored. Scheduler PAUSED.",
     "report": "claude-state/critique/lifestyle-lc34-2026-12-24.md"
   },
   "lastCompleted": {
