@@ -291,13 +291,13 @@ export default function LifestyleDetail() {
         }
       } catch (err) {
         console.error("LifestyleDetail init failed:", err);
-        if (!cancelled) setLoadError("This read didn’t load. Let’s try again.");
+        if (!cancelled) setLoadError(mediaReturn ? "This item didn’t load. Let’s try again." : "This read didn’t load. Let’s try again.");
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [id,retry]);
+  }, [id,retry,Boolean(mediaReturn)]);
 
   // Reader identity and neighbouring reads are secondary. Neither may hold the source hostage.
   useEffect(() => {
@@ -404,7 +404,7 @@ export default function LifestyleDetail() {
 
   if (loadError && !item) return <div className="min-h-screen flex flex-col items-center justify-center" style={{backgroundColor:"#F5F4F1",padding:24,gap:16}}>
     <p role="alert" style={{fontSize:18,color:"#191510"}}>{loadError}</p>
-    <button type="button" onClick={()=>setRetry(n=>n+1)} style={{minHeight:44,padding:"10px 22px",borderRadius:24,background:"#4B3849",color:"#fff"}}>Retry article</button>
+    <button type="button" onClick={()=>setRetry(n=>n+1)} style={{minHeight:44,padding:"10px 22px",borderRadius:24,background:"#4B3849",color:"#fff"}}>{mediaReturn ? "Try again" : "Retry article"}</button>
     <button type="button" onClick={goBack} style={{minHeight:44}}>Go back</button>
   </div>;
   // Genuine not-found, only after a successful array response.
@@ -412,7 +412,7 @@ export default function LifestyleDetail() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center" style={{ backgroundColor: calmReader ? "#f5f4f1" : "#ECE7DA", padding: 24 }}>
         <p style={{ fontSize: 18, color: "#0B0805", fontWeight: 500, marginBottom: 8 }}>
-          That article isn't here.
+          {mediaReturn ? "This item isn’t here." : "That article isn't here."}
         </p>
         <p style={{ fontSize: 14, color: "#2E261B", marginBottom: 20, }}>
           It may have been removed or the link is out of date.

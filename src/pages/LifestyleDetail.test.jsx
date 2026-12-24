@@ -299,6 +299,13 @@ describe('complete article and last-place recovery',()=>{
     const {container}=open();await screen.findByRole('heading',{name:article.title});
     expect(container.textContent).toContain('<img src=x onerror=alert(1)>');expect(container.querySelector('img[src="x"]')).toBeNull();
   });
+  it("offers a neutral retry when a media detail fails before the type is known", async () => {
+    api.items.mockRejectedValueOnce(new Error("offline"));
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=article&from=watch-listen&mode=listen"]}><LifestyleDetail /></MemoryRouter>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This item didn’t load");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: article.title })).toBeVisible();
+  });
   it('offers same-source retry after a rejected read rather than calling the source removed',async()=>{
     api.items.mockRejectedValueOnce(new Error('offline'));open();
     fireEvent.click(await screen.findByRole('button',{name:'Retry article'}));
