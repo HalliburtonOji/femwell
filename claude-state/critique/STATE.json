@@ -86,8 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC33 approved Read issue released; LC34 eleven-room Good life and signed-in Listen/secondary pass next",
-    "status": "LC33 Read issue on main with short Ideas receipt; both origins index-xdqZMkvf.js; scheduler PAUSED."
+    "atom": "LC34 reviewed. Next signed-in Listen play, Save, return and shared Planner secondary surfaces.",
+    "status": "codex/lifestyle-lc34 staged, sources 59ceb34 and d3a41e8. Both live origins index-hSMNbVru.js. CLI sign-in pending. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc34-2026-12-24.md"
   },
   "lastCompleted": {
     "run": 5,
