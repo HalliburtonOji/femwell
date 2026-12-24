@@ -155,7 +155,7 @@ const intNotes = (dom) => `intent;dom:${dom}`;
 const hourOf = (time) => { const m = /^(\d{1,2})/.exec(String(time || "")); const h = m ? Number(m[1]) : 9; return h >= 0 && h <= 23 ? h : 9; };
 
 function toBlock(row) {
-  const time = row.time || row.start_time;
+  const time = row.start_time || row.time;
   return { ...row, ...parseBlk(row), time, hour: time ? hourOf(time) : null, done: !!row.is_completed, _raw: row };
 }
 const sortBlocks = blocks => blocks.sort((a, b) => (a.hour ?? 24) - (b.hour ?? 24) || String(a.time || "").localeCompare(String(b.time || "")));
@@ -392,12 +392,20 @@ export default function PlannerEliteShell() {
       notes: preserveBlockNotes(original.notes, draft.type, draft.dur),
       is_completed: !!draft.done,
     };
+    if (draft.hour !== original.hour && original._raw.start_time) fields.start_time = fields.time;
     if (draft.type !== original.type) fields.category = TYPE_META[draft.type].cat;
     if (draft.dur !== original.dur && original.duration_minutes != null) fields.duration_minutes = draft.dur;
     return changeBlock(original, fields, true);
   };
   const deleteBlock = id => changeBlock(blocks.find(item => item.id === id), null, true);
-  const openEditor = block => {
+  const editOpener = useRef(null);
+  const restoreEditorFocus = () => {
+    if (editOpener.current?.isConnected) editOpener.current.focus();
+    else if (scheduleDate) document.querySelector('[aria-label="Day schedule"] button')?.focus();
+    else sliderRef.current?.querySelector('[aria-label="Next day"]')?.focus();
+  };
+  const openEditor = (block, button) => {
+    editOpener.current = button;
     setBlockSaveError("");
     setEditBlock(block);
   };
@@ -561,7 +569,7 @@ export default function PlannerEliteShell() {
           </button>)}
         </div>
       </SheetShell>}
-      {editBlock && <BlockSheet draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
+      {editBlock && <BlockSheet restoreFocus={restoreEditorFocus} draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {addLoadOpen && <AddLoadSheet kind={addLoadOpen} onClose={() => setAddLoadOpen(null)} onAdd={(t) => addLoadOpen === "invisible" ? addInvisible(t) : addAdmin(t)} />}
       {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
@@ -688,7 +696,7 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
                 <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(tcw), padding: "7px 10px", background: T.paperHi }}>
                   <button onClick={() => onToggle(b.id)} aria-label={b.done ? "Mark not done" : "Mark done"} className="fw-elite-press" style={{ width: 22, height: 22, borderRadius: 7, flexShrink: 0, cursor: "pointer", border: `1.5px solid ${b.done ? cwOf("sage").petal : T.paperDeep}`, background: b.done ? cwOf("sage").petal : "transparent", display: "grid", placeItems: "center" }}>{b.done && <Check size={12} color="#fff" />}</button>
                   <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.muted, width: 46, flexShrink: 0 }}>{fmtBlockTime(b)}</span>
-                  <button onClick={() => onEdit(b)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
+                  <button onClick={event => onEdit(b, event.currentTarget)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
                     <div style={{ fontFamily: SERIF, fontSize: 15, fontWeight: 600, color: b.done ? T.muted : T.ink, textDecoration: b.done ? "line-through" : "none", lineHeight: 1.2 }}>{b.title}</div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 1, flexWrap: "wrap" }}>
                       <tm.Icon size={11} color={tcw} /><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted }}>{tm.label}</span>
@@ -719,7 +727,7 @@ function Hours({ blocks, peakHour, onEdit, onAddHour }) {
               {here.length === 0
                 ? <button data-planner-hour={h} aria-label={`Add at ${fmtHour(h)}`} onClick={() => onAddHour(h)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 999, border: `1px dashed ${T.paperDeep}`, background: "transparent", color: T.muted, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><Plus size={11} /> Add</button>
                 : here.map((b) => { const tm = TYPE_META[b.type] || TYPE_META.task, tcw = cwOf(tm.cw).petal; return (
-                    <button key={b.id} data-planner-block={b.id} onClick={() => onEdit(b)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 9px", borderRadius: 10, background: `${tcw}1A`, borderLeft: `3px solid ${tcw}`, border: "none", cursor: "pointer", textAlign: "left" }}>
+                    <button key={b.id} data-planner-block={b.id} onClick={event => onEdit(b, event.currentTarget)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 9px", borderRadius: 10, background: `${tcw}1A`, borderLeft: `3px solid ${tcw}`, border: "none", cursor: "pointer", textAlign: "left" }}>
                       <tm.Icon size={12} color={tcw} style={{ flexShrink: 0 }} /><span style={{ fontFamily: SERIF, fontSize: 14, fontWeight: 600, color: T.ink, textDecoration: b.done ? "line-through" : "none" }}>{fmtBlockTime(b)} · {b.title}</span>
                       <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted, marginLeft: "auto" }}>{b.dur}m</span></button>); })}
             </div>
@@ -901,11 +909,11 @@ function FocusLens({ blocks, onStart, onFirstStep }) {
 }
 
 // ── sheets ──
-function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, busy = false, error = "" }) {
+function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, restoreFocus, busy = false, error = "" }) {
   const [d, setD] = useState(draft);
   const set = (k, v) => setD((x) => ({ ...x, [k]: v }));
   return (
-    <SheetShell title="Edit" eyebrowText="Your day" accent={cwOf("gold").petal} onClose={onClose}>
+    <SheetShell title="Edit" eyebrowText="Your day" restoreFocus={restoreFocus} onClose={onClose}>
       {plannerReturnLink(d) && <a href={plannerReturnLink(d).href} aria-disabled={busy || undefined} onClick={event => busy && event.preventDefault()} style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600 }}>{plannerReturnLink(d).label}<ArrowRight size={14} aria-hidden="true" /></a>}
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label style={fieldLabel}>What is it?</label>
