@@ -11,7 +11,7 @@ import ErrorBoundary from "./components/common/ErrorBoundary";
 import { MilestoneEventListener } from "./components/programs/MilestoneCelebrationModal";
 import { PodcastPlayerProvider } from "./components/lifestyle/listen/PodcastPlayerProvider";
 import { PAPER_BG, InkFilter, Heart as BrandHeart } from "./components/journal/Editorial";
-import { CLEAN_BG } from "./components/brand/cleanTokens";
+import { C, CLEAN_BG } from "./components/brand/cleanTokens";
 import MiniPlayer from "./components/lifestyle/listen/MiniPlayer";
 import ExpandedPlayer from "./components/lifestyle/listen/ExpandedPlayer";
 
@@ -21,9 +21,12 @@ const LITE_NAV = ["ProgramDay", "ProgramDetail"];
 const todayStr = new Date().toISOString().split("T")[0];
 
 export default function Layout({ children, currentPageName }) {
-  const cleanPreview = ["Today", "TodayClipboardDemo", "Lifestyle", "LifestyleElite", "LifestyleDetail", "BookReader", "FictionReader", "FocusedLifestyleDemo","CalmLifestyleDemo", "HouseWorldDemo", "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money"].includes(currentPageName)
-    || (["LifestyleDetail", "Saved", "WatchListen"].includes(currentPageName)
-      && new URLSearchParams(window.location.search).get("appearance") === "calm");
+  const cleanPreview = [
+    "Today", "TodayClipboardDemo", "Planner", "PlannerElite", "PlannerLiveTest",
+    "Lifestyle", "LifestyleElite", "LifestyleDetail", "Saved", "WatchListen",
+    "BookReader", "FictionReader", "FocusedLifestyleDemo", "CalmLifestyleDemo", "HouseWorldDemo",
+    "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money",
+  ].includes(currentPageName);
   const navPageName = ["SkyWorldsDemo","FocusedLifestyleDemo","CalmLifestyleDemo"].includes(currentPageName) ? "Lifestyle" : currentPageName;
   const showNav = !HIDE_NAV.includes(currentPageName) || LITE_NAV.includes(currentPageName);
   const navMode = LITE_NAV.includes(currentPageName) ? "lite" : "full";
@@ -85,9 +88,9 @@ export default function Layout({ children, currentPageName }) {
             top: "calc(env(safe-area-inset-top, 0px) + 10px)",
             right: 12,
             zIndex: 70,
-            width: 42, height: 42, borderRadius: 13,
-            border: "1px solid var(--border, #D8CFBC)",
-            background: "var(--surface, #F4EFE3)",
+            width: 44, height: 44, borderRadius: 13,
+            border: cleanPreview ? `1px solid ${C.hair}` : "1px solid var(--border, #D8CFBC)",
+            background: cleanPreview ? C.surface : "var(--surface, #F4EFE3)",
             display: "grid", placeItems: "center", cursor: "pointer",
             boxShadow: "0 2px 10px rgba(11,8,5,0.16)",
           }}
@@ -98,6 +101,7 @@ export default function Layout({ children, currentPageName }) {
       {showNav && <FloatingSidebar currentPageName={navPageName} mode={navMode} openQuickLog={openQuickLog} />}
       <main
         id="main-content"
+        data-clean-ground={cleanPreview || undefined}
         role="main"
         className={showNav ? "pb-36" : ""}
       >

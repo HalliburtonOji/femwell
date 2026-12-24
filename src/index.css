@@ -303,7 +303,7 @@
      page root (Layout's ErrorBoundary is a passthrough), so this gives every
      page the journal's paper without per-page edits and without fighting the
      inline background-color (different property → no conflict). */
-  #main-content > div {
+  #main-content:not([data-clean-ground]) > div {
     background-image:
       radial-gradient(130% 80% at 28% -6%, rgba(255,253,247,0.6) 0%, rgba(255,253,247,0) 44%),
       radial-gradient(135% 120% at 50% 48%, rgba(0,0,0,0) 56%, rgba(58,48,32,0.16) 100%),

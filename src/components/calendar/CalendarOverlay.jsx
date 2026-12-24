@@ -32,6 +32,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { T, SERIF, UI, SCRIPT, useEditorialFonts } from "@/components/journal/Editorial";
 import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
+import { C, CLEAN_BG } from "@/components/brand/cleanTokens";
 import SwipeMonths from "./SwipeMonths";
 import { commitEntries as commitReal, writePeriod, loadProfile, loadMonthEntries } from "./loggerWrites";
 
@@ -159,17 +160,20 @@ function MonthGrid({ month, entries, onSelectDate }) {
           <button
             key={i}
             onClick={() => inMonth && onSelectDate(ds, isFuture)}
+            data-calendar-date={ds}
+            aria-current={isTod && inMonth ? "date" : undefined}
+            aria-label={`${format(day, "EEEE d MMMM yyyy")}${isTod ? ", today" : ""}${ph ? `, ${PHASE_LABEL[ph]} phase` : ""}${es.length ? `, ${es.length} entries` : ""}`}
             disabled={!inMonth}
             style={{
               aspectRatio: "1 / 1", minHeight: 40, borderRadius: 11, cursor: inMonth ? "pointer" : "default",
               border: isTod ? `1.8px solid ${OX}` : "1px solid transparent",
               background: isTod ? "rgba(122,26,18,0.06)" : bg, position: "relative", display: "flex", flexDirection: "column",
               alignItems: "center", justifyContent: "center", padding: 0,
-              opacity: inMonth ? (isFuture ? 0.6 : 1) : 0.14,
+              opacity: inMonth ? 1 : 0.3,
               boxShadow: isTod ? "0 1px 5px rgba(122,26,18,0.14)" : "none",
             }}
           >
-            <span style={{ fontFamily: SERIF, fontSize: 15, fontWeight: isTod ? 700 : 500, color: isTod ? OX : T.ink, lineHeight: 1 }}>{format(day, "d")}</span>
+            <span style={{ fontFamily: UI, fontSize: 15, fontWeight: isTod ? 700 : 500, color: isTod ? OX : C.ink, lineHeight: 1 }}>{format(day, "d")}</span>
             {es.length > 0 && (
               <div style={{ display: "flex", gap: 2.5, marginTop: 3 }}>
                 {es.slice(0, 3).map((e, j) => (
@@ -215,7 +219,7 @@ function FwCalendarCard({ month, entries, onSelectDate, onPrev, onNext }) {
         <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap", marginTop: 13, paddingTop: 11, borderTop: `1px solid ${T.gold}44` }}>
           {[["Period", T.crimson], ["Follicular", T.sage], ["Ovulatory", T.gold], ["Meal", T.gold], ["Plan (ring)", "#A6862B"]].map(([l, c]) => (
             <span key={l} style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: c }} />{l}
+              <span style={{ width: 7, height: 7, borderRadius: "50%", background: l === "Plan (ring)" ? C.surface : c, border: `1px solid ${c}` }} />{l}
             </span>
           ))}
         </div>
@@ -262,19 +266,30 @@ export default function CalendarOverlay() {
   const [entries, setEntries] = useState({});
   const [toast, setToast] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [readStatus, setReadStatus] = useState("");
   const [userId, setUserId] = useState(null);
   const commitBusy = useRef(false);
   const blockedSignature = useRef(null);
   const opener = useRef(null);
+  const returnDate = useRef(null);
   const openGeneration = useRef(0);
   const [, setPhaseTick] = useState(0); // bump to re-tint after a period log
 
   const flash = (msg) => { setToast(msg); setTimeout(() => setToast(""), 1900); };
-  const reload = async (id = userId, generation = openGeneration.current) => {
-    if (id) try { const next = await loadMonthEntries(id); if (generation === openGeneration.current) setEntries(next); } catch { /* markers may lag; save receipt is separate */ }
-  };
-  const reloadProfile = async (id = userId, generation = openGeneration.current) => {
-    if (id) try { const next = await loadProfile(id); if (generation === openGeneration.current) { setLiveProfile(next); setPhaseTick((t) => t + 1); } } catch { /* phase may lag */ }
+  const reload = async (id, generation, includeProfile = false) => {
+    let partial = false;
+    const results = await Promise.allSettled([
+      loadMonthEntries(id, () => { partial = true; }),
+      includeProfile ? loadProfile(id) : null,
+    ]);
+    if (generation !== openGeneration.current || authOwner.current !== id) return;
+    const [markers, profile] = results;
+    if (markers.status === "fulfilled") setEntries(markers.value);
+    if (includeProfile) {
+      setLiveProfile(profile.status === "fulfilled" ? profile.value : null);
+      setPhaseTick(t => t + 1);
+    }
+    setReadStatus(partial || results.some(r => r.status === "rejected") ? "partial" : "");
   };
 
   // Load only when opened; this root component otherwise made ten 300-row reads
@@ -310,12 +325,20 @@ export default function CalendarOverlay() {
       const savedPeriod = await writePeriod(id, date, { type, flow }, () => authOwner.current === id);
       if (generation !== openGeneration.current) return;
       if (authOwner.current !== id) throw new Error("Account changed during save");
-      await reloadProfile(id, generation); await reload(id, generation);
+      await reload(id, generation, true);
       if (generation !== openGeneration.current) return;
       flash(type === "PeriodStart" ? (savedPeriod.anchorUpdated ? "Period logged — cycle updated" : "Earlier period logged — current cycle kept") : type === "PeriodEnd" ? "Period end logged" : "Spotting logged");
       closeAll();
     } catch { if (generation === openGeneration.current) { blockedSignature.current = true; setSaveError("This period save was not confirmed. Check the day before trying again."); } }
     finally { commitBusy.current = false; }
+  };
+
+  const refreshCalendar = async generation => {
+    setReadStatus("loading");
+    const id = await freshOwner(generation);
+    if (generation !== openGeneration.current) return;
+    if (id) await reload(id, generation, true);
+    else setReadStatus("unavailable");
   };
 
   // the top-bar calendar icon (in Layout) opens the calendar via this event
@@ -328,17 +351,24 @@ export default function CalendarOverlay() {
         setMonth(startOfMonth(TODAY));
       }
       opener.current = document.activeElement;
+      returnDate.current = null;
       setSaveError(""); blockedSignature.current = null;
       setEntries({}); setLiveProfile(null); setPhaseTick((t) => t + 1);
       setCalOpen(true);
-      const id = await freshOwner(generation);
-      if (id && generation === openGeneration.current) { await reloadProfile(id, generation); await reload(id, generation); }
+      await refreshCalendar(generation);
     };
     window.addEventListener("fw_open_calendar", open);
     return () => window.removeEventListener("fw_open_calendar", open);
   }, [userId]);
 
   const openDay = (date, isFuture) => { setCalOpen(false); setSheet({ stage: "day", mode: isFuture ? "plan" : "log", date }); };
+  const backToCalendar = () => {
+    returnDate.current = sheet.date;
+    setMonth(startOfMonth(parseISO(sheet.date)));
+    setSaveError("");
+    setSheet(null);
+    setCalOpen(true);
+  };
   const closeAll = () => { const generation = ++openGeneration.current; const target = opener.current; setSheet(null); setCalOpen(false); setSaveError(""); blockedSignature.current = null; requestAnimationFrame(() => { if (generation === openGeneration.current) target?.focus?.(); }); };
 
   // REAL batch commit → base44, then refresh dots.
@@ -377,8 +407,14 @@ export default function CalendarOverlay() {
       {/* ── the calendar SHEET (opened via the top-bar icon) ── */}
       {calOpen && (
         <Backdrop onClose={closeAll}>
-          <Sheet onClose={closeAll} label="Calendar">
+          <Sheet onClose={closeAll} label="Calendar" returnDate={returnDate.current}>
             <SheetHead title="Calendar" onClose={closeAll} />
+            {readStatus && <div role="status" style={{ font: `500 14px/1.5 ${UI}`, color: C.ink }}>
+              {readStatus === "loading" ? "Loading your calendar…" : <>
+                {readStatus === "partial" ? "Some calendar details couldn’t load." : "Your calendar couldn’t load."}
+                <button style={ghostBtn} onClick={() => refreshCalendar(++openGeneration.current)}>Try again</button>
+              </>}
+            </div>}
             <FwCalendar
               month={month}
               onMonthChange={(m) => setMonth(startOfMonth(m))}
@@ -416,7 +452,7 @@ export default function CalendarOverlay() {
         <Backdrop onClose={closeAll}>
           <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={closeAll} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`}>
             {saveError && <div role="alert" style={{ padding: "10px 13px", marginBottom: 12, borderRadius: 14, background: "#FFF5ED", border: `1px solid ${T.crimson}55`, color: OX, fontFamily: UI, fontSize: 13, lineHeight: 1.45 }}>{saveError}</div>}
-            {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries}
+            {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries} onBack={backToCalendar}
               onPick={(type) => type === "meal"
                 ? setSheet({ stage: "food", mode: sheet.mode, date: sheet.date })
                 : setSheet({ stage: "quick", mode: sheet.mode, date: sheet.date, type })}
@@ -623,7 +659,7 @@ export function CycleSheet({ sheet, onBack, onClose, onSave }) {
 }
 
 // ── DAY sheet — the log/plan gate lives here ────────────────────────────────────
-function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onClose }) {
+function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onBack, onClose }) {
   const { date, mode } = sheet;
   const d = parseISO(date);
   const isTod = date === TODAY_STR;
@@ -639,7 +675,8 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
   return (
     <>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 4 }}>
-        <div>
+        <button onClick={onBack} style={iconBtn} aria-label="Back to calendar"><ArrowLeft size={17} /></button>
+        <div style={{ flex: 1, margin: "0 10px" }}>
           <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 22, color: OX, lineHeight: 1.1 }}>{format(d, "EEEE d MMMM")}</div>
           <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, marginTop: 2 }}>
             {rel}{ph ? ` · ${ph} phase` : ""}
@@ -695,9 +732,9 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
         <div style={{ marginTop: 16 }}>
           <div style={{ ...eyebrow, marginBottom: 6 }}>{isFuture ? "Say what you're planning" : "Say it in your words"}</div>
           <div style={{ display: "flex", gap: 8 }}>
-            <input value={free} onChange={(e) => setFree(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFree(); } }}
+            <input value={free} aria-label={isFuture ? "What are you planning?" : "What do you want to note?"} onChange={(e) => setFree(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFree(); } }}
               placeholder={isFuture ? "What are you planning?" : "What do you want to note?"}
-              style={{ flex: 1, boxSizing: "border-box", padding: "12px 13px", borderRadius: 12, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.ink, fontFamily: SERIF, fontSize: 15, outline: "none" }} />
+              style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: "12px 13px", borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, fontFamily: SERIF, fontSize: 16 }} />
             <button onClick={submitFree} disabled={!free.trim()} aria-label="Continue" style={{ ...solidBtn, width: "auto", padding: "0 16px", background: isFuture ? "#A6862B" : T.crimson, color: isFuture ? T.ink : T.paper, opacity: free.trim() ? 1 : 0.4, cursor: free.trim() ? "pointer" : "default" }}>
               <ArrowRight size={18} />
             </button>
@@ -1806,32 +1843,36 @@ function Backdrop({ children, onClose }) {
     </div>
   );
 }
-function Sheet({ children, onClose, label }) {
+function Sheet({ children, onClose, label, returnDate }) {
   const dialog = useRef(null);
   useEffect(() => {
     const node = dialog.current;
     const priorOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    requestAnimationFrame(() => node?.querySelector('button:not([disabled]), input, textarea, select')?.focus());
-    return () => { document.body.style.overflow = priorOverflow; };
-  }, []);
+    const frame = requestAnimationFrame(() => {
+      const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
+      if (selected) selected.focus();
+      else if (!node?.contains(document.activeElement)) node?.querySelector('button:not([disabled]), input, textarea, select')?.focus();
+    });
+    return () => { cancelAnimationFrame(frame); document.body.style.overflow = priorOverflow; };
+  }, [returnDate]);
   const onKeys = (event) => {
     if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
     if (event.key !== "Tab") return;
     const focusable = [...(dialog.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]') || [])]
-      .filter((element) => element.getClientRects().length);
+      .filter((element) => !element.closest("[inert]") && element.getClientRects().length);
     if (!focusable.length) { event.preventDefault(); dialog.current?.focus(); return; }
     if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable.at(-1).focus(); }
     else if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus(); }
   };
   return (
     <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={onKeys} onClick={(e) => e.stopPropagation()} className="fw-sheet-safe" style={{
-      width: "100%", maxWidth: 460, background: "#FCFAF8", borderRadius: "26px 26px 0 0", padding: "16px 18px 22px",
-      boxShadow: "0 -12px 42px rgba(42,24,34,0.17)", maxHeight: "88vh", overflowY: "auto",
+      width: "100%", maxWidth: 460, ...CLEAN_BG, borderRadius: "26px 26px 0 0", padding: "16px 18px 22px",
+      boxShadow: "0 -12px 42px rgba(42,24,34,0.17)", maxHeight: "88dvh", overflowY: "auto",
       border: "1px solid rgba(142,110,142,0.16)", borderBottom: "none",
     }}>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
-        <div style={{ width: 34, height: 4, borderRadius: 999, background: T.paperDeep }} />
+        <div style={{ width: 34, height: 4, borderRadius: 999, background: C.hair }} />
       </div>
       {children}
     </div>
@@ -1848,7 +1889,7 @@ function SheetHead({ title, onClose }) {
 
 // ── styles ──────────────────────────────────────────────────────────────────────
 const card = { background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 18, padding: 16, boxShadow: "0 1px 0 rgba(255,255,255,0.5) inset" };
-const inset = { background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "9px 11px" };
+const inset = { background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "9px 11px" };
 const eyebrow = { fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginBottom: 8 };
 const navBtn = { width: 44, height: 44, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: "#FFFFFF", display: "grid", placeItems: "center", cursor: "pointer" };
 const iconBtn = { width: 44, height: 44, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: "#FFFFFF", color: T.ink, display: "grid", placeItems: "center", cursor: "pointer" };

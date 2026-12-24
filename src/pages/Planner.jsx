@@ -42,13 +42,8 @@ import PlanADaySheet from "@/components/PlanADaySheet";
 // localStorage flag (femwell_planner_v2) is gone entirely. The legacy
 // render path below this conditional is now unreachable; it remains
 // in the file for diff-readability but no user ever sees it.
-// LIVE Planner = the CLIPBOARD REBUILD (swapped live 2026-06-24, Halli approved after
-// the authed test pass on /PlannerLiveTest). ONE-LINE REVERT: change the path below back
-// to "@/components/planner-v2/PlannerV2Shell" → build → deploy to restore the proven shell.
+// The clipboard rebuild remains available through /PlannerLiveTest.
 import PlannerV2Shell from "@/components/planner-v2/PlannerV2ShellClipboard";
-// Parallel test variant — the clipboard rebuild. /Planner stays on the PROVEN
-// shell above; /PlannerLiveTest renders <Planner shellVariant="clipboard" /> so
-// it can be authed-click-tested live before any swap. (Live /Planner unchanged.)
 import PlannerV2ShellClipboard from "@/components/planner-v2/PlannerV2ShellClipboard";
 // Elevated, fully-wired Planner (self-loads real entities). shellVariant="elite".
 import PlannerEliteShell from "@/components/planner-elite/PlannerEliteShell";
@@ -442,9 +437,13 @@ function weekdayKey(d) {
 
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-// LIVE FLIP: /Planner now renders the elevated, fully-wired elite shell by default.
-// One-line revert: change `shellVariant = "elite"` back to `shellVariant` to restore the prior clipboard shell.
+// Elite owns its data. Mount the separate clipboard loaders only for that preview.
 export default function Planner({ shellVariant = "elite" } = {}) {
+  if (shellVariant === "elite") return <PlannerEliteShell />;
+  return <ClipboardPlanner shellVariant={shellVariant} />;
+}
+
+function ClipboardPlanner({ shellVariant }) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -1233,13 +1232,6 @@ export default function Planner({ shellVariant = "elite" } = {}) {
   const isTodayDate = (d) => toDateStr(d) === toDateStr(today);
   const isSelected = (d) => toDateStr(d) === selectedStr;
 
-  // ── PlannerV2Shell is now the ONLY render path ──
-  // The legacy return statement below this is unreachable. Left in
-  // place so the diff stays readable; will be deleted in a follow-up
-  // pass once we've confirmed nothing was referencing it.
-  // shellVariant="clipboard" (only the /PlannerLiveTest wrapper passes it) renders
-  // the parallel clipboard rebuild; default keeps the PROVEN shell live on /Planner.
-  if (shellVariant === "elite") return <PlannerEliteShell />;
   const Shell = shellVariant === "clipboard" ? PlannerV2ShellClipboard : PlannerV2Shell;
   return (
     <Shell

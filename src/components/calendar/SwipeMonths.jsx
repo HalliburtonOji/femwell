@@ -55,7 +55,11 @@ export default function SwipeMonths({ month, onChange, render, controlsRef }) {
   const go = (dir) => {
     const el = trackRef.current;
     if (!el || committingRef.current) return;
-    el.scrollTo({ left: el.clientWidth * (1 + dir), behavior: reduceMotion() ? "auto" : "smooth" });
+    if (reduceMotion()) {
+      onChange(addMonths(month, dir));
+      return;
+    }
+    el.scrollTo({ left: el.clientWidth * (1 + dir), behavior: "smooth" });
   };
   if (controlsRef) controlsRef.current = { prev: () => go(-1), next: () => go(1) };
 
@@ -77,9 +81,9 @@ export default function SwipeMonths({ month, onChange, render, controlsRef }) {
       }}
     >
       <style>{`.fw-month-track::-webkit-scrollbar{display:none}`}</style>
-      <div style={cell} aria-hidden>{render(prev)}</div>
+      <div style={cell} aria-hidden inert="">{render(prev)}</div>
       <div style={cell}>{render(month)}</div>
-      <div style={cell} aria-hidden>{render(next)}</div>
+      <div style={cell} aria-hidden inert="">{render(next)}</div>
     </div>
   );
 }

@@ -13,14 +13,19 @@ vi.mock("./components/lifestyle/listen/PodcastPlayerProvider", () => ({ PodcastP
 vi.mock("./components/lifestyle/listen/MiniPlayer", () => ({ default: () => null }));
 vi.mock("./components/lifestyle/listen/ExpandedPlayer", () => ({ default: () => null }));
 vi.mock("./components/journal/Editorial", () => ({ PAPER_BG: { backgroundColor: "#ece7da" }, InkFilter: () => null, Heart: () => null }));
-vi.mock("./components/brand/cleanTokens", () => ({ CLEAN_BG: { backgroundColor: "#f5f4f1" } }));
+vi.mock("./components/brand/cleanTokens", () => ({ C: { surface: "#fff", hair: "#eae7e0" }, CLEAN_BG: { backgroundColor: "#f5f4f1" } }));
 vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) => children }));
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
-  it.each(["Today", "TodayClipboardDemo"])("uses the clean Today ground for %s", page => {
+  it.each(["Today", "TodayClipboardDemo", "Planner", "PlannerLiveTest", "Saved", "WatchListen"])("uses the clean ground for %s", page => {
     const { container } = render(<MemoryRouter><Layout currentPageName={page}><p>Today</p></Layout></MemoryRouter>);
     expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });
+    expect(screen.getByRole("main")).toHaveAttribute("data-clean-ground", "true");
+  });
+  it("retains the existing paper treatment on legacy routes", () => {
+    render(<MemoryRouter><Layout currentPageName="Journal"><p>Journal</p></Layout></MemoryRouter>);
+    expect(screen.getByRole("main")).not.toHaveAttribute("data-clean-ground");
   });
   it("puts a clean base under direct article links without an appearance flag", () => {
     const { container } = render(<MemoryRouter><Layout currentPageName="LifestyleDetail"><p>Article</p></Layout></MemoryRouter>);

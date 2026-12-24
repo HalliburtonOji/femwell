@@ -152,7 +152,8 @@ export async function writePeriod(user_id, date, { type = "PeriodStart", flow = 
 }
 
 export async function loadProfile(user_id) {
-  try { const profs = await base44.entities.UserProfile.filter({ user_id }).catch(() => []); return pickProfile(profs); } catch { return null; }
+  const profiles = await base44.entities.UserProfile.filter({ user_id });
+  return pickProfile(profiles);
 }
 
 export async function writeTask(user_id, date, { title, time_of_day = null }) {
@@ -195,7 +196,7 @@ export async function commitEntries(user_id, list, sameOwner = () => true) {
 // ── month loader for the calendar dots ──────────────────────────────────────────
 // Returns { "YYYY-MM-DD": [{ type, plan }] } across the recent window. Guarded; any
 // entity that errors just contributes nothing (calm empty → no dots, never a crash).
-export async function loadMonthEntries(user_id) {
+export async function loadMonthEntries(user_id, onPartial) {
   if (!user_id) return {};
   const map = {};
   const add = (date, type, plan = false) => {
@@ -204,17 +205,25 @@ export async function loadMonthEntries(user_id) {
     (map[k] ||= []).push({ type, plan });
   };
   const todayS = todayISO();
+  const read = async (entity, sort) => {
+    try {
+      const rows = await entity.filter({ user_id }, sort, 300);
+      if (Array.isArray(rows)) return rows;
+    } catch { /* keep the other sources available */ }
+    onPartial?.();
+    return [];
+  };
   const [meals, hydra, moods, symptoms, habits, meds, planner, cycles, notes, tasks] = await Promise.all([
-    base44.entities.MealLog.filter({ user_id }, "-day_key", 300).catch(() => []),
-    base44.entities.HydrationLog.filter({ user_id }, "-day_key", 300).catch(() => []),
-    base44.entities.DailyCheckins.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.SymptomLogs.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.HabitLogs.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.MedicationLogs.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.PlannerItems.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.CycleEvents.filter({ user_id }, "-date", 300).catch(() => []),
-    base44.entities.JournalEntries.filter({ user_id }, "-session_date", 300).catch(() => []),
-    base44.entities.PersonalTasks.filter({ user_id }, "-date", 300).catch(() => []),
+    read(base44.entities.MealLog, "-day_key"),
+    read(base44.entities.HydrationLog, "-day_key"),
+    read(base44.entities.DailyCheckins, "-date"),
+    read(base44.entities.SymptomLogs, "-date"),
+    read(base44.entities.HabitLogs, "-date"),
+    read(base44.entities.MedicationLogs, "-date"),
+    read(base44.entities.PlannerItems, "-date"),
+    read(base44.entities.CycleEvents, "-date"),
+    read(base44.entities.JournalEntries, "-session_date"),
+    read(base44.entities.PersonalTasks, "-date"),
   ]);
   (meals || []).forEach((m) => add(m.day_key, "meal"));
   (hydra || []).forEach((h) => add(h.day_key, "water"));

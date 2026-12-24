@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("@/api/base44Client", () => ({ base44: { entities: mocks.entities, functions: { invoke: mocks.invoke } } }));
 
-import { commitEntries, writePeriod } from "./loggerWrites";
+import { commitEntries, loadMonthEntries, writePeriod } from "./loggerWrites";
 
 beforeEach(() => {
   let count = 0;
@@ -24,6 +24,14 @@ beforeEach(() => {
 });
 
 describe("calendar write acknowledgement and plan semantics", () => {
+  it("keeps available calendar entries and reports a partial read when a source fails", async () => {
+    const partial = vi.fn();
+    mocks.entities.MealLog.filter.mockRejectedValueOnce(new Error("offline"));
+    mocks.entities.PlannerItems.filter.mockResolvedValueOnce([{ date: "2099-01-02" }]);
+    const entries = await loadMonthEntries("owner", partial);
+    expect(partial).toHaveBeenCalledOnce();
+    expect(entries["2099-01-02"]).toEqual([{ type: "event", plan: true }]);
+  });
   it("refuses an unauthenticated save without creating a row", async () => {
     expect(await commitEntries(null, [{ date: "2026-10-17", type: "note", text: "A thought" }])).toMatchObject({ saved: 0, error: "Sign in before saving" });
     expect(mocks.entities.JournalEntries.create).not.toHaveBeenCalled();
