@@ -217,6 +217,17 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Back'}));
     await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('/Saved?tab=LIFESTYLE&appearance=calm&from=lifestyle-main'));
   });
+  it.each([
+    ["from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7", "/WatchListen?mode=listen&length=mid&limit=12&item=pod-7"],
+    ["from=lifestyle-ideas&via=saved&saved_tab=CONTENT", "/Saved?tab=CONTENT&appearance=calm&from=lifestyle-ideas"],
+    ["via=saved&saved_tab=LIFESTYLE", "/Saved?tab=LIFESTYLE&appearance=calm&from=saved"],
+  ])("returns directly to the selected source for %s", async (query, expected) => {
+    function Path(){const location=useLocation();return <output data-testid="path">{location.pathname+location.search}</output>;}
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=article&"+query]}><Path/><LifestyleDetail/></MemoryRouter>);
+    await screen.findByRole('heading',{name:article.title});
+    fireEvent.click(screen.getByRole('button',{name:'Back'}));
+    await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent(expected));
+  });
   it('ignores an unrecognised Saved tab on a main Read article',async()=>{
     function Path(){const location=useLocation();return <output data-testid="path">{location.pathname+location.search}</output>;}
     render(<MemoryRouter initialEntries={['/LifestyleDetail?id=article&appearance=calm&from=lifestyle-main&via=saved&saved_tab=UNKNOWN']}><Path/><LifestyleDetail/></MemoryRouter>);

@@ -21,3 +21,19 @@ export function calmLifestyleDestination(href, { returnToMain = false, savedTab 
     return `${url.pathname}${url.search}${url.hash}`;
   } catch { return href; }
 }
+
+// Preserve an allowlisted directory state across a detail visit. The item
+// can be named, but the query cannot set an arbitrary return destination.
+export function mediaDirectoryParams(query) {
+  const params = new URLSearchParams();
+  const mode = query.get("mode");
+  if (["listen", "watch"].includes(mode)) params.set("mode", mode);
+  const length = query.get("length");
+  if (mode === "listen" && ["short", "mid", "long"].includes(length)) params.set("length", length);
+  const limit = Number(query.get("limit"));
+  if (Number.isInteger(limit) && limit > 6 && limit <= 1000) params.set("limit", String(limit));
+  const item = query.get("item");
+  if (item && /^[\w-]{1,160}$/.test(item)) params.set("item", item);
+  if (query.get("origin") === "ideas") params.set("origin", "ideas");
+  return params;
+}

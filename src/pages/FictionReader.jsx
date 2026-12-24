@@ -109,7 +109,8 @@ function FictionReaderEdition({ routeSearch }) {
   const originSection = params.get("return_section") === "yours" ? "yours" : "books";
   const savedTab = params.get("saved_tab");
   const fromSaved = params.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(savedTab);
-  const backTo = fromSaved ? `/Saved?tab=${savedTab}&appearance=calm${fromMain ? "&from=lifestyle-main" : ""}` : `/Lifestyle?section=${originSection}`;
+  const savedOrigin = fromMain ? "lifestyle-main" : params.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
+  const backTo = fromSaved ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}` : `/Lifestyle?section=${originSection}`;
   const goBack = () => fromMain || fromSaved || !Number.isInteger(window.history.state?.idx) || window.history.state.idx <= 0
     ? navigate(backTo, { replace: !fromMain && !fromSaved })
     : navigate(-1);
