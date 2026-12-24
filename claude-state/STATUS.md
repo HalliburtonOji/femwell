@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-24 - LC34 LIVE LISTEN VERIFIED
+>
+> - **Done:** on `1efe095` and both origins `index-BiHko2hC.js`, signed-in desktop Listen streamed the 45-minute Mel Giedroyc and AJ Odudu episode. Opened notes, tapped Save, returned to the same playing episode, paused at 0:12, reloaded and confirmed Saved. Replay reached 0:14 with the original position restored. The exact new listening row and test keep were removed, with a fresh account read confirming the original state. Base44 CLI sign-in and connector deployment work on this laptop.
+> - **Next:** finish LC35's scoped calendar and schedule proof, then the separate Planner page and wider Lifestyle journeys. Physical iPhone checks remain open. The four-hour schedule stays paused.
+>
 > ### CURRENT STATE - 2026-12-24 - LC34 LIVE
 >
 > - **Done:** GitHub main fast-forwarded to `1efe095` (Lifestyle `59ceb34`, Today `d3a41e8`, Director `1122406`). Base44 connector synced and published checkpoint `6a56eda9e3316ffeaeeef77b`, reporting the exact Git commit. Both live origins serve `index-BiHko2hC.js`. Local 1,047/1,047 tests, production build, scoped lint and 360/390/430 fixture reviews passed. Laptop CLI device sign-in verified. The authorised account's temporary episode Save was confirmed in a fresh CLI session and the original list restored. The independent fixture review confirmed Play, Save, return, reload and resume from 0:31.
