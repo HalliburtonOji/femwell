@@ -66,9 +66,14 @@ it('uses late exact-edition catalogue metadata in actual Yours without reinitial
   fireEvent.click(await within(main).findByRole('button',{name:'Continue reading',exact:true}));
   const chooser=await screen.findByRole('dialog',{name:'Continue reading'});
   await within(chooser).findByRole('button',{name:'Project Gutenberg book 37106'});
+  // The shell checks the session once. Continuation checks ownership before
+  // and after reading the private positions, even when the list is empty.
+  expect(api.me).toHaveBeenCalledTimes(3);
   await act(async()=>release({ok:true,json:async()=>({results:[{id:514,title:'Little Women'},{id:37106,title:'Little Women, illustrated',authors:[{name:'Louisa May Alcott'}]}]})}));
   expect(within(chooser).getByRole('button',{name:'Little Women, illustrated'})).toBeVisible();
   expect(within(chooser).queryByRole('button',{name:'Little Women',exact:true})).toBeNull();
   expect(api.filter.mock.calls.filter(([entity,query])=>entity==='LifestyleItems' && query.id)).toHaveLength(0);
-  expect(api.me).toHaveBeenCalledTimes(1);expect(api.subscribe).toHaveBeenCalledTimes(1);expect(fetch).toHaveBeenCalledTimes(1);
+  expect(api.me).toHaveBeenCalledTimes(3);
+  expect(api.filter.mock.calls.filter(([entity])=>entity==='UserProfile')).toHaveLength(1);
+  expect(api.subscribe).toHaveBeenCalledTimes(1);expect(fetch).toHaveBeenCalledTimes(1);
 });

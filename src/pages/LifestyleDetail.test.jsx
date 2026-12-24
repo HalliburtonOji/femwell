@@ -183,6 +183,18 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Back'}));
     await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('/Lifestyle?section=yours'));
   });
+  it('returns to the selected Ideas room and topic even after a related read',async()=>{
+    api.items.mockImplementation(async q=>q.id ? [{...article,id:q.id}] : [{...article,id:'next',title:'Next read'},{...article,id:'other',title:'Another read'}]);
+    function Path(){const location=useLocation();return <output data-testid="path">{location.pathname+location.search}</output>;}
+    const origin='from=ideas-good&room=Delight&topic=surprise';
+    render(<MemoryRouter initialEntries={['/LifestyleDetail?id=article&'+origin]}><Path/><LifestyleDetail/></MemoryRouter>);
+    const related=await screen.findByRole('link',{name:/Next read/i});
+    expect(related).toHaveAttribute('href','/LifestyleDetail?id=next&appearance=calm&'+origin);
+    fireEvent.click(related);
+    await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('id=next'));
+    fireEvent.click(await screen.findByRole('button',{name:'Back'}));
+    await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('/CalmLifestyleDemo?section=good&room=Delight&topic=surprise'));
+  });
   it('returns a Today episode and its related read to Today',async()=>{
     api.items.mockImplementation(async q=>q.id ? [{...article,id:q.id,title:q.id==='next'?'Next read':article.title}] : [{...article,id:'next',title:'Next read'},{...article,id:'other',title:'Another read'}]);
     function Path(){const location=useLocation();return <output data-testid="path">{location.pathname+location.search}</output>;}

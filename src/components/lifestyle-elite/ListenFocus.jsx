@@ -13,6 +13,7 @@ import { SelectedRoomDetail } from "./SelectedLifestyleHeader";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 import { CalmFindRow, CalmMore } from "./CalmLifestyle";
 import { knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
+import { playableListenChoices } from "@/data/listenEditorial";
 
 const durOf = (it) => {
   const m = (it?.meta || []).find((row) => /min|hr|:/.test(String(row?.[1] || "")));
@@ -48,12 +49,11 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
       label:"At publisher",primary:false,onClick:()=>window.open(current.episode_url,"_blank","noopener,noreferrer"),
     }] : [],
   } : null));
-  // In the focused preview, a source-only show is still browsable, but must not
-  // displace something the user can actually start here. The old fallback put a
-  // two-hour external health lecture in the first slot when the live RSS pool
-  // was empty. Keep the active episode first and every external source below.
+  // Use the same eligibility as the first Listen action. Active playback takes
+  // precedence even when the feed no longer carries that episode or its length.
+  const playable = calmLayout ? playableListenChoices(audioCards) : [];
   const featured = active || (calmLayout
-    ? (editorialPreview ? audioCards.find(card => card.audioSrc) : audioCards.find(isCheckedRoundtable)) || audioCards.find(card => card.audioSrc) || videoCards[0] || audioCards[0]
+    ? (!editorialPreview && playable.find(isCheckedRoundtable)) || playable[0] || videoCards[0] || audioCards.find(card => card.showDirectory || (card.external && !card.audioSrc))
     : audioCards[0] || videoCards[0]) || null;
   const restAudio = audioCards.filter(card=>card.id!==featured?.id);
   const watches = presentation && featured === videoCards[0] ? videoCards.slice(1) : videoCards;
@@ -76,16 +76,18 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
 
   if (calmLayout) {
     const externalLead = featured?.type === "audio" && featured.external && !featured.audioSrc;
+    const nextEpisode = playable.find(card => card.id !== featured?.id);
     const alternate = featured?.type === "video"
-      ? restAudio.find(card => card.audioSrc) || watches[0]
-      : watches[0] || restAudio.find(card => card.audioSrc);
+      ? nextEpisode || watches[0]
+      : watches[0] || nextEpisode;
     const used = new Set([featured?.id, alternate?.id]);
     const moreAudio = restAudio.filter(item => !used.has(item.id));
     const moreWatches = watches.filter(item => !used.has(item.id));
     const moreCount = moreAudio.length + moreWatches.length;
     const alternateSourceAction = alternate?.type === "video" && (alternate.actions || []).find(action => typeof action?.onClick === "function" && /open|watch/i.test(action.label || ""));
-    return <ListenCard className="fw-selected-listening-choice" style={directPlayer && featured?.audioSrc ? { paddingTop: 8 } : undefined} eyebrow={active ? player?.isPlaying ? "On air" : "Pick up your listen" : featured?.type === "video" ? "Watch here" : externalLead ? "Listen elsewhere" : isCheckedRoundtable(featured) ? "From the listening desk" : "Worth your headphones"} title={directPlayer && featured?.audioSrc ? undefined : featured?.type === "video" ? "Put this on" : externalLead ? "Choose a show" : "Press play"} accent="sage">
+    return <ListenCard className="fw-selected-listening-choice" style={directPlayer && featured?.audioSrc ? { paddingTop: 8 } : undefined} eyebrow={!featured ? "The listening desk" : active ? player?.isPlaying ? "On air" : "Pick up your listen" : featured?.type === "video" ? "Watch here" : externalLead ? "Listen elsewhere" : isCheckedRoundtable(featured) ? "From the listening desk" : "Worth your headphones"} title={!featured ? "Browse the library" : directPlayer && featured.audioSrc ? undefined : featured.type === "video" ? "Put this on" : externalLead ? "Choose a show" : "Press play"} accent="sage">
       {presentation && <SelectedRoomDetail section="listen"/>}
+      {!featured && <p>No timed episodes are available here just now. You can still browse earlier finds.</p>}
       {featured && directPlayer && featured.audioSrc ? <div className="fw-calm-audio-row">
         <h4>{resolveCard(featured).title}</h4>
         <FloraAudio compact presentation="focused" src={featured.audioSrc} label={featured.sourceName || "Podcast"} accent="#567861" item={featured} initialDuration={featured.duration || 0}/>

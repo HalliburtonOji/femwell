@@ -10,6 +10,7 @@ vi.mock('@/components/lifestyle-elite/SelectedLifestyleHeader',()=>({default:({a
 vi.mock('@/components/community/readingActivity',()=>({readingDaySet:()=>new Set(),recordProgress:vi.fn(),recordPrediction:vi.fn(),recordClubReflection:vi.fn(),hasPredicted:()=>false,cohortReachedCount:async()=>null,predictionAggregate:async()=>[]}));
 import Lifestyle from '@/pages/LifestyleElite';
 import BookReader from '@/pages/BookReader';
+import { PodcastPlayerProvider } from '@/components/lifestyle/listen/PodcastPlayerProvider';
 function storage(){return Object.create({getItem(key){return this[key] ?? null;},setItem(key,value){this[key]=String(value);},removeItem(key){delete this[key];},get length(){return Object.keys(this).length;},key(index){return Object.keys(this)[index] ?? null;}});}
 function KeptAlive(){const location=useLocation();const navigate=useNavigate();window.history.replaceState({},'',location.pathname+location.search);return <><div data-testid="kept-lifestyle" aria-hidden={location.pathname!=="/Lifestyle" ? true : undefined} style={{display:location.pathname==='/Lifestyle'?'block':'none'}}><Lifestyle/></div><Routes><Route path="/BookReader" element={<BookReader/>}/><Route path="/Lifestyle" element={null}/></Routes><output aria-label="Current route">{location.pathname}{location.search}</output><button onClick={()=>navigate(-1)}>Test browser back</button></>;}
 beforeEach(()=>{
@@ -28,6 +29,64 @@ beforeEach(()=>{
   });
 });
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
+it('plays the timed Listen lead, saves that exact episode and returns to the same player', async () => {
+  const episode = {
+    id: 'timed-episode', title: 'The complete episode', source_name: 'A publisher',
+    status: 'PUBLISHED', media_type: 'PODCAST', content_type: 'PODCAST',
+    audio_url: 'https://example.test/timed.mp3', duration_seconds: 180,
+  };
+  const older = { ...episode, id: 'untimed-episode', title: 'Older source', duration_seconds: 0 };
+  let profile = { id: 'profile', user_id: 'owner', saved_item_ids: ['existing'] };
+  api.filter.mockImplementation(async (entity, query) => {
+    if (entity === 'UserProfile') return [profile];
+    if (entity === 'LifestyleItems' && (!query.media_type || query.media_type === 'PODCAST')) return [older, episode];
+    return [];
+  });
+  api.update.mockImplementation(async (entity, id, data) => {
+    if (entity === 'UserProfile' && id === profile.id) profile = { ...profile, ...data };
+    return profile;
+  });
+  // Simulate only the browser's media transport. The provider, route,
+  // episode adapter and ownership checks run through their normal paths.
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function () {
+    Object.defineProperty(this, 'paused', { configurable: true, value: false });
+    this.dispatchEvent(new Event('playing'));
+    return Promise.resolve();
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function () {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true });
+    this.dispatchEvent(new Event('pause'));
+  });
+  const view = render(<MemoryRouter initialEntries={['/Lifestyle?section=listen']}>
+    <PodcastPlayerProvider><KeptAlive/></PodcastPlayerProvider>
+  </MemoryRouter>);
+  const audio = document.body.querySelector('audio');
+  try {
+    const main = screen.getByTestId('kept-lifestyle');
+    const player = (await within(main).findByText(episode.title)).closest('.fw-calm-audio-row');
+    fireEvent.click(within(player).getByRole('button', {name:'Play'}));
+    expect(audio.src).toBe(episode.audio_url);
+    await within(player).findByRole('button', {name:'Pause'});
+    const notes = within(player).getByRole('button', {name:'Episode notes & tools'});
+    fireEvent.click(notes);
+    const dialog = await screen.findByRole('dialog', {name:episode.title});
+    fireEvent.click(within(dialog).getByRole('button', {name:'Save'}));
+    await within(dialog).findByRole('button', {name:'Saved'});
+    expect(api.update).toHaveBeenCalledExactlyOnceWith('UserProfile', 'profile', {saved_item_ids:['existing', episode.id]});
+    fireEvent.click(within(dialog).getByRole('button', {name:'Close'}));
+    await waitFor(() => expect(screen.queryByRole('dialog', {name:episode.title})).not.toBeInTheDocument());
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/Lifestyle?section=listen');
+    expect(within(player).getByRole('button', {name:'Pause'})).toBeVisible();
+    expect(play).toHaveBeenCalledTimes(1);
+    fireEvent.click(notes);
+    expect(within(await screen.findByRole('dialog', {name:episode.title})).getByRole('button', {name:'Saved'})).toBeVisible();
+  } finally {
+    view.unmount();
+    audio?.remove();
+  }
+});
+
 async function openFictionDetails(){
  const fiction={id:'audit-fiction',title:'Actual fiction',summary:'Source opening.',body:'The entire actual fiction paragraph.',content_type:'FICTION',status:'PUBLISHED'};
  api.filter.mockImplementation(async(entity,query)=>entity==='UserProfile'? profileLookup() : entity==='LifestyleItems' && (!query.media_type || query.media_type==='FICTION') ? [fiction] : []);

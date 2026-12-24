@@ -574,7 +574,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
   const [chapterOpen, setChapterOpen] = useState(false);
   const [readingOpen, setReadingOpen] = useState(false);
   const [expanded, setExpanded] = useState(null);   // the tap-to-expand card item (§6.7.7)
-  const [roomsOpen, setRoomsOpen] = useState(false);
+  const roomArrival = new URLSearchParams(routeSearch ?? window.location.search);
+  const [roomsOpen, setRoomsOpen] = useState(() => contentRoute === "/CalmLifestyleDemo" && roomArrival.get("section") === "good" && !!roomArrival.get("room"));
   const [bookChoicesRevision, setBookChoicesRevision] = useState(0);
   const [focusedRaw, setFocusedRaw] = useState(null);
   // good-life bottom shelf (piece E) — a tapped permission/joy slip opens IN-BOARD via the
@@ -1006,7 +1007,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     const firstRead = row => row && !/^FEMWELL_AI/i.test(String(row.provider || "")) && !isStaleNews(row) && contentBodyOf(row).length > 0;
     // The new demo's time promise uses measured durations. Longer/unknown items stay in their sections.
     const within = (rows, seconds) => byDur(rows).find(row => !knownUnplayableAudio(row) && Number(row.duration_seconds) > 0 && Number(row.duration_seconds) <= seconds) || null;
-    // The unreviewed local pieces are a preview choice only. On main, estimate
+    // Local copies are for the Ideas preview. On main, estimate
     // reading time from a complete source body when the row has no measured
     // duration; a thin teaser cannot claim to fit a time band.
     const withinRead = (seconds) => [...(grouped.article || []), ...(grouped.guide || [])]
@@ -1163,7 +1164,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     // remain; current playback still takes priority in ListenFocus.
     const edition = calmLayout ? orderListenEdition(grouped.audio, profile?.followed_categories) : [];
     const seen = new Set();
-    const candidates = [...edition.map(choice => choice.row), ...(grouped.audio || []).filter(row => row.audio_url && Number(row.duration_seconds) > 0).slice(0, 6), ...(grouped.audio || []).slice(0, 6)]
+    const candidates = [...edition.map(choice => choice.row), ...(grouped.audio || []).filter(row => row.audio_url && Number(row.duration_seconds) > 0 && !knownUnplayableAudio(row)).slice(0, 6), ...(grouped.audio || []).slice(0, 6)]
       .filter(row => row && !seen.has(row.id) && seen.add(row.id));
     const notes = new Map(edition.map(choice => [choice.id, choice]));
     const real = candidates.map(r => ({ ...rowCard(r, "audio"), ...(notes.has(r.id) ? { editorialReason: notes.get(r.id).reason, editorialFollowedCategory: notes.get(r.id).matchesFollowed ? notes.get(r.id).category : null } : {}) }));
@@ -1571,7 +1572,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     if (livingDemo) {
       const url = new URL(window.location.href);
       url.searchParams.set("section", section || "all");
-      ["tab", "reading", "lesson", "lessonVersion", "listen", "listenVersion", "joy"].forEach(key => url.searchParams.delete(key));
+      ["tab", "reading", "lesson", "lessonVersion", "listen", "listenVersion", "joy", "room", "topic", "band"].forEach(key => url.searchParams.delete(key));
       url.hash = "";
       window.history.replaceState(window.history.state, "", url);
       // replaceState leaves React Router's location unchanged. Keep Sky's accepted
@@ -1643,7 +1644,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     const timeOfDay = h < 12 ? "morning" : h < 18 ? "afternoon" : "evening";
     return <div className={selectedPresentation ? "fw-living-content fw-selected-room--good" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: goodLifeFirst ? 10 : 18 }}>
       <GoodLifeFocus calmLayout={calmLayout} ideasEdition={goodLifeFirst} onOpenRooms={focusedPreview ? ()=>setRoomsOpen(true) : undefined} onNavigate={navigate} presentation={selectedPresentation} timeOfDay={timeOfDay}
-        timeLens={<TimePickerLens presentation={selectedPresentation} calmLayout={calmLayout} ideasEdition={goodLifeFirst} pickFor={pickFor} isSaved={isSaved} onSave={toggleSave} onOpen={openItem} onTry={saveTryThis} />}
+        timeLens={<TimePickerLens initialBand={roomArrival.get("band")} presentation={selectedPresentation} calmLayout={calmLayout} ideasEdition={goodLifeFirst} pickFor={pickFor} isSaved={isSaved} onSave={toggleSave} onOpen={openItem} onTry={saveTryThis} />}
         joys={goodLifeJoys} onPlan={(it)=>glTick(it.id,it.doable?.title || it.title,it.doable?.kind)} onSlip={openJoy} />
     </div>;
   };
@@ -2088,8 +2089,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
       {/* tap-to-expand — the shared card language's full-screen detail (§6.7.7).
           Save is CONTROLLED → real persistence + the feed's learning loop. */}
       {expanded && <ExpandDetailCard item={expanded} active={routeActive} presentation={focusedPreview ? "focused" : selectedPresentation} room={expanded.__goodIdeas ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={() => setExpanded(null)} saved={isCardSaved(expanded)} onSave={onCardSave} ownerId={user?.id} />}
-      {focusedRaw && <ExpandDetailCard item={{...rowCard(focusedRaw,CARD_TYPE_OF(focusedRaw)),...(focusedRaw.editorial_local && !returnToMain ? {kind:`${focusSection === "read" ? "Read" : "Ideas draft"} · ${/STORY|FICTION/i.test(String(focusedRaw.content_type || "")) ? "Fiction" : /NEWS/i.test(String(focusedRaw.content_type || "")) ? "News" : /GUIDE/i.test(String(focusedRaw.content_type || "")) ? "Guide" : "Essay"}${focusSection === "read" ? "" : " · unreviewed"}`} : goodLifeFirst && /^FEMWELL_AI/i.test(String(focusedRaw.provider || "")) ? {kind:/FICTION|STORY/.test(String(focusedRaw.content_type || "")) ? "Generated fiction · archive" : "Archive · source review pending"} : {})}} active={routeActive} presentation="focused" room={goodLifeFirst ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={()=>{ const readPlace = focusedRaw.provider === "FEMWELL_EDITORIAL" && focusSection === "read"; setFocusedRaw(null); if (readPlace) loadContinue(); }} saved={isSaved(focusedRaw.id)} onSave={onCardSave} ownerId={user?.id}/>}
-      {roomsOpen && <FocusedLifestyleRooms active={routeActive} onClose={()=>setRoomsOpen(false)} onNavigate={navigate} user={user} profile={profile} phaseKey={phaseKey} editorialPreview={calmLayout && !returnToMain} visualEdition={calmLayout && !!selectedPresentation} shellItems={items} horoscope={horoscope} toCard={(raw)=>rowCard(raw,CARD_TYPE_OF(raw))} isSaved={isCardSaved} onSave={onCardSave} onStory={openTodaysChapter} onSky={()=>setReadingOpen(true)}/>}
+      {focusedRaw && <ExpandDetailCard item={{...rowCard(focusedRaw,CARD_TYPE_OF(focusedRaw)),...(focusedRaw.release_href && !returnToMain ? {kind:"Published original"} : focusedRaw.editorial_local && !returnToMain ? {kind:`${focusSection === "read" ? "Read" : "Ideas draft"} · ${/STORY|FICTION/i.test(String(focusedRaw.content_type || "")) ? "Fiction" : /NEWS/i.test(String(focusedRaw.content_type || "")) ? "News" : /GUIDE/i.test(String(focusedRaw.content_type || "")) ? "Guide" : "Essay"}${focusSection === "read" ? "" : " · unreviewed"}`} : goodLifeFirst && /^FEMWELL_AI/i.test(String(focusedRaw.provider || "")) ? {kind:/FICTION|STORY/.test(String(focusedRaw.content_type || "")) ? "Generated fiction · archive" : "Archive · source review pending"} : {})}} active={routeActive} presentation="focused" room={goodLifeFirst && focusedRaw.release_href ? "read-ideas" : goodLifeFirst ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={()=>{ const readPlace = focusedRaw.provider === "FEMWELL_EDITORIAL" && focusSection === "read"; setFocusedRaw(null); if (readPlace) loadContinue(); }} saved={isSaved(focusedRaw.id)} onSave={onCardSave} ownerId={user?.id}/>}
+      {roomsOpen && <FocusedLifestyleRooms initialRoom={roomArrival.get("room")} initialTopic={roomArrival.get("topic")} active={routeActive} onClose={()=>setRoomsOpen(false)} onNavigate={navigate} user={user} profile={profile} phaseKey={phaseKey} editorialPreview={calmLayout && !returnToMain} visualEdition={calmLayout && !!selectedPresentation} shellItems={items} horoscope={horoscope} toCard={(raw)=>rowCard(raw,CARD_TYPE_OF(raw))} isSaved={isCardSaved} onSave={onCardSave} onStory={openTodaysChapter} onSky={()=>setReadingOpen(true)}/>}
       {/* These sheets' buttons used to be no-ops that just closed — a button that lies is worse
           than no button. Each now does the real thing. */}
       {chapterOpen && (
@@ -2312,8 +2313,8 @@ function PermissionSlipLens({ item, done, onDo, presentation }) {
     </div>
   );
 }
-function TimePickerLens({ pickFor, isSaved, onSave, onOpen, onTry, presentation, calmLayout = false, ideasEdition = false }) {
-  const [band, setBand] = useState(TIME_BANDS[0]);
+function TimePickerLens({ pickFor, isSaved, onSave, onOpen, onTry, presentation, initialBand, calmLayout = false, ideasEdition = false }) {
+  const [band, setBand] = useState(() => TIME_BANDS.find(option => option.key === initialBand) || TIME_BANDS[0]);
   const [teaStarted, setTeaStarted] = useState(false);
   const teaGuidanceRef = useRef(null);
   useEffect(() => { if (teaStarted) teaGuidanceRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" }); }, [teaStarted]);
@@ -2329,6 +2330,9 @@ function TimePickerLens({ pickFor, isSaved, onSave, onOpen, onTry, presentation,
     ? /FICTION|STORY/.test(String(read.content_type || "")) ? "GENERATED FICTION · ARCHIVE" : "ARCHIVE · SOURCE REVIEW PENDING"
     : read && isStaleNews(read) ? "NEWS ARCHIVE · DATE CHECK PENDING" : null;
   const readTime = read && durLabel(read);
+  const openTimeRead = () => onOpen(read.release_href
+    ? { ...read, release_href: `${read.release_href}&from=ideas-good&band=${band.key}` }
+    : read);
   return (
     <div className={ideasEdition ? "fw-calm-time-lens fw-good-time-lens" : calmLayout ? "fw-calm-time-lens" : undefined} style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       {!calmLayout && <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 10px" }}>{presentation ? "A read, a listen, or a little doing." : "Pick by the time you have — a small, chosen handful, never an endless scroll."}</p>}
@@ -2341,11 +2345,11 @@ function TimePickerLens({ pickFor, isSaved, onSave, onOpen, onTry, presentation,
       {!ideasEdition && <div style={{ ...lbl, marginBottom: 6 }}>{`For ${band.label.toLowerCase()}`}</div>}
       <div className={ideasEdition ? "fw-good-time-results" : undefined} style={ideasEdition ? undefined : { display: "flex", flexDirection: "column", gap: 8 }}>
         {read ? ideasEdition ? <div className="fw-good-read-choice">
-          <p className="fw-good-choice-kicker">READ{readTime ? ` · ${readTime}` : ""}{read.editorial_local ? " · IDEAS DRAFT" : readArchive ? ` · ${readArchive}` : ""}</p>
-          <button type="button" className="fw-good-read-open" onClick={() => onOpen(read)}><span>{read.title}</span><ChevronRight size={22} aria-hidden="true"/></button>
+          <p className="fw-good-choice-kicker">READ{readTime ? ` · ${readTime}` : ""}{read.release_href ? " · PUBLISHED" : read.editorial_local ? " · IDEAS DRAFT" : readArchive ? ` · ${readArchive}` : ""}</p>
+          <button type="button" className="fw-good-read-open" onClick={openTimeRead}><span>{read.title}</span><ChevronRight size={22} aria-hidden="true"/></button>
           {(read.summary || read.why_it_matters) && <p className="fw-good-read-hook">{stripHtml(read.summary || read.why_it_matters)}</p>}
           {!read.editorial_local && <button type="button" className="fw-good-save" aria-pressed={isSaved(read.id)} onClick={()=>onSave(read)}><Bookmark size={15} aria-hidden="true"/>{isSaved(read.id) ? "Saved" : "Save for later"}</button>}
-        </div> : <ContentRow Icon={lfTypeOf(read) === "story" ? Feather : BookOpen} accent={cwOf("plum").petal} title={read.title} meta={read.editorial_local ? "Ideas draft · about 3 min" : `Read · ${metaOf(read)}`} saved={isSaved(read.id)} onSave={read.editorial_local ? undefined : () => onSave(read)} onOpen={() => onOpen(read)} cta="Read" /> : !calmLayout && <EmptyLine>{presentation ? "No read fits this time. Try another moment." : "A read lands here as the library fills out."}</EmptyLine>}
+        </div> : <ContentRow Icon={lfTypeOf(read) === "story" ? Feather : BookOpen} accent={cwOf("plum").petal} title={read.title} meta={read.release_href ? "Published original" : read.editorial_local ? "Ideas draft · about 3 min" : `Read · ${metaOf(read)}`} saved={isSaved(read.id)} onSave={read.editorial_local ? undefined : () => onSave(read)} onOpen={() => onOpen(read)} cta="Read" /> : !calmLayout && <EmptyLine>{presentation ? "No read fits this time. Try another moment." : "A read lands here as the library fills out."}</EmptyLine>}
         {listen ? (
           // A listen PLAYS IN PLACE here — the last reachable surface that used to route to
           // /LifestyleDetail. Title line for context + the real inline player (LifestyleMedia:

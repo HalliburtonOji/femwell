@@ -160,8 +160,10 @@ export const TOPIC_STARTS = {
   },
 };
 
-export default function FocusedLifestyleRooms({ active, onClose, onNavigate, user, profile, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview }) {
-  const [room,setRoom]=useState("Becoming"), [choices,setChoices]=useState({}), [turns,setTurns]=useState({}), [visibleCounts,setVisibleCounts]=useState({});
+export default function FocusedLifestyleRooms({ active, onClose, onNavigate, user, profile, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview, initialRoom, initialTopic }) {
+  const [room,setRoom]=useState(() => ROOMS.some(([name]) => name === initialRoom) ? initialRoom : "Becoming");
+  const [choices,setChoices]=useState(() => ({ [room]: initialTopic }));
+  const [turns,setTurns]=useState({}), [visibleCounts,setVisibleCounts]=useState({});
   const [library,setLibrary]=useState(null), [libraryError,setLibraryError]=useState(""), [revision,setRevision]=useState(0), [loading,setLoading]=useState(false);
   const [browseRequested,setBrowseRequested]=useState(!visualEdition);
   const [libraryHasMore,setLibraryHasMore]=useState(false);
@@ -202,6 +204,9 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const topicDraftId=ROOM_TOPIC_DRAFTS[`${room}:${topic.key}`];
   const roomDraft=editorialPreview && (topicDraftId || (draftSlot && (!draftSlot.topic || draftSlot.topic===topic.key) && draftSlot.id))
     ? ROOM_EDITION.find(draft=>draft.id===(topicDraftId || draftSlot.id)) : null;
+  // A local preview has no account identity. Only its published counterpart can be saved.
+  const publishedHref = roomDraft?.release_href && `${roomDraft.release_href}&${new URLSearchParams({from:"ideas-good", room, topic:topic.key})}`;
+  const openPublished = event => followInternal(event, event.currentTarget.getAttribute("href"));
   const [signature,accent,wash]=ROOM_SIGNATURE[room];
   const prompts=promptPool(room);
   const topicStart=TOPIC_STARTS[room]?.[topic.key];
@@ -249,11 +254,20 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   };
   return <FocusedLifestyleSheet title={item ? item.title : visualEdition ? room : "Life’s rooms"} eyebrow={item ? `Good life · ${room}` : visualEdition ? "Good life · Life’s rooms" : "The rest of your life"} room="good" active={active} onClose={onClose} contentRef={sheet}
     footer={item && <><button className="fw-focused-button" onClick={()=>setItem(null)}><ArrowLeft size={16}/>Back to {room}</button>{item.saveable !== false && <button className="fw-focused-button" onClick={save} disabled={saving} aria-pressed={isSaved(item)}><Bookmark size={16}/>{saving ? "Saving…" : isSaved(item) ? "Saved" : "Save"}</button>}</>}>
-    {item ? <div className={visualEdition ? "fw-life-article" : undefined}><FocusedCardContents item={item} room={visualEdition && ["article","guide"].includes(item.type) ? "read-ideas" : "good"}/>{saveError && <p role="alert" className="fw-focused-note">{saveError}</p>}{!focusedSourceParagraphs(item).length && !item.audioSrc && !item.videoSrc && !item.youtubeId && !item._raw?.content_url && !item._raw?.source_url && item.actions?.map(action=><button key={action.label} className="fw-focused-button" onClick={()=>{onClose();action.onClick?.(item);}}>{action.label}</button>)}</div> : <div className={visualEdition ? "fw-life-preview" : undefined} data-life-room={visualEdition ? room.toLowerCase() : undefined} style={visualEdition ? {"--good-accent":accent,"--good-wash":wash} : undefined}>
+    {item ? <div className={visualEdition ? "fw-life-article" : undefined}><FocusedCardContents item={item} publishedHref={item.id === roomDraft?.id ? publishedHref : undefined} onOpenPublished={openPublished} room={visualEdition && ["article","guide"].includes(item.type) ? "read-ideas" : "good"}/>{saveError && <p role="alert" className="fw-focused-note">{saveError}</p>}{!focusedSourceParagraphs(item).length && !item.audioSrc && !item.videoSrc && !item.youtubeId && !item._raw?.content_url && !item._raw?.source_url && item.actions?.map(action=><button key={action.label} className="fw-focused-button" onClick={()=>{onClose();action.onClick?.(item);}}>{action.label}</button>)}</div> : <div className={visualEdition ? "fw-life-preview" : undefined} data-life-room={visualEdition ? room.toLowerCase() : undefined} style={visualEdition ? {"--good-accent":accent,"--good-wash":wash} : undefined}>
       {visualEdition ? <>
         <div className="fw-life-controls"><div className="fw-life-room-select"><label htmlFor="fw-life-room">Change room</label><select id="fw-life-room" value={room} aria-label="Room" onChange={event=>switchRoom(event.target.value)}>{ROOMS.map(([name])=><option key={name}>{name}</option>)}</select></div>
         {room !== "Make" && <div className="fw-life-topic"><label htmlFor="fw-room-topic">{room === "Move" ? "How do you feel?" : room === "Kindred" ? "What’s your heart asking for?" : "What do you fancy?"}</label><select id="fw-room-topic" value={topic.key} onChange={event=>setChoices(values=>({...values,[room]:event.target.value}))}>{topics.map(value=><option value={value.key} key={value.key}>{value.label}</option>)}</select></div>}</div>
-        {roomDraft && <section className="fw-life-opening" aria-label={`${room} first piece`}><p className="fw-life-signature">{signature}</p><h2><button className="fw-life-title-action" onClick={()=>open(roomDraft)}><span>{roomDraft.title}</span><small>Read this piece <ArrowRight size={17} aria-hidden="true"/></small></button></h2><p className="fw-life-standfirst">{roomDraft.summary}</p><p className="fw-life-time">{roomDraft.duration_label}</p><p className="fw-life-status">Ideas draft · unreviewed</p></section>}
+        {roomDraft && <section className="fw-life-opening" aria-label={`${room} first piece`}>
+          <p className="fw-life-signature">{signature}</p>
+          <h2><button className="fw-life-title-action" onClick={()=>open(roomDraft)}>
+            <span>{roomDraft.title}</span><small>Read this piece <ArrowRight size={17} aria-hidden="true"/></small>
+          </button></h2>
+          <p className="fw-life-standfirst">{roomDraft.summary}</p>
+          <p className="fw-life-time">{roomDraft.duration_label}</p>
+          {publishedHref ? <a className="fw-focused-button" href={publishedHref} onClick={openPublished}>Open published version</a>
+            : <p className="fw-life-status">Ideas draft · unreviewed</p>}
+        </section>}
         {!roomDraft && <section className="fw-life-opening" aria-label={`${room} small start`}><p className="fw-life-signature">{signature}</p><h2 className="fw-life-prompt-title">{topic.key === "all" ? ALL_TOPIC_TITLES[room] : topic.label}</h2><p className="fw-life-standfirst"><FocusedText text={prompt}/></p><button className="fw-life-next-prompt" onClick={anotherIdea}>{topicStart ? "Surprise me" : "Another idea"} <ArrowRight size={16} aria-hidden="true"/></button></section>}
       </> : <>
         <label className="fw-focused-note" htmlFor="fw-life-room">Room</label><select id="fw-life-room" className="fw-focused-button" style={{width:"100%",margin:"5px 0 20px"}} value={room} onChange={event=>switchRoom(event.target.value)}>{ROOMS.map(([name])=><option key={name}>{name}</option>)}</select>

@@ -46,6 +46,7 @@ import { T, SERIF, UI, PAPER_BG, Heart } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { base44 } from "@/api/base44Client";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
+import { Link, useInRouterContext } from "react-router-dom";
 import { playableEpisode, episodeSourceUrl } from "@/components/lifestyle/listen/episode";
 import ReadingColumn from "@/components/brand/ReadingColumn";
 import FloraCover from "@/components/brand/FloraCover";
@@ -797,7 +798,13 @@ export function focusedSourceParagraphs(item) {
   return source.filter(value => typeof value === "string").flatMap(value => value.replace(/<[^>]*>/g," ").split(/\n\s*\n+/)).map(value=>value.trim()).filter(Boolean);
 }
 
-export function FocusedCardContents({ item: raw, room }) {
+function PublishedArticleLink({ href, onClick }) {
+  const routed = useInRouterContext();
+  const props = { className: "fw-focused-button", onClick, children: "Open published version" };
+  return routed ? <Link to={href} {...props}/> : <a href={href} {...props}/>;
+}
+
+export function FocusedCardContents({ item: raw, room, publishedHref, onOpenPublished }) {
   const item = resolveCard(raw);
   const book = item.type === "book" || !!item.gutenbergId;
   const body = focusedSourceParagraphs(item);
@@ -817,6 +824,7 @@ export function FocusedCardContents({ item: raw, room }) {
   return <div className="fw-focused-prose">
     {readArticle && <div className="fw-read-folio">
       {!item.archived && <p className="fw-read-folio-label">{source?.release_href ? "Ideas original · published version available" : source?.editorial_local ? `Ideas draft · ${/STORY|FICTION/i.test(String(source?.content_type || "")) ? "Fiction" : /NEWS/i.test(String(source?.content_type || "")) ? "News" : /GUIDE/i.test(String(source?.content_type || "")) ? "Guide" : "Essay"} · unreviewed` : /news/i.test(String(source?.content_type || "") + String(source?.provider || "") + String(source?.category || "")) ? "News & context" : source?.category || "Read"}</p>}
+      {source?.release_href && <PublishedArticleLink href={publishedHref || source.release_href} onClick={onOpenPublished}/>}
       {folioIntro && body.length > 0 && <p className="fw-read-folio-standfirst"><FocusedText text={firstSentences(folioIntro, 1)}/></p>}
       <p className="fw-read-folio-credit">{[item.archived ? null : item.sourceName || item.author || source?.author_name, source?.published_at && !source?.editorial_local && Number.isFinite(Date.parse(source.published_at)) ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" }).format(new Date(source.published_at)) : null].filter(Boolean).join(" · ")}</p>
       {source?.editorial_local && /NEWS/i.test(String(source.content_type || "")) && !isCurrentEditorialNews(source) && <p className="fw-read-folio-history">Past edition · source recheck needed before relying on this. The full original draft remains below.</p>}

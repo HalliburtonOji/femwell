@@ -270,8 +270,8 @@ describe("calmer lists preserve exact source tasks", () => {
   });
 
   it("leads with the checked actual roundtable instead of an unrelated playable episode", () => {
-    const unrelated={id:"other",type:"audio",title:"A lunch room for life",audioSrc:"https://example.test/other.mp3",sourceName:"Elsewhere",meta:[],actions:[]};
-    const checked={id:"roundtable",type:"audio",title:"Mel Giedroyc and AJ Odudu on Body Confidence, Midlife Reinvention and Female Friendship",audioSrc:"https://example.test/roundtable.mp3",sourceName:"How To Fail With Elizabeth Day",meta:[],actions:[]};
+    const unrelated={id:"other",type:"audio",duration:1600,title:"A lunch room for life",audioSrc:"https://example.test/other.mp3",sourceName:"Elsewhere",meta:[],actions:[]};
+    const checked={id:"roundtable",type:"audio",duration:2700,title:"Mel Giedroyc and AJ Odudu on Body Confidence, Midlife Reinvention and Female Friendship",audioSrc:"https://example.test/roundtable.mp3",sourceName:"How To Fail With Elizabeth Day",meta:[],actions:[]};
     const watch={id:"watch",type:"video",title:"A different watch",youtubeId:"known-video",meta:[],actions:[]};
     render(<ListenFocus calmLayout presentation="focused" audioCards={[unrelated,checked]} videoCards={[watch]} onOpen={vi.fn()}/>);
     expect(screen.getByText("From the listening desk")).toBeVisible();

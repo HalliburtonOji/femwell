@@ -36,7 +36,7 @@ it("reuses one published Read lookup and opens the exact archive item for every 
   const run = dailyRun();
   expect((await (await run.invoke()).json()).processed).toBe(2);
   expect(run.lifestyleList).toHaveBeenCalledTimes(1);
-  expect(run.lifestyleList).toHaveBeenCalledWith("-published_at", 5);
+  expect(run.lifestyleList).toHaveBeenCalledWith("-published_at", 30);
   expect(run.created.filter(row => row.type === "LIFESTYLE")).toEqual([
     expect.objectContaining({ user_id: "one", reason: "From the FemWell AI archive", action_route: "/LifestyleDetail?id=read%2Fone" }),
     expect.objectContaining({ user_id: "two", reason: "From the FemWell AI archive", action_route: "/LifestyleDetail?id=read%2Fone" }),

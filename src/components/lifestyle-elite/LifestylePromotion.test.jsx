@@ -49,6 +49,28 @@ describe('approved main Lifestyle parity',()=>{
     expect(screen.queryByText('Nothing saved yet. Keep the good bits as you go.')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Some keeps couldn’t load');
   });
+  it('restores the fifteen-minute choice when returning from the published reader',async()=>{
+    window.history.replaceState({},'', '/CalmLifestyleDemo?section=good&band=fifteen');
+    render(<CalmLifestyleDemo/>);
+    expect(await screen.findByRole('button',{name:/Fifteen minutes/})).toHaveAttribute('aria-pressed','true');
+    expect(screen.getByRole('button',{name:'Your day off is not a performance review'})).toBeVisible();
+  });
+  it('keeps the two published time picks linked to their exact Read records in Ideas',async()=>{
+    window.history.replaceState({},'', '/CalmLifestyleDemo?section=good');
+    const {container}=render(<CalmLifestyleDemo/>);
+    await screen.findByRole('button',{name:/Explore life’s rooms/});
+    const choices=within(container.querySelector('.fw-good-time-results'));
+    for(const [title,id] of [['The plans you actually want to keep','6ae4ce185898ccc64e34654b'],['Your day off is not a performance review','6aecc863838ff7bd87937bc9']]){
+      expect(choices.getByText(/PUBLISHED/)).toBeVisible();
+      fireEvent.click(choices.getByRole('button',{name:title}));
+      const sheet=await screen.findByRole('dialog',{name:title});
+      const band=title.startsWith('The plans') ? 'few' : 'fifteen';
+      expect(within(sheet).getByRole('link',{name:'Open published version'})).toHaveAttribute('href',`/LifestyleDetail?id=${id}&from=ideas-good&band=${band}`);
+      expect(within(sheet).queryByRole('button',{name:'Save'})).not.toBeInTheDocument();
+      fireEvent.click(within(sheet).getByRole('button',{name:'Close'}));
+      if(title.startsWith('The plans')) fireEvent.click(screen.getByRole('button',{name:/Fifteen minutes/}));
+    }
+  });
   it('keeps generated health prose out of the first Good life time pick while retaining its archive',async()=>{
     window.history.replaceState({},'', '/Lifestyle?section=good');
     const title='The Cycle-Synced Workweek: How to Plan 28 Days Around Your Hormones';
@@ -117,19 +139,21 @@ describe('approved main Lifestyle parity',()=>{
     expect(screen.queryByText('The plans you actually want to keep')).not.toBeInTheDocument();
     expect(await screen.findByText('Fresh reads land here')).toBeVisible();
   });
-  it('keeps the Ideas Read Guide source and unreviewed status through both Read and Details',async()=>{
+  it('keeps the published guide link and source through both Read and Details in Ideas',async()=>{
     window.history.replaceState({},'', '/CalmLifestyleDemo?section=read');
     render(<CalmLifestyleDemo/>);
     fireEvent.click(await screen.findByRole('button',{name:'Details & tools for The payment you forgot about'}));
     let sheet=screen.getByRole('dialog',{name:'The payment you forgot about'});
-    expect(within(sheet).getByText('Ideas draft · Guide · unreviewed')).toBeVisible();
+    expect(within(sheet).getByText('Ideas original · published version available')).toBeVisible();
+    expect(within(sheet).getByRole('link',{name:'Open published version'})).toHaveAttribute('href','/LifestyleDetail?id=6aecc8647e43d87b9a6613ee');
     expect(within(sheet).getByRole('link',{name:/MoneyHelper · regular payments and cancellation/})).toBeVisible();
     expect(within(sheet).queryByRole('button',{name:'Save',exact:true})).not.toBeInTheDocument();
     fireEvent.click(within(sheet).getByRole('button',{name:'Close'}));
     expect(window.location.pathname+window.location.search).toBe('/CalmLifestyleDemo?section=read');
     fireEvent.click(screen.getByRole('button',{name:'Read The payment you forgot about'}));
     sheet=screen.getByRole('dialog',{name:'The payment you forgot about'});
-    expect(within(sheet).getByText('Ideas draft · Guide · unreviewed')).toBeVisible();
+    expect(within(sheet).getByText('Ideas original · published version available')).toBeVisible();
+    expect(within(sheet).getByRole('link',{name:'Open published version'})).toHaveAttribute('href','/LifestyleDetail?id=6aecc8647e43d87b9a6613ee');
     expect(within(sheet).getByRole('link',{name:/MoneyHelper · regular payments and cancellation/})).toBeVisible();
   });
   it('keeps later fetched articles in Browse instead of ending the room at six',async()=>{
@@ -369,6 +393,17 @@ describe('approved main Lifestyle parity',()=>{
     fireEvent.click(open);
     expect(await screen.findByRole('heading',{name:'The only complete episode'})).toBeVisible();
     expect(screen.queryByRole('dialog',{name:'Choose a listen'})).not.toBeInTheDocument();
+  });
+  it('retains a timed episode after a dead enclosure and five untimed rows',async()=>{
+    window.history.replaceState({},'', '/Lifestyle?section=listen');
+    const dead={id:'6a59e9430cd4a2ee47b7c5e3',title:'Unavailable recording',media_type:'PODCAST',status:'PUBLISHED',audio_url:'https://www.buzzsprout.com/1112270/episodes/19238113-rainbows-with-lulu-miller.mp3',duration_seconds:900};
+    const older=Array.from({length:5},(_,index)=>({...dead,id:'untimed-'+index,title:'Untimed '+index,duration_seconds:0}));
+    mock.articles.mockResolvedValue([dead,...older,{...dead,id:'seventh',title:'The working choice',audio_url:'https://publisher.example/episode.mp3'}]);
+    render(<Lifestyle/>);
+    expect(await screen.findByRole('button',{name:"Open today's listen"})).toBeVisible();
+    expect(screen.getByText('The working choice')).toBeVisible();
+    fireEvent.click(screen.getByText(/Browse all listens & watches/));
+    expect(screen.getByText('Unavailable recording')).toBeVisible();
   });
   it('finds a timed episode beyond six untimed feed rows without losing the older choices',async()=>{
     window.history.replaceState({},'', '/Lifestyle?section=listen');

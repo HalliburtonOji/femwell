@@ -54,17 +54,26 @@ it('keeps every old source in optional depth while giving only topic-fit Ideas d
   fireEvent.click(screen.getByRole('button',{name:/The payment you forgot about/}));
   expect(screen.getByRole('heading',{name:'The payment you forgot about'})).toBeVisible();
   expect(screen.getByText(/Stopping a Direct Debit at your bank/)).toBeVisible();
-  expect(screen.getByText(/Ideas draft · Guide · unreviewed/)).toBeVisible();
+  expect(screen.getByText('Ideas original · published version available')).toBeVisible();
+  expect(screen.getByRole('link',{name:'Open published version'})).toHaveAttribute('href','/LifestyleDetail?id=6aecc8647e43d87b9a6613ee&from=ideas-good&room=Money&topic=all');
   expect(screen.getByRole('link',{name:/MoneyHelper · regular payments and cancellation/})).toHaveAttribute('href','https://www.moneyhelper.org.uk/en/everyday-money/banking/direct-debits-and-standing-orders');
   expect(screen.queryByRole('button',{name:'Save'})).not.toBeInTheDocument();
   expect(onSave).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button',{name:/Back to Money/}));
   fireEvent.change(screen.getByLabelText('Room'),{target:{value:'Kindred'}});
   expect(screen.getByRole('button',{name:/The plans you actually want to keep/})).toBeVisible();
+  expect(screen.getByRole('link',{name:'Open published version'})).toHaveAttribute('href','/LifestyleDetail?id=6ae4ce185898ccc64e34654b&from=ideas-good&room=Kindred&topic=friend');
   fireEvent.change(screen.getByLabelText('Room'),{target:{value:'Delight'}});
   expect(screen.queryByRole('button',{name:/Your day off is not a performance review/})).not.toBeInTheDocument();
+  expect(screen.queryByRole('link',{name:'Open published version'})).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('What do you fancy?'),{target:{value:'surprise'}});
   expect(screen.getByRole('button',{name:/Your day off is not a performance review/})).toBeVisible();
+  const href='/LifestyleDetail?id=6aecc863838ff7bd87937bc9&from=ideas-good&room=Delight&topic=surprise';
+  expect(screen.getByRole('link',{name:'Open published version'})).toHaveAttribute('href',href);
+  fireEvent.click(screen.getByRole('button',{name:/Your day off is not a performance review/}));
+  expect(screen.getByRole('link',{name:'Open published version'})).toHaveAttribute('href',href);
+  expect(screen.queryByText(/unreviewed/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Save'})).not.toBeInTheDocument();
 });
 
 const firstPieces = [
@@ -90,6 +99,7 @@ it.each(firstPieces)('opens and returns from the complete %s Ideas first piece w
   expect(screen.getByRole('heading',{name:title})).toBeVisible();
   expect(screen.getByText(new RegExp(ending))).toBeVisible();
   expect(screen.getByText(/Ideas draft · Guide · unreviewed/)).toBeVisible();
+  expect(screen.queryByRole('link',{name:'Open published version'})).not.toBeInTheDocument();
   expect(screen.queryByRole('button',{name:'Save'})).not.toBeInTheDocument();
   expect(onSave).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button',{name:new RegExp(`Back to ${room}`)}));

@@ -153,7 +153,7 @@ describe("Sky review restoration — one connected continuous section", () => {
   it("should keep the real birth setup reachable when no chart exists", async () => {
     data.birth.astro = null;
     data.birth.reading = null;
-    render(<SkyFocus continuous portalChart />);
+    render(<SkyFocus continuous />);
     expect(screen.getByText("A daily reading from your own chart")).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "Your question for the sky" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Set up your sky" }));

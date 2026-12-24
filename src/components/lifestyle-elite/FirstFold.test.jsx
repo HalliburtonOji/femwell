@@ -40,7 +40,7 @@ describe("First fold navigation and complete summaries", () => {
     expect(container.querySelector(".fw-ff-status--calm")).toHaveTextContent("Ovulatory · day 14 · an open, sociable kind of day");
     expect(container.querySelector(".fw-ff-status--calm")).not.toHaveTextContent("· Read");
     expect(container.querySelector(".fw-ff-status--calm").querySelector("button")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Everything" }));
+    fireEvent.click(screen.getByRole("button", { name: "All rooms" }));
     expect(clear).toHaveBeenCalledTimes(1);
   });
   it("does not add a generic status row when there is no cycle context or focus",()=>{
@@ -49,7 +49,7 @@ describe("First fold navigation and complete summaries", () => {
     expect(container.querySelector('.fw-ff-status')).not.toBeInTheDocument();
     rerender(<><FirstFoldNavigation cards={cards} activeIndex={0} onSelect={vi.fn()} phaseLine="" focusLabel="Read" onClear={vi.fn()} calmLayout/><FirstFoldSummary orderedGlance={[]} jess={{eyebrow:"Jess",body:"A word"}} sheetSections={[]} jessOpen={false} onJessOpen={()=>{}} onJessClose={()=>{}} focusLabel="Read" onClear={vi.fn()} calmLayout/></>);
     expect(container.querySelector('.fw-ff-status')).not.toBeInTheDocument();
-    expect(screen.getByRole('button',{name:'Everything'})).toBeVisible();
+    expect(screen.getByRole('button',{name:'All rooms'})).toBeVisible();
   });
 
   it("should render all three full glance rows and invoke only the matching row action", () => {
