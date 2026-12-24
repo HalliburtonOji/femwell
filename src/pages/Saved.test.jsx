@@ -1,5 +1,6 @@
 import React, { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Saved, { mergeSavedCollections, savedReturnRoute } from "./Saved";
 import SavedItemCard, { calmSavedDestination } from "@/components/saved/SavedItemCard";
@@ -11,6 +12,25 @@ const profile={id:"profile",user_id:"owner",saved_item_ids:["find"]};
 beforeEach(()=>{vi.resetAllMocks();window.history.replaceState({},"","/Saved?tab=LIFESTYLE");mock.me.mockResolvedValue({id:"owner"});mock.saved.mockResolvedValue([]);mock.exact.mockResolvedValue([]);mock.profiles.mockResolvedValue([]);mock.lifestyle.mockImplementation(async({id})=>[{id,title:`Find ${id}`,content_type:"ARTICLE"}]);mock.remove.mockResolvedValue();mock.update.mockImplementation(async(id,data)=>({id,user_id:"owner",...data}));});
 
 describe("Saved identity and truthful exact returns",()=>{
+  it("uses the route tab and keeps the exact saved source for a legacy direct link", async () => {
+    mock.profiles.mockResolvedValue([profile]);
+    function Location() { return <output aria-label="Location">{useLocation().search}</output>; }
+    render(<MemoryRouter initialEntries={["/Saved?tab=CONTENT"]}><Saved/><Location/></MemoryRouter>);
+    expect(await screen.findByText("Nothing saved here yet")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name:"Lifestyle"}));
+    expect(screen.getByLabelText("Location")).toHaveTextContent("?tab=LIFESTYLE");
+    expect(screen.getByRole("button", {name:"Lifestyle"})).toHaveAttribute("aria-pressed","true");
+    expect(await screen.findByRole("link", {name:"Open Find find"})).toHaveAttribute(
+      "href", "/LifestyleDetail?id=find&appearance=calm&via=saved&saved_tab=LIFESTYLE");
+    expect(mock.saved).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the Ideas origin and exact selected tab through a saved reader", async () => {
+    mock.profiles.mockResolvedValue([profile]);
+    render(<MemoryRouter initialEntries={["/Saved?tab=LIFESTYLE&appearance=calm"]}><Saved/></MemoryRouter>);
+    expect(await screen.findByRole("link", {name:"Open Find find"})).toHaveAttribute(
+      "href", "/LifestyleDetail?id=find&appearance=calm&from=lifestyle-ideas&via=saved&saved_tab=LIFESTYLE");
+    expect(screen.getByRole("button", {name:"Back to Yours"})).toBeVisible();
+  });
   it("reconciles both stores once while retaining every physical record for removal",()=>{
     const records=[row("first"),row("second"),{...row("other-type"),item_type:"CONTENT"}];
     const merged=mergeSavedCollections(records,profile,new Map([["find",{item:{id:"find",title:"The exact article",summary:"<p>Real text.</p>"}}]]));
@@ -51,7 +71,7 @@ describe("Saved identity and truthful exact returns",()=>{
   it.each(['bulletin-group-chat','earthshine'])('opens the exact calm %s keep from the actual full Saved page without a Lifestyle entity lookup',async id=>{
     const saved={...row('sky-save',`sky-lesson:${id}:v1`),title:'Exact Sky keep',meta_json:JSON.stringify({kind:'sky-lesson',lessonId:id,lessonVersion:1,route:`/CalmLifestyleDemo?direction=petal-press&section=sky&lesson=${id}&lessonVersion=1#daily-sky-lesson`})};
     mock.saved.mockResolvedValue([saved]);render(<Saved/>);await screen.findByRole('heading',{name:'Exact Sky keep'});
-    expect(screen.getByRole('link',{name:'Open',exact:true})).toHaveAttribute('href',`/CalmLifestyleDemo?direction=petal-press&section=sky&lesson=${id}&lessonVersion=1#daily-sky-lesson`);
+    expect(screen.getByRole('link',{name:'Open Exact Sky keep',exact:true})).toHaveAttribute('href',`/CalmLifestyleDemo?direction=petal-press&section=sky&lesson=${id}&lessonVersion=1#daily-sky-lesson`);
     expect(mock.lifestyle).not.toHaveBeenCalled();
   });
 });
@@ -168,7 +188,7 @@ describe("Saved card dates and pending removal",()=>{
     render(<SavedItemCard calm item={{...row(),preview_text:note}} onRemove={vi.fn()}/>);
     const disclosure=screen.getByText('Read the full note').closest('details');
     expect(disclosure).not.toHaveAttribute('open');expect(disclosure.querySelector('p')).toHaveTextContent(note.trim());
-    expect(screen.getByRole('link',{name:'Open An actual keep'})).toHaveAttribute('href','/LifestyleDetail?id=find&appearance=calm');
+    expect(screen.getByRole('link',{name:'Open An actual keep'})).toHaveAttribute('href','/LifestyleDetail?id=find&appearance=calm&via=saved&saved_tab=LIFESTYLE');
   });
   it("uses a valid legacy saved date and keeps the exact destination while removal is blocked",()=>{
     const onRemove=vi.fn();render(<SavedItemCard item={{...row(),created_date:"2026-10-06T12:00:00Z"}} onRemove={onRemove} disabled/>);
@@ -363,7 +383,7 @@ describe("Saved confirmed collection recovery", () => {
     // unavailable reference exposes the existing retry path; this is the same mounted Saved.
     mock.profiles.mockResolvedValue([currentProfile]); retry();
     expect(await screen.findByRole("heading", { name: "Re-addable find" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "/LifestyleDetail?id=find");
+    expect(screen.getByRole("link", { name: /Open / })).toHaveAttribute("href", "/LifestyleDetail?id=find&appearance=calm&via=saved&saved_tab=LIFESTYLE");
     expect(mock.update).toHaveBeenCalledTimes(1);
   });
 

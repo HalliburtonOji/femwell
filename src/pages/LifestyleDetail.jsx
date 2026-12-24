@@ -11,6 +11,7 @@ import ReadingColumn, { readTimeLabel, countWords } from "@/components/brand/Rea
 import { FloraAudio } from "@/components/brand/expandCards";
 import useReadingPlace from "@/components/lifestyle-elite/useReadingPlace";
 import { isOwnLifestyleDetailUrl } from "@/lib/editorialRelease";
+import { mediaDirectoryParams } from "@/lib/lifestyleAppearance";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import "./LifestyleDetailCalm.css";
 
@@ -170,9 +171,12 @@ export default function LifestyleDetail() {
     ? new URLSearchParams({room: ideasRoom, topic: urlParams.get("topic") || "all"})
     : ["few", "fifteen", "evening"].includes(ideasBand) && new URLSearchParams({band: ideasBand}));
   const originSection = urlParams.get("return_section") === "yours" ? "yours" : "read";
-  const savedTab = fromLifestyleMain && urlParams.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(urlParams.get("saved_tab")) ? urlParams.get("saved_tab") : null;
+  const savedTab = urlParams.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(urlParams.get("saved_tab")) ? urlParams.get("saved_tab") : null;
+  const savedOrigin = fromLifestyleMain ? "lifestyle-main" : urlParams.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
+  const mediaReturn = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
   const backTo = ideasReturn ? `/CalmLifestyleDemo?section=good&${ideasReturn}`
-    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=lifestyle-main`
+    : mediaReturn ? `/WatchListen?${mediaReturn}`
+    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}`
     : fromToday ? "/Today" : fromLifestyleMain ? `/Lifestyle?section=${originSection}` : "/Lifestyle?section=read";
 
   const [item, setItem] = useState(null);
@@ -210,7 +214,7 @@ export default function LifestyleDetail() {
     // Route exits can wait for a private, acknowledged place; native browser
     // exits still rely on the local fallback because unload cannot await fetch.
     await Promise.race([saveReadingPlace(), new Promise(resolve => setTimeout(resolve, 3500))]);
-    if (ideasReturn) navigate(backTo, { replace: true });
+    if (ideasReturn || mediaReturn || savedTab) navigate(backTo, { replace: true });
     else if (fromLifestyleMain || fromToday) navigate(backTo);
     else if (window.history.length > 1) window.history.back();
     else window.location.assign(backTo);
@@ -248,7 +252,7 @@ export default function LifestyleDetail() {
         const items = await base44.entities.LifestyleItems.filter({ id });
         if (cancelled) return;
         if (!Array.isArray(items)) throw new Error("Article lookup unavailable");
-        const fetched = items[0] || null;
+        const fetched = items.find(row => row?.id === id) || null;
         setItem(fetched);
 
         // For FemWell-generated content, the full body lives in `lede` or needs `expandContent`.
@@ -607,7 +611,7 @@ export default function LifestyleDetail() {
           </button>
         </div>
         <div className="fw-calm-article__heading-row">
-          <h1 className="fw-display fw-calm-article__room" style={{ margin: "0 0 16px" }}>Read</h1>
+          <h1 className="fw-display fw-calm-article__room" style={{ margin: "0 0 16px" }}>{isAudio ? "Listen" : isYouTubeVideo ? "Watch" : "Read"}</h1>
           <div className="flex items-center gap-2">
             <button onClick={toggleLiked} disabled={actionPending || !actionReady} aria-label={liked ? "Unlike this find" : "Like this find"} className="w-11 h-11 rounded-xl flex items-center justify-center shadow-sm" style={{ backgroundColor: "rgba(244,239,227,0.9)", border: "1px solid #D8CFBC" }}>
               {liked ? <Heart className="w-4 h-4" style={{ color: "#E8B4B8", fill: "#E8B4B8" }} /> : <HeartOff className="w-4 h-4" style={{ color: "#2E261B" }} />}
@@ -1083,7 +1087,7 @@ export default function LifestyleDetail() {
                 return (
                   <Link
                     key={r.id}
-                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : fromLifestyleMain ? "&from=lifestyle-main" : fromToday ? "&from=today" : ""}${savedTab ? `&via=saved&saved_tab=${savedTab}` : fromLifestyleMain && originSection === "yours" ? "&return_section=yours" : ""}`}
+                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain ? `&from=lifestyle-main${originSection === "yours" ? "&return_section=yours" : ""}` : ""}`}
                     className="fw-related-card"
                   >
                     <div style={{

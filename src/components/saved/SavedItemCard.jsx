@@ -18,7 +18,10 @@ export function calmSavedDestination(href, options) {
   try {
     const url = new URL(calmLifestyleDestination(href, options), window.location.origin);
     if (url.origin !== window.location.origin) return href;
-    if (["/FictionReader", "/LifestyleDetail"].includes(url.pathname) && options?.returnToMain && options?.savedTab) {
+    if (options?.savedTab && ["/BookReader", "/ReaderMarginDemo", "/FictionReader", "/LifestyleDetail"].includes(url.pathname)) {
+      if (url.pathname === "/ReaderMarginDemo") url.pathname = "/BookReader";
+      url.searchParams.set("appearance", "calm");
+      if (options.fromPreview) url.searchParams.set("from", "lifestyle-ideas");
       url.searchParams.set("via", "saved");
       url.searchParams.set("saved_tab", options.savedTab);
     }
@@ -36,11 +39,11 @@ function shortPreview(value) {
   return `${text.slice(0, 105).replace(/\s+\S*$/, "").trim()}…`;
 }
 
-export default function SavedItemCard({ item, onRemove, disabled = false, calm = false, returnToMain = false }) {
+export default function SavedItemCard({ item, onRemove, disabled = false, calm = false, returnToMain = false, fromPreview = false }) {
   const routed = useInRouterContext();
   const meta = parseSavedMeta(item);
   const href = meta.route || meta.url || meta.content_url || FALLBACK_ROUTES[item.item_type] || "#";
-  const openHref = calm ? calmSavedDestination(href, { returnToMain, savedTab: item.item_type }) : href;
+  const openHref = calm ? calmSavedDestination(href, { returnToMain, fromPreview, savedTab: item.item_type }) : href;
   const internal = routed && openHref.startsWith("/");
   const OpenLink = internal ? Link : "a";
   const preview = calm ? shortPreview(item.preview_text) : item.preview_text;
@@ -51,17 +54,17 @@ export default function SavedItemCard({ item, onRemove, disabled = false, calm =
   return (
     <div className="rounded-[24px] p-4" style={{ border: calm ? "1px solid #e6e3dc" : "1px solid var(--border)", backgroundColor: calm ? "#fff" : "var(--surface)", boxShadow: calm ? "0 8px 28px rgba(58,46,57,.05)" : "var(--shadow-sm)" }}>
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
           <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold uppercase tracking-[0.18em] ${calm ? "text-xs" : "text-[11px]"}`}
             style={{ backgroundColor: calm ? "#e9edf0" : "var(--rose-dust-subtle)", color: calm ? "#4e6973" : "var(--rose-dust)" }}>
             <BookmarkCheck className="h-3.5 w-3.5" /> {item.item_type.toLowerCase()}
           </div>
           <h3 className="mt-3 text-base font-semibold" style={calm ? {fontFamily:'"FemWell Editorial","Cormorant Garamond",Georgia,serif',fontSize:23,lineHeight:1.18,color:"#51444e"} : { color: "var(--plum)" }}>{item.title}</h3>
           {item.preview_text && <><p className="mt-2 text-sm leading-relaxed" style={calm ? {fontFamily:'system-ui',fontSize:14,lineHeight:1.48,color:"#51444e"} : { color: "var(--mauve)" }}>{preview}</p>{calm && preview !== item.preview_text.trim() && <details style={{marginTop:8,color:"#51444e",fontSize:14,fontFamily:"system-ui"}}><summary style={{cursor:"pointer",minHeight:44,alignContent:"center",fontWeight:700}}>Read the full note</summary><p style={{lineHeight:1.55}}>{item.preview_text}</p></details>}</>}
-          {validSavedDate && <p className="mt-3 text-xs" style={{ color: "var(--mauve)", opacity: 0.6 }}>Saved {new Date(savedDate).toLocaleDateString("en-GB")}</p>}
+          {validSavedDate && <p className="mt-3 text-xs" style={{ color: calm ? "#51444e" : "var(--mauve)" }}>Saved {new Date(savedDate).toLocaleDateString("en-GB")}</p>}
         </div>
         <button
-          onClick={() => onRemove(item)}
+          type="button" onClick={() => onRemove(item)}
           aria-label={`Remove ${item.title || "this save"}`}
           disabled={disabled}
           className="inline-flex h-9 w-9 items-center justify-center rounded-2xl transition-colors"
@@ -81,7 +84,7 @@ export default function SavedItemCard({ item, onRemove, disabled = false, calm =
           style={{ backgroundColor: calm ? "#51444e" : "var(--plum)", color: "white",borderRadius:calm?999:undefined,minHeight:calm?44:undefined }}
         >
           {actionLabel}
-          <ExternalLink className="h-4 w-4" />
+          {openHref.startsWith("http") && <ExternalLink className="h-4 w-4" />}
         </OpenLink>
       </div>
     </div>

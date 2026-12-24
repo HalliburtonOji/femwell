@@ -183,9 +183,10 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   const cleanAppearance = true;
   const returnToLifestyle = () => {
     if (clubOrigin) navigate(createPageUrl(`Community?view=bookclub${requestedClubPick ? `&pick=${encodeURIComponent(requestedClubPick)}` : ""}&appearance=calm`));
-    else if (route.get("via") === "saved" && route.get("from") === "lifestyle-main") {
+    else if (route.get("via") === "saved") {
       const tab = ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(route.get("saved_tab")) ? route.get("saved_tab") : "LIFESTYLE";
-      navigate(`/Saved?tab=${tab}&appearance=calm&from=lifestyle-main`);
+      const origin = ideasLifestyleOrigin ? "lifestyle-ideas" : route.get("from") === "lifestyle-main" ? "lifestyle-main" : "saved";
+      navigate(`/Saved?tab=${tab}&appearance=calm&from=${origin}`);
     } else if (ideasLifestyleOrigin) navigate(`/CalmLifestyleDemo?section=${route.get("return_section") === "yours" ? "yours" : "books"}`);
     else if (route.get("from") === "lifestyle-main") navigate(`/Lifestyle?section=${route.get("return_section") === "yours" ? "yours" : "books"}`);
     else if (Number.isInteger(window.history.state?.idx) && window.history.state.idx <= 0) navigate("/Lifestyle?section=books", { replace: true });
