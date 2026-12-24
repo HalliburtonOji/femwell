@@ -7,6 +7,15 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-24 - LC35 LIVE
+>
+> - **Done:** Base44 deployed `fef0517` at 23:30 UTC. Both origins serve `index-MpCtFN25.js`. Signed-in Today opened 25 December 2026 at 10 AM with the correct date and start, focused Event name, returned to the same hour on Escape and the chosen date on Back. No live event was created. [Verification](critique/lifestyle-lc35-2026-12-24.md).
+> - **Next:** separate Planner page and wider Lifestyle journeys. Physical iPhone checks remain open. Schedule paused.
+>
+> ### CURRENT STATE - 2026-12-24 - LC35 TODAY CALENDAR REVIEWED
+>
+> - **Done:** `fef0517` on main. Calendar opens the logger on the selected date and hour, restores focus and checks schedule writes. [Review](critique/lifestyle-lc35-2026-12-24.md) covers 360/390/430px fixtures, scoped lint, build and 1,074 tests. Base44 sync underway. Live bundle at review was `index-BiHko2hC.js`.
+>
 > ### CURRENT STATE - 2026-12-24 - LC34 LIVE LISTEN VERIFIED
 >
 > - **Done:** on `1efe095` and both origins `index-BiHko2hC.js`, signed-in desktop Listen streamed the 45-minute Mel Giedroyc and AJ Odudu episode. Opened notes, tapped Save, returned to the same playing episode, paused at 0:12, reloaded and confirmed Saved. Replay reached 0:14 with the original position restored. The exact new listening row and test keep were removed, with a fresh account read confirming the original state. Base44 CLI sign-in and connector deployment work on this laptop.

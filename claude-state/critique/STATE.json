@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC34 live Listen confirmed. LC35 calendar, schedule and logger under review.",
-    "status": "Main 1efe095 deployed as index-BiHko2hC.js on both origins. CLI and live UI playback, Save and resume verified. Temporary keep and listening position restored. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc34-2026-12-24.md"
+    "atom": "LC35 Today calendar, hourly schedule and logger reviewed. Next separate Planner page and wider Lifestyle journeys.",
+    "status": "Main fef0517 deployed as index-MpCtFN25.js on both origins. 1,074 tests passed. Signed-in calendar date, hour, focus and return verified. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc35-2026-12-24.md"
   },
   "lastCompleted": {
     "run": 5,

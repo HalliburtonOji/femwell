@@ -157,7 +157,7 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC35 Today calendar and schedule | TodayClipboardDemo, Layout, PlannerDayView, UnifiedTabLogger, UniversalLogger, associated tests, Ideas and shared memory | 2026-12-24 | ACTIVE on codex/lifestyle-lc35. Calendar to selected day and hour, logger ownership and return, edit acknowledgement and clean Today surfaces. Isolated from the LC34 release. |
+| Codex | LC35 Today calendar and schedule | TodayClipboardDemo, Layout, PlannerDayView, UnifiedTabLogger, UniversalLogger, associated tests, Ideas and shared memory | 2026-12-24 | RELEASED. Main fef0517 deployed, index-MpCtFN25.js on both origins. Calendar and hourly plan reviewed with fixtures and signed-in return verified. |
 
 | Codex | LC34 manual Lifestyle review and baseline regression repairs | Good life rooms, article previews and exact return, Listen tools, Today secondary surfaces, relevant existing tests, Ideas status, STATUS, BUILD_PLAN and critique/STATE.json | 2026-12-24 | REVIEWED on codex/lifestyle-lc34. Source 59ceb34 and d3a41e8, Director 1122406. Released claim. Staged only, live index-hSMNbVru.js. Signed-in playback and publication pending. No automation, schema or paid work. |
 
