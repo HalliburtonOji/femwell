@@ -1,5 +1,21 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 24 December · whole-app migration
+
+Halli asked for parallel builds and delegated routine review. One owner per journey, one integrator for shared controls, independent review against the combined candidate. Use the existing Lifestyle typography, clear white surfaces, alabaster ground, distinct botanical identity and direct action/return. The existing five slots and room-specific features remain. The four-hour scheduler stays paused.
+
+| Live entry and owner | Opened path and data | Next verification |
+| --- | --- | --- |
+| Planner · PlannerEliteShell | Day → hours → editable block or logger → confirmed PlannerItems → selected date/hour. Plan a day → MonthlyCalendarCard → DayDetailSheet → schedule. | LC36 day path. Check separate intentions, invisible work, life admin, voice, anchor habits, recovery and their acknowledgement. Clipboard is the PlannerLiveTest preview. |
+| Lifestyle · LifestyleEliteShell | Listen → WatchListen → detail and exact return. Yours → Saved → original article, book or fiction → same filter. | LC36 directory and saves. Continue with expanded player, picker, readers, Sky and remaining Good life tools. |
+| Shared controls · Layout / CalendarOverlay / UnifiedTabLogger | Calendar icon → month → date → past log or future plan → confirmation → day → month. | LC36 entry and return. Finish rich food, photo, period, multi-entry and error paths, then menu, Jess and the first-open sheet. |
+| Health · Health / PulseEliteShell / NutritionV2Shell | Health letter and advice, Pulse views, Nutrition planner and meal logger. | Map every opened tool, its data, close and return. Verify each across widths before release. |
+| Journal · JournalHub / GardenEliteShell | Entry and reflection, saved notes, garden details and companion choices. | Carry the journal and garden identities through editors and confirmations. Prove persisted choices and exact return. |
+| Community · Community / Events / Deals | Gate → clubs and circles → threads, event details and offers. | Check age gate, membership, privacy controls, blocked and read-only screens before inner flows. |
+| Account · ProfileClipboardDemo / Settings / Search | Profile edit and saved preferences, settings controls, search results → source and return. | Check saved choices, private settings, empty/error states and route restoration. |
+
+Start with the routed source in pages.config.js and App.jsx, then confirm the actual component and its consumers. Each owner records mobile taps at 360, 390 and 430px, keyboard focus and last-control clearance, source and write receipts, failure/retry, and limits on evidence. Treat the older demos as historical previews. Physical iPhone and production writes require their own evidence.
+
 ## 8 October run0006 · opened-tools functional batch
 
 Books native390 and real components expose cached reader/chooser body portals above Today; bounded owner suspension and retained return repair CR0033/35. Expanded-card Save/physical Remove authority and completion repair CR0034/36/37 with controlled real components. Release/native evidence pending in run0006 report; these changes add **no visual coverage** for old ChapterSheet/Expand/Calendar material, small close buttons, uncommon reader states or other popups. Same full features/content/header remain. Next A05 maps every remaining open/interact/close state and bespoke Ideas preview; source-only Sky chart portal/FaceOverlay/SliderKit key lifetimes remain S06 candidates. Do not call the whole legacy ecosystem complete or flatten every surface through a mass replacement.
