@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { phaseForDay } from "@/hooks/useCycleDay";
 import {
   addDays, format, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
-  isSameMonth, isSameDay, parseISO, differenceInDays, addMonths, subMonths
+  isSameMonth, isSameDay, parseISO, differenceInDays, differenceInCalendarMonths, addMonths
 } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import SwipeMonths from "@/components/calendar/SwipeMonths";
@@ -20,10 +22,7 @@ function getCyclePhase(date, lastPeriodDate, cycleLen = 28, periodLen = 5) {
   const diff = differenceInDays(date, last);
   if (diff < 0) return null;
   const day = (diff % cycleLen) + 1;
-  if (day <= periodLen) return "menstrual";
-  if (day <= 13) return "follicular";
-  if (day <= 16) return "ovulatory";
-  return "luteal";
+  return phaseForDay(day, periodLen, cycleLen);
 }
 
 function MonthView({ month, today, data, profile, onDayPress }) {
@@ -82,7 +81,7 @@ function MonthView({ month, today, data, profile, onDayPress }) {
             const moodColor = checkinMood ? (checkinMood >= 4 ? "#8FAF8F" : checkinMood >= 3 ? "#A8893F" : "#BC2E27") : T.sage;
 
             return (
-              <button key={i} onClick={() => inMonth && onDayPress(day, { ds, checkin: data.checkins[ds] || null, symptoms: data.symptoms[ds] || [], habitLogs: data.habitLogs[ds] || [], tasks: data.tasks[ds] || [], meds: data.meds[ds] || [], cycleEvents: data.cycleEvents[ds] || [] })}
+              <button key={i} data-planner-date={inMonth ? ds : undefined} disabled={!inMonth} aria-label={format(day, "d MMMM yyyy")} onClick={() => inMonth && onDayPress(day, { ds, checkin: data.checkins[ds] || null, symptoms: data.symptoms[ds] || [], habitLogs: data.habitLogs[ds] || [], tasks: data.tasks[ds] || [], meds: data.meds[ds] || [], cycleEvents: data.cycleEvents[ds] || [] })}
                 style={{ minHeight: 48, padding: "4px 2px 3px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: inMonth ? "pointer" : "default", borderRadius: 11,
                   background: isToday ? "rgba(122,26,18,0.06)" : phaseColor && inMonth ? `${phaseColor}20` : "transparent",
                   border: isToday ? `1.8px solid ${OX}` : "1px solid transparent",
@@ -113,11 +112,13 @@ function MonthView({ month, today, data, profile, onDayPress }) {
   );
 }
 
-export default function MonthlyCalendarCard({ userId, profile, onDayPress, refreshKey }) {
+export default function MonthlyCalendarCard({ userId, profile, onDayPress, refreshKey, initialDate }) {
   const today = new Date();
-  const [currentOffset, setCurrentOffset] = useState(0); // 0 = current month
+  const [currentOffset, setCurrentOffset] = useState(() => initialDate ? differenceInCalendarMonths(initialDate, today) : 0); // 0 = current month
   const [data, setData] = useState({ checkins: {}, symptoms: {}, habitLogs: {}, tasks: {}, cycleEvents: {}, meds: {} });
   const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const ctlRef = useRef(null); // SwipeMonths controls (arrows trigger the same slide)
 
   const currentMonth = addMonths(startOfMonth(today), currentOffset);
@@ -126,16 +127,21 @@ export default function MonthlyCalendarCard({ userId, profile, onDayPress, refre
 
   useEffect(() => {
     if (!userId) return;
+    let active = true;
+    setFailed(false);
     setLoaded(false);
     (async () => {
-      const [checkins, symptoms, cycleEvents, habits, tasks, meds] = await Promise.all([
+      const groups = await withTimeout(Promise.all([
         base44.entities.DailyCheckins.filter({ user_id: userId }, "-date", 600),
         base44.entities.SymptomLogs.filter({ user_id: userId }, "-date", 600),
         base44.entities.CycleEvents.filter({ user_id: userId }, "-date", 400),
         base44.entities.HabitLogs.filter({ user_id: userId }, "-date", 600),
         base44.entities.PersonalTasks.filter({ user_id: userId }, "-date", 400),
         base44.entities.MedicationLogs.filter({ user_id: userId }, "-date", 400),
-      ]);
+      ]), 6000, "Calendar");
+      if (!active) return;
+      const [checkins, symptoms, cycleEvents, habits, tasks, meds] = groups.map(rows =>
+        rows.filter(row => row.user_id === userId));
       const toMap = (arr, dateKey = "date") => {
         const map = {};
         arr.forEach(item => { const d = item[dateKey]; if (!map[d]) map[d] = []; map[d].push(item); });
@@ -146,14 +152,16 @@ export default function MonthlyCalendarCard({ userId, profile, onDayPress, refre
         symptoms: toMap(symptoms), habitLogs: toMap(habits), tasks: toMap(tasks), cycleEvents: toMap(cycleEvents), meds: toMap(meds),
       });
       setLoaded(true);
-    })();
-  }, [userId, refreshKey]);
+    })().catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [userId, refreshKey, retry]);
 
   // arrows + preview strip trigger the SAME smooth carousel slide
   const goNext = () => ctlRef.current?.next?.();
   const goPrev = () => ctlRef.current?.prev?.();
   const goToday = () => setCurrentOffset(0);
 
+  if (failed) return <p role="alert">Day logs couldn’t load. <button onClick={() => setRetry(value => value + 1)}>Try again</button></p>;
   if (!loaded) return (
     <div style={{ textAlign: "center", padding: "48px 0" }}>
       <div style={{ width: 24, height: 24, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />

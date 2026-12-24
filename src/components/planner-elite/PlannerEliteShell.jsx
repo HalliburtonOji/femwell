@@ -13,7 +13,13 @@
 //   • Invisible labour → InvisibleTask (new entity).  • Life admin → LifeAdminItem (new entity).
 //   • Season of life → UserProfile.life_season (new field).  • Recovery → WearableSync / DailyCheckins (graceful fallback).
 //   • Capacity / energy → derived from the real blocks + the real cycle phase (UserProfile).
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { differenceInCalendarDays, parseISO } from "date-fns";
+import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
+import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle } from "./plannerDay";
+import { withTimeout } from "@/utils/safeEntity";
 import {
   Plus, X, Check, Mic, ChevronLeft, ChevronRight, Sun, Moon, CalendarDays, Gauge, Sparkles,
   Briefcase, Users, Heart, Coins, Smile, Leaf, Palette, Feather, ArrowRight, Trash2, Clock,
@@ -21,22 +27,21 @@ import {
   BatteryCharging, ShieldCheck, Trash, UserPlus, Repeat, Baby, Flower2, Loader,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { T, SERIF, UI, PAPER_BG, Eyebrow } from "@/components/journal/Editorial";
+import { T, SERIF, UI, Eyebrow } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { cwOf, floraKeyframes, Bouquet, Pollinator } from "@/components/brand/flora";
-import { phaseForDay } from "@/hooks/useCycleDay";
 import { pickProfile } from "@/utils/userProfile";
 import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
 import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import { lifestyleReturnLink } from "@/lib/lifestyleReturns";
 import {
-  OXBLOOD, lbl, subCard, focusPill, Pill, Panel, Deck, StackedCard, BoardBody, TopChrome, SheetShell,
-  JumpSheet, SliderArrows, makeCalendarOverlay, fieldLabel, inputBase,
+  lbl, subCard, focusPill, Pill, Panel, Deck, StackedCard, BoardBody, TopChrome,
+  JumpSheet, SliderArrows, fieldLabel, inputBase,
 } from "@/components/brand/SliderKit";
 
-const CalendarOverlay = makeCalendarOverlay(MonthlyCalendarCard, DayDetailSheet);
+
 
 // ── tasteful, reduced-motion-safe motion ─────────────────────────────────────
 const ELITE_MOTION = `
@@ -45,6 +50,20 @@ const ELITE_MOTION = `
 .fw-elite-press { transition: transform .12s ease; }
 .fw-elite-press:active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce){ .fw-elite-in{ animation:none } .fw-elite-press{ transition:none } }
+`;
+
+const PLANNER_CSS = `
+.fw-planner .fw-clipboard-track section {background:${C.surface}!important;border-color:${C.hair}!important;box-shadow:${CLEAN_SHADOW}!important}
+.fw-planner .fw-clipboard-track section span {text-shadow:none!important}
+.fw-planner .fw-clipboard-track button,.fw-planner .fw-topchrome,.fw-planner[role="dialog"] button {min-height:44px}
+.fw-planner[role="dialog"] button {color:${C.ink};background:${C.sunk};border:1px solid ${C.hair};border-radius:12px}
+.fw-planner[role="dialog"] input,.fw-planner[role="dialog"] select {background:${C.sunk}!important;color:${C.ink}!important;border-color:${C.hair}!important}
+.fw-planner[role="dialog"] button:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
+.fw-planner .fw-clipboard-track button:focus-visible,.fw-planner input:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
+.fw-planner .fw-clipboard-track button {overflow-wrap:anywhere}
+.fw-planner .fw-clipboard-track [data-planner-hour] {min-width:88px;color:${C.ink}!important}
+.fw-planner .fw-clipboard-track button[aria-label^="Mark"] {min-width:44px}
+.fw-planner .fw-clipboard-track button[aria-label^="Lens"] {min-height:18px}
 `;
 
 const PHASE = {
@@ -59,7 +78,11 @@ const SEASONS = {
   perimenopause: { label: "Perimenopause", Icon: Leaf, mult: 0.72, note: "Flex with the day — small, sustainable moves." },
   caregiving: { label: "Caregiving", Icon: HeartHandshake, mult: 0.65, note: "Coordination is the work. Protect your reserves." },
 };
+const NO_CYCLE = { label: "Cycle not logged", hue: C.slate, mult: 1, note: "", bloom: "cosmos", cw: "plum" };
 const TYPE_META = {
+  event: { label: "Event", Icon: CalendarDays, cw: "plum", load: 1, energy: "time", cat: "personal" },
+  habit: { label: "Habit", Icon: Leaf, cw: "sage", load: 0.5, energy: "routine", cat: "wellbeing" },
+  med: { label: "Medication", Icon: Clock, cw: "blush", load: 0.5, energy: "reminder", cat: "reminder" },
   focus: { label: "Focus", Icon: Briefcase, cw: "plum", load: 2, energy: "deep", cat: "work" },
   task: { label: "Task", Icon: ListChecks, cw: "gold", load: 1, energy: "admin", cat: "personal" },
   life: { label: "Life", Icon: Users, cw: "sage", load: 1, energy: "social", cat: "social" },
@@ -93,16 +116,19 @@ const RESETS = [
   { id: "move", label: "Move", Icon: Footprints, cw: "sage" }, { id: "cry", label: "A good cry", Icon: Wind, cw: "plum" }, { id: "hug", label: "A long hug", Icon: HeartHandshake, cw: "crimson" },
   { id: "create", label: "Make something", Icon: Palette, cw: "blush" }, { id: "breath", label: "Breathe", Icon: Wind, cw: "sage" }, { id: "connect", label: "Reach out", Icon: Users, cw: "gold" },
 ];
-const HOURS = Array.from({ length: 16 }, (_, i) => i + 7);
-const partOfDay = (h) => (h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening");
+const HOURS = Array.from({ length: 24 }, (_, i) => i);
+const ENERGY_HOURS = HOURS.slice(7, 23);
+const partOfDay = (h) => (h == null ? "Any time" : h < 12 ? "Morning" : h < 17 ? "Afternoon" : "Evening");
 const fmtHour = (h) => `${h > 12 ? h - 12 : h || 12}${h >= 12 ? "pm" : "am"}`;
 const fmtBlockTime = block => {
+  if (block.hour == null) return "Any time";
   const minute = /^\d{1,2}:(\d{2})/.exec(String(block.time || ""))?.[1];
   return minute && minute !== "00" ? `${block.hour > 12 ? block.hour - 12 : block.hour || 12}:${minute}${block.hour >= 12 ? "pm" : "am"}` : fmtHour(block.hour);
 };
 function energyCurve(phaseKey) {
+  if (!phaseKey) return [];
   const mult = PHASE[phaseKey].mult;
-  return HOURS.map((h) => { const base = h < 9 ? 0.4 + (h - 7) * 0.12 : h <= 12 ? 0.7 + (h - 9) * 0.1 : h <= 15 ? 0.95 - (h - 12) * 0.13 : h <= 18 ? 0.6 + (h - 15) * 0.04 : 0.7 - (h - 18) * 0.12; return Math.max(0.12, Math.min(1, base * (0.7 + mult * 0.3))); });
+  return ENERGY_HOURS.map((h) => { const base = h < 9 ? 0.4 + (h - 7) * 0.12 : h <= 12 ? 0.7 + (h - 9) * 0.1 : h <= 15 ? 0.95 - (h - 12) * 0.13 : h <= 18 ? 0.6 + (h - 15) * 0.04 : 0.7 - (h - 18) * 0.12; return Math.max(0.12, Math.min(1, base * (0.7 + mult * 0.3))); });
 }
 const pad = (n) => String(n).padStart(2, "0");
 const dkOf = (off) => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -118,19 +144,21 @@ export function preserveBlockNotes(notes, type, dur) {
 export function plannerReturnLink(block) {
   return lifestyleReturnLink(block);
 }
-const parseBlk = (notes) => { const t = /t:(\w+)/.exec(notes || "")?.[1]; const d = Number(/d:(\d+)/.exec(notes || "")?.[1]); return { type: TYPE_META[t] ? t : "task", dur: d || 30 }; };
+const parseBlk = row => {
+  const notes = row.notes || "";
+  const type = /(?:^|;)t:(\w+)/.exec(notes)?.[1];
+  const duration = Number(/(?:^|;)d:(\d+)/.exec(notes)?.[1]);
+  return { type: TYPE_META[type] ? type : "task", dur: Number(row.duration_minutes) || duration || 30 };
+};
 const isIntent = (notes) => /^intent/.test(notes || "");
 const intNotes = (dom) => `intent;dom:${dom}`;
 const hourOf = (time) => { const m = /^(\d{1,2})/.exec(String(time || "")); const h = m ? Number(m[1]) : 9; return h >= 0 && h <= 23 ? h : 9; };
 
-function cycleInfo(profile) {
-  const last = profile?.last_period_start_date; const len = Number(profile?.cycle_avg_length) || 28; const plen = Number(profile?.period_length) || 5;
-  if (!last) return { phaseKey: "follicular", cycleDay: 1, len, plen };
-  const start = new Date(last + "T00:00:00"); const today = new Date(); today.setHours(0, 0, 0, 0);
-  const diff = Math.floor((today - start) / 86400000);
-  const cd = (((diff % len) + len) % len) + 1;
-  return { phaseKey: phaseForDay(cd, plen, len), cycleDay: cd, len, plen };
+function toBlock(row) {
+  const time = row.time || row.start_time;
+  return { ...row, ...parseBlk(row), time, hour: time ? hourOf(time) : null, done: !!row.is_completed, _raw: row };
 }
+const sortBlocks = blocks => blocks.sort((a, b) => (a.hour ?? 24) - (b.hour ?? 24) || String(a.time || "").localeCompare(String(b.time || "")));
 
 // ════════════════════════════════════════════════════════════════════════════
 export default function PlannerEliteShell() {
@@ -153,7 +181,30 @@ export default function PlannerEliteShell() {
   const [addLoadOpen, setAddLoadOpen] = useState(null); // 'invisible' | 'admin' | null
   const [toast, setToast] = useState(null);
   const [blockError, setBlockError] = useState(false);
-  const [blockLoading, setBlockLoading] = useState(false);
+  const [planMessage, setPlanMessage] = useState("");
+  const [creating, setCreating] = useState(false);
+  const pendingCreate = useRef(new Map());
+  const pendingRemove = useRef(new Set());
+  const createLock = useRef(false);
+  const activeDay = useRef(null);
+  const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const loggerOpener = useRef(null);
+  const [scheduleDate, setScheduleDate] = useState(null);
+  const calendarOpener = useRef(null);
+  const [calendarDay, setCalendarDay] = useState(null);
+  const closeCalendar = () => {
+    setCalendarDay(null);
+    setCalOpen(false);
+  };
+  const openSchedule = () => {
+    const target = calendarDay.dayData.ds;
+    setOffset(differenceInCalendarDays(parseISO(target), new Date()));
+    setScheduleDate(target);
+  };
+  const [hourReturn, setHourReturn] = useState(null);
+  const date = dkOf(offset);
+  activeDay.current = user?.id && `${user.id}:${date}`;
+  const [blockLoading, setBlockLoading] = useState(true);
   const [blockSaveError, setBlockSaveError] = useState("");
   const [blockSaving, setBlockSaving] = useState(false);
   const blockSaveRef = useRef(false);
@@ -162,38 +213,42 @@ export default function PlannerEliteShell() {
 
   const flash = (m) => { setToast(m); window.clearTimeout(flash._t); flash._t = window.setTimeout(() => setToast(null), 2300); };
 
-  const { phaseKey, cycleDay } = useMemo(() => cycleInfo(profile), [profile]);
-  const ph = PHASE[phaseKey];
+  const cycle = useMemo(() => plannerCycle(profile, date), [profile, date]);
+  const phaseKey = cycle?.phase;
+  const ph = PHASE[phaseKey] || NO_CYCLE;
   const sn = SEASONS[season] || SEASONS.steady;
   const curve = useMemo(() => energyCurve(phaseKey), [phaseKey]);
   const peakIdx = curve.indexOf(Math.max(...curve));
-  const peakLabel = fmtHour(HOURS[peakIdx]);
-  const capacity = Math.round(10 * ph.mult * sn.mult * 10) / 10;
+  const peakHour = ENERGY_HOURS[peakIdx];
+  const peakLabel = peakHour != null ? fmtHour(peakHour) : null;
+  const capacity = cycle ? Math.round(10 * ph.mult * sn.mult * 10) / 10 : null;
   const load = useMemo(() => {
     let l = blocks.filter((b) => !b.done).reduce((s, b) => s + (TYPE_META[b.type]?.load ?? 1), 0);
-    l += intentions.length * 0.5;
+    if (offset === 0) l += intentions.length * 0.5;
     return Math.round(l * 10) / 10;
-  }, [blocks, intentions]);
-  const pct = capacity > 0 ? Math.round((load / capacity) * 100) : 0;
-  const over = load > capacity;
+  }, [blocks, intentions, offset]);
+  const pct = capacity && !blockError && !blockLoading ? Math.round((load / capacity) * 100) : null;
+  const over = pct != null && load > capacity;
 
   // ── loaders ────────────────────────────────────────────────────────────────
   const loadBlocks = useCallback(async (uid, off) => {
     const request = ++blockLoadRef.current;
     setBlockLoading(true);
     try {
-      const rows = await base44.entities.PlannerItems.filter({ user_id: uid, date: dkOf(off) }, "-created_date", 200);
-      const bl = (rows || []).filter((r) => r.user_id === uid && !isIntent(r.notes)).map((r) => { const { type, dur } = parseBlk(r.notes); return { id: r.id, hour: hourOf(r.time), time: r.time, title: r.title || "Untitled", type, dur, done: !!r.is_completed, source: r.source, ref: r.ref, notes: r.notes, category: r.category, repeat: r.repeat }; }).sort((a, b) => a.hour - b.hour);
-      if (request === blockLoadRef.current) { setBlocks(bl); setBlockError(false); }
+      const rows = await readPlannerDay(uid, dkOf(off));
+      if (request !== blockLoadRef.current) return;
+      setBlocks(sortBlocks(rows.filter(row => !isIntent(row.notes)).map(toBlock)));
+      if (off === 0) {
+        setIntentions(rows.filter(row => isIntent(row.notes)).map(row => ({
+          id: row.id, text: row.title, domain: /dom:(\w+)/.exec(row.notes || "")?.[1] || "self", _raw: row,
+        })));
+      }
+      setBlockError(false);
     } catch { if (request === blockLoadRef.current) { setBlocks([]); setBlockError(true); } }
     finally { if (request === blockLoadRef.current) setBlockLoading(false); }
   }, []);
   const loadToday = useCallback(async (uid) => {
     const tk = dkOf(0);
-    try {
-      const items = await base44.entities.PlannerItems.filter({ user_id: uid, date: tk }, "-created_date", 200);
-      setIntentions((items || []).filter((r) => isIntent(r.notes)).map((r) => ({ id: r.id, text: r.title, domain: /dom:(\w+)/.exec(r.notes || "")?.[1] || "self" })));
-    } catch { /* ignore */ }
     try {
       const logs = await base44.entities.HabitLogs.filter({ user_id: uid, date: tk }, null, 100);
       setAnchors(ANCHORS.map((a) => { const log = (logs || []).find((l) => l.habit_type === a.habit); return { ...a, done: !!(log && (log.completed || log.is_completed)), logId: log?.id || null }; }));
@@ -211,66 +266,139 @@ export default function PlannerEliteShell() {
     let alive = true;
     (async () => {
       try {
-        const u = await base44.auth.me(); if (!alive) return; setUser(u);
+        const u = await withTimeout(base44.auth.me(), 3500, "Account"); if (!alive) return;
         // THIS is the live /Planner profile load (Planner.jsx defaults to shellVariant
         // "elite" and returns this shell, so the loader in Planner.jsx never runs for the
         // live route). No limit-1, and pickProfile not [0] — the newest row is usually an
         // empty one, which is why Planner showed a faked "Follicular · Day 1".
-        const p = await base44.entities.UserProfile.filter({ user_id: u.id }); const prof = pickProfile(p);
+        const p = await withTimeout(base44.entities.UserProfile.filter({ user_id: u.id }), 5000, "Profile").catch(() => []);
+        const prof = pickProfile(p.filter(row => row.user_id === u.id));
         if (!alive) return; setProfile(prof); setSeason(prof?.life_season || "steady");
-        await Promise.all([loadBlocks(u.id, 0), loadToday(u.id)]);
+        setUser(u);
+        loadToday(u.id);
       } catch { /* unauth / offline — render gracefully */ }
       if (alive) setLoading(false);
     })();
     return () => { alive = false; };
-  }, [loadBlocks, loadToday]);
+  }, [loadToday]);
 
-  useEffect(() => { if (user) loadBlocks(user.id, offset); }, [offset, user, loadBlocks]);
+  useEffect(() => {
+    if (user) loadBlocks(user.id, offset);
+    return () => { blockLoadRef.current++; };
+  }, [offset, user, loadBlocks]);
+
+  const openHour = (hour, targetDate = date) => {
+    loggerOpener.current = { hour, date: targetDate, fromCalendar: !!scheduleDate };
+    openLogger("event", { date: targetDate, scope: "planner-calendar", time: `${pad(hour)}:00` });
+  };
+  useEffect(() => {
+    if (logger.open || !loggerOpener.current || !user) return;
+    const target = loggerOpener.current;
+    loggerOpener.current = null;
+    const saved = logger.savedEvent;
+    if (target.fromCalendar && saved?.user_id === user.id) setScheduleDate(saved.date);
+    if (saved?.user_id === user.id) {
+      const off = differenceInCalendarDays(parseISO(saved.date), new Date());
+      if (offset === off) loadBlocks(user.id, off);
+      else setOffset(off);
+    }
+    setHourReturn({ ...target, blockId: saved?.id });
+  }, [logger, user, offset, loadBlocks]);
+
+  useEffect(() => {
+    if (!hourReturn || blockLoading || logger.open || blockError) return;
+    const root = hourReturn.fromCalendar ? document.querySelector('[aria-label="Day schedule"]') : sliderRef.current;
+    const block = hourReturn.blockId && [...(root?.querySelectorAll("[data-planner-block]") || [])]
+      .find(button => button.dataset.plannerBlock === String(hourReturn.blockId));
+    const slot = root?.querySelector(`[data-planner-hour="${hourReturn.hour}"]`);
+    if (!block && !slot) return;
+    (block || slot).focus();
+    setHourReturn(null);
+  }, [hourReturn, blocks, blockLoading, blockError, logger.open]);
 
   // ── writers (all persist) ───────────────────────────────────────────────────
   const addToDay = async (raw, kind) => {
-    const t = (raw || "").trim(); if (!t || !user) return;
+    const t = (raw || "").trim();
+    if (!t || !user || createLock.current) return false;
+    const owner = activeDay.current;
+    const isCurrent = () => activeDay.current === owner;
     const m = /(\d{1,2})\s?(am|pm)/i.exec(t);
-    const hour = m ? (Number(m[1]) % 12) + (/pm/i.test(m[2]) ? 12 : 0) : HOURS[peakIdx];
+    const hour = m ? (Number(m[1]) % 12) + (/pm/i.test(m[2]) ? 12 : 0) : peakHour;
     const type = kind || (/walk|run|gym|move|stretch|yoga/i.test(t) ? "move" : /lunch|dinner|coffee|drinks|see |call |meet/i.test(t) ? "life" : /deep|write|focus|pitch|work/i.test(t) ? "focus" : /eat|breakfast|snack|meal/i.test(t) ? "meal" : /rest|nap|breathe|reset|wind/i.test(t) ? "rest" : "task");
     const title = (t.replace(/(at\s)?\d{1,2}\s?(am|pm)/i, "").trim() || t).replace(/^./, (c) => c.toUpperCase());
-    const temp = { id: "tmp" + Date.now(), hour, title, type, dur: 45, done: false };
-    setBlocks((bs) => [...bs, temp].sort((a, b) => a.hour - b.hour));
-    flash(offset === 0 ? "Added to today" : `Added to ${dayLabel(offset).split(" · ")[0]}`);
+    createLock.current = true;
+    setCreating(true);
+    setPlanMessage("");
     try {
-      const created = await base44.entities.PlannerItems.create({ user_id: user.id, title, date: dkOf(offset), time: `${pad(hour)}:00`, category: TYPE_META[type].cat, notes: blkNotes(type, 45), is_completed: false, created_at: nowISO(), updated_at: nowISO() });
-      setBlocks((bs) => bs.map((b) => b.id === temp.id ? { ...b, id: created.id } : b));
-    } catch { setBlocks((bs) => bs.filter((b) => b.id !== temp.id)); flash("Couldn't save — try again"); }
+      const row = await createPlannerRow({
+        user_id: user.id, title, date, ...(hour == null ? {} : { time: `${pad(hour)}:00` }),
+        category: TYPE_META[type].cat, notes: blkNotes(type, 45), is_completed: false,
+        created_at: nowISO(), updated_at: nowISO(),
+      }, pendingCreate.current, isCurrent);
+      if (isCurrent()) {
+        setBlocks(previous => sortBlocks([...previous.filter(block => block.id !== row.id), toBlock(row)]));
+        flash(`Added to ${dayLabel(offset)}`);
+      }
+      return true;
+    } catch {
+      if (isCurrent()) setPlanMessage("We couldn’t confirm this block. Your draft is still here. Try again.");
+      return false;
+    } finally {
+      createLock.current = false;
+      setCreating(false);
+    }
   };
-  const toggleBlock = async (id) => {
-    const b = blocks.find((x) => x.id === id); if (!b) return;
-    setBlocks((bs) => bs.map((x) => x.id === id ? { ...x, done: !x.done } : x));
-    try { await base44.entities.PlannerItems.update(id, { is_completed: !b.done, updated_at: nowISO() }); } catch { setBlocks((bs) => bs.map((x) => x.id === id ? { ...x, done: b.done } : x)); }
-  };
-  const saveBlock = async (d) => {
-    const original = blocks.find(block => block.id === d.id);
-    if (!user?.id || !original || blockSaveRef.current) return;
-    blockSaveRef.current = true; setBlockSaving(true); setBlockSaveError("");
-    const notes = preserveBlockNotes(original.notes, d.type, d.dur);
-    const time = d.hour === original.hour && original.time ? original.time : `${pad(d.hour)}:00`;
-    const updated = { ...original, ...d, notes, time };
-    const fields = { title: d.title, time, category: d.type === original.type && original.category ? original.category : TYPE_META[d.type].cat, notes, is_completed: !!d.done, updated_at: nowISO() };
-    if (original.source !== undefined) fields.source = original.source;
-    if (original.ref !== undefined) fields.ref = original.ref;
-    if (original.repeat !== undefined) fields.repeat = original.repeat;
+  const changeBlock = async (original, patch, editing) => {
+    if (!user?.id || !original?._raw || blockSaveRef.current) return;
+    const owner = activeDay.current;
+    const current = () => activeDay.current === owner;
+    blockSaveRef.current = true;
+    setBlockSaving(true);
+    setBlockSaveError("");
+    setPlanMessage("");
     try {
-      await base44.entities.PlannerItems.update(d.id, fields);
-      setBlocks(bs => bs.map(block => block.id === d.id ? { ...updated, category: fields.category } : block).sort((a, b) => a.hour - b.hour));
-      setEditBlock(null); flash("Updated");
-    } catch { setBlockSaveError("That change couldn’t save. Your draft is still here."); }
-    finally { blockSaveRef.current = false; setBlockSaving(false); }
+      const row = await changePlannerRow(original._raw, patch, pendingRemove.current, current);
+      if (!current()) return;
+      setBlocks(previous => sortBlocks(previous.flatMap(block =>
+        block.id !== original.id ? [block] : row ? [toBlock(row)] : [])));
+      setEditBlock(null);
+      flash(row ? "Updated" : "Removed");
+      return true;
+    } catch (error) {
+      if (!current()) return;
+      const message = error?.message?.startsWith("This block changed") ? error.message
+        : !patch ? "That block couldn’t be removed. Try again."
+        : editing ? "That change couldn’t save. Your draft is still here." : "We couldn’t confirm that change. Try again.";
+      if (editing) setBlockSaveError(message);
+      else setPlanMessage(message);
+    } finally {
+      blockSaveRef.current = false;
+      setBlockSaving(false);
+    }
   };
-  const deleteBlock = async (id) => {
-    if (!user?.id || blockSaveRef.current || !blocks.some(block => block.id === id)) return;
-    blockSaveRef.current = true; setBlockSaving(true); setBlockSaveError("");
-    try { await base44.entities.PlannerItems.delete(id); setBlocks(bs => bs.filter(block => block.id !== id)); setEditBlock(null); flash("Removed"); }
-    catch { setBlockSaveError("That block couldn’t be removed. Try again."); }
-    finally { blockSaveRef.current = false; setBlockSaving(false); }
+  const toggleBlock = id => {
+    const block = blocks.find(item => item.id === id);
+    if (block) changeBlock(block, { is_completed: !block.done }, false);
+  };
+  const saveBlock = draft => {
+    const original = blocks.find(block => block.id === draft.id);
+    if (!original) return;
+    const fields = {
+      title: draft.title.trim(),
+      ...(draft.hour !== original.hour ? { time: draft.hour == null ? "" : `${pad(draft.hour)}:00` }
+        : original._raw.time != null ? { time: original._raw.time } : {}),
+      source: original.source, ref: original.ref, repeat: original.repeat, category: original.category,
+      notes: preserveBlockNotes(original.notes, draft.type, draft.dur),
+      is_completed: !!draft.done,
+    };
+    if (draft.type !== original.type) fields.category = TYPE_META[draft.type].cat;
+    if (draft.dur !== original.dur && original.duration_minutes != null) fields.duration_minutes = draft.dur;
+    return changeBlock(original, fields, true);
+  };
+  const deleteBlock = id => changeBlock(blocks.find(item => item.id === id), null, true);
+  const openEditor = block => {
+    setBlockSaveError("");
+    setEditBlock(block);
   };
   const toggleAnchor = async (habit) => {
     if (!user) return; const a = anchors.find((x) => x.habit === habit); if (!a) return; const next = !a.done;
@@ -292,8 +420,13 @@ export default function PlannerEliteShell() {
   const addAdmin = async (title) => { if (!title.trim() || !user) return; const temp = { id: "tmp" + Date.now(), title: title.trim(), due: "—", disp: null }; setAdmin((xs) => [temp, ...xs]); setAddLoadOpen(null); flash("Added"); try { const c = await base44.entities.LifeAdminItem.create({ user_id: user.id, title: title.trim(), status: "open", created_at: nowISO(), updated_at: nowISO() }); setAdmin((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: c.id } : x)); } catch { setAdmin((xs) => xs.filter((x) => x.id !== temp.id)); } };
   const setDisp = async (id, disp) => { setAdmin((xs) => xs.map((x) => x.id === id ? { ...x, disp } : x)); flash(disp === "delete" ? "Let go" : disp === "delegate" ? "Delegated" : disp === "automate" ? "Set to auto" : "On the list"); try { await base44.entities.LifeAdminItem.update(id, { disposition: disp, status: disp === "delete" ? "done" : "open", updated_at: nowISO() }); } catch { /* ignore */ } };
   const changeSeason = async (s) => { setSeason(s); flash(`Season: ${SEASONS[s].label}`); if (profile?.id) { try { await base44.entities.UserProfile.update(profile.id, { life_season: s }); } catch { /* ignore */ } } };
-  const planReset = (label) => { addToDay(`${label} reset`, "rest"); flash(`Planned: ${label}`); };
-  const easeLoad = async () => { const drop = blocks.filter((b) => b.type === "task" && !b.done); setBlocks((bs) => bs.filter((b) => !(b.type === "task" && !b.done))); flash("Lighter tasks moved off today"); for (const b of drop) { try { await base44.entities.PlannerItems.delete(b.id); } catch { /* ignore */ } } };
+  const planReset = label => addToDay(`${label} reset`, "rest");
+  const easeLoad = async () => {
+    const drop = blocks.filter(block => block.type === "task" && !block.done);
+    for (const block of drop) {
+      if (!await changeBlock(block, null, false)) break;
+    }
+  };
   const jumpTo = (idx) => { setJumpOpen(false); sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); const track = sliderRef.current?.querySelector(".fw-clipboard-track"); if (!track) return; const boards = [...track.children].filter((c) => c.offsetWidth > 40); const child = boards[idx]; if (child) track.scrollLeft = child.offsetLeft - track.offsetLeft; };
 
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal, crimson = cwOf("crimson").petal;
@@ -303,9 +436,14 @@ export default function PlannerEliteShell() {
   const rawFirst = (user?.full_name || "").split(" ")[0] || "";
   const firstName = (/\d/.test(rawFirst) || rawFirst.length > 16) ? "" : (rawFirst ? rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1) : "");
 
+  if (!loading && !user) return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 20 }}>
+    <p role="alert">Your plan couldn’t load.</p>
+    <button onClick={() => window.location.reload()}>Try again</button>
+  </div>;
+
   if (loading) {
     return (
-      <div style={{ ...PAPER_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
+      <div style={{ ...CLEAN_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
         <div style={{ display: "grid", placeItems: "center", gap: 12, color: T.muted }}>
           <Loader size={26} color={cwOf("sage").petal} style={{ animation: "spin 1s linear infinite" }} />
           <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
@@ -316,30 +454,30 @@ export default function PlannerEliteShell() {
   }
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
-      <style>{floraKeyframes}{ELITE_MOTION}</style>
+    <div className="fw-clean fw-planner" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
+      <style>{floraKeyframes}{ELITE_MOTION}{CLEAN_CSS}{PLANNER_CSS}</style>
       <TopChrome onJump={() => setJumpOpen(true)} onCalendar={() => setCalOpen(true)} />
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
         {/* lush flora hero — phase bloom + bouquet + resting creature */}
-        <FwFloraHero title={firstName ? `${firstName}'s day` : "Your day"} colorway={ph.cw} bloom={ph.bloom} flankL="iris" flankR="daffodil" titleColor={OXBLOOD}
+        <FwFloraHero title={firstName ? `${firstName}'s day` : "Your day"} colorway={ph.cw} bloom={ph.bloom} flankL="iris" flankR="daffodil" titleColor={C.ink}
           line="One day, tended to your energy. Build it, hold what matters, and leave room to rest." />
         <div style={{ display: "flex", justifyContent: "center", marginTop: -6, marginBottom: 2 }}>
           <Bouquet items={[{ form: ph.bloom, colorway: ph.cw }, { form: "fern", colorway: "sage" }, { form: "snowdrop", colorway: "cream" }]} size={150} animate idx="elite-bq" />
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, margin: "2px 0 16px" }}>
           <span style={{ width: 9, height: 9, borderRadius: 99, background: ph.hue }} />
-          <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.inkSoft }}>{ph.label} · Day {cycleDay}{season !== "steady" ? ` · ${sn.label}` : ""}</span>
+          <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.inkSoft }}>{ph.label}{cycle && ` · Day ${cycle.day}`}{season !== "steady" ? ` · ${sn.label}` : ""}</span>
         </div>
 
-        <SummaryCard eyebrow="Today, at a glance" rows={[
-          { Icon: CalendarDays, label: "Your day", text: `${blocks.length} on the plan · your peak window is ${peakLabel}`, onClick: () => jumpTo(0) },
-          { Icon: Gauge, label: "Reserves", text: `${pct}% of a ${ph.label.toLowerCase()} day — ${over ? "a little full" : "room for more"}`, onClick: () => jumpTo(1) },
+        <SummaryCard eyebrow={offset === 0 ? "Today, at a glance" : dayLabel(offset)} rows={[
+          { Icon: CalendarDays, label: "Your day", text: blockError ? "Plans unavailable. Try again below." : blockLoading ? "Opening this day…" : `${blocks.length} on the plan${peakLabel ? ` · estimated peak ${peakLabel}` : ""}`, onClick: () => jumpTo(0) },
+          { Icon: Gauge, label: "Reserves", text: pct == null ? "Check your plans and recovery" : `${pct}% of a ${ph.label.toLowerCase()} day — ${over ? "a little full" : "room for more"}`, onClick: () => jumpTo(1) },
           { Icon: Layers, label: "The load", text: `${invisible.filter((v) => !v.handed).length} invisible · ${admin.filter((a) => !a.disp).length} admin to triage`, onClick: () => jumpTo(1) },
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-          <button onClick={() => setVoiceOpen(true)} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
+          <button onClick={() => { setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
           <button onClick={() => setCalOpen(true)} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
         </div>
 
@@ -347,21 +485,28 @@ export default function PlannerEliteShell() {
           <SliderArrows sliderRef={sliderRef} />
           <ClipboardSlider hint="Slide your planner →" accent={gold}>
 
-            <Clipboard title="The day" sub="BUILD IT · TEND IT TO YOUR ENERGY" accent={gold} flower={ph.bloom === "sunflower" ? "sunflower" : "rose"} idx="cb-day" titleColor={OXBLOOD}>
+            <Clipboard title="The day" sub="BUILD IT · TEND IT TO YOUR ENERGY" accent={gold} flower={ph.bloom === "sunflower" ? "sunflower" : "rose"} idx="cb-day" titleColor={C.ink}>
               <BoardBody>
-                <DateStepper offset={offset} onStep={(d) => setOffset((o) => Math.max(-30, Math.min(60, o + d)))} phase={ph} pct={pct} over={over} />
-                <AddInline onAdd={addToDay} dayName={dayLabel(offset).split(" · ").pop()} />
+                <DateStepper offset={offset} onStep={step => setOffset(previous => previous + step)} phase={ph} pct={pct} over={over} />
+                <AddInline onAdd={addToDay} busy={creating} dayName={dayLabel(offset).split(" · ").pop()} />
+                {planMessage && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Deck accent={gold}>
-                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={(block) => { setBlockSaveError(""); setEditBlock(block); }} onAnchor={toggleAnchor} />}</Panel>
-                    <Panel label="Hour by hour" Icon={Clock} accent={gold}>{blockLoading ? <p role="status">Opening this day…</p> : <Hours blocks={blocks} peakHour={HOURS[peakIdx]} onEdit={(block) => { setBlockSaveError(""); setEditBlock(block); }} onAddHour={(h) => addToDay(`block at ${fmtHour(h)}`)} />}</Panel>
-                    <Panel label="The week" Icon={CalendarDays} accent={gold}><Week active={offset} onPick={(o) => setOffset(o)} blockCount={blocks.length} cycleDay={cycleDay} /></Panel>
+                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor} />}</Panel>
+                    <Panel label="Hour by hour" Icon={Clock} accent={gold}>
+                      {blockLoading ? <p role="status">Opening this day…</p> : blockError
+                        ? <p>Plans unavailable. Retry in Agenda.</p>
+                        : <Hours blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
+                    </Panel>
+                    <Panel label="The week" Icon={CalendarDays} accent={gold}>
+                      <Week active={offset} onPick={setOffset} blockCount={blockLoading || blockError ? null : blocks.length} profile={profile} />
+                    </Panel>
                   </Deck>
                 </div>
               </BoardBody>
             </Clipboard>
 
-            <Clipboard title="Reserves" sub="TWO TOPICS · EACH SLIDES SIDEWAYS" accent={sage} flower="snowdrop" idx="cb-res" titleColor={OXBLOOD}>
+            <Clipboard title="Reserves" sub="TWO TOPICS · EACH SLIDES SIDEWAYS" accent={sage} flower="snowdrop" idx="cb-res" titleColor={C.ink}>
               <BoardBody>
                 <StackedCard topAccent={sage} bottomAccent={cwOf("plum").petal}
                   top={[
@@ -377,7 +522,7 @@ export default function PlannerEliteShell() {
               </BoardBody>
             </Clipboard>
 
-            <Clipboard title="Rituals" sub="TWO TOPICS · EACH SLIDES SIDEWAYS" accent={crimson} flower="poppy" idx="cb-rit" titleColor={OXBLOOD}>
+            <Clipboard title="Rituals" sub="TWO TOPICS · EACH SLIDES SIDEWAYS" accent={crimson} flower="poppy" idx="cb-rit" titleColor={C.ink}>
               <BoardBody>
                 <StackedCard topAccent={crimson} bottomAccent={gold}
                   top={[
@@ -398,11 +543,18 @@ export default function PlannerEliteShell() {
         <p style={{ textAlign: "center", fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "6px auto 0", maxWidth: 300, lineHeight: 1.55 }}>A planned day is a tended one. Only the few things that are truly yours.</p>
       </div>
 
-      {editBlock && <BlockSheet draft={editBlock} peakHour={HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {intentDraft && <IntentionSheet draft={intentDraft} onClose={() => setIntentDraft(null)} onSave={saveIntention} />}
-      {voiceOpen && <VoiceSheet onClose={() => setVoiceOpen(false)} onParse={(t) => { addToDay(t); setVoiceOpen(false); }} />}
+      {voiceOpen && <VoiceSheet onClose={() => setVoiceOpen(false)} onParse={async text => { if (await addToDay(text)) setVoiceOpen(false); }} busy={creating} error={planMessage} />}
       {jumpOpen && <JumpSheet boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
-      {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
+      {calOpen && !logger.open && !scheduleDate && <CalendarOverlay user={user} profile={profile} onClose={closeCalendar}
+        selectedDay={calendarDay} setSelectedDay={setCalendarDay} onSchedule={openSchedule} opener={calendarOpener} />}
+      {scheduleDate && !logger.open && <SheetShell title="Day schedule" eyebrowText={scheduleDate}
+        onClose={() => setScheduleDate(null)} restoreFocus={() => document.querySelector("[data-open-schedule]")?.focus()}>
+        {blockLoading || date !== scheduleDate ? <p role="status">Opening this day…</p>
+          : blockError ? <p role="alert">Your blocks couldn’t load. <button onClick={() => loadBlocks(user.id, offset)}>Try again</button></p>
+          : <Hours blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
+      </SheetShell>}
+      {editBlock && <BlockSheet draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {addLoadOpen && <AddLoadSheet kind={addLoadOpen} onClose={() => setAddLoadOpen(null)} onAdd={(t) => addLoadOpen === "invisible" ? addInvisible(t) : addAdmin(t)} />}
       {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
@@ -410,6 +562,60 @@ export default function PlannerEliteShell() {
 }
 
 // ── lens components (real-data-driven) ───────────────────────────────────────
+function SheetShell({ title, eyebrowText, onClose, restoreFocus, children }) {
+  return (
+    <Dialog.Root open onOpenChange={open => !open && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay style={{ position: "fixed", inset: 0, background: "rgba(25,21,16,.32)", zIndex: 9990 }} />
+        <Dialog.Content className="fw-clean fw-planner" aria-label={title} aria-describedby={undefined}
+          onOpenAutoFocus={event => {
+            const dayButton = event.currentTarget?.querySelector("[data-open-schedule]");
+            if (dayButton) {
+              event.preventDefault();
+              dayButton.focus();
+            }
+          }}
+          onCloseAutoFocus={event => {
+            if (restoreFocus) {
+              event.preventDefault();
+              restoreFocus();
+            }
+          }}
+          style={{ position: "fixed", zIndex: 9991, bottom: 0, insetInline: 0, margin: "auto", maxWidth: 500,
+            background: C.surface, boxShadow: CLEAN_SHADOW, borderRadius: "24px 24px 0 0",
+            maxHeight: "88dvh", overflowY: "auto", padding: "18px 18px max(24px, env(safe-area-inset-bottom))" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+            <div><span style={{ color: C.slate }}>{eyebrowText}</span><Dialog.Title style={{ margin: 0, fontSize: 24 }}>{title}</Dialog.Title></div>
+            <button aria-label={`Close ${title.toLowerCase()}`} onClick={onClose} style={{ minWidth: 44, background: C.sunk, borderRadius: 22 }}><X size={18} /></button>
+          </div>
+          {children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, onSchedule, opener }) {
+  const [refreshKey, setRefreshKey] = useState(0);
+  const back = () => {
+    setSelectedDay(null);
+    requestAnimationFrame(() => document.querySelector(`[data-planner-date="${opener.current}"]`)?.focus());
+  };
+  return (
+    <SheetShell title="Calendar" eyebrowText="Plan a day" onClose={selectedDay ? back : onClose}>
+      <div inert={selectedDay ? true : undefined}>
+        <MonthlyCalendarCard initialDate={selectedDay?.day} userId={user.id} profile={profile} refreshKey={refreshKey}
+          onDayPress={(day, dayData) => {
+            opener.current = dayData.ds;
+            setSelectedDay({ day, dayData });
+          }} />
+      </div>
+      {selectedDay && <DayDetailSheet date={selectedDay.day} dayData={selectedDay.dayData} userId={user.id}
+        onSchedule={onSchedule} onClose={back} onDataChanged={() => setRefreshKey(value => value + 1)} />}
+    </SheetShell>
+  );
+}
+
 function DateStepper({ offset, onStep, phase, pct, over }) {
   const barColor = over ? T.crimson : pct >= 85 ? T.gold : cwOf("sage").petal;
   return (
@@ -421,27 +627,32 @@ function DateStepper({ offset, onStep, phase, pct, over }) {
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span style={{ width: 8, height: 8, borderRadius: 99, background: phase.hue, flexShrink: 0 }} />
+        <span style={{ fontSize: 13, color: C.ink }}>{phase.label}</span>
+        {pct != null && <>
         <span style={{ flex: 1, height: 6, borderRadius: 99, background: "rgba(58,44,26,0.10)", overflow: "hidden", position: "relative" }}>
           <span style={{ position: "absolute", inset: 0, width: `${Math.min(130, pct) / 130 * 100}%`, background: barColor, transition: "width .3s" }} />
           <span style={{ position: "absolute", top: 0, left: `${100 / 130 * 100}%`, height: "100%", width: 2, background: "rgba(58,44,26,0.28)" }} />
         </span>
-        <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: barColor, flexShrink: 0 }}>{pct}% full</span>
+        <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: barColor, flexShrink: 0 }}>{pct}% full</span></>}
       </div>
     </div>
   );
 }
-function AddInline({ onAdd, dayName }) {
+function AddInline({ onAdd, dayName, busy }) {
   const [text, setText] = useState("");
-  const submit = () => { if (text.trim()) { onAdd(text); setText(""); } };
+  const submit = async () => {
+    if (!text.trim() || busy) return;
+    if (await onAdd(text)) setText("");
+  };
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 6px 6px 12px", borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, marginBottom: 10, flexShrink: 0 }}>
-      <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} placeholder={`Add to ${dayName.toLowerCase()}…`} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", fontFamily: SERIF, fontSize: 15, color: T.ink }} />
-      <button onClick={submit} aria-label="Add to your day" className="fw-elite-press" style={{ width: 34, height: 34, borderRadius: 999, flexShrink: 0, background: cwOf("gold").petal, border: "none", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer" }}><Plus size={16} /></button>
+      <input disabled={busy} aria-label={`Add to ${dayName}`} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} placeholder={`Add to ${dayName.toLowerCase()}…`} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", fontFamily: SERIF, fontSize: 15, color: T.ink }} />
+      <button disabled={busy || !text.trim()} onClick={submit} aria-label="Add to your day" className="fw-elite-press" style={{ width: 34, height: 34, borderRadius: 999, flexShrink: 0, background: cwOf("gold").petal, border: "none", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer" }}><Plus size={16} /></button>
     </div>
   );
 }
 function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, dataUnavailable = false }) {
-  const groups = ["Morning", "Afternoon", "Evening"];
+  const groups = ["Morning", "Afternoon", "Evening", "Any time"];
   const byGroup = groups.map((g) => ({ g, items: blocks.filter((b) => partOfDay(b.hour) === g) })).filter((x) => x.items.length);
   return (
     <div style={{ flex: 1 }}>
@@ -465,7 +676,7 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {items.map((b) => {
               const tm = TYPE_META[b.type] || TYPE_META.task, tcw = cwOf(tm.cw).petal;
-              const peak = !b.done && b.hour >= HOURS[peakIdx] - 1 && b.hour <= HOURS[peakIdx] + 2;
+              const peak = peakIdx >= 0 && !b.done && b.hour >= ENERGY_HOURS[peakIdx] - 1 && b.hour <= ENERGY_HOURS[peakIdx] + 2;
               return (
                 <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(tcw), padding: "7px 10px", background: T.paperHi }}>
                   <button onClick={() => onToggle(b.id)} aria-label={b.done ? "Mark not done" : "Mark done"} className="fw-elite-press" style={{ width: 22, height: 22, borderRadius: 7, flexShrink: 0, cursor: "pointer", border: `1.5px solid ${b.done ? cwOf("sage").petal : T.paperDeep}`, background: b.done ? cwOf("sage").petal : "transparent", display: "grid", placeItems: "center" }}>{b.done && <Check size={12} color="#fff" />}</button>
@@ -499,10 +710,10 @@ function Hours({ blocks, peakHour, onEdit, onAddHour }) {
             <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: isPeak ? PHASE.follicular.hue : T.muted, paddingTop: 5, textAlign: "right" }}>{fmtHour(h)}</span>
             <div style={{ display: "flex", flexDirection: "column", gap: 4, paddingBottom: 3 }}>
               {here.length === 0
-                ? <button onClick={() => onAddHour(h)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 999, border: `1px dashed ${T.paperDeep}`, background: "transparent", color: T.muted, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><Plus size={11} /> Add</button>
+                ? <button data-planner-hour={h} aria-label={`Add at ${fmtHour(h)}`} onClick={() => onAddHour(h)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 999, border: `1px dashed ${T.paperDeep}`, background: "transparent", color: T.muted, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><Plus size={11} /> Add</button>
                 : here.map((b) => { const tm = TYPE_META[b.type] || TYPE_META.task, tcw = cwOf(tm.cw).petal; return (
-                    <button key={b.id} onClick={() => onEdit(b)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 9px", borderRadius: 10, background: `${tcw}1A`, borderLeft: `3px solid ${tcw}`, border: "none", cursor: "pointer", textAlign: "left" }}>
-                      <tm.Icon size={12} color={tcw} style={{ flexShrink: 0 }} /><span style={{ fontFamily: SERIF, fontSize: 14, fontWeight: 600, color: T.ink, textDecoration: b.done ? "line-through" : "none" }}>{b.title}</span>
+                    <button key={b.id} data-planner-block={b.id} onClick={() => onEdit(b)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 9px", borderRadius: 10, background: `${tcw}1A`, borderLeft: `3px solid ${tcw}`, border: "none", cursor: "pointer", textAlign: "left" }}>
+                      <tm.Icon size={12} color={tcw} style={{ flexShrink: 0 }} /><span style={{ fontFamily: SERIF, fontSize: 14, fontWeight: 600, color: T.ink, textDecoration: b.done ? "line-through" : "none" }}>{fmtBlockTime(b)} · {b.title}</span>
                       <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted, marginLeft: "auto" }}>{b.dur}m</span></button>); })}
             </div>
           </div>
@@ -511,17 +722,19 @@ function Hours({ blocks, peakHour, onEdit, onAddHour }) {
     </div>
   );
 }
-function Week({ active, onPick, blockCount, cycleDay }) {
+function Week({ active, onPick, blockCount, profile }) {
   return (
     <div style={{ flex: 1 }}>
-      <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, marginBottom: 10 }}>This week — each day carries its phase. Lean into the bright days, soften the tender ones.</div>
+      <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, marginBottom: 10 }}>{profile?.last_period_start_date ? "Your week at a glance. Each colour shows an estimated phase." : "Pick a day to plan. Log a period to see estimated phases."}</div>
       <div style={{ display: "flex", gap: 5 }}>
-        {Array.from({ length: 7 }, (_, o) => {
-          const hue = PHASE[phaseForDay(((cycleDay - 1 + o) % 28) + 1, 5, 28)].hue; const d = new Date(); d.setDate(d.getDate() + (o - ((active % 7 + 7) % 7)));
+        {Array.from({ length: 7 }, (_, index) => {
+          const o = Math.floor(active / 7) * 7 + index;
+          const phase = plannerCycle(profile, dkOf(o));
+          const hue = PHASE[phase?.phase]?.hue || C.hair;
           const dd = new Date(); dd.setDate(dd.getDate() + o);
           const wd = dd.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 2); const isActive = o === active;
           return (
-            <button key={o} onClick={() => onPick(o)} className="fw-elite-press" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 5, padding: "8px 1px", borderRadius: 11, cursor: "pointer", background: isActive ? `${hue}1F` : "transparent", border: isActive ? `1.5px solid ${hue}` : `1px solid ${T.paperDeep}` }}>
+            <button key={o} aria-label={dayLabel(o)} aria-pressed={isActive} onClick={() => onPick(o)} className="fw-elite-press" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 5, padding: "8px 1px", borderRadius: 11, cursor: "pointer", background: isActive ? `${hue}1F` : "transparent", border: isActive ? `1.5px solid ${hue}` : `1px solid ${T.paperDeep}` }}>
               <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: isActive ? T.ink : T.muted }}>{wd}</span>
               <span style={{ fontFamily: UI, fontSize: 15, fontWeight: 700, color: T.ink }}>{dd.getDate()}</span>
               <span style={{ width: 7, height: 7, borderRadius: 99, background: hue }} />
@@ -538,6 +751,7 @@ function Week({ active, onPick, blockCount, cycleDay }) {
   );
 }
 function EnergyLens({ curve, peakIdx, peakLabel, phase }) {
+  if (!curve.length) return <p>Log a period to see your estimated energy pattern.</p>;
   const max = Math.max(...curve);
   return (
     <div style={{ flex: 1 }}>
@@ -551,6 +765,7 @@ function EnergyLens({ curve, peakIdx, peakLabel, phase }) {
   );
 }
 function LoadLens({ load, capacity, pct, over, onEase }) {
+  if (pct == null) return <p>Check your plans and log a period to see your estimated capacity.</p>;
   const barColor = over ? T.crimson : pct >= 85 ? T.gold : cwOf("sage").petal;
   return (
     <div style={{ flex: 1 }}>
@@ -635,7 +850,7 @@ function Intentions({ intentions, phaseKey, onEdit, onAdd, onRemove }) {
       })}</div>
       {intentions.length < 3 && (
         <div style={{ marginTop: 10 }}>
-          <div style={{ ...lbl, marginBottom: 6 }}>Add one — {PHASE[phaseKey].label.toLowerCase()} leans toward</div>
+          <div style={{ ...lbl, marginBottom: 6 }}>Add one{phaseKey && ` — ${PHASE[phaseKey].label.toLowerCase()} leans toward`}</div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{lean.map(domainOf).map((d) => <Pill key={d.id} Icon={d.Icon} cw={d.cw} onClick={() => onEdit({ domain: d.id, text: "" })}>{d.label}</Pill>)}<Pill Icon={Plus} cw="gold" onClick={onAdd}>Other</Pill></div>
         </div>
       )}
@@ -687,10 +902,10 @@ function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, busy = false, 
       {plannerReturnLink(d) && <a href={plannerReturnLink(d).href} aria-disabled={busy || undefined} onClick={event => busy && event.preventDefault()} style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600 }}>{plannerReturnLink(d).label}<ArrowRight size={14} aria-hidden="true" /></a>}
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label style={fieldLabel}>What is it?</label>
-      <input autoFocus value={d.title} onChange={(e) => set("title", e.target.value)} style={{ ...inputBase, marginBottom: 12 }} />
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
-        <div><label style={fieldLabel}>When</label><select value={d.hour} onChange={(e) => set("hour", Number(e.target.value))} style={inputBase}>{(HOURS.includes(d.hour) ? HOURS : [...HOURS, d.hour].sort((a, b) => a - b)).map((h) => <option key={h} value={h}>{h === d.hour && d.time && h === hourOf(d.time) ? fmtBlockTime(d) : fmtHour(h)}{h === peakHour ? " · peak" : ""}</option>)}</select></div>
-        <div><label style={fieldLabel}>How long</label><select value={d.dur} onChange={(e) => set("dur", Number(e.target.value))} style={inputBase}>{[...new Set([5, 15, 30, 45, 60, 90, 120, d.dur])].sort((a, b) => a - b).map((m) => <option key={m} value={m}>{m} min</option>)}</select></div>
+      <input aria-label="What is it?" autoFocus value={d.title} onChange={(e) => set("title", e.target.value)} style={{ ...inputBase, marginBottom: 12 }} />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10, marginBottom: 12 }}>
+        <div><label style={fieldLabel}>When</label><select aria-label="When" value={d.hour ?? ""} onChange={(e) => set("hour", e.target.value === "" ? null : Number(e.target.value))} style={inputBase}><option value="">Any time</option>{HOURS.map((h) => <option key={h} value={h}>{h === d.hour && d.time && h === hourOf(d.time) ? fmtBlockTime(d) : fmtHour(h)}{h === peakHour ? " · peak" : ""}</option>)}</select></div>
+        <div><label style={fieldLabel}>How long</label><select aria-label="How long" value={d.dur} onChange={(e) => set("dur", Number(e.target.value))} style={inputBase}>{[...new Set([5, 15, 30, 45, 60, 90, 120, d.dur])].sort((a, b) => a - b).map((m) => <option key={m} value={m}>{m} min</option>)}</select></div>
       </div>
       <label style={fieldLabel}>Kind · energy</label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 16 }}>{Object.entries(TYPE_META).map(([k, v]) => <button key={k} onClick={() => set("type", k)} style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "7px 12px", borderRadius: 999, background: d.type === k ? cwOf(v.cw).petal : T.paper, color: d.type === k ? "#fff" : T.inkSoft, border: `1px solid ${d.type === k ? cwOf(v.cw).petal : T.paperDeep}`, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><v.Icon size={12} color={d.type === k ? "#fff" : cwOf(v.cw).petal} /> {v.label} · {v.energy}</button>)}</div>
@@ -717,14 +932,15 @@ function IntentionSheet({ draft, onClose, onSave }) {
     </SheetShell>
   );
 }
-function VoiceSheet({ onClose, onParse }) {
+function VoiceSheet({ onClose, onParse, busy, error }) {
   const [text, setText] = useState("");
   return (
     <SheetShell title="Speak your plan" eyebrowText="Say it like you'd say it" accent={cwOf("plum").petal} onClose={onClose}>
       <div style={{ display: "grid", placeItems: "center", margin: "4px 0 14px" }}><span style={{ width: 64, height: 64, borderRadius: 999, background: `${cwOf("plum").petal}1F`, display: "grid", placeItems: "center" }}><Mic size={26} color={cwOf("plum").petal} /></span></div>
       <p style={{ fontFamily: SERIF, fontSize: 15, color: T.muted, textAlign: "center", margin: "0 0 14px", lineHeight: 1.5 }}>Type it the way you'd tell a friend — "deep work at 10" — and I'll lay it into your day.</p>
       <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Deep work at 10am…" style={{ ...inputBase, marginBottom: 14 }} />
-      <button onClick={() => text.trim() && onParse(text)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf("plum").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Lay it into my day</button>
+      {error && <p role="alert">{error}</p>}
+      <button disabled={busy} onClick={() => text.trim() && onParse(text)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf("plum").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Lay it into my day</button>
     </SheetShell>
   );
 }

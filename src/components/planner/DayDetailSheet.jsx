@@ -508,7 +508,7 @@ function MedsTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Main DayDetailSheet ───────────────────────────────────────────────────────
-export default function DayDetailSheet({ date, dayData: initialDayData, userId, onClose, onDataChanged }) {
+export default function DayDetailSheet({ date, dayData: initialDayData, userId, onClose, onDataChanged, onSchedule }) {
   const [activeTab, setActiveTab] = useState("summary");
   const [dayData, setDayData] = useState(initialDayData || { checkin: null, symptoms: [], habitLogs: [], tasks: [], meds: [], cycleEvents: [] });
 
@@ -561,7 +561,8 @@ export default function DayDetailSheet({ date, dayData: initialDayData, userId, 
             <p style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Day Log</p>
             <h3 style={{ fontSize: 20, fontWeight: 700, color: "var(--plum)", marginTop: 2 }}>{dateDisplay}</h3>
           </div>
-          <button onClick={onClose} style={{ width: 32, height: 32, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {onSchedule && <button data-open-schedule autoFocus onClick={onSchedule} style={{ fontSize: 13, fontWeight: 600, padding: "6px 10px" }}>Hour by hour</button>}
+          <button aria-label="Close day log" onClick={onClose} style={{ width: 32, height: 32, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <X style={{ width: 14, height: 14, color: "var(--mauve)" }} />
           </button>
         </div>
