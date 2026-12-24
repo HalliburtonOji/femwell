@@ -11,8 +11,14 @@ vi.mock("@/components/planner/DayDetailSheet",()=>({default:()=>null}));
 vi.mock("@/components/brand/PageTop",()=>({FwFloraHero:({title})=><h1>{title}</h1>}));
 vi.mock("@/components/brand/ClipboardSlider",()=>({Clipboard:({title,children})=><section aria-label={title}>{children}</section>,ClipboardSlider:({children})=><div>{children}</div>}));
 vi.mock("@/components/brand/flora",async importOriginal=>({...await importOriginal(),Bouquet:()=>null,Pollinator:()=>null}));
-const block={id:"block",user_id:"owner",title:"Read Pride and Prejudice",time:"09:45",category:"reading",source:"books",ref:"gutenberg:1342",repeat:"weekly",notes:"t:task;d:30;reading note:chapter 4",is_completed:false};
-beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.update.mockResolvedValue({});mock.remove.mockResolvedValue();});
+const today=new Date().toLocaleDateString("sv-SE");
+const block={date:today,id:"block",user_id:"owner",title:"Read Pride and Prejudice",time:"09:45",category:"reading",source:"books",ref:"gutenberg:1342",repeat:"weekly",notes:"t:task;d:30;reading note:chapter 4",is_completed:false};
+beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.update.mockImplementation(async(id,patch)=>{
+  const [original]=await mock.blocks();
+  const result={...original,...patch};
+  mock.blocks.mockResolvedValue([result]);
+  return result;
+});mock.remove.mockResolvedValue();});
 
 describe("Planner precise source returns and note preservation",()=>{
   it("changes the encoded controls while retaining every unrelated note verbatim",()=>{
@@ -30,6 +36,25 @@ describe("Planner precise source returns and note preservation",()=>{
 });
 
 describe("Planner actual edit and failure lifecycle",()=>{
+  it("loads one owned day, covers 24 hours and avoids an invented cycle",async()=>{
+    render(<PlannerEliteShell/>);
+    await screen.findAllByText(/Read Pride and Prejudice/,{}, {timeout:5000});
+    expect(mock.blocks).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Follicular · Day 1/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Cycle not logged/).length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-planner-hour="0"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-planner-hour="23"]')).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-planner-hour]")).toHaveLength(23);
+  });
+  it("keeps an edit open if the response is successful but the saved block is unchanged",async()=>{
+    mock.update.mockResolvedValue({id:"block"});
+    render(<PlannerEliteShell/>);
+    fireEvent.click(await screen.findByRole("button",{name:/Read Pride and Prejudice.*Task/}));
+    fireEvent.change(await screen.findByDisplayValue(block.title),{target:{value:"New title"}});
+    fireEvent.click(screen.getByRole("button",{name:"Save",exact:true}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your draft is still here.");
+    expect(screen.getByDisplayValue("New title")).toBeVisible();
+  });
   it.each([5,7])("opens and saves an exact joy at its stored %i minutes and precise time",async minutes=>{
     const joy={...block,title:"Let the kettle win",time:"19:10",source:"lifestyle",ref:"joy:quiet-kettle",notes:`d:${minutes};A small pause`,category:"wellbeing"};
     mock.blocks.mockResolvedValue([joy]);render(<PlannerEliteShell/>);
@@ -64,6 +89,8 @@ describe("Planner actual edit and failure lifecycle",()=>{
     let finish;mock.update.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
     fireEvent.click(screen.getByRole("button",{name:"Save",exact:true}));expect(title).toBeDisabled();expect(screen.getByRole("button",{name:"Saving…"})).toBeDisabled();
     expect(screen.getByRole("link",{name:"Open this book",exact:true})).toHaveAttribute("aria-disabled","true");
+    await waitFor(()=>expect(finish).toBeDefined());
+    mock.blocks.mockResolvedValue([{...block,...mock.update.mock.calls.at(-1)[1]}]);
     await act(async()=>finish({id:"block"}));await waitFor(()=>expect(screen.queryByDisplayValue("One more chapter, please")).not.toBeInTheDocument());
     expect(mock.update).toHaveBeenLastCalledWith("block",expected);expect(container).toHaveTextContent("One more chapter, please");
     expect(screen.getByRole("link",{name:"Open this book: One more chapter, please"})).toHaveAttribute("href","/BookReader?gutenberg_id=1342");
