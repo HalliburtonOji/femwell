@@ -99,6 +99,28 @@ it("keeps the draft after a failed write and lets the user retry", async () => {
   expect(api.create).toHaveBeenCalledTimes(2);
 });
 
+it("waits for an earlier timed-out event request instead of creating a duplicate", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish;
+    api.create.mockImplementationOnce(row => new Promise(resolve => {
+      finish = () => resolve({ id: "late", ...row });
+    }));
+    open("event", { ...context, scope: "planner-calendar" });
+    fillName();
+    click("Save");
+    await act(async () => { await vi.advanceTimersByTimeAsync(6001); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Your draft is still here");
+    expect(screen.getByLabelText("Event name")).toBeDisabled();
+    click("Save");
+    await act(async () => { finish(); });
+    expect(api.create).toHaveBeenCalledOnce();
+    expect(getLoggerState().savedEvent?.id).toBe("late");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("checks a sparse event receipt by exact ID and retries only the read", async () => {
   api.create.mockResolvedValue({ id: "created" });
   open("event");

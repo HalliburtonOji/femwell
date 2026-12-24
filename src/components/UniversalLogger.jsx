@@ -757,6 +757,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
   }, [error]);
   const savedSymptoms = useRef(new Set());
   const pendingEvent = useRef(null);
+  const creatingEvent = useRef(null);
   const requiresConfirmation = isEvent || fromCalendar;
   const dayLabel = validDay(selectedDay) && new Date(selectedDay + "T12:00:00").toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" });
   function set(k, v) { setValues((p) => ({ ...p, [k]: v })); }
@@ -969,7 +970,15 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           // A sparse acknowledgement needs an exact read-back. Retry that
           // read instead of creating a second event for the same draft.
           if (pendingEvent.current && pendingEvent.current.user_id !== user_id) throw new Error("Account changed");
-          const row = pendingEvent.current || await withTimeout(base44.entities.PlannerItems.create(payload), 6000, "Event save");
+          // A timeout leaves the original request running. Keep the same draft
+          // and await its receipt on retry instead of sending another create.
+          if (creatingEvent.current && creatingEvent.current.userId !== user_id) throw new Error("Account changed");
+          if (!pendingEvent.current && !creatingEvent.current) {
+            const request = base44.entities.PlannerItems.create(payload);
+            creatingEvent.current = { userId: user_id, request };
+            request.catch(() => { creatingEvent.current = null; });
+          }
+          const row = pendingEvent.current || await withTimeout(creatingEvent.current.request, 6000, "Event save");
           const matches = item => item?.id && item.id === row?.id && item.user_id === user_id &&
             item.date === payload.date && item.time === payload.time && item.title === payload.title &&
             (!fromCalendar || item.notes === payload.notes);
@@ -1195,7 +1204,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
         </span>
         <h2 style={formTitle}>{config.title}{!isEvent && dayLabel && ` · ${dayLabel}`}</h2>
       </div>
-      <fieldset disabled={saving || !!pendingEvent.current || savedSymptoms.current.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <fieldset disabled={saving || !!creatingEvent.current || !!pendingEvent.current || savedSymptoms.current.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {config.fields.map((f) => (
           <Field key={f.key} field={f} value={values[f.key]} onChange={(v) => set(f.key, v)} />
         ))}
