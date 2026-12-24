@@ -63,11 +63,11 @@ it.each([["event", "Event name"], ["meal", "What did you eat? Describe naturally
   },
 );
 
-it("prefills the chosen slot, honours edits and returns only the confirmed event", async () => {
+it.each(["today-calendar", "planner-calendar"])("%s prefills the chosen slot, honours edits and returns only the confirmed event", async scope => {
   const snapshots = [];
   const unsubscribe = subscribeLoggerState(() => snapshots.push(getLoggerState()));
   try {
-    open("event");
+    open("event", { ...context, scope });
     expect(screen.getByRole("dialog", { name: "Event" })).toBeVisible();
     expect(screen.getByLabelText("Event name")).toHaveFocus();
     expect(screen.getByLabelText("Date")).toHaveValue(day);

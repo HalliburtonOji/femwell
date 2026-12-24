@@ -62,6 +62,10 @@ let _state = { open: false, type: null, ctx: null, savedEvent: null, savedType: 
 const _subs = new Set();
 function _notify() { for (const fn of _subs) fn(); }
 
+export function isCalendarRequest(ctx) {
+  return ctx?.scope === "today-calendar" || ctx?.scope === "planner-calendar";
+}
+
 /**
  * Programmatically open the Universal Logger. Pass a type id to skip the
  * type grid and go straight to that form. Valid types:
@@ -738,7 +742,7 @@ function validDay(date) {
 
 export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
   const config = TYPE_CONFIG[type.id];
-  const fromCalendar = ctx?.scope === "today-calendar";
+  const fromCalendar = isCalendarRequest(ctx);
   const isEvent = type.id === "event";
   const selectedDay = fromCalendar ? ctx.date : null;
   const [values, setValues] = useState(() => isEvent && ctx ? {

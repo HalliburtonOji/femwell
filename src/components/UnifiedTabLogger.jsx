@@ -35,6 +35,7 @@ import {
   closeLogger,
   subscribeLoggerState,
   getLoggerState,
+  isCalendarRequest,
   TYPES,
   TypeGrid,
   DetailForm,
@@ -2324,7 +2325,7 @@ function AddTab({ initialTypeId, ctx, onClose, onSaved, onSavingChange }) {
     <div className="fw-sheet-safe" style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "10px 16px 16px" }}>
       {picked ? (
         <>
-          {ctx?.scope !== "today-calendar" && <div style={{
+          {!isCalendarRequest(ctx) && <div style={{
             display: "flex", alignItems: "center", gap: 8, marginBottom: 10,
             fontSize: 10, letterSpacing: "0.18em", textTransform: "uppercase",
             color: T.muted, fontWeight: 700,
@@ -2350,7 +2351,7 @@ function AddTab({ initialTypeId, ctx, onClose, onSaved, onSavingChange }) {
 export default function UnifiedTabLogger() {
   const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
   const { open, type, ctx } = request;
-  const fromCalendar = ctx?.scope === "today-calendar";
+  const fromCalendar = isCalendarRequest(ctx);
   const [tab, setTab] = useState(null);
   const [saving, setSaving] = useState(false);
   const sheet = useRef(null);
