@@ -18,6 +18,8 @@
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
+import * as Dialog from "@radix-ui/react-dialog";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
   T, SERIF, UI, PAPER_BG, Heart, Eyebrow, Script, Hand, InkFilter, useEditorialFonts,
   PHASE_COLORS, PHASE_LABEL,
@@ -123,8 +125,8 @@ function PhaseRing({ phase, day, cycleLen, showMarker = true, size = 296, childr
   );
 }
 
-const ICON_DISC = (Icon, accent) => (
-  <span style={{ width: 32, height: 32, borderRadius: 9, background: T.wax, border: `1px solid ${T.paperDeep}`, display: "grid", placeItems: "center", flexShrink: 0 }}>
+const ICON_DISC = (Icon, accent, clean = false) => (
+  <span style={{ width: 32, height: 32, borderRadius: 9, background: clean ? C.sunk : T.wax, border: `1px solid ${clean ? C.hair : T.paperDeep}`, display: "grid", placeItems: "center", flexShrink: 0 }}>
     <Icon size={16} strokeWidth={1.7} color={accent} />
   </span>
 );
@@ -321,6 +323,14 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
   const [growStage, setGrowStage] = useState(0);
+
+  useEffect(() => {
+    if (!routeActive) {
+      setJumpOpen(false);
+      setCalOpen(false);
+      setSheet(null);
+    }
+  }, [routeActive]);
 
   useEffect(() => {
     let alive = true;
@@ -581,7 +591,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const pickMode = (modes, offset) => { const list = modes.filter(Boolean); if (!list.length) return null; return list[(((daySeed + offset) % list.length) + list.length) % list.length]; };
   const audioUrl = listen ? (listen.audio_url || listen.audio_file_url || listen.episode_url || listen.media_url || listen.content_url || null) : null;
   const foryouItem = foryouItems[0];
-  const foryouHref = foryouItem?.id ? `/LifestyleDetail?id=${encodeURIComponent(foryouItem.id)}` : "/Lifestyle";
+  const foryouHref = foryouItem?.id ? `/LifestyleDetail?id=${encodeURIComponent(foryouItem.id)}&from=today` : "/Lifestyle";
 
   const health = buildHealthInsight({ phase, cycleDay: cycle.cycleDay, season, symptoms, hasCycle });
   const nutI = buildNutritionInsight(nut, phase);
@@ -637,7 +647,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
       const accent = T.gold;
       const modes = [
         { tag: "Your moon", hook: `Tonight: ${moon.name.toLowerCase()}`, line: `${moon.line}. Your sky, read against where you are.`, visual: <MoonGlyph frac={moon.frac} size={92} />, flower: "violet", action: { type: "deeplink", Icon: Star, label: horo ? "Today's reading" : "Read your sky", href: "/Lifestyle?tab=horoscope" } },
-        listen && { tag: "Listen", hook: clip(listen.title, 52), line: listen.source_name ? `${listen.source_name} · today’s episode` : "One for your ears today.", flower: "bluebell", action: { type: "audio", url: audioUrl, title: listen.title, href: listenHref, Icon: Headphones } },
+        listen && { tag: "Listen", hook: clip(listen.title, 52), line: listen.source_name ? `${listen.source_name} · today’s episode` : "One for your ears today.", flower: "bluebell", action: { type: "audio", id: listen.id, url: audioUrl, title: listen.title, href: listenHref, Icon: Headphones } },
         content.book && { tag: "Book of the day", hook: clip(content.book.title, 46), line: content.book.author ? `${content.book.author} — opens straight in the reader, full screen.` : "Opens straight in the reader, full screen.", flower: "rose", action: { type: "deeplink", Icon: BookOpen, label: "Open in the reader", href: bookHref } },
         content.story && { tag: "Daily story", hook: clip(storyTitle, 44), line: content.story.segment_text ? clip(storyPreview(content.story.segment_text), 80) : "A chapter you can read now.", flower: "poppy", action: { type: "deeplink", Icon: Feather, label: "Read today's chapter", href: "/Lifestyle?tab=daily_story" } },
         foryouItem && { tag: foryouItem.provider === "FEMWELL_AI" ? "AI archive" : "Lifestyle", hook: clip(foryouItem.title, 50), line: foryouItem.provider === "FEMWELL_AI" ? "An older piece. Source check pending." : "From Lifestyle. Open if it grabs you.", flower: "primrose", action: { type: "deeplink", Icon: Sparkles, label: "Open this", href: foryouHref, internal: true } },
@@ -740,24 +750,23 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   return (
     <div className="fwc-anim" style={{ ...PAPER_BG, minHeight: "100vh", color: T.ink, paddingBottom: 96, position: "relative", overflow: "hidden" }}>
       <InkFilter />
+      <style>{CLEAN_CSS}</style>
       <style>{`@keyframes fwSheetIn{from{transform:translateY(100%)}to{transform:translateY(0)}}@keyframes fwScrimIn{from{opacity:0}to{opacity:1}}@keyframes fwFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.fw-hrow{scrollbar-width:none}.fw-hrow::-webkit-scrollbar{display:none}@media (prefers-reduced-motion:reduce){.fw-sheet-anim,.fw-scrim-anim,.fw-fade{animation:none!important}}${floraKeyframes}`}</style>
 
       {/* STICKY JUMP-TO — slides down once the masthead has scrolled away, then follows the scroll so
           the switcher stays reachable. Slim cream chrome bar (translucent + blur), hairline + soft
           shadow; never overlaps the greeting (that lives in the scrolled-away masthead) and reads as
           chrome rather than a blob over the cards. Below the sheets (z 200+), above page content. */}
-      <div aria-hidden={!pinned} style={{
+      <div aria-hidden={!pinned} inert={pinned ? undefined : ""} style={{
         position: "fixed", top: 0, left: 0, right: 0, zIndex: 30,
         transform: pinned ? "translateY(0)" : "translateY(-100%)", opacity: pinned ? 1 : 0,
         transition: reduceMotion() ? "none" : "transform .28s cubic-bezier(.32,.72,.24,1), opacity .2s ease",
         pointerEvents: pinned ? "auto" : "none",
       }}>
         <div style={{ background: "rgba(244,239,227,0.9)", backdropFilter: "blur(7px)", WebkitBackdropFilter: "blur(7px)", borderBottom: `1px solid ${T.paperDeep}`, boxShadow: pinned ? "0 2px 12px rgba(58,44,26,0.07)" : "none" }}>
-          <div style={{ maxWidth: 430, margin: "0 auto", padding: "9px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: T.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
-              Today{hasCycle ? ` · ${PHASE_LABEL[phase]}` : ""}
-            </span>
-            <JumpToButton onClick={() => setJumpOpen(true)} />
+          <div style={{ maxWidth: 430, margin: "0 auto", padding: "9px 16px", display: "flex", alignItems: "center", gap: 10 }}>
+            <JumpToButton onClick={() => setJumpOpen(true)} style={{ minHeight: 44 }} />
+            <span className="sr-only">Today{hasCycle ? ` · ${PHASE_LABEL[phase]}` : ""}</span>
           </div>
         </div>
       </div>
@@ -769,20 +778,20 @@ export default function TodayClipboardDemo({ routeActive = true }) {
       <div style={{ position: "absolute", top: 760, left: -26, pointerEvents: "none", zIndex: 0 }}><VineMotifV2 color={T.gold} color2={T.sage} opacity={0.08} w={150} flip /></div>
       <div style={{ position: "absolute", top: 1520, right: -24, pointerEvents: "none", zIndex: 0 }}><VineMotifV2 color={T.sage} color2={T.gold} opacity={0.08} w={150} /></div>
 
-      <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0", position: "relative", zIndex: 1 }}>
+      <div style={{ maxWidth: 430, margin: "0 auto", padding: "calc(54px + env(safe-area-inset-top, 0px)) 16px 0", position: "relative", zIndex: 1 }}>
         {/* date row — calendar icon (LEFT) · greeting+date (CENTER) · Jump-to (RIGHT).
             A 3-column flex (not absolute overlays) so neither control ever covers the greeting
             (Halli: swap Jump-to ↔ calendar, fix the overlap). The centre wraps before it truncates. */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 6 }}>
           <button onClick={() => setCalOpen(true)} aria-label="Open your cycle calendar" title="Cycle calendar"
-            style={{ flexShrink: 0, width: 38, height: 38, borderRadius: 12, border: `1px solid ${T.paperDeep}`, background: T.paperHi, display: "grid", placeItems: "center", cursor: "pointer" }}>
+            style={{ flexShrink: 0, width: 44, height: 44, borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, display: "grid", placeItems: "center", cursor: "pointer" }}>
             <CalendarHeart size={19} color={phaseColor} strokeWidth={1.8} />
           </button>
           <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}>
             <TodIcon size={14} color={T.muted} style={{ flexShrink: 0 }} />
             <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: T.muted, textAlign: "center", lineHeight: 1.3 }}>{TODS[tod].label} · {longDate()}</span>
           </div>
-          <div style={{ flexShrink: 0 }}><JumpToButton onClick={() => setJumpOpen(true)} /></div>
+          <div style={{ flexShrink: 0 }}><JumpToButton onClick={() => setJumpOpen(true)} style={{ minHeight: 44 }} /></div>
         </div>
 
         {/* (1) HERO — real companion bloom inside the real cycle ring */}
@@ -983,9 +992,9 @@ export default function TodayClipboardDemo({ routeActive = true }) {
         </div>
       </div>
 
-      {sheet && <ActionSheet sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
-      {jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
-      {calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
+      {routeActive && sheet && <ActionSheet sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
+      {routeActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
+      {routeActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
       {ceremony && routeActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
     </div>
   );
@@ -1014,16 +1023,16 @@ function FirstOpenCeremony({ cForm, cAccent, cName, growStage, onSkip }) {
   useScrollLock(true);
   return (
     <div onClick={onSkip} role="dialog" aria-label="Welcome"
-      style={{ position: "fixed", inset: 0, zIndex: 300, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, ...PAPER_BG, animation: "fwScrimIn .4s ease both" }}>
+      style={{ position: "fixed", inset: 0, zIndex: 300, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, ...CLEAN_BG, animation: "fwScrimIn .4s ease both" }}>
       <div style={{ transition: "transform .5s ease" }}>
         <Bloom form={cForm} stageIdx={growStage} color={cAccent} accent={T.gold} bright size={210} />
       </div>
       <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
         <Heart size={14} />
-        <Script size={34} color={T.ink}>Meet {cName}</Script>
+        <Script size={34} color={C.ink} carve={false} style={{ textShadow: "none" }}>Meet {cName}</Script>
       </div>
-      <Hand size={17} color={T.muted} style={{ textAlign: "center", maxWidth: 300, lineHeight: 1.5 }}>She grows from everything you already do — a line, a meal, a kept evening. Rest is part of it.</Hand>
-      <button onClick={onSkip} style={{ marginTop: 8, background: "transparent", border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "7px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, cursor: "pointer" }}>Begin</button>
+      <Hand size={17} color={C.slate} carve={false} style={{ textAlign: "center", maxWidth: 300, lineHeight: 1.5 }}>She grows from everything you already do — a line, a meal, a kept evening. Rest is part of it.</Hand>
+      <button onClick={onSkip} style={{ marginTop: 8, minHeight: 44, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "7px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.ink, cursor: "pointer" }}>Begin</button>
     </div>
   );
 }
@@ -1073,8 +1082,51 @@ function doWrite(kind, { uid, cycle, text, picked, mealType }) {
     } catch { /* fail-open */ }
   })();
 }
-function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
+// Today's cached page can be hidden or animated while its sheet is open.
+// A viewport portal keeps the sheet's focus and scroll boundary independent.
+function TodaySheet({ title, onClose, children, nested, height = "86dvh" }) {
   useScrollLock(true);
+  const opener = useRef(document.activeElement);
+  const panel = useRef(null);
+  const nestedPanel = useRef(null);
+  const nestedOpener = useRef(null);
+  useEffect(() => {
+    if (!nested) {
+      nestedOpener.current?.focus({ preventScroll: true });
+      nestedOpener.current = null;
+      return;
+    }
+    if (panel.current?.contains(document.activeElement)) nestedOpener.current = document.activeElement;
+    nestedPanel.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [nested]);
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Content className="fw-clean fw-scrim-anim" aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+        }}
+        onEscapeKeyDown={event => { if (nested) event.preventDefault(); }}
+        onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+        style={{ position: "fixed", inset: 0, zIndex: 220, display: "flex", alignItems: "flex-end", justifyContent: "center", background: "rgba(25,21,16,0.38)", animation: "fwScrimIn .22s ease both" }}>
+        <Dialog.Title className="sr-only">{title}</Dialog.Title>
+        <div ref={panel} inert={nested ? "" : undefined} className="fw-sheet-anim fw-sheet-safe"
+          style={{ ...CLEAN_BG, color: C.ink, width: "100%", maxWidth: 460, borderRadius: "22px 22px 0 0", padding: "18px", maxHeight: height, overflowY: "auto", overscrollBehavior: "contain", boxShadow: CLEAN_SHADOW, animation: "fwSheetIn .3s ease both" }}>
+          {children}
+        </div>
+        {nested && <div ref={nestedPanel}>{nested}</div>}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+const sheetCloseStyle = {
+  background: C.surface, border: `1px solid ${C.hair}`, borderRadius: "50%",
+  cursor: "pointer", color: C.ink, width: 44, height: 44, display: "grid", placeItems: "center",
+};
+
+// The existing action writes remain guarded and asynchronous.
+function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
   const cfg = SHEETS[sheetKey] || SHEETS.line;
   const [text, setText] = useState("");
   const [picked, setPicked] = useState([]);
@@ -1082,104 +1134,101 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
   const [mealType, setMealType] = useState("Breakfast");
   const [method, setMethod] = useState("recents");
   const [saved, setSaved] = useState(false);
-  useEffect(() => { const onKey = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [onClose]);
+  const closeTimer = useRef(null);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
   const canSave = saved ? false : (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
   const save = () => {
     if (saved) return;
     setSaved(true);
     doWrite(sheetKey, { uid, cycle, text, picked, mealType });   // real, guarded, fire-and-forget
     onSaved && onSaved();
-    setTimeout(onClose, 1400);
+    closeTimer.current = setTimeout(onClose, 1400);
   };
   const toggleChip = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
-  const inputStyle = { width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: T.ink, outline: "none" };
+  const inputStyle = { width: "100%", boxSizing: "border-box", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: C.ink, outline: "none" };
   return (
-    <div role="dialog" aria-modal="true" aria-label={cfg.title} className="fw-scrim-anim"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{ position: "fixed", inset: 0, zIndex: 200, display: "flex", alignItems: "flex-end", justifyContent: "center", background: "rgba(11,8,5,0.42)", animation: "fwScrimIn .22s ease both" }}>
-      <div onClick={(e) => e.stopPropagation()} className="fw-sheet-anim" style={{ background: T.paperHi, width: "100%", maxWidth: 460, borderRadius: "20px 20px 0 0", padding: "18px 18px 26px", maxHeight: "86vh", overflowY: "auto", overscrollBehavior: "contain", boxShadow: "0 -8px 32px rgba(11,8,5,0.22)", animation: "fwSheetIn .3s cubic-bezier(.32,.72,.24,1) both" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: cfg.accent }}>{cfg.eyebrow} · on Today</span>
-          <button type="button" onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 4, display: "inline-flex" }}><X size={18} /></button>
-        </div>
-        <h2 style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, fontWeight: 600, color: T.ink, margin: "0 0 12px", lineHeight: 1.2 }}>{cfg.title}</h2>
-
-        {saved ? (
-          <div className="fw-fade" style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 0 4px", animation: "fwFadeUp .3s ease both" }}>
-            <span style={{ width: 30, height: 30, borderRadius: 99, background: T.sage, display: "grid", placeItems: "center", flexShrink: 0 }}><Check size={17} color="#fff" strokeWidth={3} /></span>
-            <span style={{ fontFamily: SERIF, fontSize: 17, color: T.ink, lineHeight: 1.45 }}>{cfg.done}</span>
-          </div>
-        ) : (
-          <>
-            {cfg.prompt && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 17, color: T.inkSoft, margin: "0 0 12px", lineHeight: 1.45 }}>{cfg.prompt}</p>}
-            {cfg.kind === "text" && <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} placeholder={cfg.placeholder} style={inputStyle} autoFocus />}
-            {cfg.kind === "meal" && (() => {
-              const METHODS = [
-                { key: "search", Icon: Search, label: "Search" }, { key: "recents", Icon: Clock, label: "Recents" },
-                { key: "snap", Icon: Camera, label: "Snap" }, { key: "say", Icon: Mic, label: "Say" }, { key: "scan", Icon: ScanLine, label: "Scan" },
-              ];
-              const RECENTS = [
-                { name: "Porridge with seeds & berries", meta: "240 kcal · iron-rich", tag: "frequent" },
-                { name: "Greek yogurt & honey", meta: "180 kcal · protein 15g" },
-                { name: "Spinach & lentil salad", meta: "320 kcal · iron-rich" },
-                { name: "Katsu curry (meal deal)", meta: "640 kcal" },
-                { name: "Banana", meta: "90 kcal" },
-              ];
-              const toggleFood = (n) => setPicked((p) => p.includes(n) ? p.filter((x) => x !== n) : [...p, n]);
-              return (
-                <>
-                  <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-                    {["Breakfast", "Lunch", "Dinner", "Snack"].map((m) => { const on = mealType === m; return <button key={m} type="button" onClick={() => setMealType(m)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "7px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : T.paperDeep}`, background: on ? cfg.accent : "transparent", color: on ? "#fff" : T.muted }}>{m}</button>; })}
-                  </div>
-                  <div style={{ display: "flex", gap: 7, marginBottom: 12 }}>
-                    {METHODS.map((mt) => { const on = method === mt.key; return (
-                      <button key={mt.key} type="button" onClick={() => setMethod(mt.key)} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "9px 2px", borderRadius: 12, cursor: "pointer", border: `1px solid ${on ? cfg.accent : T.paperDeep}`, background: on ? `${cfg.accent}14` : "transparent" }}>
-                        <mt.Icon size={18} color={on ? cfg.accent : T.muted} strokeWidth={1.8} /><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: on ? cfg.accent : T.muted }}>{mt.label}</span>
-                      </button>); })}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 9, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", marginBottom: 12 }}>
-                    <Search size={16} color={T.muted} />
-                    <input value={text} onChange={(e) => setText(e.target.value)} placeholder={method === "scan" ? "Point at a barcode…" : method === "say" ? "“I had porridge and a banana…”" : "Search foods (CoFID + branded)…"} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
-                  </div>
-                  <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: T.muted, margin: "0 0 8px" }}>Recent &amp; quick-add</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {RECENTS.map((f) => { const on = picked.includes(f.name); return (
-                      <button key={f.name} type="button" onClick={() => toggleFood(f.name)} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", background: on ? `${cfg.accent}12` : T.paper, border: `1px solid ${on ? cfg.accent : T.paperDeep}`, borderRadius: 12, padding: "11px 13px", cursor: "pointer" }}>
-                        <span style={{ flex: 1 }}>
-                          <span style={{ display: "block", fontFamily: SERIF, fontSize: 16, color: T.ink, lineHeight: 1.3 }}>{f.name}</span>
-                          <span style={{ display: "block", fontFamily: UI, fontSize: 13, color: T.muted, marginTop: 2 }}>{f.meta}{f.tag ? ` · ${f.tag}` : ""}</span>
-                        </span>
-                        <span style={{ width: 28, height: 28, borderRadius: 99, flexShrink: 0, display: "grid", placeItems: "center", background: on ? cfg.accent : "transparent", border: `1.5px solid ${on ? cfg.accent : T.paperDeep}`, color: "#fff" }}>{on ? <Check size={15} strokeWidth={3} /> : <Plus size={15} color={T.muted} />}</span>
-                      </button>); })}
-                  </div>
-                </>
-              );
-            })()}
-            {cfg.kind === "water" && (() => {
-              const stepBtn = { width: 52, height: 52, borderRadius: 14, border: `1.5px solid ${cfg.accent}`, background: "transparent", color: cfg.accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 };
-              return (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "4px 0 8px" }}>
-                  <button type="button" onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
-                  <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: T.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses + 1} of 6 glasses</span>
-                  <button type="button" onClick={() => setGlasses((g) => Math.min(7, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
-                </div>
-              );
-            })()}
-            {cfg.kind === "chips" && (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {cfg.chips.map((c) => { const on = picked.includes(c); return <button key={c} type="button" onClick={() => toggleChip(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : T.paperDeep}`, background: on ? cfg.accent : "transparent", color: on ? "#fff" : T.muted }}>{c}</button>; })}
-              </div>
-            )}
-            {cfg.kind === "begin" && <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, margin: 0, lineHeight: 1.5 }}>Find a comfortable spot. When you're ready, we'll move slowly from your toes to the crown of your head.</p>}
-
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 16 }}>
-              <button type="button" onClick={save} disabled={!canSave} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: cfg.accent, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: canSave ? "pointer" : "default", opacity: canSave ? 1 : 0.5 }}><Send size={15} /> {cfg.cta}</button>
-              <a href={cfg.full} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 3 }}>or open the full page <ChevronRight size={14} /></a>
-            </div>
-          </>
-        )}
+    <TodaySheet title={cfg.title} onClose={onClose}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+        <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: C.slate }}>{cfg.eyebrow} · on Today</span>
+        <button type="button" onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={18} /></button>
       </div>
-    </div>
+      <h2 style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, fontWeight: 600, color: C.ink, margin: "0 0 12px", lineHeight: 1.2 }}>{cfg.title}</h2>
+
+      {saved ? (
+        <div className="fw-fade" style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 0 4px", animation: "fwFadeUp .3s ease both" }}>
+          <span style={{ width: 30, height: 30, borderRadius: 99, background: T.sage, display: "grid", placeItems: "center", flexShrink: 0 }}><Check size={17} color="#fff" strokeWidth={3} /></span>
+          <span style={{ fontFamily: SERIF, fontSize: 17, color: C.ink, lineHeight: 1.45 }}>{cfg.done}</span>
+        </div>
+      ) : (
+        <>
+          {cfg.prompt && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 17, color: C.ink, margin: "0 0 12px", lineHeight: 1.45 }}>{cfg.prompt}</p>}
+          {cfg.kind === "text" && <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} aria-label={cfg.title} placeholder={cfg.placeholder} style={inputStyle} autoFocus />}
+          {cfg.kind === "meal" && (() => {
+            const METHODS = [
+              { key: "search", Icon: Search, label: "Search" }, { key: "recents", Icon: Clock, label: "Recents" },
+              { key: "snap", Icon: Camera, label: "Snap" }, { key: "say", Icon: Mic, label: "Say" }, { key: "scan", Icon: ScanLine, label: "Scan" },
+            ];
+            const RECENTS = [
+              { name: "Porridge with seeds & berries", meta: "240 kcal · iron-rich", tag: "frequent" },
+              { name: "Greek yogurt & honey", meta: "180 kcal · protein 15g" },
+              { name: "Spinach & lentil salad", meta: "320 kcal · iron-rich" },
+              { name: "Katsu curry (meal deal)", meta: "640 kcal" },
+              { name: "Banana", meta: "90 kcal" },
+            ];
+            const toggleFood = (n) => setPicked((p) => p.includes(n) ? p.filter((x) => x !== n) : [...p, n]);
+            return (
+              <>
+                <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+                  {["Breakfast", "Lunch", "Dinner", "Snack"].map((m) => { const on = mealType === m; return <button key={m} type="button" onClick={() => setMealType(m)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "7px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? cfg.accent : "transparent", color: on ? C.ink : C.slate }}>{m}</button>; })}
+                </div>
+                <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 12 }}>
+                  {METHODS.map((mt) => { const on = method === mt.key; return (
+                    <button key={mt.key} type="button" onClick={() => setMethod(mt.key)} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "9px 2px", borderRadius: 12, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? `${cfg.accent}14` : "transparent" }}>
+                      <mt.Icon size={18} color={on ? cfg.accent : C.slate} strokeWidth={1.8} /><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: on ? cfg.accent : C.slate }}>{mt.label}</span>
+                    </button>); })}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 9, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "11px 13px", marginBottom: 12 }}>
+                  <Search size={16} color={C.slate} />
+                  <input value={text} onChange={(e) => setText(e.target.value)} aria-label="Meal details" placeholder={method === "scan" ? "Point at a barcode…" : method === "say" ? "“I had porridge and a banana…”" : "Search foods (CoFID + branded)…"} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", fontFamily: SERIF, fontSize: 16, color: C.ink, outline: "none" }} />
+                </div>
+                <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: C.slate, margin: "0 0 8px" }}>Recent &amp; quick-add</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {RECENTS.map((f) => { const on = picked.includes(f.name); return (
+                    <button key={f.name} type="button" onClick={() => toggleFood(f.name)} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", background: on ? `${cfg.accent}12` : C.surface, border: `1px solid ${on ? cfg.accent : C.hair}`, borderRadius: 12, padding: "11px 13px", cursor: "pointer" }}>
+                      <span style={{ flex: 1 }}>
+                        <span style={{ display: "block", fontFamily: SERIF, fontSize: 16, color: C.ink, lineHeight: 1.3 }}>{f.name}</span>
+                        <span style={{ display: "block", fontFamily: UI, fontSize: 13, color: C.slate, marginTop: 2 }}>{f.meta}{f.tag ? ` · ${f.tag}` : ""}</span>
+                      </span>
+                      <span style={{ width: 28, height: 28, borderRadius: 99, flexShrink: 0, display: "grid", placeItems: "center", background: on ? cfg.accent : "transparent", border: `1.5px solid ${on ? cfg.accent : C.hair}`, color: C.ink }}>{on ? <Check size={15} strokeWidth={3} /> : <Plus size={15} color={C.slate} />}</span>
+                    </button>); })}
+                </div>
+              </>
+            );
+          })()}
+          {cfg.kind === "water" && (() => {
+            const stepBtn = { width: 52, height: 52, borderRadius: 14, border: `1.5px solid ${cfg.accent}`, background: "transparent", color: cfg.accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 };
+            return (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "4px 0 8px" }}>
+                <button type="button" onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
+                <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: C.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses + 1} of 6 glasses</span>
+                <button type="button" onClick={() => setGlasses((g) => Math.min(7, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
+              </div>
+            );
+          })()}
+          {cfg.kind === "chips" && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {cfg.chips.map((c) => { const on = picked.includes(c); return <button key={c} type="button" onClick={() => toggleChip(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? cfg.accent : "transparent", color: on ? C.ink : C.slate }}>{c}</button>; })}
+            </div>
+          )}
+          {cfg.kind === "begin" && <p style={{ fontFamily: SERIF, fontSize: 16, color: C.ink, margin: 0, lineHeight: 1.5 }}>Find a comfortable spot. When you're ready, we'll move slowly from your toes to the crown of your head.</p>}
+
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
+            <button type="button" onClick={save} disabled={!canSave} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: cfg.accent, color: cfg.accent === C.crimson ? C.surface : C.ink, border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: canSave ? "pointer" : "default", opacity: canSave ? 1 : 0.5 }}><Send size={15} /> {cfg.cta}</button>
+            <a href={cfg.full} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 3 }}>or open the full page <ChevronRight size={14} /></a>
+          </div>
+        </>
+      )}
+    </TodaySheet>
   );
 }
 
@@ -1232,9 +1281,9 @@ function TodayCard({ card, uid, cycle, onSheet, onTend }) {
         )}
         <div style={{ marginTop: "auto", paddingTop: 6 }}>
           <InlineAction action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
-          <a href={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
+          <Link to={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
             {card.open.label} <ChevronRight size={14} />
-          </a>
+          </Link>
         </div>
       </div>
     </section>
@@ -1249,7 +1298,7 @@ function InlineAction({ action, accent, uid, cycle, onSheet, onTend }) {
   const { type } = action || {};
   if (type === "deeplink") { const A = action.Icon || ChevronRight; return action.internal ? <Link to={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</Link> : <a href={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</a>; }
   if (type === "sheet") { const A = action.Icon || Plus; return <button onClick={() => onSheet(action.sheet)} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>; }
-  if (type === "audio") return <AudioAction action={action} accent={accent} />;
+  if (type === "audio") return <AudioAction key={action.id} action={action} accent={accent} />;
   if (type === "water") return <WaterAction action={action} accent={accent} uid={uid} />;
   if (type === "check") return <CheckAction action={action} accent={accent} uid={uid} onTend={onTend} />;
   if (type === "compose") return <ComposeAction action={action} accent={accent} uid={uid} cycle={cycle} onTend={onTend} />;
@@ -1275,12 +1324,12 @@ function AudioAction({ action, accent }) {
     </div>
   );
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 12, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `3px solid ${accent}`, borderRadius: 12, padding: "11px 13px" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 12, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "11px 13px" }}>
       <button ref={playRef} onClick={toggle} aria-label={playing ? "Pause" : "Play"} style={{ flexShrink: 0, width: 46, height: 46, borderRadius: 999, background: accent, color: T.ink, border: "none", display: "grid", placeItems: "center", cursor: "pointer" }}>
         {playing ? <Pause size={20} /> : <Play size={20} style={{ marginLeft: 2 }} />}
       </button>
       <div style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: accent, letterSpacing: "0.04em" }}>{playing ? "Playing — right here" : "Play inline"}</div>
+        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, letterSpacing: "0.04em" }}>{playing ? "Playing — right here" : "Play inline"}</div>
         <div style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, ...CLAMP2 }}>{clip(action.title, 40)}</div>
       </div>
       <audio ref={ref} src={action.url} preload="none" onEnded={() => setPlaying(false)} onError={fail} />
@@ -1348,31 +1397,26 @@ function DoneRow({ accent, label }) {
 // ── the central JUMP-TO switcher — the canonical bottom-sheet (JournalHubSheet pattern). Lists the
 //    SAME app sections as the per-section slider (each lands on its real card) + the two page areas. ──
 function JumpSheet({ items, onPick, onClose }) {
-  useScrollLock(true);
-  useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   return (
-    <div role="dialog" aria-modal="true" aria-label="Jump to" className="fw-scrim-anim" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{ position: "fixed", inset: 0, zIndex: 220, display: "flex", alignItems: "flex-end", justifyContent: "center", background: "rgba(11,8,5,0.42)", animation: "fwScrimIn .22s ease both" }}>
-      <div onClick={(e) => e.stopPropagation()} className="fw-sheet-anim" style={{ background: T.paperHi, width: "100%", maxWidth: 460, borderRadius: "20px 20px 0 0", padding: "16px 16px 26px", maxHeight: "80vh", overflowY: "auto", boxShadow: "0 -8px 32px rgba(11,8,5,0.22)", animation: "fwSheetIn .3s cubic-bezier(.32,.72,.24,1) both" }}>
-        <div style={{ width: 40, height: 4, borderRadius: 999, background: T.paperDeep, margin: "0 auto 12px" }} />
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <Script size={30} color={T.ink}>Jump to</Script>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 4, display: "inline-flex" }}><X size={18} /></button>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-          {items.map((it, i) => (
-            <button key={it.kind === "section" ? `s-${it.index}` : (it.id || `k-${i}`)} onClick={() => onPick(it)}
-              style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "12px 13px", cursor: "pointer" }}>
-              {ICON_DISC(it.Icon, it.accent || T.gold)}
-              <span style={{ minWidth: 0 }}>
-                <span style={{ display: "block", fontFamily: SERIF, fontSize: 16, fontWeight: 600, color: T.ink, lineHeight: 1.2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</span>
-                <span style={{ display: "block", fontFamily: UI, fontSize: 12, color: T.muted, marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.sub}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+    <TodaySheet title="Jump to" onClose={onClose}>
+      <div style={{ width: 40, height: 4, borderRadius: 999, background: C.hair, margin: "0 auto 12px" }} />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+        <Script size={30} color={C.ink} carve={false} style={{ textShadow: "none" }}>Jump to</Script>
+        <button onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={18} /></button>
       </div>
-    </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+        {items.map((it, i) => (
+          <button key={it.kind === "section" ? `s-${it.index}` : (it.id || `k-${i}`)} onClick={() => onPick(it)}
+            style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", minWidth: 0, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 14, padding: "12px 13px", cursor: "pointer" }}>
+            {ICON_DISC(it.Icon, it.accent || T.gold, true)}
+            <span style={{ minWidth: 0 }}>
+              <span style={{ display: "block", fontFamily: SERIF, fontSize: 16, fontWeight: 600, color: C.ink, lineHeight: 1.2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</span>
+              <span style={{ display: "block", fontFamily: UI, fontSize: 12, color: C.slate, marginTop: 1, lineHeight: 1.35 }}>{it.sub}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </TodaySheet>
   );
 }
 
@@ -1380,10 +1424,8 @@ function JumpSheet({ items, onPick, onClose }) {
 // tapping a day opens the shared Day-Actions sheet; "Plan this day" opens the shared hour-by-hour
 // Planner day view. One calendar + day view across Today and Planner (not two designs).
 function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
-  useScrollLock(true);
   const [dayActions, setDayActions] = useState(null);   // dateISO → the day-actions sheet
   const [planDay, setPlanDay] = useState(null);          // dateISO → the hour-by-hour day view
-  useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   // ALWAYS render the real Planner calendar grid — MonthRibbon shows a tappable month grid even with no
   // period data (it draws its own faded preview + "Log a period" CTA as the empty state). Never hide the grid.
   const ribbonProfile = {
@@ -1392,24 +1434,19 @@ function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
     period_length: profile?.period_length || cycle?.periodLen || 5,
   };
   return (
-    <div role="dialog" aria-modal="true" aria-label="Your calendar" className="fw-scrim-anim"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{ position: "fixed", inset: 0, zIndex: 210, display: "flex", alignItems: "flex-end", justifyContent: "center", background: "rgba(11,8,5,0.45)", animation: "fwScrimIn .22s ease both" }}>
-      <div onClick={(e) => e.stopPropagation()} className="fw-sheet-anim"
-        style={{ ...PAPER_BG, width: "100%", maxWidth: 460, borderRadius: "22px 22px 0 0", padding: "18px 16px 28px", maxHeight: "92vh", overflowY: "auto", boxShadow: "0 -8px 32px rgba(11,8,5,0.24)", animation: "fwSheetIn .32s cubic-bezier(.32,.72,.24,1) both" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <Heart size={15} />
-            <Script size={32} color={T.ink}>Your calendar</Script>
-          </div>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 4 }}><X size={20} /></button>
-        </div>
-        <MonthRibbon profile={ribbonProfile} habitLogs={[]} onNavigateToToday={(iso) => setDayActions(iso)} />
-        <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, textAlign: "center", margin: "12px 8px 0", lineHeight: 1.5 }}>Tap any day to plan it or log for it — the same calendar + day view as your Planner.</p>
-      </div>
-
+    <TodaySheet title="Your calendar" onClose={onClose} height="92dvh" nested={(dayActions || planDay) && <>
       {dayActions && <DayActionsSheet dateISO={dayActions} cycle={cycle} onPlanDay={() => { setPlanDay(dayActions); setDayActions(null); }} onClose={() => setDayActions(null)} />}
       {planDay && <PlannerDayView dateISO={planDay} userId={uid} onClose={() => setPlanDay(null)} />}
-    </div>
+    </>}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <Heart size={15} />
+          <Script size={32} color={C.ink} carve={false} style={{ textShadow: "none" }}>Your calendar</Script>
+        </div>
+        <button onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={20} /></button>
+      </div>
+      <MonthRibbon profile={ribbonProfile} habitLogs={[]} onNavigateToToday={(iso) => setDayActions(iso)} />
+      <p style={{ fontFamily: UI, fontSize: 12, color: C.slate, textAlign: "center", margin: "12px 8px 0", lineHeight: 1.5 }}>Tap any day to plan it or log for it — the same calendar + day view as your Planner.</p>
+    </TodaySheet>
   );
 }
