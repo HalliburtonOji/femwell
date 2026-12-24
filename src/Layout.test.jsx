@@ -6,7 +6,7 @@ import Layout from "./Layout";
 
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn() } } }));
 vi.mock("./components/layout/FloatingSidebar", () => ({ default: () => null }));
-vi.mock("./components/layout/MobileBottomNav", () => ({ default: () => null }));
+vi.mock("./components/layout/MobileBottomNav", () => ({ default: ({ currentPageName }) => <nav aria-label={currentPageName} /> }));
 vi.mock("./components/today/CheckinModal", () => ({ default: () => null }));
 vi.mock("./components/programs/MilestoneCelebrationModal", () => ({ MilestoneEventListener: () => null }));
 vi.mock("./components/lifestyle/listen/PodcastPlayerProvider", () => ({ PodcastPlayerProvider: ({ children }) => children }));
@@ -26,6 +26,10 @@ describe("Lifestyle article shell and Jess handoff", () => {
   it("retains the existing paper treatment on legacy routes", () => {
     render(<MemoryRouter><Layout currentPageName="Journal"><p>Journal</p></Layout></MemoryRouter>);
     expect(screen.getByRole("main")).not.toHaveAttribute("data-clean-ground");
+  });
+  it.each(["LifestyleDetail", "Saved", "WatchListen", "BookReader", "FictionReader"])("keeps Lifestyle selected on %s", page => {
+    render(<MemoryRouter><Layout currentPageName={page}><p>Item</p></Layout></MemoryRouter>);
+    expect(screen.getByRole("navigation", { name: "Lifestyle" })).toBeInTheDocument();
   });
   it("puts a clean base under direct article links without an appearance flag", () => {
     const { container } = render(<MemoryRouter><Layout currentPageName="LifestyleDetail"><p>Article</p></Layout></MemoryRouter>);

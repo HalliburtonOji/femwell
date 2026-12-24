@@ -27,7 +27,10 @@ export default function Layout({ children, currentPageName }) {
     "BookReader", "FictionReader", "FocusedLifestyleDemo", "CalmLifestyleDemo", "HouseWorldDemo",
     "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money",
   ].includes(currentPageName);
-  const navPageName = ["SkyWorldsDemo","FocusedLifestyleDemo","CalmLifestyleDemo"].includes(currentPageName) ? "Lifestyle" : currentPageName;
+  const navPageName = [
+    "SkyWorldsDemo", "FocusedLifestyleDemo", "CalmLifestyleDemo",
+    "LifestyleDetail", "Saved", "WatchListen", "BookReader", "FictionReader",
+  ].includes(currentPageName) ? "Lifestyle" : currentPageName;
   const showNav = !HIDE_NAV.includes(currentPageName) || LITE_NAV.includes(currentPageName);
   const navMode = LITE_NAV.includes(currentPageName) ? "lite" : "full";
 
