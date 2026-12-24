@@ -59,10 +59,25 @@ export async function createPlannerRow(payload, pending, active) {
   const key = JSON.stringify([userId, date, payload.title, payload.time, payload.notes]);
   await checkPlannerOwner(userId);
   if (!active()) throw new Error("Day changed");
-  const row = pending.get(key) || await withTimeout(base44.entities.PlannerItems.create(payload), 6000, "Add to plan");
-  if (!row?.id || (row.user_id && row.user_id !== userId)) throw new Error("Plan not confirmed");
-  pending.set(key, row);
-  const [confirmed] = await readPlannerDay(userId, date, row.id);
+  let attempt = pending.get(key);
+  if (!attempt) {
+    // A timeout cannot cancel the original POST. Keep its timestamp so a retry
+    // can recover the same row even when its acknowledgement arrives late.
+    attempt = { createdAt: payload.created_at };
+    pending.set(key, attempt);
+    const write = base44.entities.PlannerItems.create(payload).then(row => {
+      if (row?.id && (!row.user_id || row.user_id === userId)) attempt.id = row.id;
+    });
+    try {
+      await withTimeout(write, 6000, "Add to plan");
+    } catch (error) {
+      const status = error?.response?.status || error?.status;
+      if ([400, 401, 403, 404, 422].includes(status)) pending.delete(key);
+      throw error;
+    }
+  }
+  const rows = await readPlannerDay(userId, date, attempt.id);
+  const [confirmed] = attempt.id ? rows : rows.filter(row => row.created_at === attempt.createdAt);
   if (!confirmed || ["title", "time", "notes", "category", "is_completed"].some(field => confirmed[field] !== payload[field])) {
     throw new Error("Plan not confirmed");
   }

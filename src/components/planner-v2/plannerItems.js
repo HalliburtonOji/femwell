@@ -3,7 +3,7 @@
 export function plannerItemToBlock(row) {
   if (!row || typeof row !== "object") return null;
   let hour = 9;
-  const match = /^(\d{1,2})/.exec(String(row.time || row.start_time || ""));
+  const match = /^(\d{1,2})/.exec(String(row.start_time || row.time || ""));
   const parsed = match ? Number(match[1]) : 9;
   if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 23) hour = parsed;
   const category = String(row.category || "").toLowerCase();
@@ -22,11 +22,13 @@ export function plannerBlockPatch(block) {
   const raw = block._raw || {};
   const original = plannerItemToBlock(raw);
   const hour = Number.isFinite(block.hour) ? String(block.hour).padStart(2, "0") : "09";
-  const originalTime = String(raw.time || raw.start_time || "");
+  const originalTime = String(raw.start_time || raw.time || "");
   const minutes = original && original.hour === block.hour && /^\d{1,2}:\d{2}/.test(originalTime) ? originalTime.slice(originalTime.indexOf(":") + 1, originalTime.indexOf(":") + 3) : "00";
   const controls = String(raw.notes || "").replace(/(?:^|;)t:[^;]*(?=;|$)/g, "").replace(/(?:^|;)d:\d+(?=;|$)/g, "").replace(/^;/, "");
   const notes = `t:${block.type};d:${block.duration}${controls ? `;${controls}` : ""}`;
-  return { title: block.title, time: `${hour}:${minutes}`, duration_minutes: block.duration, notes, is_completed: !!block.done, is_anchor: !!block.anchor, anchor: !!block.anchor,
+  return { title: block.title, time: `${hour}:${minutes}`,
+    ...(raw.start_time && original.hour !== block.hour ? { start_time: `${hour}:${minutes}` } : {}),
+    duration_minutes: block.duration, notes, is_completed: !!block.done, is_anchor: !!block.anchor, anchor: !!block.anchor,
     category: original && original.type === block.type ? raw.category : ({ habit: "wellbeing", med: "reminder", event: "personal", task: "personal" }[block.type] || "personal"),
     ...(raw.source !== undefined ? { source: raw.source } : {}), ...(raw.ref !== undefined ? { ref: raw.ref } : {}), ...(raw.repeat !== undefined ? { repeat: raw.repeat } : {}) };
 }

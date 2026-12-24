@@ -2,9 +2,10 @@ import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes } from "./PlannerEliteShell";
+import { createPlannerRow } from "./plannerDay";
 
-const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),blocks:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
-vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.empty},InvisibleTask:{filter:mock.empty},LifeAdminItem:{filter:mock.empty},WearableSync:{filter:mock.empty},DailyCheckins:{filter:mock.empty}}}}));
+const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
+vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,create:mock.create,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.empty},InvisibleTask:{filter:mock.empty},LifeAdminItem:{filter:mock.empty},WearableSync:{filter:mock.empty},DailyCheckins:{filter:mock.empty}}}}));
 vi.mock("@/components/planner/MonthlyCalendarCard",()=>({default:()=>null}));
 vi.mock("@/components/planner/DayDetailSheet",()=>({default:()=>null}));
 // These are artwork-only wrappers; retain the real planner controls and edit sheet.
@@ -36,6 +37,23 @@ describe("Planner precise source returns and note preservation",()=>{
 });
 
 describe("Planner actual edit and failure lifecycle",()=>{
+  it("reconciles an ambiguous create without issuing a second POST",async()=>{
+    const pending=new Map();
+    const payload={...block,created_at:"2026-12-24T10:00:00.000Z"};
+    mock.create.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(createPlannerRow(payload,pending,()=>true)).rejects.toThrow("Connection lost");
+    mock.blocks.mockResolvedValue([payload]);
+    await expect(createPlannerRow({...payload,created_at:"2026-12-24T10:00:10.000Z"},pending,()=>true)).resolves.toEqual(payload);
+    expect(mock.create).toHaveBeenCalledTimes(1);
+  });
+  it("updates both time fields for a legacy row when changing its hour",async()=>{
+    mock.blocks.mockResolvedValue([{...block,start_time:"09:45"}]);
+    render(<PlannerEliteShell/>);
+    fireEvent.click(await screen.findByRole("button",{name:/Read Pride and Prejudice.*Task/},{timeout:5000}));
+    fireEvent.change(screen.getByRole("combobox",{name:"When"}),{target:{value:"18"}});
+    fireEvent.click(screen.getByRole("button",{name:"Save",exact:true}));
+    await waitFor(()=>expect(mock.update).toHaveBeenCalledWith("block",expect.objectContaining({time:"18:00",start_time:"18:00"})));
+  });
   it("reviews only the task chosen from an overloaded day and never deletes on opening",async()=>{
     mock.profiles.mockResolvedValue([{id:"profile",user_id:"owner",last_period_start_date:today}]);
     mock.blocks.mockResolvedValue(Array.from({length:7},(_,i)=>({...block,id:"block"+i,title:"Task "+i})));
