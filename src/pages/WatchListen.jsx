@@ -4,11 +4,11 @@
 // by length and kind; (2) Shows to follow — the 12 curated external shows as honest Spotify/
 // Apple link-outs. Reached from the Lifestyle "Listen & watch" board. No new entity/function.
 import { useState, useEffect, useRef } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { ArrowLeft, Headphones, Film, Clock, ExternalLink } from "lucide-react";
 import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
-import { mediaDirectoryParams } from "@/lib/lifestyleAppearance";
+import { mediaDirectoryParams, returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { withTimeout } from "@/utils/safeEntity";
 import FloraCover from "@/components/brand/FloraCover";
 import { FloraYouTube, FloraAudio, decodeEntities } from "@/components/brand/expandCards";
@@ -69,7 +69,7 @@ function Chip({ on, onClick, children }) {
     style={{ ...chip, ...(on && { color: C.surface, background: "#42634c" }) }}>{children}</button>;
 }
 
-function MediaTile({ item, details, selected, targetRef }) {
+function MediaTile({ item, details, selected, targetRef, remember }) {
   const audio = item.kind === "audio";
   const accent = audio ? "#42634c" : "#51444e";
   return <article style={tile} ref={selected ? targetRef : undefined}>
@@ -89,7 +89,7 @@ function MediaTile({ item, details, selected, targetRef }) {
         {item.source && <span style={{overflowWrap:"anywhere"}}>{item.source}</span>}
         {item.mins > 0 && <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}><Clock size={13}/> {durLabel(item.mins)}</span>}
       </div>
-      {item.raw && <Link to={details} aria-label={`Details & tools for ${item.title}`} style={{...chip, alignSelf:"flex-start"}}>Details &amp; tools</Link>}
+      {item.raw && <Link to={details} state={{ lifestyleSource: "/WatchListen" }} onClick={remember} aria-label={`Details & tools for ${item.title}`} style={{...chip, alignSelf:"flex-start"}}>Details &amp; tools</Link>}
     </div>
   </article>;
 }
@@ -150,6 +150,7 @@ const sources = [
 
 export default function WatchListen() {
   const navigate = useNavigate();
+  const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const fromPreview = params.get("origin") === "ideas" || params.get("from") === "lifestyle-ideas"
     || (!params.has("from") && params.get("appearance") === "calm");
@@ -213,13 +214,19 @@ export default function WatchListen() {
     if (key === "mode") next.delete("length");
     if (value === "all" || value === "media") next.delete(key);
     else next.set(key, value);
-    setParams(next, { replace:true });
+    setParams(next, { replace:true, state });
   };
   const showMore = () => {
     const next = new URLSearchParams(params);
     next.set("limit", String(visibleCount + 6));
     next.delete("item");
-    setParams(next, { replace:true });
+    setParams(next, { replace:true, state });
+  };
+  const rememberItem = (event, item) => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const next = new URLSearchParams(params);
+    next.set("item", item.id);
+    setParams(next, { replace:true, state });
   };
   const detailHref = item => {
     const query = new URLSearchParams(directory);
@@ -239,7 +246,7 @@ export default function WatchListen() {
     <div className="fw-calm-media-directory" style={{ backgroundColor:C.ground, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
       <style>{`.fw-calm-media-directory .fw-calm-media-hero{position:relative;overflow:hidden;min-height:220px;padding:105px 8px 24px;border-bottom:1px solid #b9cabe}.fw-calm-media-directory .fw-calm-media-hero:before{content:"";position:absolute;top:-12px;right:-10px;width:195px;height:175px;background:url('/images/flora-dream/specimen-bluebell-v2.webp') right top/contain no-repeat;opacity:.5;mask-image:linear-gradient(180deg,#000 10%,transparent 100%);pointer-events:none}.fw-calm-media-directory .fw-calm-media-hero>*{position:relative}.fw-calm-media-directory .fw-calm-media-hero h1{font:400 clamp(44px,11vw,58px)/.98 Ephesis,cursive;color:#7a1a12;margin:0 0 12px}.fw-calm-media-directory .fw-calm-media-hero p{font:500 15px/1.4 system-ui;color:#51444e;margin:0;max-width:290px}.fw-calm-media-directory .fw-calm-media-hero small{display:block;font:700 12px/1.3 system-ui;letter-spacing:.13em;text-transform:uppercase;color:#42634c;margin-bottom:10px}.fw-calm-media-directory .fw-wl-filters{flex-wrap:wrap;overflow:visible!important}.fw-calm-media-directory :is(button,a):focus-visible{outline:3px solid #6f8f77;outline-offset:3px}`}</style>
       <div style={{ maxWidth: 480, margin: "0 auto", padding: "12px 16px 0" }}>
-        <button type="button" onClick={() => navigate(`${fromPreview ? "/CalmLifestyleDemo" : "/Lifestyle"}?section=listen`)} aria-label="Back" style={chip}>
+        <button type="button" onClick={() => returnToLifestyleSource(navigate, state, `${fromPreview ? "/CalmLifestyleDemo" : "/Lifestyle"}?section=listen`)} aria-label="Back" style={chip}>
           <ArrowLeft size={18}/> Back to Listen
         </button>
         <header className="fw-calm-media-hero"><small>Lifestyle / Listen</small><h1>Listen &amp; watch</h1><p>Good company for your ears. Something for your eyes.</p></header>
@@ -274,7 +281,7 @@ export default function WatchListen() {
             <p style={meta}>{shown.length - unavailable} {mode === "watch" ? "to watch" : mode === "listen" ? "to hear" : "to watch & hear"}{unavailable ? ` · ${unavailable} unavailable` : ""}</p>
             <div style={{ display:"grid", gap:14, gridTemplateColumns:"minmax(0, 1fr)" }}>
               {shown.slice(0, visibleCount).map(item =>
-                <MediaTile key={item.id} item={item} selected={item.id === savedItem} targetRef={target} details={detailHref(item)}/>)}
+                <MediaTile key={item.id} item={item} selected={item.id === savedItem} targetRef={target} details={detailHref(item)} remember={event => rememberItem(event, item)}/>)}
             </div>
           </>}
         </>}

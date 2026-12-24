@@ -11,7 +11,7 @@ import ReadingColumn, { readTimeLabel, countWords } from "@/components/brand/Rea
 import { FloraAudio } from "@/components/brand/expandCards";
 import useReadingPlace from "@/components/lifestyle-elite/useReadingPlace";
 import { isOwnLifestyleDetailUrl } from "@/lib/editorialRelease";
-import { mediaDirectoryParams } from "@/lib/lifestyleAppearance";
+import { mediaDirectoryParams, returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import "./LifestyleDetailCalm.css";
 
@@ -214,8 +214,8 @@ export default function LifestyleDetail() {
     // Route exits can wait for a private, acknowledged place; native browser
     // exits still rely on the local fallback because unload cannot await fetch.
     await Promise.race([saveReadingPlace(), new Promise(resolve => setTimeout(resolve, 3500))]);
-    if (ideasReturn || mediaReturn || savedTab) navigate(backTo, { replace: true });
-    else if (fromLifestyleMain || fromToday) navigate(backTo);
+    if (ideasReturn || mediaReturn || savedTab || fromLifestyleMain) returnToLifestyleSource(navigate, location.state, backTo);
+    else if (fromToday) navigate(backTo);
     else if (window.history.length > 1) window.history.back();
     else window.location.assign(backTo);
   };
@@ -1088,6 +1088,10 @@ export default function LifestyleDetail() {
                   <Link
                     key={r.id}
                     to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain ? `&from=lifestyle-main${originSection === "yours" ? "&return_section=yours" : ""}` : ""}`}
+                    state={location.state?.lifestyleSource ? {
+                      lifestyleSource: location.state.lifestyleSource,
+                      lifestyleSteps: (location.state.lifestyleSteps ?? 1) + 1,
+                    } : undefined}
                     className="fw-related-card"
                   >
                     <div style={{

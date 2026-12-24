@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import DailyStoryReader, { TEXT_SIZES } from "@/components/lifestyle/DailyStoryReader";
@@ -103,6 +104,7 @@ export default function FictionReader() {
 
 function FictionReaderEdition({ routeSearch }) {
   const navigate = useNavigate();
+  const { state } = useLocation();
   const params = new URLSearchParams(routeSearch);
   const calm = true;
   const fromMain = params.get("from") === "lifestyle-main";
@@ -112,7 +114,7 @@ function FictionReaderEdition({ routeSearch }) {
   const savedOrigin = fromMain ? "lifestyle-main" : params.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
   const backTo = fromSaved ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}` : `/Lifestyle?section=${originSection}`;
   const goBack = () => fromMain || fromSaved || !Number.isInteger(window.history.state?.idx) || window.history.state.idx <= 0
-    ? navigate(backTo, { replace: !fromMain && !fromSaved })
+    ? returnToLifestyleSource(navigate, state, backTo)
     : navigate(-1);
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);

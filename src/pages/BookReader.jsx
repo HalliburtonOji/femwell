@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { ArrowLeft, ExternalLink, Users, Bookmark, CalendarDays, RefreshCw } from "lucide-react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
+import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { createPageUrl } from "@/utils";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { loadBookClubPick } from "@/components/community/bookClubConfig";
@@ -172,6 +173,7 @@ export default function BookReader({ cleanPreview: ideasPreview = false } = {}) 
 
 function BookReaderEdition({ routeSearch, ideasPreview }) {
   const navigate = useNavigate();
+  const { state } = useLocation();
   const route = new URLSearchParams(routeSearch);
   const clubOrigin = route.get("from") === "community-bookclub";
   const requestedClubPick = clubOrigin ? (route.get("club_pick") || "") : null;
@@ -186,9 +188,11 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
     else if (route.get("via") === "saved") {
       const tab = ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(route.get("saved_tab")) ? route.get("saved_tab") : "LIFESTYLE";
       const origin = ideasLifestyleOrigin ? "lifestyle-ideas" : route.get("from") === "lifestyle-main" ? "lifestyle-main" : "saved";
-      navigate(`/Saved?tab=${tab}&appearance=calm&from=${origin}`);
-    } else if (ideasLifestyleOrigin) navigate(`/CalmLifestyleDemo?section=${route.get("return_section") === "yours" ? "yours" : "books"}`);
-    else if (route.get("from") === "lifestyle-main") navigate(`/Lifestyle?section=${route.get("return_section") === "yours" ? "yours" : "books"}`);
+      returnToLifestyleSource(navigate, state, `/Saved?tab=${tab}&appearance=calm&from=${origin}`);
+    } else if (ideasLifestyleOrigin || route.get("from") === "lifestyle-main") {
+      const page = ideasLifestyleOrigin ? "/CalmLifestyleDemo" : "/Lifestyle";
+      returnToLifestyleSource(navigate, state, `${page}?section=${route.get("return_section") === "yours" ? "yours" : "books"}`);
+    }
     else if (Number.isInteger(window.history.state?.idx) && window.history.state.idx <= 0) navigate("/Lifestyle?section=books", { replace: true });
     else navigate(-1);
   };

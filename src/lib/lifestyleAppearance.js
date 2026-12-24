@@ -22,6 +22,18 @@ export function calmLifestyleDestination(href, { returnToMain = false, savedTab 
   } catch { return href; }
 }
 
+// Only a link that actually pushed a reader can mark the previous entry.
+// Direct links use their validated destination even with unrelated history.
+export function returnToLifestyleSource(navigate, state, destination) {
+  const source = destination.split("?")[0];
+  const steps = state?.lifestyleSteps ?? 1;
+  if (state?.lifestyleSource === source && Number.isSafeInteger(steps) && steps > 0) {
+    navigate(-steps);
+  } else {
+    navigate(destination, { replace: true });
+  }
+}
+
 // Preserve an allowlisted directory state across a detail visit. The item
 // can be named, but the query cannot set an arbitrary return destination.
 export function mediaDirectoryParams(query) {

@@ -205,6 +205,30 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Back'}));
     await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('/Today'));
   });
+  it("pops to the original Saved entry across related reads without duplicating it", async () => {
+    api.items.mockImplementation(async q => q.id ? [{ ...article, id: q.id, title: q.id === "next" ? "Next read" : article.title }]
+      : [{ ...article, id: "next", title: "Next read" }, { ...article, id: "other", title: "Another read" }]);
+    function History() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return <><output data-testid="path">{location.pathname + location.search}</output>
+        <button onClick={() => navigate(-1)}>Browser back</button>
+        {location.pathname === "/LifestyleDetail" && <LifestyleDetail />}</>;
+    }
+    const saved = "/Saved?tab=LIFESTYLE&from=lifestyle-main";
+    const source = {
+      pathname: "/LifestyleDetail",
+      search: "?id=article&appearance=calm&from=lifestyle-main&via=saved&saved_tab=LIFESTYLE",
+      state: { lifestyleSource: "/Saved" },
+    };
+    render(<MemoryRouter initialEntries={["/Lifestyle?section=yours", saved, source]}><History /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("link", { name: /Next read/i }));
+    await screen.findByRole("heading", { name: "Next read" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(saved));
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    expect(screen.getByTestId("path")).toHaveTextContent("/Lifestyle?section=yours");
+  });
   it('returns a Saved article and related read to the exact Saved tab',async()=>{
     api.items.mockImplementation(async q=>q.id ? [{...article,id:q.id,title:q.id==='next'?'Next read':article.title}] : [{...article,id:'next',title:'Next read'},{...article,id:'other',title:'Another read'}]);
     function Path(){const location=useLocation();return <output data-testid="path">{location.pathname+location.search}</output>;}
