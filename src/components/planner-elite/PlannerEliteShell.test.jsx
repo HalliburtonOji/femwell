@@ -36,6 +36,18 @@ describe("Planner precise source returns and note preservation",()=>{
 });
 
 describe("Planner actual edit and failure lifecycle",()=>{
+  it("reviews only the task chosen from an overloaded day and never deletes on opening",async()=>{
+    mock.profiles.mockResolvedValue([{id:"profile",user_id:"owner",last_period_start_date:today}]);
+    mock.blocks.mockResolvedValue(Array.from({length:7},(_,i)=>({...block,id:"block"+i,title:"Task "+i})));
+    render(<PlannerEliteShell/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Ease this day's load"},{timeout:5000}));
+    const chooser=screen.getByRole("dialog",{name:"Ease your load"});
+    expect(within(chooser).getAllByRole("button",{name:/Task \d/})).toHaveLength(7);
+    fireEvent.click(within(chooser).getByRole("button",{name:/Task 3/}));
+    expect(screen.getByDisplayValue("Task 3")).toBeVisible();
+    expect(mock.remove).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
   it("loads one owned day, covers 24 hours and avoids an invented cycle",async()=>{
     render(<PlannerEliteShell/>);
     await screen.findAllByText(/Read Pride and Prejudice/,{}, {timeout:5000});

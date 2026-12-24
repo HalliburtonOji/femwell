@@ -190,6 +190,7 @@ export default function PlannerEliteShell() {
   const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
   const loggerOpener = useRef(null);
   const [scheduleDate, setScheduleDate] = useState(null);
+  const [easeOpen, setEaseOpen] = useState(false);
   const calendarOpener = useRef(null);
   const [calendarDay, setCalendarDay] = useState(null);
   const closeCalendar = () => {
@@ -421,12 +422,7 @@ export default function PlannerEliteShell() {
   const setDisp = async (id, disp) => { setAdmin((xs) => xs.map((x) => x.id === id ? { ...x, disp } : x)); flash(disp === "delete" ? "Let go" : disp === "delegate" ? "Delegated" : disp === "automate" ? "Set to auto" : "On the list"); try { await base44.entities.LifeAdminItem.update(id, { disposition: disp, status: disp === "delete" ? "done" : "open", updated_at: nowISO() }); } catch { /* ignore */ } };
   const changeSeason = async (s) => { setSeason(s); flash(`Season: ${SEASONS[s].label}`); if (profile?.id) { try { await base44.entities.UserProfile.update(profile.id, { life_season: s }); } catch { /* ignore */ } } };
   const planReset = label => addToDay(`${label} reset`, "rest");
-  const easeLoad = async () => {
-    const drop = blocks.filter(block => block.type === "task" && !block.done);
-    for (const block of drop) {
-      if (!await changeBlock(block, null, false)) break;
-    }
-  };
+  const lighterTasks = blocks.filter(block => block.type === "task" && !block.done);
   const jumpTo = (idx) => { setJumpOpen(false); sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); const track = sliderRef.current?.querySelector(".fw-clipboard-track"); if (!track) return; const boards = [...track.children].filter((c) => c.offsetWidth > 40); const child = boards[idx]; if (child) track.scrollLeft = child.offsetLeft - track.offsetLeft; };
 
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal, crimson = cwOf("crimson").petal;
@@ -510,7 +506,7 @@ export default function PlannerEliteShell() {
               <BoardBody>
                 <StackedCard topAccent={sage} bottomAccent={cwOf("plum").petal}
                   top={[
-                    <Panel key="load" label="Load" Icon={Gauge} accent={sage}><LoadLens load={load} capacity={capacity} pct={pct} over={over} onEase={over ? easeLoad : null} /></Panel>,
+                    <Panel key="load" label="Load" Icon={Gauge} accent={sage}><LoadLens load={load} capacity={capacity} pct={pct} over={over} onEase={over && lighterTasks.length ? () => setEaseOpen(true) : null} /></Panel>,
                     <Panel key="rec" label="Recovery" Icon={MoonI} accent={sage}><RecoveryLens recovery={recovery} onPlanRest={() => addToDay("Rest — protected", "rest")} /></Panel>,
                     <Panel key="bound" label="Boundaries" Icon={ShieldCheck} accent={sage}><BoundariesLens season={season} setSeason={changeSeason} /></Panel>,
                   ]}
@@ -553,6 +549,17 @@ export default function PlannerEliteShell() {
         {blockLoading || date !== scheduleDate ? <p role="status">Opening this day…</p>
           : blockError ? <p role="alert">Your blocks couldn’t load. <button onClick={() => loadBlocks(user.id, offset)}>Try again</button></p>
           : <Hours blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
+      </SheetShell>}
+      {easeOpen && <SheetShell title="Ease your load" eyebrowText={dayLabel(offset)} onClose={() => setEaseOpen(false)}>
+        <p>Select one task to review. You can edit it or choose Remove.</p>
+        <div style={{ display: "grid", gap: 8 }}>
+          {lighterTasks.map(block => <button key={block.id} onClick={() => {
+            setEaseOpen(false);
+            openEditor(block);
+          }} style={{ textAlign: "left", padding: "10px 12px", overflowWrap: "anywhere" }}>
+            {fmtBlockTime(block)} · {block.title}
+          </button>)}
+        </div>
       </SheetShell>}
       {editBlock && <BlockSheet draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {addLoadOpen && <AddLoadSheet kind={addLoadOpen} onClose={() => setAddLoadOpen(null)} onAdd={(t) => addLoadOpen === "invisible" ? addInvisible(t) : addAdmin(t)} />}
@@ -769,11 +776,11 @@ function LoadLens({ load, capacity, pct, over, onEase }) {
   const barColor = over ? T.crimson : pct >= 85 ? T.gold : cwOf("sage").petal;
   return (
     <div style={{ flex: 1 }}>
-      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}><span style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: T.ink }}>How full is today?</span><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: barColor }}>{pct}%</span></div>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}><span style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: T.ink }}>How full is this day?</span><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: barColor }}>{pct}%</span></div>
       <div style={{ height: 9, borderRadius: 99, background: "rgba(58,44,26,0.08)", overflow: "hidden", position: "relative", marginBottom: 10 }}><div style={{ position: "absolute", inset: 0, width: `${Math.min(130, pct) / 130 * 100}%`, background: barColor, transition: "width .3s" }} /><div style={{ position: "absolute", top: 0, left: `${100 / 130 * 100}%`, height: "100%", width: 2, background: "rgba(58,44,26,0.28)" }} /></div>
-      <p style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>{over ? `A little over your usual capacity. Ease one lighter task and it settles.` : `Within capacity — you've planned ${load} of about ${capacity} units of energy.`}</p>
+      <p style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>{over ? `A little over your estimated capacity. Review one task to make room.` : `Within capacity — you've planned ${load} of about ${capacity} units of energy.`}</p>
       <div style={{ ...subCard(cwOf("plum").petal), marginBottom: 10 }}><div style={{ ...lbl, color: cwOf("plum").petal, marginBottom: 3 }}>The finitude question</div><p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 16, color: T.ink, margin: 0, lineHeight: 1.4 }}>What are you deliberately <b>not</b> doing today?</p></div>
-      {over ? <div style={{ marginTop: "auto" }}><Pill Icon={ArrowRight} cw="plum" filled onClick={onEase}>Ease today's load</Pill></div> : <p style={{ marginTop: "auto", fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted }}>Leaving room is the plan working, not failing.</p>}
+      {onEase ? <div style={{ marginTop: "auto" }}><Pill Icon={ArrowRight} cw="plum" filled onClick={onEase}>Ease this day's load</Pill></div> : over ? <p>Review your blocks in Agenda.</p> : <p style={{ marginTop: "auto", fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted }}>Leaving room is the plan working, not failing.</p>}
     </div>
   );
 }
