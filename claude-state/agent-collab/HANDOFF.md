@@ -157,6 +157,8 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC35 Today calendar and schedule | TodayClipboardDemo, Layout, PlannerDayView, UnifiedTabLogger, UniversalLogger, associated tests, Ideas and shared memory | 2026-12-24 | ACTIVE on codex/lifestyle-lc35. Calendar to selected day and hour, logger ownership and return, edit acknowledgement and clean Today surfaces. Isolated from the LC34 release. |
+
 | Codex | LC34 manual Lifestyle review and baseline regression repairs | Good life rooms, article previews and exact return, Listen tools, Today secondary surfaces, relevant existing tests, Ideas status, STATUS, BUILD_PLAN and critique/STATE.json | 2026-12-24 | REVIEWED on codex/lifestyle-lc34. Source 59ceb34 and d3a41e8, Director 1122406. Released claim. Staged only, live index-hSMNbVru.js. Signed-in playback and publication pending. No automation, schema or paid work. |
 
 | Codex | House World first visual refinement | `src/pages/HouseWorldDemo.jsx`, `src/pages/HouseWorldDemo.css`, new `public/images/house-world/miniature-v2.webp`, the House World critique report, STATUS and Ideas research note. Replace the first treatment's flat architecture with a purpose-made, blended botanical conservatory asset; keep all existing controls, routes, pet/room choices and other two treatments. No main, schema or automation change. | 2026-11-05 | RELEASED source `f9641c19`; both origins `index-hSMNbVru.js`. |
