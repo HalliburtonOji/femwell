@@ -1,5 +1,7 @@
 # AGENTS.md — the FemWell cross-agent contract
 
+**Halli's delegation, 24 December 2026.** Use the [FemWell Product Director](.claude/agents/femwell-director.md) for substantive work. Codex roles are `femwell_director` and `femwell_verify`. Run independent builds in parallel with a single owner per surface, then have a separate reviewer verify the integrated candidate. The Director applies Halli's recorded vision and resolves routine choices. Bring material decisions to Halli together with a recommendation. Follow §§10.5.20–22 and 10.5.88 for release authority. The four-hour scheduler stays paused.
+
 > **Read this first, every session, before touching anything.** Codex auto-reads this file; Claude
 > sessions are pointed at it by `CLAUDE.md`. It is the shared operating agreement between the two
 > agents building FemWell. If this file and your own habits disagree, **this file wins**.
