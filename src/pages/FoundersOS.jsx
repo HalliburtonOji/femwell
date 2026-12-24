@@ -827,7 +827,7 @@ function LifestyleStatusDoc() {
     <p style={line}><a style={link} href="/CalmLifestyleDemo?section=listen">Listen</a> leads with your current episode or a timed choice. Older recordings stay in Browse. <a style={link} href="/Today">Today</a> has lighter sheets for quick actions, Jump to and the calendar.</p>
     <p style={line}><a style={link} href="/lifestyle-content/read-release.html#lc33-approved">Read release</a> · <a style={link} href="/lifestyle-content/voice-studio/index.html">Voice study</a></p>
     <p style={line}><strong>Receipts:</strong> <a style={link} href="/lifestyle-content/index.html#lc33-approved-read">LC33</a>, <a style={link} href="/lifestyle-content/index.html#lc32-today-editor">LC32</a> and the <a style={link} href="/lifestyle-content/index.html">dated archive</a>. This page is the current Ideas desk.</p>
-    <p style={line}><strong>Next:</strong> check playback, Save and return with a signed-in account. Local checks used test data.</p>
+    <p style={line}>On the live site, Listen kept playing through the notes and resumed after a reload. Save carried over too. In Today, choose a calendar day and hour to start an event. We tested the calendar with sample data.</p>
   </article></DocSurface>;
 }
 

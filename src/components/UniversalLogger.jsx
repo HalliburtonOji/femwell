@@ -31,6 +31,8 @@ import {
   Coffee, Wine,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { plannerBlockPatch } from "@/components/planner-v2/plannerItems";
+import { withTimeout } from "@/utils/safeEntity";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -56,7 +58,7 @@ const C = {
 // Module-level singleton — survives any component unmount, so the global
 // openLogger() function can trigger the UI from anywhere.
 // ─────────────────────────────────────────────────────────────────────────────
-let _state = { open: false, type: null };
+let _state = { open: false, type: null, ctx: null, savedEvent: null, savedType: null, sequence: 0 };
 const _subs = new Set();
 function _notify() { for (const fn of _subs) fn(); }
 
@@ -72,11 +74,11 @@ function _notify() { for (const fn of _subs) fn(); }
  * (openLogger(), openLogger("symptom")) behaves exactly as before (today/now).
  */
 export function openLogger(type, ctx) {
-  _state = { open: true, type: type || null, ctx: ctx || null };
+  _state = { open: true, type: type || null, ctx: ctx || null, savedEvent: null, savedType: null, sequence: _state.sequence + 1 };
   _notify();
 }
-export function closeLogger() {
-  _state = { open: false, type: null, ctx: null };
+export function closeLogger(savedEvent = null, savedType = null) {
+  _state = { open: false, type: null, ctx: null, savedEvent: savedType === "event" ? savedEvent : null, savedType, sequence: _state.sequence };
   _notify();
 }
 /** External subscription to the logger singleton. Returns an unsubscribe fn. */
@@ -728,10 +730,31 @@ export function TypeGrid({ onPick }) {
 }
 
 // ─── Detail form (per-type fields) ──────────────────────────────────────────
-export function DetailForm({ type, onCancel, onSaved }) {
+function validDay(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return false;
+  const value = new Date(date + "T12:00:00Z");
+  return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date;
+}
+
+export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
   const config = TYPE_CONFIG[type.id];
-  const [values, setValues] = useState({});
+  const fromCalendar = ctx?.scope === "today-calendar";
+  const isEvent = type.id === "event";
+  const selectedDay = fromCalendar ? ctx.date : null;
+  const [values, setValues] = useState(() => isEvent && ctx ? {
+    date: validDay(ctx.date) ? ctx.date : "",
+    start: ctx.time || "09:00",
+  } : {});
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const errorRef = useRef(null);
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
+  const savedSymptoms = useRef(new Set());
+  const pendingEvent = useRef(null);
+  const requiresConfirmation = isEvent || fromCalendar;
+  const dayLabel = validDay(selectedDay) && new Date(selectedDay + "T12:00:00").toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" });
   function set(k, v) { setValues((p) => ({ ...p, [k]: v })); }
 
   // ── Real entity wiring ────────────────────────────────────────────────────
@@ -741,12 +764,24 @@ export function DetailForm({ type, onCancel, onSaved }) {
   async function handleSave() {
     if (saving) return;
     setSaving(true);
+    setError("");
+    onSavingChange?.(true);
     const todayISO = new Date().toISOString().split("T")[0];
+    const logDay = selectedDay || todayISO;
     const nowISO   = new Date().toISOString();
+    let savedEvent = null;
     try {
-      const me = await base44.auth.me().catch(() => null);
+      if (fromCalendar && !validDay(selectedDay)) {
+        setError("Choose a valid date in the calendar before saving.");
+        return;
+      }
+      const me = await withTimeout(base44.auth.me(), 3500, "Account check").catch(() => null);
       const user_id = me?.id;
-      if (!user_id) { onSaved(); return; }
+      if (!user_id) {
+        if (requiresConfirmation) setError("Sign in to save. Your draft is still here.");
+        else onSaved();
+        return;
+      }
 
       switch (type.id) {
         case "task": {
@@ -797,7 +832,8 @@ export function DetailForm({ type, onCancel, onSaved }) {
             if (p?.last_period_start_date) {
               const cycleLen = p.cycle_avg_length || 28;
               const periodLen = p.period_length || 5;
-              const daysSince = Math.floor((Date.now() - new Date(p.last_period_start_date).getTime()) / 86_400_000);
+              const date = selectedDay ? new Date(selectedDay + "T12:00:00Z").getTime() : Date.now();
+              const daysSince = Math.floor((date - new Date(p.last_period_start_date).getTime()) / 86_400_000);
               const dayOfCycle = (daysSince % cycleLen) + 1;
               cyclePhase = dayOfCycle <= periodLen ? "menstrual"
                 : dayOfCycle <= Math.round(cycleLen * 0.4)  ? "follicular"
@@ -808,11 +844,13 @@ export function DetailForm({ type, onCancel, onSaved }) {
 
           // 1. Immediate write.
           const log = await base44.entities.MealLog.create({
-            user_id, logged_at: nowISO, day_key: todayISO,
+            user_id, logged_at: nowISO, day_key: logDay,
             meal_type, method: "text",
             raw_text, portion_size,
             cycle_phase_at_log: cyclePhase,
           });
+
+          if (fromCalendar && (!log?.id || log.user_id !== user_id || log.day_key !== logDay)) throw new Error("Meal not confirmed");
 
           // 2. Background analyzeMeal — never blocks close.
           (async () => {
@@ -902,7 +940,7 @@ export function DetailForm({ type, onCancel, onSaved }) {
               if (structured.insight) {
                 const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
                 await base44.entities.NutritionInsight.create({
-                  user_id, meal_log_id: log.id, day_key: todayISO,
+                  user_id, meal_log_id: log.id, day_key: logDay,
                   meal_description: raw_text, wellness_goal: "general wellness",
                   headline, wellness_impact, action_items, smart_swap,
                   confidence: confidence || "medium", tone_safety_note, user_feedback: "none",
@@ -913,14 +951,32 @@ export function DetailForm({ type, onCancel, onSaved }) {
           break;
         }
         case "event": {
-          const time = values.start || "09:00";
-          await base44.entities.PlannerItems.create({
+          const duration = { "15m": 15, "30m": 30, "1h": 60, "90m": 90, "2h": 120, "All day": 1440 }[values.dur] || 30;
+          const details = [values.loc, values.notes].filter(Boolean).join(" · ");
+          // The Planner stores the block type and length in notes on the current schema.
+          const notes = fromCalendar ? [plannerBlockPatch({ type: "event", duration }).notes, details].filter(Boolean).join(";") : details;
+          const payload = {
             user_id, date: values.date || todayISO,
-            time, title: values.name || "Event",
+            time: values.start || "09:00", title: values.name.trim(),
             category: "personal", repeat: "once",
-            notes: [values.loc, values.notes].filter(Boolean).join(" · "),
+            notes,
             is_completed: false, created_at: nowISO, updated_at: nowISO,
-          });
+          };
+          // A sparse acknowledgement needs an exact read-back. Retry that
+          // read instead of creating a second event for the same draft.
+          if (pendingEvent.current && pendingEvent.current.user_id !== user_id) throw new Error("Account changed");
+          const row = pendingEvent.current || await withTimeout(base44.entities.PlannerItems.create(payload), 6000, "Event save");
+          const matches = item => item?.id && item.id === row?.id && item.user_id === user_id &&
+            item.date === payload.date && item.time === payload.time && item.title === payload.title &&
+            (!fromCalendar || item.notes === payload.notes);
+          if (!row?.id || (row.user_id && row.user_id !== user_id)) throw new Error("Event not confirmed");
+          pendingEvent.current = { ...row, user_id };
+          if (matches(row)) savedEvent = row;
+          else {
+            const rows = await withTimeout(base44.entities.PlannerItems.filter({ user_id, id: row.id }, undefined, 1), 5000, "Event confirmation");
+            savedEvent = rows.find(matches);
+          }
+          if (!savedEvent || (await withTimeout(base44.auth.me(), 3500, "Account check"))?.id !== user_id) throw new Error("Event not confirmed");
           break;
         }
         case "hydration": {
@@ -970,15 +1026,20 @@ export function DetailForm({ type, onCancel, onSaved }) {
           // Create one SymptomLogs row per selected symptom (the schema is
           // single-symptom per row).
           for (const sym of list) {
+            if (savedSymptoms.current.has(sym)) continue;
             try {
-              await base44.entities.SymptomLogs.create({
-                user_id, date: todayISO,
+              const row = await base44.entities.SymptomLogs.create({
+                user_id, date: logDay,
                 symptom_type: String(sym),
                 severity: sev,
                 notes: values.notes || "",
                 created_at: nowISO, updated_at: nowISO,
               });
-            } catch { /* silent per row */ }
+              if (fromCalendar) {
+                if (!row?.id || row.user_id !== user_id || row.date !== logDay || row.symptom_type !== sym) throw new Error("Symptom not confirmed");
+                savedSymptoms.current.add(sym);
+              }
+            } catch (err) { if (fromCalendar) throw err; }
           }
           break;
         }
@@ -1010,14 +1071,21 @@ export function DetailForm({ type, onCancel, onSaved }) {
           break;
       }
     } catch {
-      // Network / auth error — swallow so the UX still closes.
+      if (requiresConfirmation) {
+        setError(savedSymptoms.current.size
+          ? "Some symptoms were saved. Try again to save the remaining ones."
+          : "We couldn’t confirm the save. Your draft is still here. Try again.");
+        return;
+      }
     } finally {
       setSaving(false);
-      onSaved();
+      onSavingChange?.(false);
     }
+    onSaved(savedEvent);
   }
 
   const valid = useMemo(() => {
+    if (isEvent && ctx && (!validDay(values.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(values.start || ""))) return false;
     return (config.fields || []).every((f) => {
       if (!f.required) return true;
       const v = values[f.key];
@@ -1025,7 +1093,7 @@ export function DetailForm({ type, onCancel, onSaved }) {
       if (typeof v === "string") return v.trim().length > 0;
       return v != null && v !== "";
     });
-  }, [config, values]);
+  }, [config, values, isEvent, ctx]);
 
   // Meal type gets a special render path that mirrors the NourishCard meal
   // logger pixel-for-pixel: textarea + meal-type pill row + portion pill row +
@@ -1044,13 +1112,13 @@ export function DetailForm({ type, onCancel, onSaved }) {
           <span style={{ ...iconChip, background: `${type.tone}1F`, color: type.tone, width: 36, height: 36 }}>
             <type.Icon size={16} />
           </span>
-          <h2 style={formTitle}>Log a meal</h2>
+          <h2 style={formTitle}>Log a meal{dayLabel && ` · ${dayLabel}`}</h2>
         </div>
 
         {/* V3 Task 1: TODAY macro summary bar — KCAL / PROTEIN / CARBS /
             DRINKS. Mirrors the Nourish tab's live totals so the Add-tab
             meal form has feature parity. */}
-        <MealMacroBar />
+        <MealMacroBar dayKey={selectedDay} />
 
         <textarea
           value={values.raw_text || ""}
@@ -1096,6 +1164,7 @@ export function DetailForm({ type, onCancel, onSaved }) {
           })}
         </div>
 
+        {error && <p ref={errorRef} role="alert" tabIndex={-1}>{error}</p>}
         <button onClick={handleSave} disabled={!canSave} style={{
           width: "100%", padding: "10px 18px", borderRadius: 10, border: "none",
           background: canSave ? C.espresso : "rgba(58,44,26,0.20)",
@@ -1104,11 +1173,12 @@ export function DetailForm({ type, onCancel, onSaved }) {
           minHeight: 40,
           display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
         }}>
-          {saving ? "Analysing…" : "Log meal"}
+          {saving ? (fromCalendar ? "Saving…" : "Analysing…") : "Log meal"}
         </button>
 
         {/* V3 Task 1 + Task 3f: DRINKS row — one-tap log + +1 toast animation. */}
-        <DrinkChipsRow />
+        <DrinkChipsRow dayKey={selectedDay} />
+        {fromCalendar && <button onClick={onCancel} disabled={saving} style={cancelBtn}>Cancel</button>}
       </div>
     );
   }
@@ -1119,20 +1189,21 @@ export function DetailForm({ type, onCancel, onSaved }) {
         <span style={{ ...iconChip, background: `${type.tone}1F`, color: type.tone, width: 36, height: 36 }}>
           <type.Icon size={16} />
         </span>
-        <h2 style={formTitle}>{config.title}</h2>
+        <h2 style={formTitle}>{config.title}{!isEvent && dayLabel && ` · ${dayLabel}`}</h2>
       </div>
-      <div style={fieldList}>
+      <fieldset disabled={saving || !!pendingEvent.current || savedSymptoms.current.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {config.fields.map((f) => (
           <Field key={f.key} field={f} value={values[f.key]} onChange={(v) => set(f.key, v)} />
         ))}
-      </div>
+      </fieldset>
+      {error && <p ref={errorRef} role="alert" tabIndex={-1}>{error}</p>}
       <div style={formFootRow}>
-        <button onClick={onCancel} style={cancelBtn}>Cancel</button>
-        <button onClick={handleSave} disabled={!valid} style={{
+        <button onClick={onCancel} disabled={saving} style={cancelBtn}>Cancel</button>
+        <button onClick={handleSave} disabled={!valid || saving} style={{
           ...saveBtn,
           opacity: valid ? 1 : 0.4,
           cursor: valid ? "pointer" : "not-allowed",
-        }}>Save</button>
+        }}>{saving ? "Saving…" : "Save"}</button>
       </div>
     </div>
   );
@@ -1157,7 +1228,7 @@ function renderField(field, value, onChange) {
   switch (field.type) {
     case "text":
       return (
-        <input type="text" value={value || ""} onChange={(e) => onChange(e.target.value)}
+        <input type="text" aria-label={field.label} value={value || ""} onChange={(e) => onChange(e.target.value)}
           placeholder={field.placeholder || ""} style={inputStyle} />
       );
     case "textarea":
@@ -1218,9 +1289,9 @@ function renderField(field, value, onChange) {
       // Same logic as chips but laid out in a denser wrap.
       return renderField({ ...field, type: "chips", multi: true }, value, onChange);
     case "date":
-      return <input type="date" value={value || ""} onChange={(e) => onChange(e.target.value)} style={inputStyle} />;
+      return <input type="date" aria-label={field.label} value={value || ""} onChange={(e) => onChange(e.target.value)} style={inputStyle} />;
     case "time":
-      return <input type="time" value={value || ""} onChange={(e) => onChange(e.target.value)} style={inputStyle} />;
+      return <input type="time" aria-label={field.label} value={value || ""} onChange={(e) => onChange(e.target.value)} style={inputStyle} />;
     case "datetime":
       return <input type="datetime-local" value={value || ""} onChange={(e) => onChange(e.target.value)} style={inputStyle} />;
     case "toggle":
@@ -1548,13 +1619,13 @@ const saveBtn = {
 // Compact KCAL / PROTEIN / CARBS / DRINKS counter row. Loads today's MealLog
 // + DrinkLog rows on mount and exposes a window-level "femwell:meal-logged"
 // CustomEvent to nudge refresh from sibling components. Read-only display.
-function MealMacroBar() {
+function MealMacroBar({ dayKey }) {
   const [stats, setStats] = useState({ kcal: null, protein: null, carbs: null, drinks: null });
   const loadStats = useMemo(() => async () => {
     try {
       const me = await base44.auth.me().catch(() => null);
       if (!me?.id) return;
-      const day = new Date().toISOString().split("T")[0];
+      const day = dayKey || new Date().toISOString().split("T")[0];
       const [meals, drinks] = await Promise.all([
         base44.entities.MealLog.filter({ user_id: me.id, day_key: day }).catch(() => []),
         base44.entities.DrinkLog.filter({ user_id: me.id, day_key: day }).catch(() => []),
@@ -1576,7 +1647,7 @@ function MealMacroBar() {
         drinks:  drinkCount,
       });
     } catch { /* silent */ }
-  }, []);
+  }, [dayKey]);
   useEffect(() => {
     loadStats();
     const onLogged = () => loadStats();
@@ -1597,7 +1668,7 @@ function MealMacroBar() {
     </div>
   );
   return (
-    <div style={{ display: "flex", gap: 6, marginBottom: 2 }} aria-label="Today's nutrition summary">
+    <div style={{ display: "flex", gap: 6, marginBottom: 2 }} aria-label={dayKey ? `Nutrition summary for ${dayKey}` : "Today's nutrition summary"}>
       <Pill label="Kcal" value={stats.kcal} />
       <Pill label="Protein" value={stats.protein} unit="g" />
       <Pill label="Carbs" value={stats.carbs} unit="g" />
@@ -1619,7 +1690,7 @@ const QUICK_DRINKS = [
   { id: "alcohol",    label: "Alcohol",    ml: 250, kcal: 180, Icon: Wine,     tone: C.plum },
   { id: "smoothie",   label: "Smoothie",   ml: 300, kcal: 200, Icon: Droplets, tone: C.sage },
 ];
-function DrinkChipsRow() {
+function DrinkChipsRow({ dayKey }) {
   const [popping, setPopping] = useState({});
   async function logDrink(d) {
     try {
@@ -1629,7 +1700,7 @@ function DrinkChipsRow() {
       const nowISO   = new Date().toISOString();
       await base44.entities.DrinkLog.create({
         user_id: me.id,
-        day_key: todayISO,
+        day_key: dayKey || todayISO,
         drink_type: d.id,
         amount_ml: d.ml,
         calories: d.kcal,

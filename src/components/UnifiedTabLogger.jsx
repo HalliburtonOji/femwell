@@ -15,7 +15,7 @@
 // 3D deck pattern proven in SmartLoggerV4 (rotateY caused label clipping).
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Plus, Minus, X as XIcon, Check,
   Heart, Utensils, Pill, Pen, Activity, Sparkles,
@@ -2317,14 +2317,14 @@ function LogTab({ cards, showToast }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // ADD TAB — reuses TypeGrid + DetailForm from UniversalLogger
 // ─────────────────────────────────────────────────────────────────────────────
-function AddTab({ initialTypeId, onClose }) {
+function AddTab({ initialTypeId, ctx, onClose, onSaved, onSavingChange }) {
   const [pickedId, setPickedId] = useState(initialTypeId || null);
   const picked = pickedId ? TYPES.find(t => t.id === pickedId) : null;
   return (
     <div className="fw-sheet-safe" style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "10px 16px 16px" }}>
       {picked ? (
         <>
-          <div style={{
+          {ctx?.scope !== "today-calendar" && <div style={{
             display: "flex", alignItems: "center", gap: 8, marginBottom: 10,
             fontSize: 10, letterSpacing: "0.18em", textTransform: "uppercase",
             color: T.muted, fontWeight: 700,
@@ -2334,8 +2334,8 @@ function AddTab({ initialTypeId, onClose }) {
               color: T.muted, fontSize: 12, fontWeight: 700,
             }}>← Back</button>
             <span>· {picked.label}</span>
-          </div>
-          <DetailForm type={picked} onCancel={onClose} onSaved={onClose} />
+          </div>}
+          <DetailForm type={picked} ctx={ctx} onCancel={onClose} onSaved={onSaved} onSavingChange={onSavingChange} />
         </>
       ) : (
         <TypeGrid onPick={id => setPickedId(id)} />
@@ -2348,10 +2348,12 @@ function AddTab({ initialTypeId, onClose }) {
 // MAIN — FAB + bottom sheet with tab bar
 // ─────────────────────────────────────────────────────────────────────────────
 export default function UnifiedTabLogger() {
-  const [, setTick] = useState(0);
-  const [open, setOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState("log"); // "log" | "add"
-  const [initialAddType, setInitialAddType] = useState(null);
+  const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const { open, type, ctx } = request;
+  const fromCalendar = ctx?.scope === "today-calendar";
+  const [tab, setTab] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const sheet = useRef(null);
   const [toast, setToast] = useState({ message: "", visible: false });
   const [lifeStage, setLifeStage] = useState(null);
   const toastTimer = useRef(null);
@@ -2375,27 +2377,7 @@ export default function UnifiedTabLogger() {
 
   const cards = buildCards(lifeStage);
 
-  // Subscribe to the openLogger() singleton in UniversalLogger so every
-  // existing call site (50+ across PlannerV2Shell, Today checkin tiles, etc.)
-  // keeps working unchanged.
-  useEffect(() => {
-    const handler = () => {
-      setTick(t => t + 1);
-      const { open: nextOpen, type } = getLoggerState();
-      if (nextOpen) {
-        setOpen(true);
-        if (type) {
-          setActiveTab("add");
-          setInitialAddType(type);
-        }
-      } else {
-        setOpen(false);
-        setInitialAddType(null);
-      }
-    };
-    return subscribeLoggerState(handler);
-  }, []);
-
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
   const showToast = useCallback((msg) => {
     clearTimeout(toastTimer.current);
     setToast({ message: msg, visible: true });
@@ -2407,12 +2389,63 @@ export default function UnifiedTabLogger() {
   const onIdeas   = path.startsWith("/Ideas");
   const onPlanner = path.startsWith("/Planner");
 
-  // Set the default tab based on current path whenever the sheet opens.
+  const activeTab = tab || (type || onPlanner ? "add" : "log");
+  useLayoutEffect(() => {
+    setTab(null);
+    setSaving(false);
+    if (!fromCalendar || !sheet.current) return;
+    // The calendar's portal can release focus after the logger has mounted.
+    // Repair only a fall back to the document, until the user takes control.
+    const panel = sheet.current;
+    const target = panel.querySelector(type === "symptom" ? "fieldset button" : "input,textarea") || panel;
+    let timer;
+    let interacted = false;
+    const stopRepair = () => {
+      interacted = true;
+      clearTimeout(timer);
+    };
+    const repair = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!interacted && getLoggerState() === request && target.isConnected &&
+            document.activeElement === document.body) {
+          target.focus({ preventScroll: true });
+        }
+      }, 0);
+    };
+    target.addEventListener("blur", repair);
+    window.addEventListener("pointerdown", stopRepair, true);
+    window.addEventListener("keydown", stopRepair, true);
+    target.focus({ preventScroll: true });
+    repair();
+    return () => {
+      stopRepair();
+      target.removeEventListener("blur", repair);
+      window.removeEventListener("pointerdown", stopRepair, true);
+      window.removeEventListener("keydown", stopRepair, true);
+    };
+  }, [request, fromCalendar, type]);
+
   useEffect(() => {
-    if (open && !initialAddType) {
-      setActiveTab(onPlanner ? "add" : "log");
-    }
-  }, [open, onPlanner, initialAddType]);
+    if (!open || !fromCalendar) return;
+    const handleKey = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!saving) closeLogger();
+      } else if (event.key === "Tab" && sheet.current) {
+        const controls = sheet.current.querySelectorAll("button:not(:disabled),input:not(:disabled),textarea:not(:disabled)");
+        const first = controls[0], last = controls[controls.length - 1];
+        const atEdge = event.shiftKey ? document.activeElement === first : document.activeElement === last;
+        if (atEdge || !sheet.current.contains(document.activeElement)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [open, fromCalendar, saving]);
 
   // Scroll lock while sheet is open (shared, ref-counted hook — replaces the
   // old ad-hoc html+body style lock).
@@ -2424,10 +2457,12 @@ export default function UnifiedTabLogger() {
   // including /Planner.
   if (onIdeas) return null;
 
-  const closeSheet = () => {
-    setOpen(false);
-    setInitialAddType(null);
-    closeLogger();
+  const closeSheet = () => { if (!saving) closeLogger(); };
+  const handleSaved = savedEvent => {
+    if (getLoggerState() !== request) return;
+    closeLogger(savedEvent, savedEvent ? "event" : fromCalendar ? type : null);
+    if (savedEvent) showToast("Event added to your plan");
+    else if (fromCalendar) showToast(type === "meal" ? "Meal logged" : "Symptoms logged");
   };
 
   return (
@@ -2452,6 +2487,11 @@ export default function UnifiedTabLogger() {
       )}
 
       {/* Sheet */}
+      {!open && toast.visible && <div role="status" style={{
+        position: "fixed", zIndex: 10002, bottom: "var(--fw-nav-h, 80px)", left: "50%",
+        transform: "translateX(-50%)", padding: "12px 18px", borderRadius: 14,
+        background: T.plum, color: "white", whiteSpace: "nowrap", pointerEvents: "none",
+      }}>{toast.message}</div>}
       {open && (
         <>
           <div
@@ -2459,26 +2499,33 @@ export default function UnifiedTabLogger() {
             onTouchMove={(e) => e.preventDefault()}
             style={{
               position: "fixed", inset: 0, background: "rgba(26,20,16,0.45)",
-              zIndex: 998, touchAction: "none",
+              zIndex: fromCalendar ? 10000 : 998, touchAction: "none",
             }}
           />
           <div style={{
-            position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 999,
+            position: "fixed", left: 0, right: 0, bottom: 0, zIndex: fromCalendar ? 10001 : 999,
             display: "flex", justifyContent: "center",
             padding: "0 8px max(8px, env(safe-area-inset-bottom))",
             animation: "fwUnifiedSheetUp .25s ease",
           }}>
             <style>{`@keyframes fwUnifiedSheetUp { from { transform: translateY(20%); opacity: 0.7; } to { transform: translateY(0); opacity: 1; } }`}</style>
             <div style={{ width: "100%", maxWidth: 480 }}>
-              <div style={{
-                background: T.cream, borderRadius: 20,
+              <div ref={sheet} className={fromCalendar ? "fw-calendar-logger" : undefined} role={fromCalendar ? "dialog" : undefined} aria-modal={fromCalendar || undefined}
+                aria-label={fromCalendar ? TYPES.find(t => t.id === type)?.label : undefined} tabIndex={fromCalendar ? -1 : undefined} style={{
+                background: fromCalendar ? "#F5F4F1" : T.cream, borderRadius: 20,
                 boxShadow: "0 8px 30px rgba(58,44,26,0.12)",
                 border: `1px solid ${T.border}`,
                 display: "flex", flexDirection: "column",
                 overflow: "hidden",
-                maxHeight: "88vh", height: "88vh",
+                maxHeight: fromCalendar ? "88dvh" : "88vh", height: fromCalendar ? "88dvh" : "88vh",
                 position: "relative",
               }}>
+                {fromCalendar && <style>{`
+                  .fw-calendar-logger :is(input,textarea,button):focus-visible{outline:2px solid #51444e;outline-offset:2px}
+                  .fw-calendar-logger :is(input,textarea){min-width:0;max-width:100%;font-size:16px!important}
+                  .fw-calendar-logger button{min-height:44px}
+                  .fw-calendar-logger [role=alert]{color:#8B2635;font-size:15px;line-height:1.5}
+                `}</style>}
                 {/* Header */}
                 <div style={{
                   display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -2486,8 +2533,8 @@ export default function UnifiedTabLogger() {
                   borderBottom: `1px solid ${T.border}`,
                 }}>
                   <span style={{ fontSize: 15, fontWeight: 800, color: T.espresso }}>Logger</span>
-                  <button onClick={closeSheet} aria-label="Close sheet" style={{
-                    width: 26, height: 26, borderRadius: "50%",
+                  <button onClick={closeSheet} disabled={saving} aria-label="Close sheet" style={{
+                    width: fromCalendar ? 44 : 26, height: fromCalendar ? 44 : 26, borderRadius: "50%",
                     background: "rgba(58,44,26,0.06)", border: "none", cursor: "pointer",
                     color: T.muted,
                     display: "inline-flex", alignItems: "center", justifyContent: "center",
@@ -2495,7 +2542,7 @@ export default function UnifiedTabLogger() {
                 </div>
 
                 {/* Tab bar */}
-                <div style={{
+                {!fromCalendar && <div style={{
                   display: "flex", gap: 0,
                   borderBottom: `1px solid ${T.border}`,
                   background: T.cream,
@@ -2508,7 +2555,7 @@ export default function UnifiedTabLogger() {
                     return (
                       <button
                         key={t.id}
-                        onClick={() => { setActiveTab(t.id); setInitialAddType(null); }}
+                        onClick={() => setTab(t.id)}
                         style={{
                           flex: 1, padding: "12px 0", borderRadius: 0,
                           background: "transparent", border: "none", cursor: "pointer",
@@ -2522,13 +2569,13 @@ export default function UnifiedTabLogger() {
                       >{t.label}</button>
                     );
                   })}
-                </div>
+                </div>}
 
                 {/* Content */}
                 {activeTab === "log" ? (
                   <LogTab cards={cards} showToast={showToast} />
                 ) : (
-                  <AddTab initialTypeId={initialAddType} onClose={closeSheet} />
+                  <AddTab key={request.sequence} initialTypeId={tab ? null : type} ctx={ctx} onClose={closeSheet} onSaved={handleSaved} onSavingChange={setSaving} />
                 )}
 
                 <Toast message={toast.message} visible={toast.visible} />

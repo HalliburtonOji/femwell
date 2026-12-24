@@ -16,12 +16,12 @@
 // (3) one-time first-open "bloom grows" ceremony; (4) the deck remembers the last-opened card;
 // (5) the calendar peeks a day on tap + swipes month-to-month. Calm by default.
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
-  T, SERIF, UI, PAPER_BG, Heart, Eyebrow, Script, Hand, InkFilter, useEditorialFonts,
+  T, SERIF, UI, Heart, Eyebrow, Script, Hand, InkFilter, useEditorialFonts,
   PHASE_COLORS, PHASE_LABEL,
 } from "@/components/journal/Editorial";
 import { base44 } from "@/api/base44Client";
@@ -41,6 +41,7 @@ import { qotdForDay } from "@/components/community/communityConfig";
 
 import { FORM_LIST, getCompanion, tendCompanion, tendedToday, loadCompanionState } from "@/components/nurture/companion";
 import { useScrollLock } from "@/utils/useScrollLock";
+import { getLoggerState, subscribeLoggerState } from "@/components/UniversalLogger";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -748,7 +749,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const heroCw = useMemo(() => (cAccent ? { petal: cAccent, tip: lighten(cAccent, 0.34) } : fingerprintColourway(uid)), [cAccent, uid]);
 
   return (
-    <div className="fwc-anim" style={{ ...PAPER_BG, minHeight: "100vh", color: T.ink, paddingBottom: 96, position: "relative", overflow: "hidden" }}>
+    <div className="fwc-anim" style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden" }}>
       <InkFilter />
       <style>{CLEAN_CSS}</style>
       <style>{`@keyframes fwSheetIn{from{transform:translateY(100%)}to{transform:translateY(0)}}@keyframes fwScrimIn{from{opacity:0}to{opacity:1}}@keyframes fwFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.fw-hrow{scrollbar-width:none}.fw-hrow::-webkit-scrollbar{display:none}@media (prefers-reduced-motion:reduce){.fw-sheet-anim,.fw-scrim-anim,.fw-fade{animation:none!important}}${floraKeyframes}`}</style>
@@ -763,7 +764,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
         transition: reduceMotion() ? "none" : "transform .28s cubic-bezier(.32,.72,.24,1), opacity .2s ease",
         pointerEvents: pinned ? "auto" : "none",
       }}>
-        <div style={{ background: "rgba(244,239,227,0.9)", backdropFilter: "blur(7px)", WebkitBackdropFilter: "blur(7px)", borderBottom: `1px solid ${T.paperDeep}`, boxShadow: pinned ? "0 2px 12px rgba(58,44,26,0.07)" : "none" }}>
+        <div style={{ background: C.surface, borderBottom: `1px solid ${C.hair}`, boxShadow: pinned ? "0 2px 12px rgba(58,44,26,0.07)" : "none" }}>
           <div style={{ maxWidth: 430, margin: "0 auto", padding: "9px 16px", display: "flex", alignItems: "center", gap: 10 }}>
             <JumpToButton onClick={() => setJumpOpen(true)} style={{ minHeight: 44 }} />
             <span className="sr-only">Today{hasCycle ? ` · ${PHASE_LABEL[phase]}` : ""}</span>
@@ -1084,27 +1085,17 @@ function doWrite(kind, { uid, cycle, text, picked, mealType }) {
 }
 // Today's cached page can be hidden or animated while its sheet is open.
 // A viewport portal keeps the sheet's focus and scroll boundary independent.
-function TodaySheet({ title, onClose, children, nested, height = "86dvh" }) {
+function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh" }) {
   useScrollLock(true);
   const opener = useRef(document.activeElement);
   const panel = useRef(null);
-  const nestedPanel = useRef(null);
-  const nestedOpener = useRef(null);
-  useEffect(() => {
-    if (!nested) {
-      nestedOpener.current?.focus({ preventScroll: true });
-      nestedOpener.current = null;
-      return;
-    }
-    if (panel.current?.contains(document.activeElement)) nestedOpener.current = document.activeElement;
-    nestedPanel.current?.querySelector("button")?.focus({ preventScroll: true });
-  }, [nested]);
-  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+
+  return <Dialog.Root open={!suspended} onOpenChange={open => { if (!open && !suspended) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Content className="fw-clean fw-scrim-anim" aria-describedby={undefined}
         onCloseAutoFocus={event => {
           event.preventDefault();
-          if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+          if (!suspended && opener.current?.isConnected) opener.current.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={event => { if (nested) event.preventDefault(); }}
         onClick={event => { if (event.target === event.currentTarget) onClose(); }}
@@ -1114,7 +1105,7 @@ function TodaySheet({ title, onClose, children, nested, height = "86dvh" }) {
           style={{ ...CLEAN_BG, color: C.ink, width: "100%", maxWidth: 460, borderRadius: "22px 22px 0 0", padding: "18px", maxHeight: height, overflowY: "auto", overscrollBehavior: "contain", boxShadow: CLEAN_SHADOW, animation: "fwSheetIn .3s ease both" }}>
           {children}
         </div>
-        {nested && <div ref={nestedPanel}>{nested}</div>}
+        {nested}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
@@ -1426,6 +1417,45 @@ function JumpSheet({ items, onPick, onClose }) {
 function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
   const [dayActions, setDayActions] = useState(null);   // dateISO → the day-actions sheet
   const [planDay, setPlanDay] = useState(null);          // dateISO → the hour-by-hour day view
+  const selectedDate = useRef(null);
+  const activeDay = planDay || dayActions;
+  useEffect(() => {
+    if (activeDay || !selectedDate.current) return;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector(`[data-calendar-day="${selectedDate.current}"]`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeDay]);
+  // The global logger is a sibling portal. Release the calendar's modal focus
+  // while it is open, retaining the selected date and the control that opened it.
+  const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const suspended = logger.open && logger.ctx?.scope === "today-calendar";
+  const returnTarget = useRef(null);
+  const [scheduleTarget, setScheduleTarget] = useState(null);
+  useEffect(() => {
+    if (suspended) {
+      returnTarget.current = { type: logger.type, time: logger.ctx.time };
+      setScheduleTarget(null);
+      return;
+    }
+    if (!returnTarget.current) return;
+    const { type, time } = returnTarget.current;
+    if (logger.savedEvent?.date) selectedDate.current = logger.savedEvent.date;
+    returnTarget.current = null;
+    const hour = time && Number(time.split(":")[0]);
+    if (planDay) {
+      const saved = logger.savedEvent;
+      if (saved?.date) setPlanDay(saved.date);
+      setScheduleTarget({ hour, blockId: saved?.id });
+      return;
+    }
+    if (logger.savedEvent?.date) setDayActions(logger.savedEvent.date);
+    const frame = requestAnimationFrame(() => {
+      const action = document.querySelector(`[data-day-action="${type}"]`);
+      action?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [suspended, logger, planDay]);
   // ALWAYS render the real Planner calendar grid — MonthRibbon shows a tappable month grid even with no
   // period data (it draws its own faded preview + "Log a period" CTA as the empty state). Never hide the grid.
   const ribbonProfile = {
@@ -1434,9 +1464,9 @@ function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
     period_length: profile?.period_length || cycle?.periodLen || 5,
   };
   return (
-    <TodaySheet title="Your calendar" onClose={onClose} height="92dvh" nested={(dayActions || planDay) && <>
+    <TodaySheet title="Your calendar" onClose={onClose} suspended={suspended} height="92dvh" nested={(dayActions || planDay) && <>
       {dayActions && <DayActionsSheet dateISO={dayActions} cycle={cycle} onPlanDay={() => { setPlanDay(dayActions); setDayActions(null); }} onClose={() => setDayActions(null)} />}
-      {planDay && <PlannerDayView dateISO={planDay} userId={uid} onClose={() => setPlanDay(null)} />}
+      {planDay && <PlannerDayView dateISO={planDay} userId={uid} returnTarget={scheduleTarget} onClose={() => { setScheduleTarget(null); setPlanDay(null); }} />}
     </>}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
@@ -1445,7 +1475,9 @@ function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
         </div>
         <button onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={20} /></button>
       </div>
-      <MonthRibbon profile={ribbonProfile} habitLogs={[]} onNavigateToToday={(iso) => setDayActions(iso)} />
+      <MonthRibbon profile={ribbonProfile} habitLogs={[]}
+        initialMonth={selectedDate.current ? new Date(selectedDate.current + "T12:00:00") : undefined}
+        onNavigateToToday={iso => { selectedDate.current = iso; setDayActions(iso); }} />
       <p style={{ fontFamily: UI, fontSize: 12, color: C.slate, textAlign: "center", margin: "12px 8px 0", lineHeight: 1.5 }}>Tap any day to plan it or log for it — the same calendar + day view as your Planner.</p>
     </TodaySheet>
   );

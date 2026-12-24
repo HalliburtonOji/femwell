@@ -18,6 +18,10 @@ vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) =>
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
+  it.each(["Today", "TodayClipboardDemo"])("uses the clean Today ground for %s", page => {
+    const { container } = render(<MemoryRouter><Layout currentPageName={page}><p>Today</p></Layout></MemoryRouter>);
+    expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });
+  });
   it("puts a clean base under direct article links without an appearance flag", () => {
     const { container } = render(<MemoryRouter><Layout currentPageName="LifestyleDetail"><p>Article</p></Layout></MemoryRouter>);
     expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });

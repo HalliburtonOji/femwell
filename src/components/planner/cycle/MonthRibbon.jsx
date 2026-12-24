@@ -171,8 +171,8 @@ function buildActivityByDate(habitLogs) {
   return out;
 }
 
-export default function MonthRibbon({ profile, habitLogs = [], today = new Date(), onNavigateToToday }) {
-  const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+export default function MonthRibbon({ profile, habitLogs = [], today = new Date(), initialMonth = today, onNavigateToToday }) {
+  const [cursor, setCursor] = useState(() => new Date(initialMonth.getFullYear(), initialMonth.getMonth(), 1));
 
   const weeks = useMemo(() => buildMonthGrid(cursor.getFullYear(), cursor.getMonth()), [cursor]);
   const phaseByDay = useMemo(() => {
@@ -349,6 +349,7 @@ export default function MonthRibbon({ profile, habitLogs = [], today = new Date(
                   <button
                     key={cell.dateISO}
                     type="button"
+                    data-calendar-day={cell.dateISO}
                     onClick={() => handleCellClick(cell.dateISO)}
                     aria-label={ariaLabel}
                     aria-current={isToday ? "date" : undefined}

@@ -21,7 +21,7 @@ const LITE_NAV = ["ProgramDay", "ProgramDetail"];
 const todayStr = new Date().toISOString().split("T")[0];
 
 export default function Layout({ children, currentPageName }) {
-  const cleanPreview = ["Lifestyle", "LifestyleElite", "LifestyleDetail", "BookReader", "FictionReader", "FocusedLifestyleDemo","CalmLifestyleDemo", "HouseWorldDemo", "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money"].includes(currentPageName)
+  const cleanPreview = ["Today", "TodayClipboardDemo", "Lifestyle", "LifestyleElite", "LifestyleDetail", "BookReader", "FictionReader", "FocusedLifestyleDemo","CalmLifestyleDemo", "HouseWorldDemo", "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money"].includes(currentPageName)
     || (["LifestyleDetail", "Saved", "WatchListen"].includes(currentPageName)
       && new URLSearchParams(window.location.search).get("appearance") === "calm");
   const navPageName = ["SkyWorldsDemo","FocusedLifestyleDemo","CalmLifestyleDemo"].includes(currentPageName) ? "Lifestyle" : currentPageName;
@@ -64,8 +64,7 @@ export default function Layout({ children, currentPageName }) {
 
   return (
     <PodcastPlayerProvider>
-    {/* App shell — the real cream paper texture is the base surface for every
-        page (the per-page cream backgrounds now sit seamlessly on top). */}
+    {/* Match the shell to each page so the ground stays continuous at the edges. */}
     <div className="min-h-screen" style={{ ...(cleanPreview ? CLEAN_BG : PAPER_BG) }}>
       {/* Global SVG <filter> defs (#inkCarve / #inkCarveSm) — supplies the metallic
           3D carve that tier-1 .fw-display headings reference via filter:url(#inkCarve),
