@@ -32,7 +32,7 @@
 // Brand rule: NO emoji codepoints — all glyphs are Lucide icons.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 // QA Fix 2 (2026-05-24) — GPReportCardSmall navigates to /DoctorExport
 // via the router rather than a full-page reload via window.location.
 import { createPortal } from "react-dom";
@@ -50,7 +50,11 @@ import MonthRibbon from "@/components/planner/cycle/MonthRibbon";
 // Universal logger — replaces the demo's inline FAB + Quick Add. The FAB
 // is now mounted at the app root, so the demo just calls openLogger() from
 // every "+ Add" affordance instead of rendering its own.
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger, getLoggerState, subscribeLoggerState } from "@/components/UniversalLogger";
+import { C as Clean, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { changePlannerRow, checkPlannerOwner, createPlannerRow, readPlannerDay, plannerCycle } from "../planner-elite/plannerDay";
+import { withTimeout } from "@/utils/safeEntity";
+import { parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { plannerItemToBlock, plannerItemToPlanRow, plannerBlockPatch } from "./plannerItems";
 import PlannerSourceLink from "./PlannerSourceLink";
@@ -71,7 +75,6 @@ import { computeStreaks } from "@/utils/habitStreaks";
 import {
   computeCycleDay as derivePlannerPhase,
   useCycleDay,
-  phaseForDay,
 } from "@/hooks/useCycleDay";
 // P2-4 — Body Today phase chips read PHASE_RECS (movement + rest slices).
 import { PHASE_RECS } from "@/data/phaseRecs";
@@ -114,7 +117,7 @@ import { Layers as DevLayersIcon, X as DevXIcon } from "lucide-react";
 // ── Clipboard re-layout imports (approved /PlannerClipboardDemo layout) ──
 // Signature top + clipboard spine + nested CardDeck. All content-agnostic brand
 // components — no new backend. CapacityTaxBar is the real cycle component.
-import { T as TT, SCRIPT, SERIF, UI as UIFONT, Hand, PAPER_BG } from "@/components/journal/Editorial";
+import { T as TT, SCRIPT, SERIF, UI as UIFONT, Hand } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard, CardDeck } from "@/components/brand/ClipboardSlider";
@@ -174,14 +177,7 @@ const PHASE_DEEP = {
 };
 
 // ── Mock ──────────────────────────────────────────────────────────────────
-const profile = { name: "Halli", phase: "luteal", cycleDay: 25, cycleLen: 28 };
-// MonthRibbon expects the production UserProfile shape. Today is May 18 cycle
-// day 25 → last_period_start_date = April 24. Period length 5, cycle 28.
-const mockMonthRibbonProfile = {
-  last_period_start_date: "2026-04-24",
-  cycle_avg_length: 28,
-  period_length: 5,
-};
+const profile = { name: "there", phase: null, cycleDay: null, cycleLen: 28 };
 const PHASE_SOFT = {
   menstrual:  C.softMenstrual,
   follicular: C.softFollicular,
@@ -261,7 +257,7 @@ const phaseInsights = {
 // constants; this lets us keep that pattern while still reflecting the real
 // wall-clock date after midnight rolls over.
 let today = new Date();
-let todayISO = today.toISOString().split("T")[0];
+let todayISO = today.toLocaleDateString("sv-SE");
 
 const initialLists = [
   { id: "work",     name: "Work",     colour: "#3A2C1A", tasks: [
@@ -355,7 +351,7 @@ function buildMonth(year, month) {
   let week = [];
   for (let i = 0; i < startDow; i++) week.push({ blank: true });
   for (let d = 1; d <= lastDay; d++) {
-    week.push({ day: d, date: new Date(year, month, d), phase: phaseForCalDay(d) });
+    week.push({ day: d, date: new Date(year, month, d), phase: plannerCycle(profile.cycleProfile, new Date(year, month, d).toLocaleDateString("sv-SE"))?.phase });
     if (week.length === 7) { weeks.push(week); week = []; }
   }
   if (week.length) {
@@ -364,14 +360,6 @@ function buildMonth(year, month) {
   }
   return weeks;
 }
-function phaseForCalDay(d) {
-  const todayDom = today.getDate();
-  const cycleDayForCal = ((d - todayDom + profile.cycleDay - 1 + profile.cycleLen * 3) % profile.cycleLen) + 1;
-  // Bugs #4 + #7 (2026-06-01) — share the same thresholds as the central
-  // useCycleDay hook so the mini-calendar agrees with the Hero.
-  return phaseForDay(cycleDayForCal, 5, profile.cycleLen);
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Main
 // ─────────────────────────────────────────────────────────────────────────────
@@ -588,8 +576,8 @@ export default function PlannerV2ShellClipboard({
   // P1-5: shared `useCycleDay` hook now owns the derivation — same algorithm,
   // single source of truth across the Hero, AstraCard and TomorrowPreviewCard.
   const derived = useCycleDay(profileProp);
-  const phase    = selectedPhase     || derived.phase    || profileProp?.current_phase || profile.phase;
-  const cycleDay = selectedCycleDay  || derived.dayInCycle || profileProp?.cycle_day   || profile.cycleDay;
+  const phase    = selectedPhase || derived.phase || null;
+  const cycleDay = selectedCycleDay || derived.dayInCycle || null;
   const daysUntilPeriod = derived.daysUntilPeriod;
   const periodLen = derived.periodLen;
 
@@ -613,7 +601,7 @@ export default function PlannerV2ShellClipboard({
     }
     return profile.name; // mock fallback so visual stays intact
   }, [profileProp?.display_name, user?.full_name, user?.email]);
-  const realCycleLen = profileProp?.cycle_avg_length || profile.cycleLen;
+  const realCycleLen = profileProp?.cycle_avg_length || 28;
   const realLifeStage = effectiveLifeStage; // already merged with DEV pill + props
 
   // Side-effect on every render: keep the module-level mocks in sync with
@@ -623,13 +611,38 @@ export default function PlannerV2ShellClipboard({
   profile.phase    = phase;
   profile.cycleDay = cycleDay;
   profile.cycleLen = realCycleLen;
+  profile.cycleProfile = profileProp;
   // Refresh today/todayISO so any consumer that reads them after midnight
   // sees the new date instead of the value frozen at app-load time.
   today    = new Date();
-  todayISO = today.toISOString().split("T")[0];
+  todayISO = today.toLocaleDateString("sv-SE");
 
   // ── Original demo state (unchanged from the approved 3,651-line reference) ──
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleDate, setScheduleDate] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [returnTarget, setReturnTarget] = useState(null);
+  const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const opener = useRef(null);
+  const pendingRemove = useRef(new Set());
+  const selectedDate = scheduleDate || todayISO;
+  const launch = (type, date, hour) => {
+    opener.current = { hour, type, date };
+    openLogger(type, { scope: "planner-calendar", date, ...(hour != null ? { time: `${String(hour).padStart(2, "0")}:00` } : {}) });
+  };
+  useEffect(() => {
+    if (logger.open || !opener.current || !user?.id) return;
+    const target = opener.current;
+    opener.current = null;
+    if (logger.savedEvent?.user_id === user.id) {
+      if (scheduleOpen) setScheduleDate(logger.savedEvent.date);
+      setReload(value => value + 1);
+      setReturnTarget({ ...target, id: logger.savedEvent.id });
+    } else {
+      setReturnTarget(target);
+      if (logger.savedType === "symptom") setReload(value => value + 1);
+    }
+  }, [logger, user?.id, scheduleOpen]);
   const [cycleOpen, setCycleOpen] = useState(false);
   const [dayDetail, setDayDetail] = useState(null);
   const [blockEdit, setBlockEdit] = useState(null);
@@ -646,26 +659,42 @@ export default function PlannerV2ShellClipboard({
   //   anchor    ← PlannerItems.is_anchor or PlannerItems.anchor
   //   done      ← PlannerItems.is_completed
   // The local edit handlers below stay — they now persist to base44.
-  const [blocks, setBlocks] = useState([]);
+  const [dayRows, setDayRows] = useState({ key: null, blocks: [] });
+  const key = `${user?.id}:${selectedDate}:${reload}`;
+  const blocks = key === dayRows.key ? dayRows.blocks : [];
+  const activeDay = useRef(key);
+  activeDay.current = key;
   useEffect(() => {
-    let cancelled = false;
     if (!user?.id) return;
-    (async () => {
-      try {
-        const rows = await base44.entities.PlannerItems.filter(
-          { user_id: user.id, date: todayISO },
-          "-created_date",
-          200,
-        );
-        if (cancelled) return;
-        const next = (rows || []).filter(row => row?.user_id === user.id).map(plannerItemToBlock).filter(Boolean);
-        setBlocks(next);
-      } catch {
-        if (!cancelled) setBlocks([]);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [user?.id]);
+    let active = true;
+    readPlannerDay(user.id, selectedDate).then(rows => {
+      if (active) setDayRows({ key, blocks: rows.map(plannerItemToBlock).filter(Boolean) });
+    }).catch(() => {
+      if (active) setDayRows({ key, blocks: [], failed: true });
+    });
+    return () => { active = false; };
+  }, [user?.id, selectedDate, key]);
+
+  useEffect(() => {
+    if (!returnTarget || logger.open || key !== dayRows.key || dayRows.failed) return;
+    const nodes = [...document.querySelectorAll("[data-planner-block]")];
+    const button = nodes.find(node => node.dataset.plannerBlock === String(returnTarget.id))
+      || document.querySelector(`[data-planner-hour="${returnTarget.hour}"]`)
+      || document.querySelector(`[data-day-action="${returnTarget.type}"]`);
+    button?.focus();
+    setReturnTarget(null);
+  }, [returnTarget, logger.open, key, dayRows]);
+
+  const changeBlock = async (id, patch) => {
+    const original = blocks.find(row => row.id === id)?._raw;
+    if (!original) throw new Error("Block unavailable");
+    const current = () => activeDay.current === key;
+    const confirmed = await changePlannerRow(original, patch, pendingRemove.current, current);
+    if (!current()) return;
+    setDayRows(previous => ({ ...previous, blocks: previous.blocks.flatMap(block =>
+      block.id !== id ? [block] : confirmed ? [plannerItemToBlock(confirmed)] : []) }));
+    setBlockEdit(null);
+  };
 
   // Greeting reads the real wall-clock hour each render (the module-level
   // `today` is evaluated once at app load and would otherwise stay stuck).
@@ -741,11 +770,14 @@ export default function PlannerV2ShellClipboard({
     placeholder: "What do you want to hold today?",
     onSave: (t) => saveJournalLine(t, "daily_intention").then(() => flashToast("Intention set")),
   });
-  const navOmen = useMemo(() => ({
-    jess: phaseInsights[phase] || phaseInsights.luteal,
-    astra: ASTRA_READINGS[phase] || ASTRA_READINGS.luteal,
-    recovery: RECOVERY_NOTES[phase] || RECOVERY_NOTES.luteal,
-  }), [phase]);
+  const navOmen = useMemo(() => {
+    const empty = { title: "Cycle not logged", body: "Log your period to see phase insights." };
+    return {
+      jess: phaseInsights[phase] || empty,
+      astra: ASTRA_READINGS[phase] || empty,
+      recovery: RECOVERY_NOTES[phase] || empty,
+    };
+  }, [phase]);
 
   // ── Real capacity inputs for <CapacityTaxBar> (Cycle view, first board) ──
   // Sourced live: today's PersonalTasks → predicted load vs phase capacity; the
@@ -841,10 +873,12 @@ export default function PlannerV2ShellClipboard({
   void PLANNER_ROW_DEFINITIONS; void realLifeStage;
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: TT.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}>
-      {/* Brand cream PAPER_BG (the real paper-grain texture) — same page background as
-          Today / Journal / Lifestyle and the approved /PlannerClipboardDemo. NOT a flat fill. */}
-      <style>{floraKeyframes}</style>
+    <div className="fw-clean fw-planner-preview" style={{ ...CLEAN_BG, minHeight: "100vh", fontFamily: SERIF, color: Clean.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}>
+      <style>{floraKeyframes}{CLEAN_CSS}{`
+        .fw-planner-preview [role=dialog] button { min-height:44px; }
+        .fw-planner-preview [role=dialog] button:focus-visible { outline:2px solid ${Clean.ink};outline-offset:2px; }
+        .fw-planner-preview [role=dialog] select,.fw-planner-preview [role=dialog] input {background:${Clean.sunk}!important;color:${Clean.ink}!important;border-color:${Clean.hair}!important}
+      `}</style>
       {/* content wrapper — sheets render AFTER this wrapper as root children so they
           stack above the bottom nav (not trapped). */}
       <div style={{ position: "relative", zIndex: 1 }}>
@@ -1128,7 +1162,7 @@ export default function PlannerV2ShellClipboard({
                 <CbTile icon={Star} label="Saved rhythms" sub="phase routines" cw="gold" onTap={() => openCard("Morning ritual", <MorningStackCard user={user} />)} />
                 <CbTile icon={Check} label="Consistency" sub="your streak" cw="sage" onTap={() => openCard("Consistency", <ConsistencyCard />)} />
                 <CbTile icon={Sprout} label="What's unfinished" sub="revive a habit" cw="crimson" onTap={() => openCard("Consistency", <ConsistencyCard />)} />
-                <CbTile icon={Moon} label="Cycle mirror" sub="mirror luteal" cw="plum" onTap={() => openCard("Morning ritual", <MorningStackCard user={user} />)} />
+                <CbTile icon={Moon} label="Cycle mirror" sub={PHASE_LABEL[phase] || "your rhythm"} cw="plum" onTap={() => openCard("Morning ritual", <MorningStackCard user={user} />)} />
                 <CbTile icon={BellRing} label="Quiet mode" sub="hide non-anchors" cw="sage" onTap={() => setSettingsOpen(true)} />
                 <CbTile icon={Plus} label="Ritual builder" sub="compose a set" cw="sage" onTap={() => setRitualBuilderOpen(true)} />
               </CbGrid>
@@ -1208,38 +1242,42 @@ export default function PlannerV2ShellClipboard({
         onSaved={() => setVoiceSavedTick((t) => t + 1)}
       />
 
-      <PlanADaySheet open={planOpen} onClose={() => setPlanOpen(false)} user={user} />
+      <PlanADaySheet onChanged={() => setReload(value => value + 1)} realProfile={profileProp} open={planOpen} onClose={() => setPlanOpen(false)} user={user} />
 
       <FullScheduleOverlay
-        open={scheduleOpen}
-        onClose={() => setScheduleOpen(false)}
-        blocks={blocks}
+        open={scheduleOpen && !logger.open}
+        onClose={() => {
+          setScheduleOpen(false);
+          setScheduleDate(null);
+          if (dayDetail) requestAnimationFrame(() => document.querySelector("[data-open-schedule]")?.focus());
+        }}
+        blocks={blocks} date={selectedDate}
+        failed={dayRows.key === key && dayRows.failed}
+        loading={dayRows.key !== key}
+        onRetry={() => setReload(value => value + 1)}
+        onAdd={hour => launch("event", selectedDate, hour)}
         onBlockTap={(id) => setBlockEdit(id)}
       />
       <FullCycleOverlay
         open={cycleOpen}
+        hidden={!!dayDetail || scheduleOpen || logger.open}
         onClose={() => setCycleOpen(false)}
-        onDayTap={(iso) => setDayDetail(iso)}
+        onDayTap={setDayDetail}
         realProfile={profileProp}
       />
-      <DayDetailSheet iso={dayDetail} onClose={() => setDayDetail(null)} />
+      {dayDetail && !scheduleOpen && !logger.open && <DayDetailSheet iso={dayDetail} userId={user?.id} realProfile={profileProp}
+        onClose={() => {
+          setDayDetail(null);
+          requestAnimationFrame(() => document.querySelector(`[data-calendar-day="${dayDetail}"]`)?.focus());
+        }}
+        onSchedule={() => { setScheduleDate(dayDetail); setScheduleOpen(true); }}
+        onLog={type => launch(type, dayDetail)}
+      />}
       <BlockEditSheet
         block={blockEdit ? blocks.find((b) => b.id === blockEdit) : null}
         onClose={() => setBlockEdit(null)}
-        onSave={async (next) => {
-          // Phase B3 — persist edits to PlannerItems. We only push the
-          // fields the demo's BlockEditSheet exposes (title, hour, duration,
-          // done). Everything else stays as the server has it.
-          const patch = plannerBlockPatch(next);
-          await base44.entities.PlannerItems.update(next.id, patch);
-          setBlocks((bs) => bs.map((b) => b.id === next.id ? { ...next, _raw: { ...next._raw, ...patch } } : b));
-          setBlockEdit(null);
-        }}
-        onDelete={async (id) => {
-          await base44.entities.PlannerItems.delete(id);
-          setBlocks((bs) => bs.filter((b) => b.id !== id));
-          setBlockEdit(null);
-        }}
+        onSave={next => changeBlock(next.id, plannerBlockPatch(next))}
+        onDelete={id => changeBlock(id, null)}
       />
 
       {/* A tile opened a real card — mount it (with its real writes) in a bottom sheet. */}
@@ -1406,7 +1444,7 @@ function Header({ greeting, onOpenPlan, onOpenSettings, onOpenVoice, lifeStage }
   const trimNum    = isPregnant ? parseInt(stageLower.replace("pregnant-t", ""), 10) : null;
   const stageLine  = isPregnant
     ? `Pregnant · Trimester ${Number.isFinite(trimNum) ? trimNum : "—"}`
-    : `${profile.phase[0].toUpperCase() + profile.phase.slice(1)} Day ${profile.cycleDay}`;
+    : profile.phase ? `${PHASE_LABEL[profile.phase]} Day ${profile.cycleDay}` : "Cycle not logged";
   return (
     <div style={headerStyle}>
       <div style={greetingRow}>
@@ -1463,7 +1501,7 @@ function Header({ greeting, onOpenPlan, onOpenSettings, onOpenVoice, lifeStage }
 }
 
 // ── Plan a day — compact bottom sheet ─────────────────────────────────────
-function PlanADaySheet({ open, onClose, user }) {
+function PlanADaySheet({ open, onClose, user, realProfile, onChanged }) {
   const [mode, setMode] = useState("none");
   const dateRef = useRef(null);
   const [bpStep, setBpStep] = useState(0);
@@ -1473,65 +1511,72 @@ function PlanADaySheet({ open, onClose, user }) {
   const [todayPlan, setTodayPlan]     = useState([]);
   const [loading, setLoading]         = useState(false);
   const [newTitle, setNewTitle]       = useState("");
-  const [newTime,  setNewTime]        = useState("");
+  const [newTime, setNewTime] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const pending = useRef(new Map());
+  const activePlan = useRef(null);
+  const owner = open && user?.id ? `${user.id}:${todayISO}` : null;
+  activePlan.current = owner;
   useEffect(() => {
     if (!open) { setMode("none"); setBpStep(0); setBpDate(null); return; }
-    if (!user?.id) return;
-    let cancelled = false;
+    let active = true;
+    setFailed(false);
+    setError("");
     setLoading(true);
-    (async () => {
-      try {
-        const rows = await base44.entities.PlannerItems.filter(
-          { user_id: user.id }, "-created_date", 80,
-        ).catch(() => []);
-        if (cancelled) return;
-        const todays = (rows || [])
-          .filter((r) => {
-            const d = (r.date_str || r.date || "").toString().split("T")[0];
-            return r.user_id === user.id && d === todayISO;
-          })
-          .map(plannerItemToPlanRow)
-          .sort((a, b) => String(a.time || "99:99").localeCompare(String(b.time || "99:99")));
-        setTodayPlan(todays);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [open, user?.id]);
+    setTodayPlan([]);
+    readPlannerDay(user?.id, todayISO).then(rows => {
+      if (active) setTodayPlan(rows.map(plannerItemToPlanRow)
+        .sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99")));
+    }).catch(() => { if (active) setFailed(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [open, user?.id, retry]);
 
   async function addPlanItem() {
-    const title = (newTitle || "").trim();
-    if (!title || !user?.id) return;
+    const title = newTitle.trim();
+    if (!title || !user?.id || busy) return;
+    const current = () => activePlan.current === owner;
+    setError("");
+    setBusy(true);
     try {
-      const created = await base44.entities.PlannerItems.create({
-        user_id: user.id, title,
-        start_time: newTime || null,
-        date_str: todayISO, date: todayISO,
-        completed: false, is_completed: false,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
-      if (created?.id) {
-        setTodayPlan((prev) => [...prev, {
-          id: created.id, time: newTime, title, done: false,
-        }].sort((a, b) => String(a.time || "99:99").localeCompare(String(b.time || "99:99"))));
-      }
-      setNewTitle(""); setNewTime("");
-    } catch { /* silent */ }
+      const saved = await createPlannerRow({
+        user_id: user.id, title, date: todayISO, category: "personal",
+        ...(newTime ? { time: newTime } : {}), is_completed: false,
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      }, pending.current, current);
+      if (!current()) return;
+      setTodayPlan(previous => [...previous.filter(item => item.id !== saved.id), plannerItemToPlanRow(saved)]
+        .sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99")));
+      setNewTitle("");
+      setNewTime("");
+      onChanged();
+    } catch {
+      if (current()) setError("We couldn’t confirm this block. Try again.");
+    } finally {
+      setBusy(false);
+    }
   }
   async function togglePlanItem(id) {
     const item = todayPlan.find(row => row.id === id);
-    if (!item) return;
-    const nextDone = !item.done;
-    setTodayPlan((prev) => prev.map((p) => p.id === id ? { ...p, done: nextDone } : p));
+    if (!item || busy) return;
+    const current = () => activePlan.current === owner;
+    setBusy(true);
+    setError("");
     try {
-      await base44.entities.PlannerItems.update(id, {
-        completed: nextDone, is_completed: nextDone,
-        updated_at: new Date().toISOString(),
-      });
+      const nextDone = !item.done;
+      const saved = await changePlannerRow(item._raw, {
+        completed: nextDone, is_completed: nextDone, updated_at: new Date().toISOString(),
+      }, new Set(), current);
+      if (!current()) return;
+      setTodayPlan(previous => previous.map(row => row.id === id ? plannerItemToPlanRow(saved) : row));
+      onChanged();
     } catch {
-      setTodayPlan((prev) => prev.map((p) => p.id === id ? { ...p, done: !nextDone } : p));
+      if (current()) setError("We couldn’t confirm that change. Try again.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1579,7 +1624,9 @@ function PlanADaySheet({ open, onClose, user }) {
                 Loading…
               </p>
             )}
-            {!loading && todayPlan.length === 0 && (
+            {failed && <p role="alert">Plans couldn’t load. <button onClick={() => setRetry(value => value + 1)}>Try again</button></p>}
+            {error && <p role="alert">{error}</p>}
+            {!failed && !loading && todayPlan.length === 0 && (
               <p style={{ fontSize: 13, color: C.muted, margin: "8px 0 4px" }}>
                 Your day is unplanned. Add your first block.
               </p>
@@ -1591,6 +1638,8 @@ function PlanADaySheet({ open, onClose, user }) {
                     <input
                       type="checkbox"
                       checked={p.done}
+                      disabled={busy}
+                      aria-label={p.title}
                       onChange={() => togglePlanItem(p.id)}
                       style={{ accentColor: C.sage, flexShrink: 0 }}
                     />
@@ -1613,6 +1662,8 @@ function PlanADaySheet({ open, onClose, user }) {
               <input
                 type="time"
                 value={newTime}
+                aria-label="Block time"
+                disabled={busy}
                 onChange={(e) => setNewTime(e.target.value)}
                 style={{
                   flex: "0 0 96px", padding: "8px 10px", borderRadius: 9,
@@ -1624,6 +1675,8 @@ function PlanADaySheet({ open, onClose, user }) {
               <input
                 type="text"
                 value={newTitle}
+                aria-label="Block title"
+                disabled={busy}
                 onChange={(e) => setNewTitle(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") addPlanItem(); }}
                 placeholder="What's the block?"
@@ -1645,19 +1698,17 @@ function PlanADaySheet({ open, onClose, user }) {
         )}
 
         {mode === "future" && bpDate && (
-          <FutureBlueprintInline date={bpDate} step={bpStep} setStep={setBpStep} onClose={onClose} />
+          <FutureBlueprintInline realProfile={realProfile} date={bpDate} step={bpStep} setStep={setBpStep} onClose={onClose} />
         )}
       </div>
     </div>
   );
 }
 
-function FutureBlueprintInline({ date, step, setStep, onClose }) {
-  const d = new Date(date);
-  const todayDom = today.getDate();
-  const cycleDay = ((d.getDate() - todayDom + profile.cycleDay - 1 + profile.cycleLen * 3) % profile.cycleLen) + 1;
-  // Bugs #4 + #7 (2026-06-01) — single source of truth for phase ranges.
-  const phase = phaseForDay(cycleDay, 5, profile.cycleLen);
+function FutureBlueprintInline({ date, step, setStep, onClose, realProfile }) {
+  const d = parseISO(date);
+  const cycle = plannerCycle(realProfile, date);
+  const phase = cycle?.phase;
   const [intention, setIntention] = useState("");
   const [capacity, setCapacity] = useState("moderate");
   return (
@@ -1679,7 +1730,7 @@ function FutureBlueprintInline({ date, step, setStep, onClose }) {
             <span style={{ width: 14, height: 14, borderRadius: 9999, background: PHASE_LIGHT[phase] }} />
             <div>
               <div style={{ fontSize: 17, fontWeight: 500, color: C.espresso }}>
-                {phase[0].toUpperCase() + phase.slice(1)} · Day {cycleDay}
+                {cycle ? `${PHASE_LABEL[phase]} · Day ${cycle.day}` : "Cycle not logged"}
               </div>
               <div style={{ fontSize: 11, color: C.muted }}>
                 {d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}
@@ -1723,7 +1774,7 @@ function FutureBlueprintInline({ date, step, setStep, onClose }) {
             <div style={confirmLineStyle}>
               <span style={miniLabel}>PHASE</span>
               <span style={{ fontSize: 14, fontWeight: 500, color: C.espresso }}>
-                {phase[0].toUpperCase() + phase.slice(1)}
+                {PHASE_LABEL[phase] || "Cycle not logged"}
               </span>
             </div>
             <div style={confirmLineStyle}>
@@ -1784,10 +1835,10 @@ function InsightsHeroRow({ phase: phaseProp, dayInCycle, profile: profileProp, u
   const day    = dayInCycle || profile.cycleDay;
   const accent = PHASE_DEEP[phase];
   const soft   = PHASE_SOFT[phase];
-  const insight = phaseInsights[phase] || phaseInsights.luteal;
+  const insight = phaseInsights[phase] || { title: "Cycle not logged", body: "Log a period for phase insights." };
   const chapter = phaseChapter[phase] || "—";
-  const astra    = ASTRA_READINGS[phase]   || ASTRA_READINGS.follicular;
-  const recovery = RECOVERY_NOTES[phase]   || RECOVERY_NOTES.follicular;
+  const astra    = ASTRA_READINGS[phase] || { ...insight, eyebrow: "Astra" };
+  const recovery = RECOVERY_NOTES[phase] || insight;
 
   // ── Jess hero live-wiring ─────────────────────────────────────────────
   // Calls base44.agents to generate a personalised 1–2 sentence morning
@@ -1798,6 +1849,7 @@ function InsightsHeroRow({ phase: phaseProp, dayInCycle, profile: profileProp, u
   const [jessLoading, setJessLoading]   = useState(true);
   useEffect(() => {
     let cancelled = false;
+    if (!phase) { setJessLoading(false); return; }
     const todayKey = new Date().toISOString().split("T")[0];
     const cacheKey = `planner_jess_hero_${todayKey}`;
     try {
@@ -1855,7 +1907,7 @@ function InsightsHeroRow({ phase: phaseProp, dayInCycle, profile: profileProp, u
 
   const cards = useMemo(() => ([
     {
-      eyebrow: `CHAPTER ${chapter} · ${phase.toUpperCase()} · DAY ${day}`,
+      eyebrow: phase ? `CHAPTER ${chapter} · ${phase.toUpperCase()} · DAY ${day}` : "From Jess",
       title:   insight.title,
       // First card body is wired to Jess — use live text if available,
       // otherwise fall back to the static insight body (also shown
@@ -2980,7 +3032,7 @@ function CyclePreviewCard({ onExpand, phase: phaseProp, dayInCycle, daysUntilPer
   const now = new Date();
   const monthYear = now.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   const phaseLabel = PHASE_LABEL[phase] || "Cycle";
-  const title = `${monthYear} · ${phaseLabel} day ${day}`;
+  const title = phase ? `${monthYear} · ${phaseLabel} day ${day}` : monthYear;
 
   // Compute 7-day strip centred on today (today − 3 … today + 3). Each cell's
   // phase is derived from where it lands in the cycle, so the strip stays in
@@ -2994,7 +3046,7 @@ function CyclePreviewCard({ onExpand, phase: phaseProp, dayInCycle, daysUntilPer
   const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
   const weekDays = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(todayMid); d.setDate(todayMid.getDate() + (i - 3));
-    let cellPhase = "follicular", cellDay = 1;
+    let cellPhase = null, cellDay = null;
     if (periodStart) {
       const diff = Math.floor((d - periodStart) / 86400000) + 1;
       cellDay = ((diff - 1) % cycleLen + cycleLen) % cycleLen + 1;
@@ -3229,7 +3281,7 @@ function BodyTodayCard({ user }) {
       <div style={cardHeadRow}>
         <span style={{ ...phaseChip, background: `${phaseTone}1F`, color: phaseToneDeep, border: `1px solid ${phaseTone}55` }}>
           <span style={{ width: 6, height: 6, borderRadius: 9999, background: phaseTone, marginRight: 5 }} />
-          {profile.phase[0].toUpperCase() + profile.phase.slice(1)} Day {profile.cycleDay}
+          {profile.phase ? `${PHASE_LABEL[profile.phase]} Day ${profile.cycleDay}` : "Cycle not logged"}
         </span>
         <button onClick={() => setExpanded((v) => !v)} style={expandBtn}>
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -3321,6 +3373,7 @@ function CycleZoneCard({ onOpen, phase: phaseProp, dayInCycle, daysUntilPeriod }
   const day   = dayInCycle || profile.cycleDay;
   const tone  = PHASE_DEEP[phase];
   const len   = profile.cycleLen;
+  if (!phase) return <p>Log a period for predictions.</p>;
 
   let chips;
   let bannerSub;
@@ -3860,7 +3913,8 @@ function AstraCard({ profile: profileProp }) {
     profileProp?.cycle_avg_length,
     profileProp?.period_length,
   ]);
-  const reading = ASTRA_FULL_READINGS[derived.phase] || ASTRA_FULL_READINGS.luteal;
+  const reading = ASTRA_FULL_READINGS[derived.phase];
+  if (!reading) return <p>Log a period to see a phase reading.</p>;
   return (
     <>
       <article
@@ -4141,12 +4195,12 @@ function CyclePsychologyCard() {
         <span style={{ width: 12, height: 12, borderRadius: 9999, background: PHASE_DEEP[profile.phase] }} />
         <div>
           <div style={{ fontSize: 16, fontWeight: 500, color: C.espresso }}>
-            {profile.phase[0].toUpperCase() + profile.phase.slice(1)} · {seasonNames[profile.phase]}
+            {PHASE_LABEL[profile.phase] || "Cycle not logged"} · {seasonNames[profile.phase]}
           </div>
         </div>
       </div>
       <ul style={{ ...bulletList, gap: 5, marginTop: 8 }}>
-        {seasonChars[profile.phase].map((c) => (
+        {(seasonChars[profile.phase] || []).map((c) => (
           <li key={c} style={bulletLine}><span style={bulletDot} />{c}</li>
         ))}
       </ul>
@@ -4751,50 +4805,9 @@ function GPReportCardSmall({ profile: profileProp }) {
 // ── Tonight extras (Tomorrow preview · Cycle reflection) ─────────────────
 function TomorrowPreviewCard({ user, phase: todayPhase, cycleDay: todayCycleDay, profile: profileProp }) {
   const tomorrowDate = new Date(today); tomorrowDate.setDate(today.getDate() + 1);
-  const tomorrowStr  = tomorrowDate.toISOString().split("T")[0];
-  // Planner audit fix — previously this card used the legacy
-  // `profile.cycleDay + 1` (no normalisation against cycle length) and
-  // a buggy `tmCycleDay <= 28 ? "luteal" : "menstrual"` ternary that
-  // mislabelled every day ≤ 28 as luteal. Now derive tomorrow's
-  // cycle day + phase from the same `derivePlannerPhase` boundaries
-  // the hero uses, so a Menstrual Day 3 user sees "Menstrual Day 4"
-  // (not "Late Luteal Day 4") tomorrow.
-  const cycleLen  = profileProp?.cycle_avg_length || 28;
-  const periodLen = profileProp?.period_length    || 5;
-  const baseDay   = Number.isFinite(todayCycleDay) ? todayCycleDay : 1;
-  const tmRaw     = baseDay + 1;
-  const tmCycleDay = ((tmRaw - 1) % cycleLen + cycleLen) % cycleLen + 1;
-  let tmPhase;
-  if (tmCycleDay <= periodLen)                       tmPhase = "menstrual";
-  else if (tmCycleDay <= Math.floor(cycleLen * 0.43)) tmPhase = "follicular";
-  else if (tmCycleDay <= Math.floor(cycleLen * 0.5))  tmPhase = "ovulatory";
-  else                                                tmPhase = "luteal";
-  // Optional "Early / Mid / Late" qualifier — keeps the demo voice
-  // while staying correct. We only label "Late" for the back half of
-  // the luteal phase; menstrual / follicular / ovulatory have their
-  // own natural qualifiers.
-  const phaseQualifier = (() => {
-    const phaseStart = tmPhase === "menstrual"
-      ? 1
-      : tmPhase === "follicular"
-        ? periodLen + 1
-        : tmPhase === "ovulatory"
-          ? Math.floor(cycleLen * 0.43) + 1
-          : Math.floor(cycleLen * 0.5) + 1;
-    const phaseEnd = tmPhase === "menstrual"
-      ? periodLen
-      : tmPhase === "follicular"
-        ? Math.floor(cycleLen * 0.43)
-        : tmPhase === "ovulatory"
-          ? Math.floor(cycleLen * 0.5)
-          : cycleLen;
-    const span = phaseEnd - phaseStart + 1;
-    const offset = tmCycleDay - phaseStart;
-    if (span <= 2) return "";
-    if (offset / span < 0.34) return "Early";
-    if (offset / span > 0.66) return "Late";
-    return "Mid";
-  })();
+  const tomorrowStr = tomorrowDate.toLocaleDateString("sv-SE");
+  const tomorrowCycle = plannerCycle(profileProp, tomorrowStr);
+  const tmPhase = tomorrowCycle?.phase;
   const key = `femwell_tomorrow_priority_${tomorrowStr}`;
   const [pri, setPri] = useState(() => { try { return localStorage.getItem(key) || ""; } catch { return ""; } });
   function save(v) { setPri(v); try { localStorage.setItem(key, v); } catch {} }
@@ -4853,17 +4866,8 @@ function TomorrowPreviewCard({ user, phase: todayPhase, cycleDay: todayCycleDay,
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 10, background: `${PHASE_LIGHT[tmPhase]}22`, border: `1px solid ${PHASE_LIGHT[tmPhase]}55` }}>
         <span style={{ width: 10, height: 10, borderRadius: 9999, background: PHASE_LIGHT[tmPhase] }} />
         <span style={{ fontSize: 15, fontWeight: 500, color: C.espresso }}>
-          {phaseQualifier ? `${phaseQualifier} ` : ""}{tmPhase[0].toUpperCase() + tmPhase.slice(1)} · Day {tmCycleDay}
+          {tomorrowCycle ? `${PHASE_LABEL[tmPhase]} · Day ${tomorrowCycle.day}` : "Cycle not logged"}
         </span>
-      </div>
-      <div style={energyForecastRow}>
-        <span style={miniLabel}>ENERGY FORECAST</span>
-        <div style={energyBars}>
-          <span style={{ ...energyBar, height: 6,  background: C.muted }} />
-          <span style={{ ...energyBar, height: 12, background: C.blush }} />
-          <span style={{ ...energyBar, height: 6,  background: "rgba(58,44,26,0.12)" }} />
-        </div>
-        <span style={{ fontSize: 11, color: C.muted, fontStyle: "italic" }}>Easing</span>
       </div>
       <label style={miniInputLabel}>
         <span style={miniLabel}>TOP PRIORITY TOMORROW</span>
@@ -5275,34 +5279,37 @@ function GPReportCard() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Full overlays — Schedule, Cycle, DayDetail, BlockEdit
 // ─────────────────────────────────────────────────────────────────────────────
-function FullScheduleOverlay({ open, onClose, blocks, onBlockTap }) {
+function FullScheduleOverlay({ open, onClose, blocks, onBlockTap, date, loading, failed, onRetry, onAdd }) {
   if (!open) return null;
-  const hours = [...new Set([...Array.from({ length: 18 }, (_, i) => i + 6), ...blocks.map(block => block.hour)])].sort((a, b) => a - b);
+  const hours = Array.from({ length: 24 }, (_, index) => index);
+  const isToday = date === todayISO;
   return (
     <div style={overlayShell} role="dialog" aria-modal="true">
       <div style={overlayHead}>
         <button onClick={onClose} style={overlayClose}><ArrowLeft size={16} /></button>
         <div style={{ flex: 1 }}>
-          <span style={kicker}>SCHEDULE · {today.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }).toUpperCase()}</span>
-          <h2 style={overlayTitle}>Today, hour by hour</h2>
+          <span style={kicker}>SCHEDULE · {parseISO(date).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }).toUpperCase()}</span>
+          <h2 style={overlayTitle}>{isToday ? "Today, hour by hour" : "Hour by hour"}</h2>
         </div>
-        <button onClick={() => openLogger("event")} style={overlayClose} aria-label="Add event">
+        <button data-day-action="event" onClick={() => onAdd()} style={overlayClose} aria-label="Add event">
           <Plus size={16} />
         </button>
       </div>
-      <p style={overlayHint}>Tap a block to edit. Long press to drag.</p>
+      <p style={overlayHint}>Tap a block to edit it.</p>
       <div className="fw-sheet-safe" style={{ padding: "0 16px 30px" }}>
-        {hours.map((h) => (
+        {loading ? <p role="status">Opening this day…</p>
+          : failed ? <p role="alert">Plans couldn’t load. <button onClick={onRetry}>Try again</button></p>
+          : hours.map((h) => (
           <ScheduleHour key={h} hour={h} blocks={blocks.filter((b) => b.hour === h)}
-            isCurrent={h === today.getHours()} currentMinute={today.getMinutes()} onBlockTap={onBlockTap} />
+            isCurrent={isToday && h === today.getHours()} currentMinute={today.getMinutes()} onBlockTap={onBlockTap} onAdd={onAdd} />
         ))}
       </div>
     </div>
   );
 }
 
-function ScheduleHour({ hour, blocks, isCurrent, currentMinute, onBlockTap }) {
-  const label = (hour <= 12 ? hour : hour - 12) + (hour < 12 ? " AM" : " PM");
+function ScheduleHour({ hour, blocks, isCurrent, currentMinute, onBlockTap, onAdd }) {
+  const label = (hour % 12 || 12) + (hour < 12 ? " AM" : " PM");
   const rail = bandFor(hour);
   return (
     <div style={schedHourRow}>
@@ -5318,7 +5325,7 @@ function ScheduleHour({ hour, blocks, isCurrent, currentMinute, onBlockTap }) {
       </div>
       <div style={schedBlockCol}>
         {blocks.length === 0 && (
-          <button onClick={() => openLogger("event")} style={schedEmptySlot}>
+          <button data-planner-hour={hour} aria-label={`Add at ${label}`} onClick={() => onAdd(hour)} style={schedEmptySlot}>
             <Plus size={12} /> Add
           </button>
         )}
@@ -5333,7 +5340,7 @@ function ScheduleBlock({ block, onTap }) {
   const IconForType = block.type === "habit" ? Footprints
     : block.type === "med" ? Pill : block.type === "event" ? CalendarClock : ListChecks;
   return (
-    <div><button onClick={onTap} style={{
+    <div><button data-planner-block={block.id} onClick={onTap} style={{
       ...schedBlock,
       background: tones.bg,
       borderLeft: `3px solid ${tones.bar}`,
@@ -5351,15 +5358,15 @@ function ScheduleBlock({ block, onTap }) {
   );
 }
 
-function FullCycleOverlay({ open, onClose, onDayTap, realProfile }) {
+function FullCycleOverlay({ open, hidden, onClose, onDayTap, realProfile }) {
   if (!open) return null;
   return (
-    <div style={overlayShell} role="dialog" aria-modal="true">
+    <div hidden={hidden} style={overlayShell} role="dialog" aria-modal="true" aria-label="Cycle calendar">
       <div style={overlayHead}>
         <button onClick={onClose} style={overlayClose}><ArrowLeft size={16} /></button>
         <div style={{ flex: 1, textAlign: "center" }}>
           <h2 style={overlayTitleWithRoman}>Cycle</h2>
-          <p style={calSub}>{profile.phase.toUpperCase()} · DAY {profile.cycleDay}</p>
+          <p style={calSub}>{profile.phase ? `${profile.phase.toUpperCase()} · DAY ${profile.cycleDay}` : "Cycle not logged"}</p>
         </div>
         <span style={{ width: 32, height: 32 }} />
       </div>
@@ -5368,13 +5375,7 @@ function FullCycleOverlay({ open, onClose, onDayTap, realProfile }) {
             the Cycle tab. Phase gradient ribbons, activity bars per day, plum
             today marker, all sourced from the production palette. */}
         <MonthRibbon
-          profile={realProfile && realProfile.last_period_start_date
-            ? {
-                last_period_start_date: realProfile.last_period_start_date,
-                cycle_avg_length: realProfile.cycle_avg_length || 28,
-                period_length: realProfile.period_length || 5,
-              }
-            : mockMonthRibbonProfile}
+          profile={realProfile || {}}
           habitLogs={[]}
           onNavigateToToday={(iso) => onDayTap(iso)}
         />
@@ -5428,15 +5429,27 @@ function WeekPill({ week, onDayTap }) {
   );
 }
 
-function DayDetailSheet({ iso, onClose }) {
-  if (!iso) return null;
-  const date = new Date(iso);
-  const isFuture = date > new Date(todayISO);
-  const phase = phaseForCalDay(date.getDate());
-  const cycleDay = (() => {
-    const todayDom = today.getDate();
-    return ((date.getDate() - todayDom + profile.cycleDay - 1 + profile.cycleLen * 3) % profile.cycleLen) + 1;
-  })();
+function DayDetailSheet({ iso, userId, realProfile, onClose, onLog, onSchedule }) {
+  const date = parseISO(iso);
+  const isFuture = iso > todayISO;
+  const cycle = plannerCycle(realProfile, iso);
+  const phase = cycle?.phase;
+  const [checkin, setCheckin] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (isFuture) return;
+    let active = true;
+    setFailed(false);
+    setCheckin(null);
+    (async () => {
+      await checkPlannerOwner(userId);
+      const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id: userId, date: iso }, "-updated_at", 5), 5000, "Check-in");
+      await checkPlannerOwner(userId);
+      if (active) setCheckin(rows.find(row => row.user_id === userId && row.date === iso) || {});
+    })().catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [iso, userId, isFuture, retry]);
   const phaseHint = {
     menstrual: "Inner winter. Slow, soft, restorative.",
     follicular: "Inner spring. Curious, building, fresh.",
@@ -5445,19 +5458,19 @@ function DayDetailSheet({ iso, onClose }) {
   }[phase];
   return (
     <div style={modalBackdrop} onClick={onClose}>
-      <div style={{ ...modalCard, maxHeight: "85vh", overflowY: "auto", maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Day details" style={{ ...modalCard, maxHeight: "85vh", overflowY: "auto", maxWidth: 580 }} onClick={(e) => e.stopPropagation()}>
         <div style={modalHead}>
-          <button onClick={onClose} style={drawerCloseBtn}><ArrowLeft size={14} /></button>
+          <button onClick={onClose} aria-label="Close day details" style={drawerCloseBtn}><ArrowLeft size={14} /></button>
           <span style={{ flex: 1, textAlign: "center", fontSize: 14, fontWeight: 500, color: C.espresso }}>
             {date.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}
           </span>
           <button
-            onClick={() => { try { openLogger("event"); } catch {} }}
+            data-open-schedule autoFocus onClick={onSchedule}
             style={dayEditBtn}
-          >Edit</button>
+          >Hour by hour</button>
         </div>
-        <h3 style={modalTitle}>{phase[0].toUpperCase() + phase.slice(1)} · Day {cycleDay}</h3>
-        <Section name="PHASE SUMMARY">
+        <h3 style={modalTitle}>{cycle ? `${PHASE_LABEL[phase]} · Day ${cycle.day}` : "Cycle not logged"}</h3>
+        {cycle && <Section name="PHASE SUMMARY">
           <div style={{ padding: "12px 14px", borderRadius: 12, background: `${PHASE_LIGHT[phase]}22`, border: `1px solid ${PHASE_LIGHT[phase]}55` }}>
             <span style={{ ...phaseChip, background: `${PHASE_LIGHT[phase]}33`, color: C.espresso }}>
               <span style={{ width: 6, height: 6, borderRadius: 9999, background: PHASE_LIGHT[phase], marginRight: 5 }} />
@@ -5465,19 +5478,23 @@ function DayDetailSheet({ iso, onClose }) {
             </span>
             <p style={{ ...astraShort, marginTop: 6 }}>{phaseHint}</p>
           </div>
-        </Section>
+        </Section>}
         {!isFuture && (
           <Section name="WHAT HAPPENED">
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-              <span style={dayInfoChip}><Smile size={11} style={{ color: C.rose }} /> Mood · Good</span>
-              <span style={dayInfoChip}><Zap size={11} style={{ color: C.goldDeep }} /> Energy · High</span>
-              <span style={dayInfoChip}><Moon size={11} style={{ color: C.muted }} /> Sleep · 7h</span>
-            </div>
+            {failed ? <p role="alert">Check-in unavailable. <button onClick={() => setRetry(value => value + 1)}>Try again</button></p>
+              : !checkin ? <p role="status">Opening check-in…</p>
+              : [checkin.mood, checkin.energy, checkin.sleep_hours].every(value => value == null || value === "")
+                ? <p>No mood, energy or sleep logged for this day.</p>
+                : <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                    {checkin.mood != null && checkin.mood !== "" && <span style={dayInfoChip}><Smile size={11} /> Mood · {checkin.mood}</span>}
+                    {checkin.energy != null && checkin.energy !== "" && <span style={dayInfoChip}><Zap size={11} /> Energy · {checkin.energy}</span>}
+                    {checkin.sleep_hours != null && <span style={dayInfoChip}><Moon size={11} /> Sleep · {checkin.sleep_hours}h</span>}
+                  </div>}
           </Section>
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-          <button onClick={() => openLogger("event")} style={dayPrimaryBtn}>Plan this day</button>
-          {!isFuture && <button onClick={() => openLogger("symptom")} style={daySecondaryBtn}>Log symptoms</button>}
+          <button data-day-action="event" onClick={() => onLog("event")} style={dayPrimaryBtn}>Plan this day</button>
+          {!isFuture && <button data-day-action="symptom" onClick={() => onLog("symptom")} style={daySecondaryBtn}>Log symptoms</button>}
         </div>
       </div>
     </div>
@@ -6437,14 +6454,14 @@ const reportSectionDesc = { fontSize: 11, color: C.muted, marginTop: 2, lineHeig
 // Full overlay (Schedule / Cycle)
 const overlayShell = {
   position: "fixed", inset: 0,
-  background: C.cream, zIndex: 90,
+  ...CLEAN_BG, zIndex: 90,
   overflowY: "auto",
   };
 const overlayHead = {
   position: "sticky", top: 0, zIndex: 1,
   display: "flex", alignItems: "center", gap: 8,
   padding: "14px 16px",
-  background: C.cream,
+  background: Clean.surface,
   borderBottom: "1px solid rgba(58,44,26,0.08)",
 };
 const overlayClose = {
@@ -6653,13 +6670,13 @@ const modalBackdrop = {
 };
 const modalCard = {
   width: "100%", maxWidth: 520,
-  background: C.cream,
+  background: Clean.surface,
   borderRadius: "22px 22px 0 0",
   // Brand-P2: clear the fixed bottom nav (~72px) + safe-area so the sheet's bottom
   // actions are never hidden behind / clipped by the nav bar.
   // Systemic fix: use the canonical --fw-sheet-safe clearance var.
   padding: "16px 18px var(--fw-sheet-safe)",
-  boxShadow: "0 -8px 32px rgba(58,44,26,0.18)",
+  boxShadow: CLEAN_SHADOW,
 };
 const modalHead = {
   display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -6882,7 +6899,6 @@ const miniInput = {
   border: "1px solid rgba(58,44,26,0.10)",
   fontSize: 12,
   color: C.espresso, outline: "none",
-  boxSizing: "border-box",
 };
 const talkJessBtn = {
   alignSelf: "flex-start", marginTop: 6,
