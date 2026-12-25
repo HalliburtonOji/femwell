@@ -16,14 +16,12 @@
 // · time · date-time · number+unit · textarea · toggle · toggle+time ·
 // stepper · face-scale · bar-scale · slider · list-builder).
 //
-// Save handler currently closes the sheet and emits a toast. Wiring to
-// real entities will follow as each row migrates (Phase 1 row components
-// will pass through `onSave` props to this logger).
+// The mounted Add tab closes only on an acknowledged write.
 //
 // Brand rule: no emoji codepoints — Lucide icons throughout.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Plus, X, ArrowLeft, Mic, Sparkles, Pen,
   Footprints, ListChecks, Pill, Utensils, CalendarClock, Droplets,
@@ -135,14 +133,15 @@ const TYPE_CONFIG = {
     ],
   },
   med: {
-    title: "New medication",
+    title: "Log medication",
     fields: [
       { key: "name", label: "Name", type: "text", required: true, placeholder: "e.g. Vitamin D" },
+      { key: "status", label: "Did you take it?", type: "chips", required: true, options: ["Taken","Not taken"] },
       { key: "dose", label: "Dose", type: "text-unit", units: ["mg","mcg","ml","IU","drops"] },
       { key: "time", label: "Time", type: "time" },
       { key: "freq", label: "Frequency", type: "chips",
         options: ["Daily","Twice daily","Weekly","As needed","Phase-based"] },
-      { key: "reminder", label: "Reminder", type: "toggle" },
+      { key: "reminder", label: "Reminder", type: "toggle", sub: "Reminders aren’t available in this log." },
       { key: "phaseSpec", label: "Phase-specific", type: "toggle", sub: "Only in certain phases" },
     ],
   },
@@ -413,105 +412,143 @@ const INTENT_LABELS = {
 
 function _resolveDate(s) {
   const today = new Date();
-  const todayStr = today.toISOString().split("T")[0];
+  const localDay = date => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+  const todayStr = localDay(today);
   if (!s || s === "today") return todayStr;
   if (s === "tomorrow") {
     const t = new Date(today); t.setDate(t.getDate() + 1);
-    return t.toISOString().split("T")[0];
+    return localDay(t);
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   return todayStr;
 }
 
-async function saveVoiceIntent(intent) {
-  // QA round 6 — `todayISO` removed (never used; `date` is sourced
-  // from `_resolveDate(intent.date)` below). The unused declaration
-  // was triggering base44's preview-mode lint into a persistent
-  // "missing import" auto-fix loop that blocked the UI Publish button.
-  const nowISO = new Date().toISOString();
-  const me = await base44.auth.me().catch(() => null);
-  const user_id = me?.id;
-  if (!user_id) return { ok: false, reason: "auth" };
+// A timed-out create can still land. Retain its exact request and retry the
+// acknowledgement, rather than replaying a potentially successful write.
+async function checkAccount(expected) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account check");
+  if (!account?.id || (expected && account.id !== expected)) throw new Error("Account changed");
+  return account.id;
+}
+
+function useLoggerSession(ownerId) {
+  const session = useRef({ owner: ownerId, requests: new Map(), active: true });
+  useLayoutEffect(() => {
+    const current = session.current;
+    current.active = true;
+    return () => { current.active = false; };
+  }, []);
+  useLayoutEffect(() => {
+    if (ownerId && session.current.owner && ownerId !== session.current.owner) session.current.active = false;
+    else if (ownerId) session.current.owner = ownerId;
+  }, [ownerId]);
+  return session.current;
+}
+
+async function loggerOwner(session) {
+  const owner = await checkAccount(session.owner);
+  if (!session.active || (session.owner && session.owner !== owner)) throw new Error("Account changed");
+  session.owner = owner;
+  return owner;
+}
+
+async function confirmWrite(session, entityName, payload, fields, { id, key = entityName } = {}) {
+  const entity = base44.entities[entityName];
+  const user_id = payload.user_id;
+  if (!session.active || !user_id || session.owner !== user_id) throw new Error("Account changed");
+  let request = session.requests.get(key);
+  if (!request) {
+    const data = id ? payload : { created_at: new Date().toISOString(), ...payload };
+    request = { data, promise: id ? entity.update(id, data) : entity.create(data) };
+    session.requests.set(key, request);
+    request.promise.catch(() => { session.requests.delete(key); });
+  }
+  let row = await withTimeout(request.promise, 6000, "Save");
+  if (!row?.id && request.ambiguous && !id) {
+    // A response without an ID may describe a completed create. Look for
+    // this draft's exact timestamp before allowing another create.
+    const created_at = request.data.created_at;
+    const rows = await withTimeout(entity.filter({ user_id, created_at }, undefined, 2), 5000, "Confirmation");
+    await loggerOwner(session);
+    if (!Array.isArray(rows) || rows.length > 1 || rows.some(item =>
+      !item?.id || item.user_id !== user_id || item.created_at !== created_at ||
+      fields.some(field => item[field] !== request.data[field])
+    )) throw new Error("Unconfirmed save");
+    if (!rows.length) {
+      session.requests.delete(key);
+      throw new Error("Unconfirmed save");
+    }
+    row = rows[0];
+  }
+  const matches = item => item?.id === row?.id && item.user_id === user_id &&
+    !item.error && item.success !== false && item.ok !== false &&
+    fields.every(field => item[field] === payload[field]);
+  if (!row?.id || row.error || row.success === false || row.ok === false ||
+      (id && row.id !== id) || (row.user_id && row.user_id !== user_id)) {
+    if (!row?.id && !id) request.ambiguous = true;
+    if (!row?.id && id) session.requests.delete(key);
+    throw new Error("Unconfirmed save");
+  }
+  let confirmed = row;
+  if (!matches(row)) {
+    await loggerOwner(session);
+    const rows = await withTimeout(entity.filter({ user_id, id: row.id }, undefined, 1), 5000, "Confirmation");
+    if (!Array.isArray(rows) || rows.length !== 1 || !matches(rows[0])) throw new Error("Unconfirmed save");
+    confirmed = rows[0];
+  }
+  await loggerOwner(session);
+  return confirmed;
+}
+
+async function saveVoiceIntent(intent, session) {
+  const user_id = await loggerOwner(session);
   const date = _resolveDate(intent.date);
   const title = (intent.title || "").trim();
-  if (!title && intent.intent !== "log_water") return { ok: false, reason: "empty" };
-
-  try {
-    switch (intent.intent) {
-      case "add_task":
-        await base44.entities.PersonalTasks.create({
-          user_id, date, title, category: "personal",
-          time_of_day: intent.time_of_day || null,
-          completed: false, notes: intent.notes || "",
-          created_at: nowISO, updated_at: nowISO,
-        });
-        break;
-      case "add_event":
-        await base44.entities.PlannerItems.create({
-          user_id, date_str: date, title,
-          time: intent.time || null,
-          item_type: "event",
-          created_at: nowISO, updated_at: nowISO,
-        }).catch(async () => {
-          // Fallback: PersonalTasks if PlannerItems schema rejects.
-          await base44.entities.PersonalTasks.create({
-            user_id, date, title, category: "personal",
-            completed: false, notes: intent.notes || "",
-            created_at: nowISO, updated_at: nowISO,
-          });
-        });
-        break;
-      case "add_meal": {
-        const mealTypeMap = { breakfast: "breakfast", lunch: "lunch", dinner: "dinner", snack: "snack" };
-        const meal_type = mealTypeMap[intent.meal_type] || inferMealTypeFromTime();
-        const log = await base44.entities.MealLog.create({
-          user_id, day_key: date, raw_text: title,
-          meal_type, portion_size: "medium",
-          created_at: nowISO, updated_at: nowISO,
-        });
-        // Fire-and-forget analyzeMeal (same pattern as Nourish card).
-        base44.functions.invoke("analyzeMeal", { raw_text: title, meal_log_id: log?.id }).catch(() => {});
-        break;
-      }
-      case "log_water": {
-        const amount_ml = intent.amount ? Math.round(Number(intent.amount)) : 250;
-        await base44.entities.HydrationLog.create({
-          user_id, day_key: date, amount_ml,
-          logged_at: nowISO, created_at: nowISO, updated_at: nowISO,
-        });
-        break;
-      }
-      case "log_symptom":
-        await base44.entities.SymptomLogs.create({
-          user_id, date,
-          symptom_type: title, symptom_name: title,
-          severity: 2, notes: intent.notes || "",
-          created_at: nowISO, updated_at: nowISO,
-        });
-        break;
-      case "add_habit":
-        await base44.entities.HabitLogs.create({
-          user_id, date,
-          habit_type: title, habit_name: title,
-          habit_category: "other",
-          completed: false, is_completed: false,
-          time_of_day: intent.time_of_day || null,
-          created_at: nowISO, updated_at: nowISO,
-        });
-        break;
-      case "log_medication":
-        await base44.entities.MedicationLogs.create({
-          user_id, date, item_name: title,
-          taken: true, notes: intent.notes || "",
-          created_at: nowISO, updated_at: nowISO,
-        });
-        break;
-      default:
-        return { ok: false, reason: "unknown" };
+  if (!validDay(date) || (!title && intent.intent !== "log_water")) throw new Error("Incomplete entry");
+  const stamp = new Date().toISOString();
+  const common = { user_id, date, created_at: stamp, updated_at: stamp };
+  switch (intent.intent) {
+    case "add_task":
+      return confirmWrite(session, "PersonalTasks", {
+        ...common, title, category: "personal", time: intent.time || "", completed: false, notes: intent.notes || "",
+      }, ["date", "title"]);
+    case "add_event":
+      return confirmWrite(session, "PlannerItems", {
+        ...common, title, time: intent.time || "09:00", category: "personal", repeat: "once", is_completed: false,
+        notes: intent.notes || "",
+      }, ["date", "title", "time"]);
+    case "add_meal": {
+      const meal_type = ["breakfast", "lunch", "dinner", "snack"].includes(intent.meal_type)
+        ? intent.meal_type : inferMealTypeFromTime();
+      const log = await confirmWrite(session, "MealLog", {
+        user_id, day_key: date, raw_text: title, logged_at: stamp, method: "text", meal_type, portion_size: "medium",
+      }, ["day_key", "raw_text"]);
+      base44.functions.invoke("analyzeMeal", { raw_text: title, meal_log_id: log.id }).catch(() => {});
+      return log;
     }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: "create_failed" };
+    case "log_water": {
+      const amount_ml = intent.amount ? Math.round(Number(intent.amount)) : 250;
+      if (!Number.isFinite(amount_ml) || amount_ml <= 0) throw new Error("Invalid water amount");
+      return confirmWrite(session, "HydrationLog", {
+        user_id, day_key: date, amount_ml, logged_at: stamp, source: "manual",
+      }, ["day_key", "amount_ml"]);
+    }
+    case "log_symptom":
+      return confirmWrite(session, "SymptomLogs", {
+        ...common, symptom_type: title, severity: 2, notes: intent.notes || "",
+      }, ["date", "symptom_type", "severity"]);
+    case "add_habit":
+      return confirmWrite(session, "HabitLogs", {
+        ...common, habit_type: title, habit_name: title, habit_category: "other",
+        completed: false, is_completed: false, time_of_day: intent.time_of_day || null,
+      }, ["date", "habit_type"]);
+    case "log_medication":
+      if (typeof intent.taken !== "boolean") throw new Error("Choose a medication status");
+      return confirmWrite(session, "MedicationLogs", {
+        ...common, item_name: title, taken: intent.taken, notes: intent.notes || "",
+      }, ["date", "item_name", "taken"]);
+    default:
+      throw new Error("Unknown entry");
   }
 }
 
@@ -533,7 +570,10 @@ async function parseVoiceIntent(transcript) {
 }
 
 // ─── Type grid (initial state) ──────────────────────────────────────────────
-export function TypeGrid({ onPick }) {
+export function TypeGrid({ onPick, ownerId, onSavingChange }) {
+  const session = useLoggerSession(ownerId);
+  const [voiceError, setVoiceError] = useState("");
+  const savingVoice = useRef(false);
   // States: idle → listening → processing → confirm → saving → saved → idle
   // Or: idle → listening → error.
   const [voiceState, setVoiceState] = useState("idle");
@@ -543,6 +583,8 @@ export function TypeGrid({ onPick }) {
   const recRef = useRef(null);
 
   function startVoice() {
+    if (savingVoice.current || session.requests.size) return;
+    setVoiceError("");
     const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
     if (!SR) { setVoiceState("error"); setTranscript("Voice isn't available in this browser."); return; }
     const rec = new SR();
@@ -573,14 +615,16 @@ export function TypeGrid({ onPick }) {
       }
       setVoiceState("processing");
       setInterim("");
-      const parsed = await parseVoiceIntent(text);
+      if (!session.active) return;
+      const parsed = await loggerOwner(session).then(() => parseVoiceIntent(text)).catch(() => null);
+      if (!session.active) return;
       if (!parsed || parsed.intent === "unknown") {
         setIntent(parsed || null);
         setVoiceState("error");
         setTranscript("I didn't catch that — try again or pick a type below.");
         return;
       }
-      setIntent(parsed);
+      setIntent({ ...parsed, taken: null });
       setVoiceState("confirm");
     };
     recRef.current = rec;
@@ -596,18 +640,28 @@ export function TypeGrid({ onPick }) {
   }
 
   async function confirmSave() {
-    if (!intent) return;
+    if (!intent || savingVoice.current || (intent.intent === "log_medication" && intent.taken == null)) return;
+    savingVoice.current = true;
+    onSavingChange?.(true);
+    setVoiceError("");
     setVoiceState("saving");
-    const res = await saveVoiceIntent(intent);
-    if (res.ok) {
+    try {
+      await saveVoiceIntent(intent, session);
+      if (!session.active) return;
+      session.requests.clear();
       setVoiceState("saved");
-      // Auto-reset after a short success flash.
       setTimeout(() => {
-        setVoiceState("idle"); setTranscript(""); setIntent(null);
+        if (session.active) {
+          setVoiceState("idle"); setTranscript(""); setIntent(null);
+        }
       }, 1400);
-    } else {
-      setVoiceState("error");
-      setTranscript(res.reason === "auth" ? "Sign in to save." : "Couldn't save — try again or use the form below.");
+    } catch {
+      if (!session.active) return;
+      setVoiceState("confirm");
+      setVoiceError("We couldn’t confirm this save. Your draft is still here. Try again.");
+    } finally {
+      savingVoice.current = false;
+      if (session.active) onSavingChange?.(false);
     }
   }
 
@@ -642,7 +696,7 @@ export function TypeGrid({ onPick }) {
       <div style={voicePane}>
         <button
           onClick={voiceState === "listening" ? stopVoice : startVoice}
-          disabled={voiceState === "processing" || voiceState === "saving"}
+          disabled={voiceState === "processing" || voiceState === "saving" || voiceState === "saved" || session.requests.size > 0}
           style={{
             ...voiceMicWrap,
             background: voiceState === "listening" ? `${C.rose}33`
@@ -694,15 +748,25 @@ export function TypeGrid({ onPick }) {
                 Heard: "{transcript}"
               </p>
             )}
+            {intent.intent === "log_medication" && (
+              <div role="group" aria-label="Did you take it?" style={chipRow}>
+                {[true, false].map(taken => (
+                  <button key={String(taken)} type="button" style={chip} aria-pressed={intent.taken === taken}
+                    disabled={session.requests.size > 0}
+                    onClick={() => setIntent({ ...intent, taken })}>{taken ? "Taken" : "Not taken"}</button>
+                ))}
+              </div>
+            )}
+            {voiceError && <p role="alert">{voiceError}</p>}
             <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
-              <button onClick={editIntent} style={{
+              <button disabled={session.requests.size > 0} onClick={editIntent} style={{
                 flex: 1, padding: "8px 10px", borderRadius: 9999,
                 background: "transparent", color: C.espresso,
                 border: `1px solid rgba(58,44,26,0.18)`,
                 fontSize: 11, fontWeight: 700, letterSpacing: "0.04em",
                 cursor: "pointer",
               }}>Edit</button>
-              <button onClick={confirmSave} style={{
+              <button onClick={confirmSave} disabled={intent.intent === "log_medication" && intent.taken == null} style={{
                 flex: 1, padding: "8px 10px", borderRadius: 9999,
                 background: C.espresso, color: C.cream,
                 border: `1px solid ${C.espresso}`,
@@ -717,7 +781,7 @@ export function TypeGrid({ onPick }) {
         <span style={kicker}>OR PICK A TYPE</span>
         <div style={manualGrid}>
           {TYPES.map((t) => (
-            <button key={t.id} onClick={() => onPick(t.id)} style={manualCard}>
+            <button key={t.id} disabled={savingVoice.current || session.requests.size > 0} onClick={() => onPick(t.id)} style={manualCard}>
               <span style={{ ...iconChip, background: `${t.tone}1F`, color: t.tone }}>
                 <t.Icon size={14} />
               </span>
@@ -740,7 +804,7 @@ function validDay(date) {
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date;
 }
 
-export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
+export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, ownerId }) {
   const config = TYPE_CONFIG[type.id];
   const fromCalendar = isCalendarRequest(ctx);
   const isEvent = type.id === "event";
@@ -755,10 +819,10 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
-  const savedSymptoms = useRef(new Set());
-  const pendingEvent = useRef(null);
-  const creatingEvent = useRef(null);
-  const requiresConfirmation = isEvent || fromCalendar;
+  const session = useLoggerSession(ownerId);
+  const savedSteps = useRef(new Set());
+  const busy = useRef(false);
+  const [day] = useState(() => selectedDay || _resolveDate("today"));
   const dayLabel = validDay(selectedDay) && new Date(selectedDay + "T12:00:00").toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" });
   function set(k, v) { setValues((p) => ({ ...p, [k]: v })); }
 
@@ -767,12 +831,12 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
   // schema fields (verified against /base44/entities/*.jsonc). Unknown fields
   // are silently dropped by base44 so we keep payloads tight.
   async function handleSave() {
-    if (saving) return;
+    if (busy.current || !session.active) return;
+    busy.current = true;
     setSaving(true);
     setError("");
     onSavingChange?.(true);
-    const todayISO = new Date().toISOString().split("T")[0];
-    const logDay = selectedDay || todayISO;
+    const logDay = day;
     const nowISO   = new Date().toISOString();
     let savedEvent = null;
     try {
@@ -780,11 +844,9 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
         setError("Choose a valid date in the calendar before saving.");
         return;
       }
-      const me = await withTimeout(base44.auth.me(), 3500, "Account check").catch(() => null);
-      const user_id = me?.id;
+      const user_id = await loggerOwner(session).catch(() => null);
       if (!user_id) {
-        if (requiresConfirmation) setError("Sign in to save. Your draft is still here.");
-        else onSaved();
+        setError("Sign in to save. Your draft is still here.");
         return;
       }
 
@@ -793,30 +855,37 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           const cat = (values.list || "Personal").toLowerCase();
           const category = ["work", "personal", "wellness", "social"].includes(cat) ? cat
             : (cat === "health" ? "wellness" : "personal");
-          await base44.entities.PersonalTasks.create({
-            user_id, date: todayISO, title: values.name || "Task",
+          await confirmWrite(session, "PersonalTasks", {
+            user_id, date: values.due?.slice(0, 10) || logDay, time: values.due?.slice(11, 16) || "", title: values.name.trim(),
             category, completed: false, notes: values.notes || "",
             created_at: nowISO, updated_at: nowISO,
-          });
+          }, ["date", "title"]);
           break;
         }
         case "habit": {
           const name = values.name || "Habit";
-          await base44.entities.HabitLogs.create({
-            user_id, date: todayISO,
+          await confirmWrite(session, "HabitLogs", {
+            user_id, date: logDay,
             habit_type: name, habit_name: name,
             habit_category: "other",
             completed: false, is_completed: false,
             created_at: nowISO, updated_at: nowISO,
-          });
+          }, ["date", "habit_type"]);
           break;
         }
         case "med": {
-          await base44.entities.MedicationLogs.create({
-            user_id, date: todayISO, item_name: values.name || "Medication",
-            dose: values.dose ? String(values.dose) : "", taken: true,
-            notes: "", created_at: nowISO, updated_at: nowISO,
-          });
+          if (values.reminder) {
+            setError("This log can’t set reminders. Switch Reminder off to save your entry.");
+            return;
+          }
+          if (!["Taken", "Not taken"].includes(values.status)) throw new Error("Choose a medication status");
+          await confirmWrite(session, "MedicationLogs", {
+            user_id, date: logDay, item_name: values.name.trim(),
+            dose: values.dose?.val?.trim() ? [values.dose.val.trim(), values.dose.unit].join(" ") : "",
+            taken: values.status === "Taken",
+            notes: [values.time, values.freq, values.phaseSpec ? "Phase-specific" : ""].filter(Boolean).join(" · "),
+            created_at: nowISO, updated_at: nowISO,
+          }, ["date", "item_name", "dose", "taken"]);
           break;
         }
         case "meal": {
@@ -826,14 +895,13 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           const meal_type = LABEL_TO_ID[values.kind] || inferMealTypeFromTime();
           const portion_size = (values.portion_size || "Medium").toLowerCase();
           const raw_text = (values.raw_text || "").trim();
-          if (!raw_text) break;
+          if (!raw_text) throw new Error("Missing meal");
 
           // Resolve cycle phase from UserProfile (same inline derivation).
           let cyclePhase = null;
           try {
-            const profiles = await base44.entities.UserProfile
-              .filter({ user_id }).catch(() => []);
-            const p = profiles?.[0];
+            const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id }));
+            const p = profiles?.find(row => row.user_id === user_id);
             if (p?.last_period_start_date) {
               const cycleLen = p.cycle_avg_length || 28;
               const periodLen = p.period_length || 5;
@@ -848,14 +916,13 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           } catch { /* silent */ }
 
           // 1. Immediate write.
-          const log = await base44.entities.MealLog.create({
+          await loggerOwner(session);
+          const log = await confirmWrite(session, "MealLog", {
             user_id, logged_at: nowISO, day_key: logDay,
             meal_type, method: "text",
             raw_text, portion_size,
             cycle_phase_at_log: cyclePhase,
-          });
-
-          if (fromCalendar && (!log?.id || log.user_id !== user_id || log.day_key !== logDay)) throw new Error("Meal not confirmed");
+          }, ["day_key", "raw_text", "meal_type", "portion_size"]);
 
           // 2. Background analyzeMeal — never blocks close.
           (async () => {
@@ -864,7 +931,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
               try {
                 const recent = await base44.entities.MealLog
                   .filter({ user_id }, "-created_date", 7);
-                excluded = (recent || [])
+                excluded = (recent || []).filter(m => m.user_id === user_id)
                   .flatMap(m => {
                     const a = readAiAnalysis(m);
                     const list = [...(a?.smart_swaps || [])];
@@ -877,6 +944,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
               const phasePromptAppend = cyclePhase
                 ? ` The user is currently in their ${cyclePhase} phase.` : "";
               const shortInput = raw_text.length <= 8;
+              await checkAccount(user_id);
               const response = await base44.functions.invoke("analyzeMeal", {
                 raw_text,
                 wellness_goal: "general wellness",
@@ -940,10 +1008,12 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
 
               const updatePayload = { ai_analysis: structured };
               if (overall != null) updatePayload.meal_score = overall;
-              await base44.entities.MealLog.update(log.id, updatePayload).catch(() => {});
+              await checkAccount(user_id);
+              await base44.entities.MealLog.update(log.id, updatePayload);
 
               if (structured.insight) {
                 const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
+                await checkAccount(user_id);
                 await base44.entities.NutritionInsight.create({
                   user_id, meal_log_id: log.id, day_key: logDay,
                   meal_description: raw_text, wellness_goal: "general wellness",
@@ -961,35 +1031,13 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           // The Planner stores the block type and length in notes on the current schema.
           const notes = fromCalendar ? [plannerBlockPatch({ type: "event", duration }).notes, details].filter(Boolean).join(";") : details;
           const payload = {
-            user_id, date: values.date || todayISO,
+            user_id, date: values.date || logDay,
             time: values.start || "09:00", title: values.name.trim(),
             category: "personal", repeat: "once",
             notes,
             is_completed: false, created_at: nowISO, updated_at: nowISO,
           };
-          // A sparse acknowledgement needs an exact read-back. Retry that
-          // read instead of creating a second event for the same draft.
-          if (pendingEvent.current && pendingEvent.current.user_id !== user_id) throw new Error("Account changed");
-          // A timeout leaves the original request running. Keep the same draft
-          // and await its receipt on retry instead of sending another create.
-          if (creatingEvent.current && creatingEvent.current.userId !== user_id) throw new Error("Account changed");
-          if (!pendingEvent.current && !creatingEvent.current) {
-            const request = base44.entities.PlannerItems.create(payload);
-            creatingEvent.current = { userId: user_id, request };
-            request.catch(() => { creatingEvent.current = null; });
-          }
-          const row = pendingEvent.current || await withTimeout(creatingEvent.current.request, 6000, "Event save");
-          const matches = item => item?.id && item.id === row?.id && item.user_id === user_id &&
-            item.date === payload.date && item.time === payload.time && item.title === payload.title &&
-            (!fromCalendar || item.notes === payload.notes);
-          if (!row?.id || (row.user_id && row.user_id !== user_id)) throw new Error("Event not confirmed");
-          pendingEvent.current = { ...row, user_id };
-          if (matches(row)) savedEvent = row;
-          else {
-            const rows = await withTimeout(base44.entities.PlannerItems.filter({ user_id, id: row.id }, undefined, 1), 5000, "Event confirmation");
-            savedEvent = rows.find(matches);
-          }
-          if (!savedEvent || (await withTimeout(base44.auth.me(), 3500, "Account check"))?.id !== user_id) throw new Error("Event not confirmed");
+          savedEvent = await confirmWrite(session, "PlannerItems", payload, ["date", "time", "title", "notes"]);
           break;
         }
         case "hydration": {
@@ -998,61 +1046,55 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           let amount_ml = 250;
           if (m) amount_ml = /L/i.test(opt) ? Number(m[1]) * 1000 : Number(m[1]);
           else if (/^2\b/.test(opt)) amount_ml = 500;
-          await base44.entities.HydrationLog.create({
-            user_id, day_key: todayISO, amount_ml,
+          await confirmWrite(session, "HydrationLog", {
+            user_id, day_key: logDay, amount_ml,
             logged_at: nowISO, source: "manual",
-          });
+          }, ["day_key", "amount_ml"]);
           break;
         }
         case "note": {
-          await base44.entities.JournalEntries.create({
-            user_id, session_date: todayISO,
+          if (values.priv) {
+            setError("Private notes can’t be excluded from exports here. Your draft is still here.");
+            return;
+          }
+          await confirmWrite(session, "JournalEntries", {
+            user_id, session_date: logDay,
             text: values.text || "",
             tags: values.mood ? [String(values.mood).toLowerCase()] : ["note"],
             prompt: "Quick note",
-          });
+          }, ["session_date", "text"]);
           break;
         }
         case "checkin": {
-          // Upsert today's DailyCheckins row.
-          const existing = await base44.entities.DailyCheckins.filter(
-            { user_id, date: todayISO }, "-updated_at", 1,
-          ).catch(() => []);
-          const row = (existing || [])[0];
-          const patch = { updated_at: nowISO };
-          if (values.mood   != null) patch.mood   = Number(values.mood);
-          if (values.energy != null) patch.energy = Number(values.energy);
-          if (values.sleep  != null) patch.sleep_hours = Number(values.sleep);
-          if (values.notes) patch.notes = values.notes;
-          if (row?.id) {
-            await base44.entities.DailyCheckins.update(row.id, patch);
-          } else {
-            await base44.entities.DailyCheckins.create({
-              user_id, date: todayISO, ...patch,
-            });
+          const existing = await withTimeout(base44.entities.DailyCheckins.filter(
+            { user_id, date: logDay }, "-updated_at", 1,
+          ));
+          if (!Array.isArray(existing) || existing.length > 1 ||
+              existing.some(row => !row?.id || row.user_id !== user_id || row.date !== logDay)) {
+            throw new Error("Unknown check-in");
           }
+          const row = existing[0];
+          const patch = { user_id, date: logDay, updated_at: nowISO };
+          if (values.mood != null) patch.mood = Number(values.mood);
+          if (values.energy != null) patch.energy = Number(values.energy);
+          if (values.sleep != null && values.sleep !== "") patch.sleep_hours = Number(values.sleep);
+          if (values.notes?.trim()) patch.notes = values.notes;
+          const fields = Object.keys(patch).filter(field => field !== "updated_at");
+          if (fields.length <= 2) throw new Error("No check-in values");
+          await loggerOwner(session);
+          await confirmWrite(session, "DailyCheckins", patch, fields, { id: row?.id });
           break;
         }
         case "symptom": {
-          const list = Array.isArray(values.list) ? values.list : (values.list ? [values.list] : []);
-          const sev = Number(values.sev || 3);
-          // Create one SymptomLogs row per selected symptom (the schema is
-          // single-symptom per row).
+          const list = Array.isArray(values.list) ? values.list : [];
+          if (!list.length) throw new Error("Missing symptoms");
           for (const sym of list) {
-            if (savedSymptoms.current.has(sym)) continue;
-            try {
-              const row = await base44.entities.SymptomLogs.create({
-                user_id, date: logDay,
-                symptom_type: String(sym),
-                severity: sev,
-                notes: values.notes || "",
-                created_at: nowISO, updated_at: nowISO,
-              });
-              if (fromCalendar) {
-                if (!row?.id || row.user_id !== user_id || row.date !== logDay || row.symptom_type !== sym) throw new Error("Symptom not confirmed");
-                savedSymptoms.current.add(sym);
-              }
-            } catch (err) { if (fromCalendar) throw err; }
+            if (savedSteps.current.has(sym)) continue;
+            await confirmWrite(session, "SymptomLogs", {
+              user_id, date: logDay, symptom_type: sym, severity: Number(values.sev ?? 1),
+              notes: values.notes || "", created_at: nowISO, updated_at: nowISO,
+            }, ["date", "symptom_type", "severity", "notes"], { key: sym });
+            savedSteps.current.add(sym);
           }
           break;
         }
@@ -1060,44 +1102,48 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           // Build a HabitLogs row per item in the ritual list, tagged by
           // the ritual's chosen time of day. Uses the canonical shape:
           // habit_type + habit_name mirror, completed + is_completed mirror.
-          const items = Array.isArray(values.items) ? values.items : [];
+          const items = (values.items || []).map(step => step.trim()).filter(Boolean);
+          if (!items.length) throw new Error("Empty ritual");
           const time = (values.time || "").toLowerCase();
-          const time_of_day = time === "morning" || time === "evening" || time === "afternoon" ? time : undefined;
-          for (const step of items) {
-            try {
-              const name = String(step);
-              const payload = {
-                user_id, date: todayISO,
-                habit_type: name, habit_name: name,
-                habit_category: "mindfulness",
-                completed: false, is_completed: false,
-                created_at: nowISO, updated_at: nowISO,
-              };
-              if (time_of_day) payload.time_of_day = time_of_day;
-              await base44.entities.HabitLogs.create(payload);
-            } catch { /* silent */ }
+          const time_of_day = ["morning", "afternoon", "evening"].includes(time) ? time : undefined;
+          for (const [index, name] of items.entries()) {
+            if (savedSteps.current.has(index)) continue;
+            const payload = {
+              user_id, date: logDay, habit_type: name, habit_name: name, habit_category: "mindfulness",
+              completed: false, is_completed: false, created_at: nowISO, updated_at: nowISO,
+            };
+            if (time_of_day) payload.time_of_day = time_of_day;
+            await confirmWrite(session, "HabitLogs", payload, ["date", "habit_type"], { key: index });
+            savedSteps.current.add(index);
           }
           break;
         }
         default:
-          // Unknown type — close silently rather than crash.
-          break;
+          throw new Error("Unknown entry");
       }
     } catch {
-      if (requiresConfirmation) {
-        setError(savedSymptoms.current.size
-          ? "Some symptoms were saved. Try again to save the remaining ones."
-          : "We couldn’t confirm the save. Your draft is still here. Try again.");
-        return;
-      }
+      if (!session.active) return;
+      const label = type.id === "symptom" ? "symptoms" : "steps";
+      setError(savedSteps.current.size
+        ? "Some " + label + " were saved. Try again to save the remaining ones."
+        : "We couldn’t confirm the save. Your draft is still here. Try again.");
+      return;
     } finally {
-      setSaving(false);
-      onSavingChange?.(false);
+      busy.current = false;
+      if (session.active) {
+        setSaving(false);
+        onSavingChange?.(false);
+      }
     }
-    onSaved(savedEvent);
+    if (session.active) onSaved(savedEvent);
   }
 
   const valid = useMemo(() => {
+    if (type.id === "ritual" && !values.items?.some(item => item.trim())) return false;
+    if (type.id === "checkin" && !values.mood && !values.energy && !values.notes?.trim() &&
+        (values.sleep == null || values.sleep === "")) return false;
+    if (type.id === "checkin" && values.sleep && (!Number.isFinite(Number(values.sleep)) ||
+        Number(values.sleep) < 0 || Number(values.sleep) > 24)) return false;
     if (isEvent && ctx && (!validDay(values.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(values.start || ""))) return false;
     return (config.fields || []).every((f) => {
       if (!f.required) return true;
@@ -1106,7 +1152,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
       if (typeof v === "string") return v.trim().length > 0;
       return v != null && v !== "";
     });
-  }, [config, values, isEvent, ctx]);
+  }, [config, values, isEvent, ctx, type.id]);
 
   // Meal type gets a special render path that mirrors the NourishCard meal
   // logger pixel-for-pixel: textarea + meal-type pill row + portion pill row +
@@ -1131,9 +1177,10 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
         {/* V3 Task 1: TODAY macro summary bar — KCAL / PROTEIN / CARBS /
             DRINKS. Mirrors the Nourish tab's live totals so the Add-tab
             meal form has feature parity. */}
-        <MealMacroBar dayKey={selectedDay} />
+        <MealMacroBar dayKey={day} session={session} />
 
         <textarea
+          disabled={saving || session.requests.size > 0}
           value={values.raw_text || ""}
           onChange={(e) => set("raw_text", e.target.value)}
           placeholder="What did you eat? Describe naturally…"
@@ -1151,7 +1198,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           {KINDS.map((k) => {
             const on = (values.kind || "") === k;
             return (
-              <button key={k} onClick={() => set("kind", k)} style={{
+              <button key={k} disabled={saving || session.requests.size > 0} onClick={() => set("kind", k)} style={{
                 display: "inline-flex", alignItems: "center",
                 padding: "6px 12px", borderRadius: 9999,
                 border: `1px solid ${on ? C.espresso : "rgba(58,44,26,0.15)"}`,
@@ -1167,7 +1214,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
           {PORTIONS.map((p) => {
             const on = (values.portion_size || "Medium") === p;
             return (
-              <button key={p} onClick={() => set("portion_size", p)} style={{
+              <button key={p} disabled={saving || session.requests.size > 0} onClick={() => set("portion_size", p)} style={{
                 flex: 1, padding: "6px 10px", borderRadius: 14, minHeight: 32,
                 border: `1.5px solid ${on ? C.gold : "rgba(58,44,26,0.15)"}`,
                 background: on ? `${C.gold}22` : C.paperHi,
@@ -1190,7 +1237,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
         </button>
 
         {/* V3 Task 1 + Task 3f: DRINKS row — one-tap log + +1 toast animation. */}
-        <DrinkChipsRow dayKey={selectedDay} />
+        <DrinkChipsRow dayKey={day} ownerId={ownerId} />
         {fromCalendar && <button onClick={onCancel} disabled={saving} style={cancelBtn}>Cancel</button>}
       </div>
     );
@@ -1204,7 +1251,8 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange }) {
         </span>
         <h2 style={formTitle}>{config.title}{!isEvent && dayLabel && ` · ${dayLabel}`}</h2>
       </div>
-      <fieldset disabled={saving || !!creatingEvent.current || !!pendingEvent.current || savedSymptoms.current.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      {type.id === "med" && <p>Record what happened. Time, frequency and phase are notes only.</p>}
+      <fieldset disabled={saving || session.requests.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {config.fields.map((f) => (
           <Field key={f.key} field={f} value={values[f.key]} onChange={(v) => set(f.key, v)} />
         ))}
@@ -1287,7 +1335,7 @@ function renderField(field, value, onChange) {
           {field.options.map((opt) => {
             const on = multi ? current.includes(opt) : current === opt;
             return (
-              <button key={opt} onClick={() => toggle(opt)} style={{
+              <button key={opt} aria-pressed={on} onClick={() => toggle(opt)} style={{
                 ...chip,
                 background: on ? C.espresso : C.paperHi,
                 color: on ? C.cream : C.muted,
@@ -1632,17 +1680,19 @@ const saveBtn = {
 // Compact KCAL / PROTEIN / CARBS / DRINKS counter row. Loads today's MealLog
 // + DrinkLog rows on mount and exposes a window-level "femwell:meal-logged"
 // CustomEvent to nudge refresh from sibling components. Read-only display.
-function MealMacroBar({ dayKey }) {
+function MealMacroBar({ dayKey, session }) {
   const [stats, setStats] = useState({ kcal: null, protein: null, carbs: null, drinks: null });
   const loadStats = useMemo(() => async () => {
     try {
-      const me = await base44.auth.me().catch(() => null);
-      if (!me?.id) return;
-      const day = dayKey || new Date().toISOString().split("T")[0];
+      const owner = await loggerOwner(session);
+      const day = dayKey;
       const [meals, drinks] = await Promise.all([
-        base44.entities.MealLog.filter({ user_id: me.id, day_key: day }).catch(() => []),
-        base44.entities.DrinkLog.filter({ user_id: me.id, day_key: day }).catch(() => []),
+        withTimeout(base44.entities.MealLog.filter({ user_id: owner, day_key: day })),
+        withTimeout(base44.entities.DrinkLog.filter({ user_id: owner, day_key: day })),
       ]);
+      await loggerOwner(session);
+      if (![meals, drinks].every(rows => Array.isArray(rows) &&
+          rows.every(row => row.user_id === owner && row.day_key === day))) return;
       const sum = (meals || []).reduce((a, m) => {
         const ai = m?.ai_analysis?.summary || m?.ai_analysis?.nutritional_summary || {};
         return {
@@ -1660,7 +1710,7 @@ function MealMacroBar({ dayKey }) {
         drinks:  drinkCount,
       });
     } catch { /* silent */ }
-  }, [dayKey]);
+  }, [dayKey, session]);
   useEffect(() => {
     loadStats();
     const onLogged = () => loadStats();
@@ -1703,32 +1753,46 @@ const QUICK_DRINKS = [
   { id: "alcohol",    label: "Alcohol",    ml: 250, kcal: 180, Icon: Wine,     tone: C.plum },
   { id: "smoothie",   label: "Smoothie",   ml: 300, kcal: 200, Icon: Droplets, tone: C.sage },
 ];
-function DrinkChipsRow({ dayKey }) {
+function DrinkChipsRow({ dayKey, ownerId }) {
+  const session = useLoggerSession(ownerId);
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState("");
+  const busy = useRef(false);
   const [popping, setPopping] = useState({});
   async function logDrink(d) {
+    if (busy.current || !session.active) return;
+    busy.current = true;
+    setError("");
+    setPending(d.id);
     try {
-      const me = await base44.auth.me().catch(() => null);
-      if (!me?.id) return;
-      const todayISO = new Date().toISOString().split("T")[0];
-      const nowISO   = new Date().toISOString();
-      await base44.entities.DrinkLog.create({
-        user_id: me.id,
-        day_key: dayKey || todayISO,
+      const user_id = await loggerOwner(session);
+      await confirmWrite(session, "DrinkLog", {
+        user_id,
+        day_key: dayKey,
         drink_type: d.id,
         amount_ml: d.ml,
         calories: d.kcal,
-        logged_at: nowISO,
-      });
+        logged_at: new Date().toISOString(),
+      }, ["day_key", "drink_type", "amount_ml"], { key: d.id });
+      session.requests.delete(d.id);
       // +1 toast pop
       setPopping((p) => ({ ...p, [d.id]: true }));
-      setTimeout(() => setPopping((p) => ({ ...p, [d.id]: false })), 700);
-      try { window.dispatchEvent(new CustomEvent("femwell:meal-logged")); } catch {}
-    } catch { /* silent */ }
+      setTimeout(() => {
+        if (session.active) setPopping((p) => ({ ...p, [d.id]: false }));
+      }, 700);
+      window.dispatchEvent(new CustomEvent("femwell:meal-logged", { detail: { ownerId: user_id } }));
+    } catch {
+      if (session.active) setError("Couldn’t confirm " + d.label.toLowerCase() + ". Tap again to retry.");
+    } finally {
+      busy.current = false;
+      if (session.active) setPending("");
+    }
   }
   return (
     <div style={{ marginTop: 6 }} aria-label="Quick drink log">
       <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.18em",
         textTransform: "uppercase", color: C.muted, marginBottom: 6 }}>Drinks</div>
+      {error && <p role="alert">{error}</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
         <style>{`
           @keyframes femwell-drink-pop {
@@ -1741,6 +1805,8 @@ function DrinkChipsRow({ dayKey }) {
           <button
             key={d.id}
             onClick={() => logDrink(d)}
+            disabled={!!pending}
+            aria-busy={pending === d.id}
             aria-label={`Log ${d.label}`}
             style={{
               position: "relative",
