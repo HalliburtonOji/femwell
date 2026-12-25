@@ -5,13 +5,54 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import Saved, { mergeSavedCollections, savedReturnRoute } from "./Saved";
 import SavedItemCard, { calmSavedDestination } from "@/components/saved/SavedItemCard";
 
-const mock=vi.hoisted(()=>({me:vi.fn(),saved:vi.fn(),exact:vi.fn(),profiles:vi.fn(),lifestyle:vi.fn(),remove:vi.fn(),update:vi.fn()}));
+const mock=vi.hoisted(()=>({owner:"owner",me:vi.fn(),saved:vi.fn(),exact:vi.fn(),profiles:vi.fn(),lifestyle:vi.fn(),remove:vi.fn(),update:vi.fn()}));
+vi.mock("@/lib/AuthContext",()=>({useAuth:()=>({user:{id:mock.owner}})}));
 vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{SavedItems:{filter:(query,...args)=>query?.id?mock.exact(query,...args):mock.saved(query,...args),delete:mock.remove},UserProfile:{filter:mock.profiles,update:mock.update},LifestyleItems:{filter:mock.lifestyle}}}}));
 const row=(id="record",itemId="find")=>({id,user_id:"owner",item_type:"LIFESTYLE",item_id:itemId,title:"An actual keep",meta_json:JSON.stringify({route:`/LifestyleDetail?id=${itemId}`})});
 const profile={id:"profile",user_id:"owner",saved_item_ids:["find"]};
-beforeEach(()=>{vi.resetAllMocks();window.history.replaceState({},"","/Saved?tab=LIFESTYLE");mock.me.mockResolvedValue({id:"owner"});mock.saved.mockResolvedValue([]);mock.exact.mockResolvedValue([]);mock.profiles.mockResolvedValue([]);mock.lifestyle.mockImplementation(async({id})=>[{id,title:`Find ${id}`,content_type:"ARTICLE"}]);mock.remove.mockResolvedValue();mock.update.mockImplementation(async(id,data)=>({id,user_id:"owner",...data}));});
+beforeEach(()=>{vi.resetAllMocks();mock.owner="owner";window.history.replaceState({},"","/Saved?tab=LIFESTYLE");mock.me.mockResolvedValue({id:"owner"});mock.saved.mockResolvedValue([]);mock.exact.mockResolvedValue([]);mock.profiles.mockResolvedValue([]);mock.lifestyle.mockImplementation(async({id})=>(id?.$in || [id]).map(id=>({id,title:`Find ${id}`,content_type:"ARTICLE"})));mock.remove.mockResolvedValue();mock.update.mockImplementation(async(id,data)=>({id,user_id:"owner",...data}));});
 
 describe("Saved identity and truthful exact returns",()=>{
+  it("focuses the next save on removal and the active category when the last row disappears", async () => {
+    mock.saved.mockResolvedValue([row("first", "one"), { ...row("second", "two"), title: "Second keep" }]);
+    render(<Saved />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove An actual keep" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove Second keep" })).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Remove Second keep" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Lifestyle" })).toHaveFocus());
+  });
+  it("withdraws cached source details after a private source changes ownership", async () => {
+    mock.profiles.mockResolvedValue([profile]);
+    render(<Saved />);
+    await screen.findByText("Find find");
+    mock.lifestyle.mockResolvedValue([{ id: "find", title: "Old private source", user_id: "other" }]);
+    act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This find couldn’t load.");
+    expect(screen.queryByText("Old private source")).toBeNull();
+    expect(screen.queryByText("Find find")).toBeNull();
+  });
+  it("clears the mounted shelf immediately when the authenticated owner changes", async () => {
+    mock.saved.mockResolvedValue([row()]);
+    const view = () => <MemoryRouter initialEntries={["/Saved?tab=LIFESTYLE"]}><Saved /></MemoryRouter>;
+    const page = render(view());
+    await screen.findByRole("heading", { name: "An actual keep" });
+    mock.owner = "other";
+    mock.me.mockResolvedValue({ id: "other" });
+    mock.saved.mockResolvedValue([]);
+    page.rerender(view());
+    expect(screen.queryByText("An actual keep")).toBeNull();
+    expect(await screen.findByText("Nothing saved here yet")).toBeVisible();
+  });
+  it("does not use stale ownership or unsafe links for kept items", async () => {
+    mock.saved.mockResolvedValue([row()]);
+    mock.lifestyle.mockResolvedValue([{ id: "find", title: "Other user’s private source", user_id: "other" }]);
+    render(<Saved />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This find couldn’t load.");
+    expect(screen.queryByText("Other user’s private source")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(savedReturnRoute({ ...row(), item_type: "EVENT", meta_json: JSON.stringify({ url: "http://example.com" }) })).toBeNull();
+    expect(savedReturnRoute({ ...row(), item_type: "CONTENT", meta_json: JSON.stringify({ route: "/ContentPlayer?id=another" }) })).toBeNull();
+  });
   it.each([
     [{ url: "https://example.com/ticket" }, "https://example.com/ticket"],
     [{ route: "/Events?event=event%2Fone", url: "https://example.com/ticket" }, "/Events?event=event%2Fone"],
@@ -192,7 +233,8 @@ describe("Saved collection loading and removal read-back",()=>{
     expect(await screen.findByRole("heading",{name:"An older kept find"})).toBeVisible();
     expect(screen.getByRole("heading",{name:"Find outside-feed"})).toBeVisible();
     expect(mock.saved).toHaveBeenCalledWith({user_id:"owner"},"-created_at",150,150);
-    expect(mock.lifestyle).toHaveBeenCalledWith({id:"outside-feed"},undefined,1);
+    expect(mock.lifestyle.mock.calls.some(([query]) => query.id?.$in?.includes("outside-feed"))).toBe(true);
+    expect(mock.lifestyle.mock.calls.length).toBeLessThanOrEqual(7);
     expect(screen.getAllByRole("heading",{name:"Find find-0"})).toHaveLength(1);
   });
   it("reports a collection read failure without labelling it an empty library, then retries",async()=>{
@@ -382,7 +424,9 @@ describe("Saved confirmed collection recovery", () => {
 
   it("retains the complete mixed collection across tabs after a failed refresh", async () => {
     const types = [["ADVICE", "Advice"], ["CONTENT", "Sessions"], ["PROGRAM", "Programs"], ["JOURNAL", "Journal"], ["EVENT", "Events"]];
-    mock.saved.mockResolvedValue(types.map(([type]) => ({ ...row(type, type), item_type: type, title: `Kept ${type}` })));
+    const routes = { ADVICE: "/Assistant", CONTENT: "/ContentPlayer?id=CONTENT", PROGRAM: "/ProgramsHub?program_key=sample", JOURNAL: "/Journal", EVENT: "/Events?event=EVENT" };
+    mock.saved.mockResolvedValue(types.map(([type]) => ({ ...row(type, type), item_type: type, title: `Kept ${type}`,
+      meta_json: JSON.stringify({ route: routes[type] }) })));
     mock.profiles.mockRejectedValue(new Error("profile unavailable"));
     render(<Saved />); await screen.findByText("Your Lifestyle keeps couldn’t load.");
     mock.saved.mockRejectedValue(new Error("scan unavailable")); retry();

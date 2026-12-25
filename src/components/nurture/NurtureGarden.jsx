@@ -63,7 +63,7 @@ function communityActs(userId) {
   return n;
 }
 
-export default function NurtureGarden({ compact = false, onOpen = null, garden = null }) {
+export default function NurtureGarden({ compact = false, garden = null }) {
   useEditorialFonts();
   const [uid, setUid] = useState(null);
   const [data, setData] = useState(null);
@@ -103,7 +103,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   useEffect(() => {
     let alive = true;
     (async () => {
-      const me = garden?.user || await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
+      const me = garden?.user || await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       const id = me?.id || null;
       if (!alive) return;
       if (!id) { setOwnerError(true); return; }
@@ -155,7 +155,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       if (!alive) return;
       // A profile/engagement batch can finish after a different account signs in.
       // Do not render or archive the previous owner's Garden in that session.
-      const currentOwner = await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
+      const currentOwner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       if (!alive) return;
       if ((currentOwner?.id || null) !== id) {
         setUid(null); setProfile(null); setData(null); setOwnerError(true);
@@ -165,11 +165,8 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const dayOf = (x) => x.day_key || x.date || (x.created_date ? String(x.created_date).slice(0, 10) : (x.created_at ? String(x.created_at).slice(0, 10) : null));
       const daySet = (...xs) => { const s = new Set(); xs.forEach((g) => arr(g).forEach((x) => { const d = dayOf(x); if (d) s.add(d); })); return s; };
       const commLocal = communityActs(id);
-      // reading is anonymity-safe + device-local: date-stamped `fw_read_*` keys (no user_id),
-      // so it's read straight from localStorage like the community acts — a day she spent with a
-      // book feeds the chapter exactly like journal/nutrition/etc. (AREA_NOUN.reading exists;
-      // formKeyForChapter already maps reading -> a clustered "forget-me-not" form).
-      const readingSet = readingDaySet();
+      // The current reader's local reading days feed only her own garden.
+      const readingSet = readingDaySet(id);
       // per-area DAY sets — the basis for "what fed it today / this week" (cause→effect made visible)
       const areaSets = {
         journal: daySet(E), nutrition: daySet(M, W), checkins: daySet(Cn), cycle: daySet(Sy),

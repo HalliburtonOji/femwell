@@ -10,7 +10,7 @@ const keep = (id = "record", itemId = "read", owner = "owner") => ({ id, item_id
 const item = (id = "read") => ({ id, title: `Source ${id}`, content_type: "ARTICLE", status: "PUBLISHED" });
 const initial = () => ({ ownerId: "owner", enabled: true, profile: { id: "profile", user_id: "owner" }, savedIds: [], items: [], revision: 0 });
 const deferred = () => { let resolve, reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
-beforeEach(() => { vi.resetAllMocks(); api.saved.mockResolvedValue([keep()]); api.source.mockImplementation(async ({ id }) => [item(id)]); });
+beforeEach(() => { vi.resetAllMocks(); api.saved.mockResolvedValue([keep()]); api.source.mockImplementation(async ({ id }) => (id?.$in || [id]).map(item)); });
 
 describe("complete, owner-scoped Lifestyle keeps", () => {
   it("distinguishes an unfinished collection read from a confirmed empty one", async () => {
@@ -27,6 +27,22 @@ describe("complete, owner-scoped Lifestyle keeps", () => {
     await waitFor(() => expect(result.current.archiveKeeps).toHaveLength(1));
     expect(result.current.archiveKeeps[0]).toMatchObject({ _lifestyleItem: item(), _href: "/LifestyleDetail?id=read" });
     expect(result.current.archiveKeeps[0]._savedRecords).toEqual([keep()]);
+  });
+  it("batches long shelves and never exposes a foreign, unpublished or mismatched private source", async () => {
+    const ids = Array.from({ length: 160 }, (_, i) => "read-" + i);
+    api.saved.mockImplementation(async (query, sort, limit, skip) => ids.slice(skip, skip + limit).map(id => keep("keep-" + id, id)));
+    api.source.mockImplementation(async ({ id }) => (id?.$in || [id]).map(key => ({
+      ...item(key),
+      ...(key === "read-0" ? { title: "Private source", tags: ["user:other"] } : {}),
+      ...(key === "read-1" ? { title: "Unpublished source", status: "DRAFT" } : {}),
+      ...(key === "read-2" ? { title: "Wrong owner", owner_id: "another" } : {}),
+    })));
+    const { result } = renderHook(useLifestyleKeeps, { initialProps: initial() });
+    await waitFor(() => expect(result.current.archiveKeeps).toHaveLength(160));
+    expect(api.source).toHaveBeenCalledTimes(7);
+    expect(result.current.resolvedKeeps).toHaveLength(157);
+    expect(result.current.archiveKeeps.slice(0, 3).every(row => !row._href && !row._lifestyleItem)).toBe(true);
+    expect(JSON.stringify(result.current.archiveKeeps)).not.toMatch(/Private source|Unpublished source|Wrong owner/);
   });
   it("reuses the collection and exact missing source across profile and pool re-renders", async () => {
     const props = initial(); const { result, rerender } = renderHook(useLifestyleKeeps, { initialProps: props });

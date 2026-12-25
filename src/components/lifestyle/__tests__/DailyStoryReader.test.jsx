@@ -19,6 +19,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import DailyStoryReader from "../DailyStoryReader";
+import { readerKey } from "../readerStorage";
 import ChapterEndCard from "@/components/community/ChapterEndCard";
 
 const storyApi = vi.hoisted(() => ({ filter: vi.fn() }));
@@ -95,10 +96,58 @@ describe("DailyStoryReader — v4 contract", () => {
   const visibleProse = () => document.querySelector(".ds-reader-body").textContent;
   const footer = () => within(document.querySelector(".ds-reader-nav"));
 
+  it("keeps an old device mark out of both owners and reopens only the verified owner's page", () => {
+    const source = measuredSource();
+    localStorage.setItem("fw_reader_pos_isolation", JSON.stringify({ chapterIndex: 1 }));
+    const page = ownerId => <DailyStoryReader ownerId={ownerId} bookId="isolation" source={source} cleanPreview />;
+    const view = render(page("first"));
+    expect(visibleProse()).toContain("first page");
+    fireEvent.click(footer().getByRole("button", { name: "Next page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set your bookmark here" }));
+    view.rerender(page("second"));
+    expect(visibleProse()).toContain("first page");
+    expect(screen.queryByRole("status", { name: "This page is bookmarked" })).toBeNull();
+    view.rerender(page("first"));
+    expect(visibleProse()).toContain("second page");
+    expect(screen.getByRole("status", { name: "This page is bookmarked" })).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("fw_reader_pos_isolation"))).toEqual({ chapterIndex: 1 });
+  });
+
+  it("shows no bookmark success when storage silently drops the write", () => {
+    render(<DailyStoryReader ownerId="first" bookId="reject" source={measuredSource()} cleanPreview />);
+    readerStorage.setItem.mockImplementationOnce(() => {});
+    fireEvent.click(screen.getByRole("button", { name: "Set your bookmark here" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("couldn’t save your bookmark");
+    expect(screen.queryByRole("status", { name: "This page is bookmarked" })).toBeNull();
+  });
+
+  it("follows a bookmark’s chapter ID and paragraph when its old page number has drifted", () => {
+    const source = measuredSource();
+    const view = render(<DailyStoryReader ownerId="first" bookId="jump" source={source} />);
+    view.rerender(<DailyStoryReader ownerId="first" bookId="jump" source={source}
+      goToChapter={{ index: 1, chapterId: "measured-1", paragraphIndex: 2, pageInChapter: 0, nonce: 1 }} />);
+    expect(visibleProse()).toContain("third page");
+    expect(JSON.parse(localStorage.getItem(readerKey("first", "jump")))).toMatchObject({ chapterId: "measured-1", paragraphIndex: 2 });
+  });
+
+  it("withholds progress when the requested chapter cannot be proved in this edition", () => {
+    const source = measuredSource();
+    const reached = vi.fn();
+    const view = render(<DailyStoryReader ownerId="first" bookId="changed" source={source}
+      goToChapter={{ index: 0, chapterId: "older-edition", nonce: 1 }} onChapterReached={reached} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("isn’t available");
+    expect(reached).not.toHaveBeenCalled();
+    expect(localStorage.getItem(readerKey("first", "changed"))).toBeNull();
+    view.rerender(<DailyStoryReader ownerId="first" bookId="changed" source={source}
+      goToChapter={{ index: 0, chapterId: "measured-1", nonce: 2 }} onChapterReached={reached} />);
+    expect(visibleProse()).toContain("first page");
+    expect(reached).toHaveBeenCalledTimes(1);
+  });
+
   it("suspends a cached portal, settings and keys while retaining its source, page and preferences", async () => {
     const source = measuredSource();
     const reached = vi.fn();
-    const { rerender } = render(<DailyStoryReader active source={source} bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
+    const { rerender } = render(<DailyStoryReader active source={source} ownerId="reader" bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
     fireEvent.click(document.querySelector(".ds-reader-tap-right"));
     const prose = visibleProse();
     fireEvent.click(screen.getByRole("button", { name: "Reader settings" }));
@@ -107,7 +156,7 @@ describe("DailyStoryReader — v4 contract", () => {
     const root = document.querySelector(".ds-reader-root");
     const reachedCount = reached.mock.calls.length;
     readerStorage.setItem.mockClear();
-    rerender(<DailyStoryReader active={false} source={source} bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
+    rerender(<DailyStoryReader active={false} source={source} ownerId="reader" bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
     expect(root).not.toBeVisible();
     expect(root).toHaveAttribute("inert");
     expect(document.body.style.overflow).not.toBe("hidden");
@@ -118,7 +167,7 @@ describe("DailyStoryReader — v4 contract", () => {
     expect(visibleProse()).toBe(prose);
     expect(readerStorage.setItem).not.toHaveBeenCalled();
     expect(reached).toHaveBeenCalledTimes(reachedCount);
-    rerender(<DailyStoryReader active source={source} bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
+    rerender(<DailyStoryReader active source={source} ownerId="reader" bookId="cached" defaultImmersive cleanPreview onChapterReached={reached}/>);
     expect(document.querySelector(".ds-reader-root")).toBe(root);
     expect(root).toBeVisible();
     expect(root).toHaveClass("fw-theme-plum");
@@ -132,17 +181,18 @@ describe("DailyStoryReader — v4 contract", () => {
 
   it("defers an unseen daily load and its progress until active, without refetching", async () => {
     const source = measuredSource("daily_story");
+    source.items.forEach(item => { item.segment_text = item.body; });
     let resolveRows;
     storyApi.filter.mockReturnValue(new Promise(resolve => { resolveRows = resolve; }));
     const reached = vi.fn(), marks = vi.fn();
-    const { rerender } = render(<DailyStoryReader active defaultImmersive bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
-    rerender(<DailyStoryReader active={false} defaultImmersive bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
+    const { rerender } = render(<DailyStoryReader active defaultImmersive ownerId="reader" bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
+    rerender(<DailyStoryReader active={false} defaultImmersive ownerId="reader" bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
     readerStorage.setItem.mockClear();
     await act(async () => resolveRows(source.items));
     expect(reached).not.toHaveBeenCalled();
     expect(marks).not.toHaveBeenCalled();
     expect(readerStorage.setItem).not.toHaveBeenCalled();
-    rerender(<DailyStoryReader active defaultImmersive bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
+    rerender(<DailyStoryReader active defaultImmersive ownerId="reader" bookId="cached-load" goToChapter={0} onChapterReached={reached} onMarks={marks}/>);
     await waitFor(() => expect(reached).toHaveBeenCalledWith(0, source.items[0]));
     expect(storyApi.filter).toHaveBeenCalledTimes(1);
     expect(visibleProse()).toContain("The first page opens");
@@ -238,7 +288,7 @@ describe("DailyStoryReader — v4 contract", () => {
 
   it("clean preview preserves measured prose and real bookmark state without changing the legacy opt-out", () => {
     const source = measuredSource();
-    const mounted = render(<DailyStoryReader source={source} bookId="clean-prose" cleanPreview />);
+    const mounted = render(<DailyStoryReader source={source} ownerId="reader" bookId="clean-prose" cleanPreview />);
     expect(screen.queryByRole("status", { name: "This page is bookmarked" })).toBeNull();
     expect(visibleProse()).toBe("The first page opens beside the harbour.");
     fireEvent.click(screen.getByRole("button", { name: "Set your bookmark here" }));
@@ -251,7 +301,7 @@ describe("DailyStoryReader — v4 contract", () => {
     fireEvent.click(footer().getByRole("button", { name: "Previous page" }));
     fireEvent.click(footer().getByRole("button", { name: "Previous page" }));
     expect(screen.getByRole("status", { name: "This page is bookmarked" })).toBeVisible();
-    mounted.rerender(<DailyStoryReader source={source} bookId="clean-prose" />);
+    mounted.rerender(<DailyStoryReader source={source} ownerId="reader" bookId="clean-prose" />);
     expect(screen.queryByRole("status", { name: "This page is bookmarked" })).toBeNull();
     expect(screen.getByRole("button", { name: "Remove bookmark" })).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelector(".fw-reader-clean")).toBeNull();
@@ -454,7 +504,8 @@ describe("DailyStoryReader — v4 contract", () => {
   });
 
   it("keeps locked next navigation inert while Back to chapter returns to its last measured page", () => {
-    const source = measuredSource("daily_story"); source.items = source.items.slice(0, 1);
+    const source = measuredSource("daily_story");
+    source.items.forEach(item => { item.segment_text = item.body; }); source.items = source.items.slice(0, 1);
     render(<DailyStoryReader source={source} />);
     fireEvent.keyDown(window, { key: "ArrowRight" });
     fireEvent.keyDown(window, { key: "ArrowRight" });
@@ -481,7 +532,7 @@ describe("DailyStoryReader — v4 contract", () => {
       const source = measuredSource();
       vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: reducedMotion })));
       const reached = vi.fn();
-      const view = render(<DailyStoryReader source={source} bookId="boundary" onChapterReached={reached} />);
+      const view = render(<DailyStoryReader source={source} ownerId="reader" bookId="boundary" onChapterReached={reached} />);
       const turn = async name => {
         fireEvent.click(footer().getByRole("button", { name }));
         await act(async () => { await vi.advanceTimersByTimeAsync(600); });
@@ -491,18 +542,19 @@ describe("DailyStoryReader — v4 contract", () => {
       await turn("Previous chapter");
       expect(visibleProse()).toBe("The third page reaches the cottage.");
       expect(screen.getByRole("article")).toHaveTextContent("page 3 of 3");
-      expect(JSON.parse(localStorage.getItem("fw_reader_pos_boundary"))).toMatchObject({ chapterIndex: 0, pageInChapter: 2, paragraphIndex: 2 });
+      expect(JSON.parse(localStorage.getItem(readerKey("reader", "boundary")))).toMatchObject({ chapterIndex: 0, pageInChapter: 2, paragraphIndex: 2 });
       fireEvent.click(screen.getByRole("button", { name: "Set your bookmark here" }));
-      expect(JSON.parse(localStorage.getItem("fw_reader_bookmarks_boundary"))).toEqual([expect.objectContaining({ chapterIndex: 0, pageInChapter: 2 })]);
+      expect(JSON.parse(localStorage.getItem(readerKey("reader", "boundary", "bookmarks")))).toEqual([expect.objectContaining({ chapterIndex: 0, pageInChapter: 2 })]);
       expect(reached.mock.calls.map(([index]) => index)).toEqual([0, 1, 0]);
-      view.rerender(<DailyStoryReader source={source} bookId="boundary" onChapterReached={reached} goToChapter={{ index: 0, nonce: "explicit-reset" }} />);
+      view.rerender(<DailyStoryReader source={source} ownerId="reader" bookId="boundary" onChapterReached={reached} goToChapter={{ index: 0, nonce: "explicit-reset" }} />);
       expect(visibleProse()).toBe("The first page opens beside the harbour.");
-      expect(JSON.parse(localStorage.getItem("fw_reader_pos_boundary"))).toMatchObject({ chapterIndex: 0, pageInChapter: 0, paragraphIndex: 0 });
-      expect(JSON.parse(localStorage.getItem("fw_reader_bookmarks_boundary"))).toEqual([expect.objectContaining({ chapterIndex: 0, pageInChapter: 2 })]);
+      expect(JSON.parse(localStorage.getItem(readerKey("reader", "boundary")))).toMatchObject({ chapterIndex: 0, pageInChapter: 0, paragraphIndex: 0 });
+      expect(JSON.parse(localStorage.getItem(readerKey("reader", "boundary", "bookmarks")))).toEqual([expect.objectContaining({ chapterIndex: 0, pageInChapter: 2 })]);
     } finally { vi.useRealTimers(); }
   });
   it("separates a chapter opened from one deliberately finished, including the final chapter", () => {
     const source = measuredSource("daily_story");
+    source.items.forEach(item => { item.segment_text = item.body; });
     const reached = vi.fn(), finished = vi.fn();
     render(<DailyStoryReader source={source} onChapterReached={reached} onChapterFinished={finished} />);
     expect(reached).toHaveBeenCalledWith(0, source.items[0]);
@@ -555,12 +607,12 @@ describe("DailyStoryReader — v4 contract", () => {
       id: `daily-${index + 1}`, day_number: index + 1, series_key: "requested_series", is_active: true,
       published_date: "2025-01-01", segment_text: `## Chapter ${index + 1} — Requested\n\nActual prose ${index + 1}.`,
     }));
-    localStorage.setItem("fw_reader_pos_requested", JSON.stringify({ chapterIndex: 29, pageInChapter: 2 }));
+    localStorage.setItem(readerKey("reader", "requested"), JSON.stringify({ chapterIndex: 29, pageInChapter: 2 }));
     const writes = readerStorage.setItem.mockClear();
     const reached = vi.fn(), marks = vi.fn();
     let finish;
     storyApi.filter.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-    render(<DailyStoryReader seriesKey="requested_series" bookId="requested" goToChapter={1} onChapterReached={reached} onMarks={marks}/>);
+    render(<DailyStoryReader seriesKey="requested_series" ownerId="reader" bookId="requested" goToChapter={1} onChapterReached={reached} onMarks={marks}/>);
     expect(screen.getByLabelText("Loading chapter")).toBeVisible();
     expect(reached).not.toHaveBeenCalled();
     expect(marks).not.toHaveBeenCalled();
@@ -568,7 +620,7 @@ describe("DailyStoryReader — v4 contract", () => {
     expect(await screen.findByRole("heading", { name: "Chapter 2 — Requested" })).toBeVisible();
     expect(reached.mock.calls).toEqual([[1, rows[1]]]);
     expect(marks.mock.calls.every(([state]) => state.currentIndex === 1)).toBe(true);
-    const positions = writes.mock.calls.filter(([key]) => key === "fw_reader_pos_requested").map(([, value]) => JSON.parse(value));
+    const positions = writes.mock.calls.filter(([key]) => key === readerKey("reader", "requested")).map(([, value]) => JSON.parse(value));
     expect(positions.length).toBeGreaterThan(0);
     expect(positions.every(position => position.chapterIndex === 1 && position.pageInChapter === 0)).toBe(true);
   });
@@ -622,7 +674,7 @@ describe("DailyStoryReader — v4 contract", () => {
 
   it("resumes the saved book paragraph before any reach or position write, without an explicit jump", async () => {
     const source = bookSource();
-    localStorage.setItem("fw_reader_pos_resume", JSON.stringify({ chapterIndex: 1, paragraphIndex: 7, pageInChapter: 0 }));
+    localStorage.setItem(readerKey("reader", "resume"), JSON.stringify({ chapterIndex: 1, paragraphIndex: 7, pageInChapter: 0 }));
     const writes = readerStorage.setItem.mockClear();
     const reached = vi.fn();
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -633,10 +685,10 @@ describe("DailyStoryReader — v4 contract", () => {
       }
       return originalRect.call(this);
     });
-    render(<DailyStoryReader source={source} bookId="resume" onChapterReached={reached}/>);
+    render(<DailyStoryReader source={source} ownerId="reader" bookId="resume" onChapterReached={reached}/>);
     await waitFor(() => expect(screen.getByRole("article", { name: "Chapter 2 — Lime Mortar" })).toHaveTextContent("page 2 of 3"));
     expect(reached.mock.calls).toEqual([[1, source.items[1]]]);
-    const positions = writes.mock.calls.filter(([key]) => key === "fw_reader_pos_resume").map(([, value]) => JSON.parse(value));
+    const positions = writes.mock.calls.filter(([key]) => key === readerKey("reader", "resume")).map(([, value]) => JSON.parse(value));
     expect(positions.length).toBeGreaterThan(0);
     expect(positions.every(position => position.chapterIndex === 1 && position.pageInChapter === 1 && position.paragraphIndex === 5)).toBe(true);
     expect(storyApi.filter).not.toHaveBeenCalled();
@@ -644,12 +696,12 @@ describe("DailyStoryReader — v4 contract", () => {
 
   it("retains legacy saved page positions when no paragraph anchor is available", () => {
     const source = bookSource();
-    localStorage.setItem("fw_reader_pos_legacy", JSON.stringify({ chapterIndex: 1, pageInChapter: 2 }));
+    localStorage.setItem(readerKey("reader", "legacy"), JSON.stringify({ chapterIndex: 1, pageInChapter: 2 }));
     const writes = readerStorage.setItem.mockClear();
     const reached = vi.fn();
-    render(<DailyStoryReader source={source} bookId="legacy" onChapterReached={reached}/>);
+    render(<DailyStoryReader source={source} ownerId="reader" bookId="legacy" onChapterReached={reached}/>);
     expect(reached.mock.calls).toEqual([[1, source.items[1]]]);
-    const positions = writes.mock.calls.filter(([key]) => key === "fw_reader_pos_legacy").map(([, value]) => JSON.parse(value));
+    const positions = writes.mock.calls.filter(([key]) => key === readerKey("reader", "legacy")).map(([, value]) => JSON.parse(value));
     expect(positions.length).toBeGreaterThan(0);
     expect(positions.every(position => position.chapterIndex === 1 && position.pageInChapter === 2)).toBe(true);
   });
@@ -749,7 +801,7 @@ describe("DailyStoryReader — v4 contract", () => {
   });
 
   it("places visible immersive controls above both page-turn zones while settings remain above the controls", () => {
-    render(<DailyStoryReader source={bookSource()} bookId="layers" defaultImmersive onExit={vi.fn()} />);
+    render(<DailyStoryReader source={bookSource()} ownerId="reader" bookId="layers" defaultImmersive onExit={vi.fn()} />);
     const toolbar = screen.getByRole("toolbar", { name: "Reader controls" });
     const toolbarLayer = Number(getComputedStyle(toolbar).zIndex);
     for (const label of ["Previous chapter", "Next chapter"]) {
@@ -769,7 +821,7 @@ describe("DailyStoryReader — v4 contract", () => {
     const source = bookSource();
     source.items = source.items.map(item => ({ ...item, body: "A short, complete chapter." }));
     const onExit = vi.fn(), reached = vi.fn();
-    render(<DailyStoryReader source={source} bookId="controls" defaultImmersive onExit={onExit} onChapterReached={reached} />);
+    render(<DailyStoryReader source={source} ownerId="reader" bookId="controls" defaultImmersive onExit={onExit} onChapterReached={reached} />);
     const firstHeading = () => screen.getByRole("heading", { name: "Chapter 1 — Tide House Inn" });
     fireEvent.click(screen.getByRole("button", { name: "Close book" }));
     expect(onExit).toHaveBeenCalledTimes(1);
@@ -781,7 +833,7 @@ describe("DailyStoryReader — v4 contract", () => {
     expect(screen.queryByRole("dialog", { name: "Reader settings" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Bookmark this page" }));
     expect(screen.getByRole("button", { name: "Remove bookmark" })).toHaveAttribute("aria-pressed", "true");
-    expect(JSON.parse(localStorage.getItem("fw_reader_bookmarks_controls"))).toEqual([
+    expect(JSON.parse(localStorage.getItem(readerKey("reader", "controls", "bookmarks")))).toEqual([
       expect.objectContaining({ chapterIndex: 0, pageInChapter: 0 }),
     ]);
     expect(firstHeading()).toBeVisible();

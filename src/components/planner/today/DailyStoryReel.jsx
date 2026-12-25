@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
-import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
+import { fetchStoryChapters, chapterForDay, chapterForHer, isChapterRead } from "@/components/lifestyle/dailyStory";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DailyStoryReel — Today-A T-A3 (MP-Today-A).
@@ -17,9 +20,8 @@ import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailySt
 // image carries the eyebrow + Fraunces title + meta line.
 //
 // Reads = phase tag uses cycleInfo.phase when known; falls back to "any"
-// when the user hasn't logged a period yet. localStorage keys named
-// `fw_read_chapter_<id>` (per spec) and `fw_read_lifestyle_<id>` track
-// what's been opened on this device.
+// when the user hasn't logged a period yet. Opening the reel is a preview.
+// The reader records completion separately for the verified account.
 //
 // Spec ref: claude-state/base44_mps/2026-05-15_today_redesign_A/spec.md §T-A3.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,9 +43,7 @@ const PHASE_ROMAN = {
   luteal:     "IV",
 };
 
-function toDateISO(d) {
-  return d.toISOString().split("T")[0];
-}
+const itemKey = (owner, id) => "fw_read_lifestyle_v2_" + JSON.stringify([owner, id]);
 
 function isRead(key) {
   try { return localStorage.getItem(key) === "1"; } catch { return false; }
@@ -64,49 +64,73 @@ function fmtRelativeDate(dateStr) {
   return `${Math.floor(days / 30)}mo ago`;
 }
 
-export default function DailyStoryReel({ profile, cycleInfo }) {
+export default function DailyStoryReel({ cycleInfo }) {
+  const { user } = useAuth();
+  if (!user?.id) return null;
+  return <Reel key={user.id} owner={user.id} cycleInfo={cycleInfo} />;
+}
+
+function Reel({ owner, cycleInfo }) {
   const navigate = useNavigate();
-  const today = useMemo(() => new Date(), []);
+  const location = useLocation();
   const phase = cycleInfo?.phase || null;
+  const rail = useRef(null);
+  const active = useRef(false);
+  const busy = useRef(false);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const [dailyStory, setDailyStory] = useState(null);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   // Fetch today's DailyStory segment + a window of phase-tagged Lifestyle
   // items in parallel. Both are cheap reads; we filter unread client-side.
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
+    setError(false);
     (async () => {
       try {
-        const [chapters, allItems] = await Promise.all([
-          // ONE gating contract (dailyStory.js) — this used to take the newest chapter
-          // published on-or-before today, which served a 37-day-stale chapter as "today's".
-          loadStoryChapters(),
-          base44.entities.LifestyleItems.filter({}, "-published_at", 40).catch(() => []),
-        ]);
+        await settingsAccount(owner);
         if (cancelled) return;
-
-        setDailyStory(chapterForDay(chapters)?.chapter || null);
+        const [storyResult, lifestyleResult] = await Promise.allSettled([
+          fetchStoryChapters(),
+          withTimeout(base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 40), 6000, "Lifestyle"),
+        ]);
+        await settingsAccount(owner);
+        if (cancelled) return;
+        const chapters = storyResult.value || [];
+        const allItems = lifestyleResult.value || [];
+        const date = new Date();
+        setDailyStory(chapterForHer(chapters, chapterForDay(chapters, date), date, owner));
+        setError(storyResult.status === "rejected" || lifestyleResult.status === "rejected" || !Array.isArray(allItems));
 
         // Phase-match (when known) + exclude already-read locally.
         const phaseFilter = phase
           ? (it) => Array.isArray(it.phase_tags) && it.phase_tags.includes(phase)
           : () => true;
-        const candidates = (allItems || [])
-          .filter(it => it?.id && it.title)
+        const candidates = (Array.isArray(allItems) ? allItems : [])
+          .filter(it => it?.id && it.title && it.status === "PUBLISHED" &&
+            (!it.user_id || it.user_id === owner) && (!it.owner_id || it.owner_id === owner) &&
+            !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(it.provider) &&
+            (!Array.isArray(it.tags) || it.tags.every(tag => typeof tag !== "string" || !tag.startsWith("user:") || tag === "user:" + owner)))
           .filter(phaseFilter)
-          .filter(it => !isRead(`fw_read_lifestyle_${it.id}`))
+          .filter(it => !isRead(itemKey(owner, it.id)))
           .slice(0, 6);
         setItems(candidates);
       } catch {
-        if (!cancelled) { setDailyStory(null); setItems([]); }
+        if (!cancelled) { setDailyStory(null); setItems([]); setError(true); }
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [today, phase]);
+  }, [owner, phase, attempt]);
 
   // Build the final card list: Daily Story first (when present), then up
   // to 5 lifestyle items. 4 minimum / 6 maximum per spec default #6.
@@ -118,7 +142,7 @@ export default function DailyStoryReel({ profile, cycleInfo }) {
         id: dailyStory.id,
         title: dailyStory.series_title || "Today's chapter",
         eyebrow: `DAILY STORY · DAY ${dailyStory.day_number}`,
-        meta: "100-word read",
+        meta: isChapterRead(dailyStory.id, owner) ? "Read again" : "Read your next chapter",
         gradient: dailyStory.image_gradient || PHASE_GRADIENTS[phase || "none"],
         image: null,
         body: dailyStory.segment_text || "",
@@ -139,23 +163,40 @@ export default function DailyStoryReel({ profile, cycleInfo }) {
       });
     }
     return out;
-  }, [dailyStory, items, phase]);
+  }, [dailyStory, items, phase, owner]);
 
-  const handleTap = (card) => {
-    if (card.kind === "daily-story") {
-      markRead(`fw_read_chapter_${card.id}`);
-      // DailyStoriesStrip handles the segment-reader on Today; route there
-      // for the deep-link until the chapter reader gets its own route.
-      navigate(`/Lifestyle?tab=daily_story&open=${card.id}`);
-      return;
-    }
-    markRead(`fw_read_lifestyle_${card.id}`);
-    // Fiction chapter rows route to FictionReader; everything else opens
-    // in Lifestyle For You.
-    if ((card.mediaType || "").toString().toUpperCase() === "FICTION_CHAPTER") {
-      navigate(`/FictionReader?id=${card.id}`);
-    } else {
-      navigate(`/Lifestyle?tab=for_you&open=${card.id}`);
+  useLayoutEffect(() => {
+    const source = location.state?.storyReelReturn;
+    if (loading || source?.owner !== owner || !rail.current) return;
+    const button = [...rail.current.querySelectorAll("button")].find(node => node.dataset.story === source.id);
+    rail.current.scrollLeft = source.left;
+    (button || rail.current.querySelector("button"))?.focus({ preventScroll: true });
+  }, [loading, location.state, owner]);
+
+  const handleTap = async card => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      await settingsAccount(owner);
+      if (!active.current) return;
+      const id = encodeURIComponent(card.id);
+      const story = card.kind === "daily-story";
+      const href = story ? "/Lifestyle?tab=daily_story&open=" + id
+        : String(card.mediaType || "").toUpperCase() === "FICTION_CHAPTER" ? "/FictionReader?id=" + id
+        : "/Lifestyle?tab=for_you&open=" + id;
+      if (!story) markRead(itemKey(owner, card.id));
+      navigate(location, { replace: true, state: { ...location.state, storyReelReturn: {
+        owner, id: String(card.id), left: rail.current?.scrollLeft || 0,
+      } } });
+      navigate(href, { state: { fromTodayStory: story } });
+    } catch {
+      if (active.current) {
+        setDailyStory(null);
+        setItems([]);
+        setError(true);
+      }
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -166,7 +207,7 @@ export default function DailyStoryReel({ profile, cycleInfo }) {
 
   // Empty state — when no daily story and no unread lifestyle items, render
   // a single "All caught up" card that links to Lifestyle.
-  if (cards.length === 0) {
+  if (cards.length === 0 && !error) {
     return (
       <section aria-label="Daily reading reel" style={reelStyle}>
         <button type="button" onClick={() => navigate("/Lifestyle?tab=for_you")} style={cardStyle("emptyCaughtUp", PHASE_GRADIENTS.none, null)}>
@@ -190,11 +231,14 @@ export default function DailyStoryReel({ profile, cycleInfo }) {
   return (
     <section aria-label="Daily reading reel" style={reelStyle}>
       <p style={reelHeadStyle}>{reelHead}</p>
-      <div style={scrollRowStyle} className="fw-no-scrollbar">
+      {error && <p role="alert">Some reading choices couldn’t load. <button style={{ minHeight: 44 }}
+        onClick={() => setAttempt(value => value + 1)}>Try again</button></p>}
+      <div ref={rail} style={scrollRowStyle} className="fw-no-scrollbar">
         {cards.map((card, idx) => (
           <button
             key={`${card.kind}-${card.id}`}
             type="button"
+            data-story={card.id}
             onClick={() => handleTap(card)}
             aria-label={`${card.kind === "daily-story" ? "Daily Story" : "Article"}: ${card.title}`}
             style={cardStyle(card.id, card.gradient, card.image, idx)}
@@ -208,7 +252,7 @@ export default function DailyStoryReel({ profile, cycleInfo }) {
                 {card.eyebrow}
               </p>
               <h3 style={titleStyle}>{card.title}</h3>
-              <p style={metaStyle}>{card.meta || (card.kind === "daily-story" ? "100-word read" : "")}</p>
+              <p style={metaStyle}>{card.meta}</p>
             </div>
           </button>
         ))}

@@ -103,6 +103,54 @@ async function begin(item = episode()) {
 async function event(name) { await act(async () => { audio.dispatchEvent(new Event(name)); await flush(); }); }
 
 describe('latest episode intent and cached metadata', () => {
+  it('never loads a personal source before a fresh matching account check', async () => {
+    await mount();
+    const verification = deferred();
+    sdk.me.mockReturnValueOnce(verification.promise);
+    const pending = await begin({ ...episode(), tags: ['user:owner'] });
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(audio.getAttribute('src')).toBeNull();
+    await act(async () => { verification.resolve({ id: 'second' }); await pending.promise; });
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(sdk.me).toHaveBeenCalledWith({ fresh: true });
+    expect(sdk.filter).not.toHaveBeenCalled();
+    await begin({ ...episode(), tags: ['user:owner'], owner_id: 'different' });
+    expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending private play on Close without interrupting a later public tap', async () => {
+    await mount();
+    const verification = deferred();
+    sdk.me.mockReturnValueOnce(verification.promise);
+    const pending = await begin({ ...episode(), owner_id: 'owner' });
+    act(() => context.close());
+    await begin(episode('public'));
+    await act(async () => { verification.resolve({ id: 'owner' }); await pending.promise; });
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    expect(context.currentEpisode.id).toBe('public');
+  });
+
+  it('clears stale media after an account switch on foreground return', async () => {
+    await mount();
+    const pending = await begin();
+    await act(async () => { await pending.promise; });
+    owner = 'different';
+    await act(async () => { window.dispatchEvent(new Event('pageshow')); await flush(); });
+    expect(context.currentEpisode).toBeNull();
+    expect(audio.paused).toBe(true);
+    expect(audio.getAttribute('src')).toBeNull();
+    expect(sdk.create).not.toHaveBeenCalled();
+  });
+
+  it('leaves audio running when backgrounded, then stops when a video starts', async () => {
+    await mount();
+    await begin();
+    await act(async () => { audio.metadata(); audio.currentTime = 47; window.dispatchEvent(new Event('pagehide')); await flush(); });
+    expect(audio.paused).toBe(false);
+    await waitFor(() => expect(sdk.create).toHaveBeenCalledWith(expect.objectContaining({ position_sec: 47 })));
+    await act(async () => { window.dispatchEvent(new Event('fw-video-start')); await flush(); });
+    expect(audio.paused).toBe(true);
+  });
   it("updates only the live clock across repeated ticks while idle cards keep their transport", async () => {
     const { usePodcastPlayer } = await import("@/hooks/usePodcastPlayer");
     const renders = { idle: 0, live: 0 };
@@ -420,6 +468,36 @@ describe('acknowledged owner-safe listen persistence', () => {
 });
 
 describe('truthful transport state and retained capabilities', () => {
+  it('retains the same wall-clock sleep deadline across remount and throttled background callbacks', async () => {
+    const view = await mount();
+    await begin();
+    vi.useFakeTimers();
+    act(() => context.setSleepTimer(1));
+    act(() => vi.advanceTimersByTime(45000));
+    view.unmount();
+    await mount();
+    expect(context.sleepTimerMin).toBe(1);
+    expect(context.sleepRemainingSec).toBe(15);
+    expect(audio.volume).toBeCloseTo(0.75);
+    act(() => { vi.setSystemTime(Date.now() + 16000); document.dispatchEvent(new Event('visibilitychange')); });
+    expect(audio.paused).toBe(true);
+    expect(audio.volume).toBe(1);
+    expect(context.sleepTimerMin).toBeNull();
+  });
+
+  it('keeps the end-of-story fade across remount and releases it on completion', async () => {
+    const view = await mount();
+    await begin();
+    act(() => { audio.metadata(); context.setSleepAtEnd(); });
+    view.unmount();
+    await mount();
+    act(() => { audio.currentTime = 170; audio.dispatchEvent(new Event('timeupdate')); });
+    expect(context.sleepAtEnd).toBe(true);
+    expect(audio.volume).toBeCloseTo(0.5);
+    await event('ended');
+    expect(audio.volume).toBe(1);
+    expect(context.sleepAtEnd).toBe(false);
+  });
   it('should keep duration and seek state finite for a stream without a finite duration', async () => {
     await mount(); await begin(); act(() => audio.metadata(Infinity));
     expect(Number.isFinite(context.duration)).toBe(true);

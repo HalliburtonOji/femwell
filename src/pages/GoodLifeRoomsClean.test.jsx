@@ -13,6 +13,8 @@ vi.mock("@/api/base44Client", () => ({ base44: {
   },
 } }));
 vi.mock("@/hooks/usePodcastPlayer", () => ({ usePodcastPlayer: () => null }));
+const account = vi.hoisted(() => ({ id: "reader-a" }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: account.id } }) }));
 
 import Mirror from "./Mirror";
 import Move from "./Move";
@@ -21,6 +23,7 @@ import Curious from "./Curious";
 import Delight from "./Delight";
 import Nest from "./Nest";
 import Tonight from "./Tonight";
+import { isChapterRead, markChapterRead } from "@/components/lifestyle/dailyStory";
 import Make from "./Make";
 import Outside from "./Outside";
 import Money from "./Money";
@@ -30,6 +33,7 @@ const mirrorRead = { id: "mirror-read", status: "PUBLISHED", category: "Fashion"
 const moveRead = { id: "move-read", status: "PUBLISHED", category: "Fitness", media_type: "ARTICLE", title: "Dance for the pleasure of it", summary: "Movement without a target.", lede: "Start with a song.\n\nStop whenever you like.", content_url: "https://publisher.example/move", source_name: "Movement Journal" };
 
 beforeEach(() => {
+  account.id = "reader-a";
   queryClientInstance.clear();
   vi.clearAllMocks();
   let profile = null;
@@ -94,11 +98,22 @@ it("shows an honest Move read failure and retries without hiding the movement sn
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+async function checkPodcastSource(root, expected) {
+  const audio = root.querySelector("audio");
+  expect(audio).toHaveAttribute("preload", "none");
+  expect(audio).toHaveAttribute("src", expected);
+  const play = vi.spyOn(audio, "play").mockResolvedValue(undefined);
+  fireEvent.click(root.querySelector('button[aria-label="Play"]'));
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  expect(audio).toHaveAttribute("src", expected);
+  play.mockRestore();
+}
+
 it("carries a Move podcast as a playable episode with its actual source", async () => {
   api.items.mockResolvedValue([{ ...moveRead, id: "move-podcast", media_type: "PODCAST", audio_url: "https://media.example/episode.mp3", episode_url: "https://publisher.example/episode", content_url: undefined }]);
   render(<Move />);
   await waitFor(() => expect(document.querySelector(".fw-move-shelf .fw-folio-card[data-media='audio']")).not.toBeNull());
-  expect(document.querySelector(".fw-move-shelf audio")?.getAttribute("src")).toBe("https://media.example/episode.mp3");
+  await checkPodcastSource(document.querySelector(".fw-move-shelf"), "https://media.example/episode.mp3");
   fireEvent.click(document.querySelector(".fw-move-shelf .fw-folio-card__open"));
   expect(await screen.findByText("Start with a song.")).toBeVisible();
   expect(screen.getByRole("dialog").querySelector(".fw-focused-eyebrow")).toHaveTextContent("Listen · Move");
@@ -155,7 +170,7 @@ it("opens the Curious podcast from its separate source with audio and publisher 
   expect(document.querySelector(".fw-cur-rabbit.fw-good-shelf .fw-folio-card__open")).not.toBeNull();
   fireEvent.click(screen.getByText(/More trails · science/));
   await waitFor(() => expect(document.querySelector(".fw-cur-shelf .fw-folio-card[data-media='audio']")).not.toBeNull());
-  expect(document.querySelector(".fw-cur-shelf audio")?.getAttribute("src")).toBe(podcast.audio_url);
+  await checkPodcastSource(document.querySelector(".fw-cur-shelf .fw-folio-card[data-media='audio']"), podcast.audio_url);
   fireEvent.click(document.querySelector(".fw-cur-shelf .fw-folio-card[data-media='audio'] .fw-folio-card__open"));
   expect(await screen.findByText("The story begins.")).toBeVisible();
   expect(screen.getByRole("link", { name: "Listen at Wonder Radio" })).toHaveAttribute("href", podcast.episode_url);
@@ -270,6 +285,36 @@ it("does not offer a future chapter or an archived sky as tonight's", async () =
   expect(screen.getByRole("link", { name: /Open Sky/ })).toHaveAttribute("href", "/Lifestyle?section=sky");
 });
 
+it("uses each owner’s next chapter and only marks it after a confirmed finish", async () => {
+  const chapters = [1, 2].map(day_number => ({
+    id: "evening-" + day_number, is_active: true, series_key: "evening", day_number,
+    segment_text: "Evening paragraph " + day_number,
+  }));
+  api.stories.mockResolvedValue(chapters);
+  markChapterRead("evening-1", account.id);
+  const view = render(<Tonight />);
+  const first = await screen.findByRole("button", { name: /Tonight's chapter/ });
+  const expected = new Date().getDate() > 1 ? 2 : 1;
+  expect(first).toHaveTextContent("Chapter " + expected);
+  fireEvent.click(first);
+  expect(await screen.findByText("Evening paragraph " + expected)).toBeVisible();
+  expect(isChapterRead("evening-2", account.id)).toBe(false);
+  account.id = "reader-b";
+  api.me.mockResolvedValue({ id: account.id });
+  view.rerender(<Tonight />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /Tonight's chapter/ }));
+  expect(await screen.findByText("Evening paragraph 1")).toBeVisible();
+  api.me.mockResolvedValueOnce({ id: "reader-a" });
+  fireEvent.click(screen.getByRole("button", { name: "Mark chapter as read" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(isChapterRead("evening-1", account.id)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Chapter read")).toBeVisible();
+  expect(isChapterRead("evening-1", account.id)).toBe(true);
+  expect(isChapterRead("evening-2", "reader-a")).toBe(false);
+});
+
 it("pairs Tonight's two-tides heading with its own body", async () => {
   api.readings.mockResolvedValue([{ id: "sky-pair", user_id: "reader-a", reading_date: isoDay(), moon_phase: "Waxing", cycle_moon_headline: "These two tides", cycle_moon_body: "Your own tide paragraph.", power_title: "Another power heading", power_body: "A different power paragraph." }]);
   render(<Tonight />);
@@ -287,7 +332,7 @@ it("keeps Tonight's calm source and genuine audio in named depth", async () => {
   fireEvent.click(document.querySelector(".fw-tonight-shelf .fw-folio-card__open"));
   expect(await screen.findByText("The complete voice-led introduction.")).toBeVisible();
   expect(screen.getByRole("link", { name: "Listen at Calm Radio" })).toHaveAttribute("href", "https://publisher.example/calm");
-  expect(document.querySelector("audio")?.getAttribute("src")).toBe("https://media.example/calm.mp3");
+  await checkPodcastSource(screen.getByRole("dialog"), "https://media.example/calm.mp3");
 });
 
 it("separates Tonight's failed calm read from an empty shelf and offers Retry", async () => {

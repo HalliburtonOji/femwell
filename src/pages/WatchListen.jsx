@@ -15,6 +15,7 @@ import { FloraYouTube, FloraAudio, decodeEntities } from "@/components/brand/exp
 import { EXTERNAL_PODCASTS } from "@/components/lifestyle/listen/ExternalPodcastsRail";
 import { LIFESTYLE_VIDEOS } from "@/data/lifestyleVideos";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
+import { episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
 
 // real third-party titles carry emoji + hashtag tails; strip them so the grid reads as OURS
 // (brand: no emoji), keeping the actual words.
@@ -79,7 +80,7 @@ function MediaTile({ item, details, selected, targetRef, remember }) {
     </div> : <div style={{ padding: 16 }}>
       <p style={{ margin: "0 0 8px", font: "500 14px/1.4 system-ui" }}>This episode's audio isn't available right now.</p>
       {item.sourceHref && <a href={item.sourceHref} target="_blank" rel="noopener noreferrer" style={chip}>Open at publisher <ExternalLink size={14}/></a>}
-    </div> : <FloraYouTube videoId={item.youtubeId} item={{ id: item.id, title: item.title, category: item.category, cw: "gold" }} accent={accent} />}
+    </div> : <FloraYouTube videoId={item.youtubeId} item={{ id: item.id, title: item.title, category: item.category, cw: "gold", _raw: item.raw }} accent={accent} />}
     <div style={{ padding: "10px 14px 16px", display: "flex", flexDirection: "column", gap: 7 }}>
       <div style={{ ...meta, color: accent, alignItems: "center" }}>
         {audio ? <Headphones size={15}/> : <Film size={15}/>}{audio ? "Listen" : "Watch"}
@@ -111,16 +112,18 @@ function ShowTile({ show }) {
   </article>;
 }
 
-function mediaRows(rows, curated = false) {
+function mediaRows(rows, curated = false, owner = null) {
   const out = [];
   const seen = new Set();
   for (const row of rows) {
     if (!row?.id || !row.title || (!curated && row.status !== "PUBLISHED")) continue;
+    const requiredOwner = episodeOwner(row);
+    if (requiredOwner === false || (requiredOwner && requiredOwner !== owner)) continue;
     const title = cleanTitle(row.title);
     if (!title) continue;
     const media = String(row.media_type || "").toUpperCase();
     if (row.audio_url && media !== "VIDEO") {
-      const blocked = knownUnplayableAudio(row);
+      const blocked = knownUnplayableAudio(row) || !mediaUrl(row.audio_url);
       if (seen.has(row.id)) continue;
       seen.add(row.id);
       out.push({
@@ -128,7 +131,7 @@ function mediaRows(rows, curated = false) {
         audioSrc: blocked ? null : row.audio_url, sourceHref: blocked ? availableEpisodeSource(row) : null,
         seconds: Number(row.duration_seconds) || 0, mins: minutesOf(row), raw: row,
       });
-    } else if ((curated || media === "VIDEO") && row.video_id && row.is_embeddable !== false) {
+    } else if ((curated || media === "VIDEO") && /^[A-Za-z0-9_-]{11}$/.test(row.video_id) && row.is_embeddable !== false) {
       if (seen.has(row.video_id)) continue;
       seen.add(row.video_id);
       out.push({
@@ -176,11 +179,23 @@ export default function WatchListen() {
       const results = await Promise.allSettled(sources.map(async args =>
         withTimeout(base44.entities.LifestyleItems.filter(...args), 8000, "Directory")));
       if (!alive) return;
-      const failed = results.some(result => result.status !== "fulfilled" || !Array.isArray(result.value));
-      confirmedWindows.current = results.map((result, index) =>
+      let failed = results.some(result => result.status !== "fulfilled" || !Array.isArray(result.value));
+      const windows = results.map((result, index) =>
         result.status === "fulfilled" && Array.isArray(result.value)
           ? result.value : confirmedWindows.current[index] || []);
-      const available = mediaRows(confirmedWindows.current.flat());
+      const rows = windows.flat();
+      let owner = null;
+      if (rows.some(row => episodeOwner(row))) {
+        try {
+          owner = (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id || null;
+        } catch { failed = true; }
+        if (!alive) return;
+      }
+      confirmedWindows.current = windows.map(rows => rows.filter(row => {
+        const requiredOwner = episodeOwner(row);
+        return requiredOwner === null || requiredOwner === owner;
+      }));
+      const available = mediaRows(confirmedWindows.current.flat(), false, owner);
       const curated = mediaRows(LIFESTYLE_VIDEOS, true);
       const seen = new Set();
       setItems([...available, ...curated].filter(item => {

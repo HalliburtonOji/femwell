@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { base44 } from "@/api/base44Client";
-import { mergeSavedCollections, readOwnerSavedRows } from "@/lib/savedCollections";
+import { mergeSavedCollections, readOwnerSavedRows, resolveLifestyleKeeps } from "@/lib/savedCollections";
 import { parseSavedMeta } from "@/lib/savedItems";
-import { withTimeout } from "@/utils/safeEntity";
 import { readKeepAcknowledgement } from "./useLifestyleKeepAcknowledgements";
 
 const EMPTY = [];
@@ -47,9 +45,8 @@ export function useLifestyleKeeps({ ownerId, enabled, profile, savedIds, items, 
   }, [enabled, ownerId, revision, collectionRevision]);
 
   // Scope exact lookup promises to this mounted owner and explicit refresh. A
-  // new pool render reuses them; retry/content change invalidates them. No device
-  // or cross-account cache, no hidden history limit and at most six lookups at once.
-  const lookups = useMemo(() => new Map(), [ownerId, revision, collectionRevision, contentRevision]); // eslint-disable-line react-hooks/exhaustive-deps
+  // new pool render reuses them; retry/content change invalidates them.
+  const lookups = useMemo(() => new Map(), [ownerId, revision, collectionRevision, contentRevision]);
   const physical = snapshot && snapshot.ownerId === ownerId ? snapshot.rows : EMPTY;
   const ownedProfile = profile?.user_id === ownerId ? profile : null;
   const ownedIds = ownedProfile ? savedIds : EMPTY;
@@ -59,22 +56,9 @@ export function useLifestyleKeeps({ ownerId, enabled, profile, savedIds, items, 
     const mutationAtStart = mutationRevision.current;
     (async () => {
       const ids = [...new Set([...ownedIds, ...physical.filter(row => row.item_type === "LIFESTYLE" && parseSavedMeta(row)?.kind !== "sky-lesson").map(row => row.item_id)])].filter(Boolean);
-      const resolutions = new Map();
-      for (let start = 0; start < ids.length; start += 6) {
-        const results = await Promise.all(ids.slice(start, start + 6).map(id => {
-          const item = items.find(row => row.id === id);
-          if (item) return Promise.resolve({ item });
-          if (!lookups.has(id)) lookups.set(id, withTimeout(base44.entities.LifestyleItems.filter({ id }, undefined, 1), 6000, "kept-item")
-            .then(rows => {
-              if (!Array.isArray(rows)) throw new Error("Invalid kept source response");
-              if (rows.length && !rows.some(row => row?.id === id)) throw new Error("Wrong kept source identity");
-              return { item: rows.find(row => row?.id === id) || null };
-            }).catch(() => ({ error: true })));
-          return lookups.get(id);
-        }));
-        if (cancelled) return;
-        results.forEach((value, index) => resolutions.set(ids[start + index], value));
-      }
+      const resolutions = await resolveLifestyleKeeps(ownerId, ids, {
+        items, lookups, active: () => !cancelled && activeOwner.current === ownerId,
+      });
       if (cancelled || activeOwner.current !== ownerId || mutationRevision.current !== mutationAtStart) return;
       const merged = mergeSavedCollections(physical, { ...ownedProfile, user_id: ownerId, saved_item_ids: ownedIds }, resolutions);
       setDerived({ ownerId, physicalRows: physical, rows: merged.filter(row => parseSavedMeta(row)?.kind !== "sky-lesson"),

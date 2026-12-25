@@ -3,11 +3,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ filter: vi.fn() }));
-vi.mock("@/api/base44Client", () => ({ base44: { entities: { LifestyleItems: { filter: api.filter } } } }));
+const api = vi.hoisted(() => ({ filter: vi.fn(), me: vi.fn(), works: vi.fn(), owner: "reader" }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.owner } }) }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: { LifestyleItems: { filter: api.filter }, FictionWork: { filter: api.works } } } }));
 vi.mock("@/components/lifestyle/DailyStoryReader", () => ({
   TEXT_SIZES: ["xs", "s", "m", "l", "xl"],
-  default: ({ source, cleanPreview, onExit }) => <article aria-label="Complete story" data-clean={String(cleanPreview)}>
+  default: ({ source, cleanPreview, onExit, ownerId, goToChapter }) => <article aria-label="Complete story" data-clean={String(cleanPreview)} data-owner={ownerId} data-target={goToChapter}>
     {source.items.map((chapter) => <section key={chapter.id}><h2>{chapter.heading}</h2><p>{chapter.body}</p></section>)}
     <button onClick={onExit}>Close story</button>
   </article>,
@@ -34,6 +35,9 @@ function open(search = "id=flower-shop", withSwitcher = false) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.owner = "reader";
+  api.me.mockImplementation(async () => ({ id: api.owner }));
+  api.works.mockResolvedValue([]);
   api.filter.mockImplementation(async ({ id }) => id === first.id ? [first] : id === second.id ? [second] : []);
 });
 
@@ -50,7 +54,7 @@ describe("routed fiction from Lifestyle and older direct links", () => {
     expect(screen.getByRole("button", { name: /Open book · 2 chapters/ })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByRole("status", { name: "Destination" })).toHaveTextContent("/Lifestyle?section=books");
-    expect(api.filter).toHaveBeenCalledWith({ id: first.id }, undefined, 1);
+    expect(api.filter).toHaveBeenCalledWith({ id: first.id }, "-created_date", 2);
   });
 
   it("keeps the already-completed Saved tab and main Yours returns", async () => {
@@ -67,6 +71,46 @@ describe("routed fiction from Lifestyle and older direct links", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The Flower Shop")).toBeVisible();
     expect(api.filter).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a specific chapter for its verified reader instead of a previous device position", async () => {
+    open("id=flower-shop&chapter=2");
+    fireEvent.click(await screen.findByRole("button", { name: /Open book/ }));
+    const reader = screen.getByRole("article", { name: "Complete story" });
+    expect(reader).toHaveAttribute("data-owner", "reader");
+    expect(reader).toHaveAttribute("data-target", "1");
+  });
+
+  it("rejects missing and malformed chapters instead of substituting another", async () => {
+    open("id=flower-shop&chapter=8");
+    expect(await screen.findByRole("alert")).toHaveTextContent("chapter isn’t available");
+    expect(screen.queryByRole("button", { name: /Open book/ })).toBeNull();
+  });
+
+  it.each([
+    { id: "other" }, { status: "NEEDS_REVIEW" }, { provider: "FEMWELL_FICTION_PERSONAL", tags: ["user:other"] },
+    { provider: "FEMWELL_FICTION_PERSONAL" }, { owner_id: "other" }, { user_id: "other" },
+    { chapters_json: [{ body: "Complete first" }, { body: "" }] },
+  ])("rejects an unproven source before showing the cover", async patch => {
+    api.filter.mockResolvedValue([{ ...first, ...patch }]);
+    open();
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText(first.title)).toBeNull();
+  });
+
+  it("allows a legacy personal novel with an exact owned FictionWork", async () => {
+    api.filter.mockResolvedValue([{ ...first, provider: "FEMWELL_FICTION_PERSONAL" }]);
+    api.works.mockResolvedValue([{ id: "work", user_id: "reader", lifestyle_item_id: first.id, scope: "PERSONAL_USER" }]);
+    open();
+    expect(await screen.findByText(first.title)).toBeVisible();
+    expect(api.works).toHaveBeenCalledWith({ user_id: "reader", lifestyle_item_id: first.id, scope: "PERSONAL_USER" }, "-created_date", 2);
+  });
+
+  it("withholds the cover after an account switch during the read", async () => {
+    api.me.mockResolvedValueOnce({ id: "reader" }).mockResolvedValue({ id: "other" });
+    open();
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText(first.title)).toBeNull();
   });
 
   it("does not offer a reader for a record with no words", async () => {
@@ -90,6 +134,7 @@ describe("routed fiction from Lifestyle and older direct links", () => {
     const old = deferred();
     api.filter.mockImplementation(({ id }) => id === first.id ? old.promise : Promise.resolve([second]));
     open("id=flower-shop", true);
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Open another story" }));
     expect(await screen.findByText("Another Story")).toBeVisible();
     await act(async () => { old.resolve([first]); });

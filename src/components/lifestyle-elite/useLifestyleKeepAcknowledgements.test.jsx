@@ -6,6 +6,7 @@ import { useLifestyleKeepAcknowledgements } from "./useLifestyleKeepAcknowledgem
 import { useLifestyleKeeps } from "./useLifestyleKeeps";
 import LifestyleDetail from "@/pages/LifestyleDetail";
 import Saved from "@/pages/Saved";
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "reader" } }) }));
 
 const api = vi.hoisted(() => ({ me: vi.fn(), profiles: vi.fn(), physical: vi.fn(), items: vi.fn(), update: vi.fn(), create: vi.fn(), remove: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: {

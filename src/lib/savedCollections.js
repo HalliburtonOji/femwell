@@ -5,6 +5,71 @@ import { withTimeout } from "@/utils/safeEntity";
 import { findSkyPiece, skyLessonRoute } from "@/components/lifestyle-elite/sky/skyLessons";
 const SKY_ROUTES = new Set(["/Lifestyle", "/LivingLifestyleDemo", "/LivingAtelierDemo", "/LivingReadingRoomDemo", "/SkyWorldsDemo", "/FocusedLifestyleDemo", "/CalmLifestyleDemo"]);
 const cleanText = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+const validId = value => typeof value === "string" && !!value.trim() && value === value.trim();
+const savedTypes = new Set(["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"]);
+
+function visibleKeep(item, ownerId) {
+  if (!item || !validId(item.id) || typeof item.title !== "string" || !item.title.trim() || item.error || item.ok === false ||
+      item.success === false || (item.status && item.status !== "PUBLISHED") || item.is_active === false ||
+      (item.user_id && item.user_id !== ownerId) || (item.owner_id && item.owner_id !== ownerId) ||
+      (item.tags != null && !Array.isArray(item.tags))) return false;
+  const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
+  if (tags.length) return tags.length === 1 && tags[0] === "user:" + ownerId;
+  return !["FEMWELL_AI_USER_REQUEST", "FEMWELL_FICTION_PERSONAL"].includes(item.provider);
+}
+
+async function resolveSource(item, ownerId) {
+  if (visibleKeep(item, ownerId)) return { item };
+  // Some older personal books have a verified FictionWork rather than an owner tag.
+  if (item?.provider === "FEMWELL_FICTION_PERSONAL" && visibleKeep({ ...item, provider: null }, ownerId) &&
+      !item.tags?.some?.(tag => typeof tag === "string" && tag.startsWith("user:"))) {
+    const works = await withTimeout(base44.entities.FictionWork.filter({
+      user_id: ownerId, lifestyle_item_id: item.id, scope: "PERSONAL_USER",
+    }, "-created_date", 2));
+    if (Array.isArray(works) && works.length === 1 && works[0]?.id && works[0].user_id === ownerId &&
+        works[0].lifestyle_item_id === item.id && works[0].scope === "PERSONAL_USER" &&
+        !works[0].error && works[0].success !== false) return { item };
+  }
+  return { error: true, blocked: true };
+}
+
+async function keepBatch(ids, ownerId) {
+  const query = ids.length === 1 ? { id: ids[0] } : { id: { $in: ids } };
+  const rows = await withTimeout(base44.entities.LifestyleItems.filter(query, undefined, ids.length), 6000, "Kept items");
+  const requested = new Set(ids);
+  if (!Array.isArray(rows) || rows.length > ids.length || rows.some(row => !requested.has(row?.id)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Invalid kept sources");
+  const found = new Map(rows.map(row => [row.id, row]));
+  return new Map(await Promise.all(ids.map(async id => {
+    const item = found.get(id);
+    return [id, item ? await resolveSource(item, ownerId).catch(() => ({ error: true })) : { item: null }];
+  })));
+}
+
+// Share lookups across pool renders only within the same mounted owner and
+// revision. A new explicit refresh gets its own map and fresh source records.
+export async function resolveLifestyleKeeps(ownerId, ids, { items = [], lookups = new Map(), active = () => true } = {}) {
+  if (!validId(ownerId) || !active()) return new Map();
+  const sources = new Map(items.filter(item => visibleKeep(item, ownerId)).map(item => [item.id, item]));
+  const unique = [...new Set(ids.filter(validId))];
+  const missing = unique.filter(id => !sources.has(id) && !lookups.has(id));
+  const width = missing.length < 6 ? 1 : 24;
+  for (let start = 0; start < missing.length && active(); start += width * 4) {
+    const pending = [];
+    for (let offset = start; offset < Math.min(start + width * 4, missing.length); offset += width) {
+      const ids = missing.slice(offset, offset + width).filter(id => !lookups.has(id));
+      if (!ids.length) continue;
+      const batch = keepBatch(ids, ownerId).catch(() => new Map());
+      for (const id of ids) lookups.set(id, batch.then(result => result.get(id) || { error: true }));
+      pending.push(batch);
+    }
+    await Promise.all(pending);
+  }
+  if (!active()) return new Map();
+  return new Map(await Promise.all(unique.map(async id => [
+    id, sources.has(id) ? { item: sources.get(id) } : await lookups.get(id),
+  ])));
+}
 
 // Shared by the routed detail and its in-place card. A failed read is never an
 // empty collection; use the latest canonical profile and exact physical records.
@@ -12,7 +77,8 @@ async function readAuthorityPages(entity, filter, validate, ownerId, assertOwner
     const rows = [], seen = new Set();
     for (let skip = 0; ; skip += 100) {
       const page = await withTimeout(entity.filter(filter, "-created_date", 100, skip));
-      if (!Array.isArray(page) || page.some(row => !row?.id || row.user_id !== ownerId || !validate(row))) throw new Error("Authority unavailable");
+      if (!Array.isArray(page) || page.length > 100 || page.some(row => !validId(row?.id) || row.user_id !== ownerId ||
+          row.error || row.ok === false || row.success === false || !validate(row))) throw new Error("Authority unavailable");
       const fresh = page.filter(row => !seen.has(row.id));
       fresh.forEach(row => { seen.add(row.id); rows.push(row); });
       if (page.length < 100) return rows;
@@ -41,7 +107,10 @@ export async function readLifestyleFindAuthority(ownerId, itemId, assertOwner) {
 function safeSavedHref(value) {
   if (typeof value !== "string" || !value || /[\u0000-\u0020\\]/.test(value)) return null;
   if (value.startsWith("/") && !value.startsWith("//")) return value;
-  try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; } catch { return null; }
+  try {
+    const url = new URL(value);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
 }
 
 export function savedReturnRoute(row, lifestyleItem) {
@@ -67,10 +136,22 @@ export function savedReturnRoute(row, lifestyleItem) {
     return `/${fiction ? "FictionReader" : "LifestyleDetail"}?id=${encodeURIComponent(lifestyleItem.id)}`;
   }
   const href = safeSavedHref(meta.route) || safeSavedHref(meta.url) || safeSavedHref(meta.content_url);
+  if (row.item_type === "EVENT" && href?.startsWith("http:")) return null;
   if (row.item_type === "EVENT" && href?.startsWith("/")) {
     const url = new URL(href, "https://femwells.com");
     const ids = url.searchParams.getAll("event");
-    if (url.pathname === "/Events" && ids.length && (ids.length !== 1 || !row.item_id || ids[0] !== row.item_id)) return null;
+    if (url.pathname !== "/Events" || (ids.length && (ids.length !== 1 || !row.item_id || ids[0] !== row.item_id))) return null;
+  }
+  if (row.item_type === "CONTENT" && href?.startsWith("/")) {
+    const url = new URL(href, "https://femwells.com");
+    if (url.pathname === "/ContentPlayer") {
+      const ids = url.searchParams.getAll("id");
+      if (ids.length && (ids.length !== 1 || ids[0] !== row.item_id || url.searchParams.has("content_key"))) return null;
+    }
+  }
+  if (row.item_type === "PROGRAM" && href?.startsWith("/")) {
+    const url = new URL(href, "https://femwells.com");
+    if (url.pathname === "/ProgramsHub" && url.searchParams.getAll("program_key").length > 1) return null;
   }
   return href
     || (row.item_type === "ADVICE" ? "/Assistant" : row.item_type === "JOURNAL" ? "/Journal" : null);
@@ -80,12 +161,16 @@ export function savedReturnRoute(row, lifestyleItem) {
 export function mergeSavedCollections(rows, profile, resolutions) {
   const merged = new Map();
   for (const row of rows) {
+    if (!validId(row?.id) || !validId(row.user_id) || !savedTypes.has(row.item_type) || !validId(row.item_id) ||
+        (profile?.user_id && row.user_id !== profile.user_id)) continue;
     const key = `${row.item_type}:${row.item_id || row.id}`;
     const prior = merged.get(key);
     if (prior) prior._savedRecords.push(row);
-    else merged.set(key, { ...row, _savedRecords: [row] });
+    else merged.set(key, { ...row, title: typeof row.title === "string" ? row.title : "Saved item",
+      preview_text: typeof row.preview_text === "string" ? row.preview_text : "", _savedRecords: [row] });
   }
   for (const id of Array.isArray(profile?.saved_item_ids) ? profile.saved_item_ids : []) {
+    if (!validId(id)) continue;
     const key = `LIFESTYLE:${id}`;
     const result = resolutions.get(id);
     const actual = result?.item;
@@ -120,11 +205,16 @@ export async function readOwnerSavedRows(userId) {
   for (let skip = 0; ; skip += 150) {
     try {
       const page = await withTimeout(base44.entities.SavedItems.filter({ user_id: userId }, "-created_at", 150, skip));
-      if (!Array.isArray(page)) throw new Error("Invalid saved collection response");
-      const fresh = page.filter(row => row?.id && row.user_id === userId && !seen.has(row.id));
-      fresh.forEach(row => { seen.add(row.id); rows.push(row); });
+      if (!Array.isArray(page) || page.length > 150) throw new Error("Invalid saved collection response");
+      const fresh = page.filter(row => validId(row?.id) && row.user_id === userId && savedTypes.has(row.item_type) &&
+        validId(row.item_id) && !row.error && row.ok !== false && row.success !== false && !seen.has(row.id));
+      for (const row of fresh) {
+        if (seen.has(row.id)) throw new Error("Duplicate saved record");
+        seen.add(row.id);
+        rows.push(row);
+      }
+      if (fresh.length !== page.length) throw new Error("Incomplete saved records");
       if (page.length < 150) return rows;
-      if (!fresh.length) throw new Error("Saved pagination did not advance");
     } catch (cause) {
       const error = new Error("Saved collection could not finish", { cause });
       error.partialRows = rows;

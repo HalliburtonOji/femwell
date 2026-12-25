@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { X, Play, Pause, SkipBack, SkipForward, ExternalLink, Gauge, Moon } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
 import { FloraVisualiser } from '@/components/brand/expandCards';
 import { useScrollLock } from '@/utils/useScrollLock';
-import { episodeSourceUrl } from './episode';
+import { episodeSourceUrl, mediaUrl } from './episode';
 import './ExpandedPlayer.css';
 
 // Full-screen modal version of the podcast player. Opens when the user
@@ -31,6 +31,13 @@ export default function ExpandedPlayer() {
   if (!transport?.isExpanded || !transport.currentEpisode) return null;
   return <PlayerSheet />;
 }
+
+const Artwork = memo(function Artwork({ image, playing, fading }) {
+  return image ? <img src={image} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> :
+    <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'end center', padding: '0 10px 14px' }}>
+      <FloraVisualiser playing={playing} fading={fading} height={110} />
+    </div>;
+});
 
 function PlayerSheet() {
   const player = usePodcastPlayer();
@@ -181,20 +188,7 @@ function PlayerSheet() {
         }}
         aria-hidden="true"
       >
-        {ep.image_url ? (
-          <img
-            src={ep.image_url}
-            alt=""
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-        ) : (
-          /* No artwork? Then the flora IS the artwork — our living-ecosystem visualiser
-             (§6.7.7): stems + blooms swaying on unsynced seeded phases while it plays, and
-             FOLDING CLOSED over the sleep timer's final fade. */
-          <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'end center', padding: '0 10px 14px' }}>
-            <FloraVisualiser playing={isPlaying} fading={!!sleepFading} height={110} />
-          </div>
-        )}
+        <Artwork image={mediaUrl(ep.image_url)} playing={isPlaying} fading={!!sleepFading} />
       </div>
 
       {/* Title + source */}
@@ -240,7 +234,9 @@ function PlayerSheet() {
           step={1}
           value={Math.min(position, duration || 0)}
           onChange={handleScrub}
+          disabled={!duration}
           aria-label="Episode progress"
+          aria-valuetext={duration ? `${formatTime(position)} of ${formatTime(duration)}` : 'Duration unavailable'}
           style={{
             width: '100%',
             '--fw-progress': `${pct}%`,
@@ -257,7 +253,7 @@ function PlayerSheet() {
           }}
         >
           <span>{formatTime(position)}</span>
-          <span>−{formatTime(remaining)}</span>
+          <span>{duration ? '−' + formatTime(remaining) : 'Duration unavailable'}</span>
         </div>
       </div>
 
