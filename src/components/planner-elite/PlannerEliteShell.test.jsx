@@ -4,8 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes } from "./PlannerEliteShell";
 import { createPlannerRow } from "./plannerDay";
 
-const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),anchors:vi.fn(),anchorUpdate:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
-vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,create:mock.create,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.anchors,update:mock.anchorUpdate},InvisibleTask:{filter:mock.empty},LifeAdminItem:{filter:mock.empty},WearableSync:{filter:mock.empty},DailyCheckins:{filter:mock.empty}}}}));
+const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),admin:vi.fn(),invisible:vi.fn(),invisibleUpdate:vi.fn(),wearable:vi.fn(),checkin:vi.fn(),anchors:vi.fn(),anchorUpdate:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
+vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,create:mock.create,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.anchors,update:mock.anchorUpdate},InvisibleTask:{filter:mock.invisible,update:mock.invisibleUpdate},LifeAdminItem:{filter:mock.admin},WearableSync:{filter:mock.wearable},DailyCheckins:{filter:mock.checkin}}}}));
 vi.mock("@/components/planner/MonthlyCalendarCard",()=>({default:()=>null}));
 vi.mock("@/components/planner/DayDetailSheet",()=>({default:()=>null}));
 // These are artwork-only wrappers; retain the real planner controls and edit sheet.
@@ -14,7 +14,7 @@ vi.mock("@/components/brand/ClipboardSlider",()=>({Clipboard:({title,children})=
 vi.mock("@/components/brand/flora",async importOriginal=>({...await importOriginal(),Bouquet:()=>null,Pollinator:()=>null}));
 const today=new Date().toLocaleDateString("sv-SE");
 const block={date:today,id:"block",user_id:"owner",title:"Read Pride and Prejudice",time:"09:45",category:"reading",source:"books",ref:"gutenberg:1342",repeat:"weekly",notes:"t:task;d:30;reading note:chapter 4",is_completed:false};
-beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.anchors.mockResolvedValue([]);mock.update.mockImplementation(async(id,patch)=>{
+beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.anchors.mockResolvedValue([]);mock.admin.mockResolvedValue([]);mock.invisible.mockResolvedValue([]);mock.wearable.mockResolvedValue([]);mock.checkin.mockResolvedValue([]);mock.update.mockImplementation(async(id,patch)=>{
   const [original]=await mock.blocks();
   const result={...original,...patch};
   mock.blocks.mockResolvedValue([result]);
@@ -37,6 +37,42 @@ describe("Planner precise source returns and note preservation",()=>{
 });
 
 describe("Planner secondary tools", () => {
+  it("keeps an unconfirmed handover visible and ignores other accounts", async () => {
+    const row = { id: "inv1", user_id: "owner", title: "School books", handed: false };
+    mock.invisible.mockResolvedValue([row, { ...row, user_id: "other", title: "Private task" }]);
+    render(<PlannerEliteShell />);
+    const handover = await screen.findByRole("button", { name: "Mark handed over" }, { timeout: 5000 });
+    expect(screen.queryByText("Private task")).not.toBeInTheDocument();
+    mock.invisible.mockResolvedValue([row]);
+    mock.invisibleUpdate.mockResolvedValue({ id: "inv1" });
+    fireEvent.click(handover);
+    expect(await screen.findByText(/We couldn’t confirm/)).toBeVisible();
+    expect(handover).toBeEnabled();
+    expect(screen.queryByText("Marked as handed over")).not.toBeInTheDocument();
+  });
+
+  it("keeps all admin rows and retries an offline list without inventing an empty state", async () => {
+    mock.admin.mockRejectedValueOnce(new Error("offline"));
+    render(<PlannerEliteShell />);
+    const fail = await screen.findByText(/Couldn’t load life admin/);
+    expect(screen.queryByText("Add a renewal, form or errand.")).not.toBeInTheDocument();
+    mock.admin.mockResolvedValue(Array.from({ length: 6 }, (_, i) => ({ id: "task" + i, user_id: "owner", title: "Admin " + i })));
+    fireEvent.click(within(fail).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Admin 5")).toBeVisible();
+  });
+
+  it("uses the selected date’s check-in when a wearable only has readiness", async () => {
+    mock.wearable.mockResolvedValue([{ date: today, user_id: "owner", id: "watch", readiness_score: 72 }]);
+    mock.checkin.mockResolvedValue([{ date: today, user_id: "owner", id: "sleep", sleep_hours: 7.5 }]);
+    render(<PlannerEliteShell />);
+    expect(await screen.findByText("7.5h")).toBeVisible();
+    expect(screen.getByText("Sleep · Check-in")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    await waitFor(() => expect(screen.queryByText("7.5h")).not.toBeInTheDocument());
+    expect(await screen.findByText(/No recovery data for this day/)).toBeVisible();
+  });
+
+
   it("keeps an unsaved intention editable and preserves its other notes on retry", async () => {
     const original = { ...block, notes: "intent;dom:self;keep this" };
     mock.blocks.mockResolvedValue([original]);

@@ -3,9 +3,9 @@ import { withTimeout } from "@/utils/safeEntity";
 import { checkPlannerOwner, confirmCreate } from "./plannerDay";
 
 // Only accept rows for the requested account and, for anchors, the precise day.
-export async function readTools(entity, userId, filters = {}, limit = 100) {
+export async function readTools(entity, userId, filters = {}, limit = 100, skip = 0) {
   const query = { ...filters, user_id: userId };
-  const rows = await withTimeout(base44.entities[entity].filter(query, "-created_date", limit), 5000, entity);
+  const rows = await withTimeout(base44.entities[entity].filter(query, "-created_date", limit, skip), 5000, entity);
   if (!Array.isArray(rows)) throw new Error("Could not load this list");
   const owned = rows.filter(row => row?.id && Object.entries(query).every(([field, value]) => row[field] === value));
   if (filters.id && (owned.length !== 1 || rows.length !== 1)) throw new Error("This entry changed. Reload it first.");
@@ -33,8 +33,7 @@ export async function saveTool(entity, original, patch, pending, active) {
     }
     if (!active()) throw new Error("Account changed");
     const key = JSON.stringify([entity, userId, patch.title, identity]);
-    const row = await confirmCreate(entity, patch, key, pending, read, matches);
-    return row;
+    return confirmCreate(entity, patch, key, pending, read, matches);
   }
 
   const [current] = await read(original.id);

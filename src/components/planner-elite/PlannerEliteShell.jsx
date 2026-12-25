@@ -62,6 +62,9 @@ const PLANNER_CSS = `
 .fw-planner[role="dialog"] button:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
 .fw-planner .fw-clipboard-track button:focus-visible,.fw-planner input:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
 .fw-planner .fw-clipboard-track button {overflow-wrap:anywhere}
+.fw-planner button[aria-pressed=true] {border-color:${C.ink}!important}
+.fw-planner button:disabled {opacity:.62}
+.fw-planner .fw-clipboard-track button[aria-label^="Remove intention"] {min-width:44px}
 .fw-planner .fw-clipboard-track [data-planner-hour] {min-width:88px;color:${C.ink}!important}
 .fw-planner .fw-clipboard-track button[aria-label^="Mark"] {min-width:44px}
 .fw-planner .fw-clipboard-track button[aria-label^="Lens"] {min-height:18px}
@@ -191,6 +194,11 @@ export default function PlannerEliteShell() {
   const [admin, setAdmin] = useState([]);
   const [season, setSeason] = useState("steady");
   const [recovery, setRecovery] = useState(null);
+  const [listStatus, setListStatus] = useState({ invisible: "loading", admin: "loading", recovery: "loading", season: "loading" });
+  const [recoveryDate, setRecoveryDate] = useState(null);
+  const listRequests = useRef({});
+  const [hasMore, setHasMore] = useState({});
+  const [profileError, setProfileError] = useState(false);
   const [editBlock, setEditBlock] = useState(null);
   const [intentDraft, setIntentDraft] = useState(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -234,19 +242,19 @@ export default function PlannerEliteShell() {
 
   const cycle = useMemo(() => plannerCycle(profile, date), [profile, date]);
   const phaseKey = cycle?.phase;
-  const ph = PHASE[phaseKey] || NO_CYCLE;
+  const ph = PHASE[phaseKey] || (profileError ? { ...NO_CYCLE, label: "Cycle unavailable" } : NO_CYCLE);
   const sn = SEASONS[season] || SEASONS.steady;
   const curve = useMemo(() => energyCurve(phaseKey), [phaseKey]);
   const peakIdx = curve.indexOf(Math.max(...curve));
   const peakHour = ENERGY_HOURS[peakIdx];
   const peakLabel = peakHour != null ? fmtHour(peakHour) : null;
-  const capacity = cycle ? Math.round(10 * ph.mult * sn.mult * 10) / 10 : null;
+  const capacity = cycle && listStatus.season === "ready" ? Math.round(10 * ph.mult * sn.mult * 10) / 10 : null;
   const load = useMemo(() => {
     let l = blocks.filter((b) => !b.done).reduce((s, b) => s + (TYPE_META[b.type]?.load ?? 1), 0);
     if (offset === 0) l += intentions.length * 0.5;
     return Math.round(l * 10) / 10;
   }, [blocks, intentions, offset]);
-  const pct = capacity && !blockError && !blockLoading ? Math.round((load / capacity) * 100) : null;
+  const pct = capacity && !blockError && !blockLoading && (offset !== 0 || intentionStatus === "ready") ? Math.round((load / capacity) * 100) : null;
   const over = pct != null && load > capacity;
 
   // ── loaders ────────────────────────────────────────────────────────────────
@@ -304,32 +312,80 @@ export default function PlannerEliteShell() {
     }
   }, []);
 
-  const loadToday = useCallback(async uid => {
-    const tk = dkOf(0);
-    loadAnchors(uid);
-    try { const inv = await base44.entities.InvisibleTask.filter({ user_id: uid }, "-created_date", 50); setInvisible((inv || []).map((r) => ({ id: r.id, title: r.title, carry: r.carry || "You notice · track", handed: !!r.handed, handed_to: r.handed_to }))); } catch { /* ignore */ }
-    try { const ad = await base44.entities.LifeAdminItem.filter({ user_id: uid }, "-created_date", 50); setAdmin((ad || []).map((r) => ({ id: r.id, title: r.title, due: r.due || "—", disp: r.disposition || null }))); } catch { /* ignore */ }
+  const loadList = useCallback(async (uid, kind, skip = 0) => {
+    const request = (listRequests.current[kind] || 0) + 1;
+    listRequests.current[kind] = request;
+    const current = () => request === listRequests.current[kind];
+    const status = value => setListStatus(previous => ({ ...previous, [kind]: value }));
+    status("loading");
     try {
-      const ws = await base44.entities.WearableSync.filter({ user_id: uid, date: tk }, "-created_date", 1);
-      if (ws && ws[0]) { const w = ws[0]; setRecovery({ sleep: w.sleep_deep_hours || w.sleep_rem_hours ? `${Math.round(((w.sleep_deep_hours || 0) + (w.sleep_rem_hours || 0) + (w.sleep_light_hours || 0)) * 10) / 10}h` : null, readiness: w.readiness_score ?? null, hrv: w.hrv_ms ?? null, source: w.source }); }
-      else { const dc = await base44.entities.DailyCheckins.filter({ user_id: uid, date: tk }, "-created_date", 1); if (dc && dc[0]?.sleep_hours) setRecovery({ sleep: `${dc[0].sleep_hours}h`, readiness: null, hrv: null, source: "check-in" }); else setRecovery(null); }
-    } catch { setRecovery(null); }
-  }, [loadAnchors]);
+      const rows = await readTools(kind === "invisible" ? "InvisibleTask" : "LifeAdminItem", uid, {}, 50, skip);
+      if (!current()) return;
+      const update = kind === "invisible" ? setInvisible : setAdmin;
+      update(previous => skip ? [...previous, ...rows.filter(row => !previous.some(old => old.id === row.id))] : rows);
+      setHasMore(previous => ({ ...previous, [kind]: rows.length === 50 }));
+      status("ready");
+    } catch {
+      if (current()) status("failed");
+    }
+  }, []);
+
+  const loadRecovery = useCallback(async (uid, day) => {
+    const request = (listRequests.current.recovery || 0) + 1;
+    listRequests.current.recovery = request;
+    setListStatus(previous => ({ ...previous, recovery: "loading" }));
+    setRecovery(null);
+    const [wearable, checkin] = await Promise.allSettled([
+      readTools("WearableSync", uid, { date: day }, 1),
+      readTools("DailyCheckins", uid, { date: day }, 1),
+    ]);
+    if (request !== listRequests.current.recovery) return;
+    const wearableRow = wearable.value?.[0];
+    const checkinRow = checkin.value?.[0];
+    const sleepParts = [wearableRow?.sleep_deep_hours, wearableRow?.sleep_rem_hours, wearableRow?.sleep_light_hours];
+    const total = sleepParts.filter(Number.isFinite).reduce((sum, value) => sum + value, 0);
+    const sleep = total > 0 ? Math.round(total * 10) / 10 : checkinRow?.sleep_hours;
+    setRecovery({
+      sleep: Number.isFinite(sleep) ? `${sleep}h` : null,
+      sleepSource: total > 0 ? "Wearable" : "Check-in",
+      readiness: wearableRow?.readiness_score,
+      hrv: wearableRow?.hrv_ms,
+    });
+    const failed = wearable.status === "rejected" || checkin.status === "rejected";
+    setListStatus(previous => ({ ...previous, recovery: failed ? "failed" : "ready" }));
+    setRecoveryDate(day);
+  }, []);
+
+  const loadProfile = useCallback(async uid => {
+    const request = (listRequests.current.season || 0) + 1;
+    listRequests.current.season = request;
+    setListStatus(previous => ({ ...previous, season: "loading" }));
+    try {
+      const profileRows = await readTools("UserProfile", uid);
+      if (request !== listRequests.current.season) return;
+      const selected = pickProfile(profileRows);
+      setProfile(selected);
+      setSeason(selected?.life_season || "steady");
+      setProfileError(false);
+      setListStatus(previous => ({ ...previous, season: "ready" }));
+    } catch {
+      if (request !== listRequests.current.season) return;
+      setProfileError(true);
+      setListStatus(previous => ({ ...previous, season: "failed" }));
+    }
+  }, []);
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
         const u = await withTimeout(base44.auth.me(), 3500, "Account"); if (!alive) return;
-        // THIS is the live /Planner profile load (Planner.jsx defaults to shellVariant
-        // "elite" and returns this shell, so the loader in Planner.jsx never runs for the
-        // live route). No limit-1, and pickProfile not [0] — the newest row is usually an
-        // empty one, which is why Planner showed a faked "Follicular · Day 1".
-        const p = await withTimeout(base44.entities.UserProfile.filter({ user_id: u.id }), 5000, "Profile").catch(() => []);
-        const prof = pickProfile(p.filter(row => row.user_id === u.id));
-        if (!alive) return; setProfile(prof); setSeason(prof?.life_season || "steady");
+        if (!u?.id) throw new Error("Account unavailable");
         setUser(u);
-        loadToday(u.id);
+        loadProfile(u.id);
+        loadAnchors(u.id);
+        loadList(u.id, "invisible");
+        loadList(u.id, "admin");
       } catch { /* unauth / offline — render gracefully */ }
       if (alive) setLoading(false);
     })();
@@ -338,8 +394,13 @@ export default function PlannerEliteShell() {
       toolOwner.current = null;
       anchorRequest.current++;
       intentRequest.current++;
+      listRequests.current = {};
     };
-  }, [loadToday]);
+  }, [loadProfile, loadAnchors, loadList]);
+
+  useEffect(() => {
+    if (user) loadRecovery(user.id, date);
+  }, [user, date, loadRecovery]);
 
   useEffect(() => {
     if (user) loadBlocks(user.id, offset);
@@ -528,11 +589,46 @@ export default function PlannerEliteShell() {
   };
   const toolMessage = kind => toolError?.kind === kind ? toolError.message : "";
   const anchorState = { status: anchorStatus, busy: !!toolWrite, error: toolMessage("anchors"), retry: () => loadAnchors(user.id) };
-  const handOver = async (id) => { setInvisible((xs) => xs.map((x) => x.id === id ? { ...x, handed: true } : x)); flash("Handed over — fully"); try { await base44.entities.InvisibleTask.update(id, { handed: true, handed_to: "shared", updated_at: nowISO() }); } catch { /* ignore */ } };
-  const addInvisible = async (title) => { if (!title.trim() || !user) return; const temp = { id: "tmp" + Date.now(), title: title.trim(), carry: "You notice · track", handed: false }; setInvisible((xs) => [temp, ...xs]); setAddLoadOpen(null); flash("Named"); try { const c = await base44.entities.InvisibleTask.create({ user_id: user.id, title: title.trim(), carry: "You notice · track", handed: false, created_at: nowISO(), updated_at: nowISO() }); setInvisible((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: c.id } : x)); } catch { setInvisible((xs) => xs.filter((x) => x.id !== temp.id)); } };
-  const addAdmin = async (title) => { if (!title.trim() || !user) return; const temp = { id: "tmp" + Date.now(), title: title.trim(), due: "—", disp: null }; setAdmin((xs) => [temp, ...xs]); setAddLoadOpen(null); flash("Added"); try { const c = await base44.entities.LifeAdminItem.create({ user_id: user.id, title: title.trim(), status: "open", created_at: nowISO(), updated_at: nowISO() }); setAdmin((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: c.id } : x)); } catch { setAdmin((xs) => xs.filter((x) => x.id !== temp.id)); } };
-  const setDisp = async (id, disp) => { setAdmin((xs) => xs.map((x) => x.id === id ? { ...x, disp } : x)); flash(disp === "delete" ? "Let go" : disp === "delegate" ? "Delegated" : disp === "automate" ? "Set to auto" : "On the list"); try { await base44.entities.LifeAdminItem.update(id, { disposition: disp, status: disp === "delete" ? "done" : "open", updated_at: nowISO() }); } catch { /* ignore */ } };
-  const changeSeason = async (s) => { setSeason(s); flash(`Season: ${SEASONS[s].label}`); if (profile?.id) { try { await base44.entities.UserProfile.update(profile.id, { life_season: s }); } catch { /* ignore */ } } };
+  const listState = kind => ({
+    status: listStatus[kind], busy: !!toolWrite, error: toolMessage(kind),
+    retry: () => loadList(user.id, kind),
+    more: hasMore[kind] && (() => loadList(user.id, kind, (kind === "invisible" ? invisible : admin).length)),
+  });
+
+  const openListSheet = (kind, event) => {
+    toolOpener.current = event.currentTarget;
+    setToolError(null);
+    setAddLoadOpen(kind);
+  };
+  const saveListItem = (kind, item, fields) => {
+    if (listStatus[kind] !== "ready") return;
+    const isInvisible = kind === "invisible";
+    const entity = isInvisible ? "InvisibleTask" : "LifeAdminItem";
+    const update = isInvisible ? setInvisible : setAdmin;
+    const patch = { ...fields, updated_at: nowISO(), ...(!item ? { user_id: user.id, created_at: nowISO() } : {}) };
+    writeTool(kind, active => saveTool(entity, item, patch, pendingCreate.current, active), saved => {
+      update(rows => item ? rows.map(row => row.id === saved.id ? saved : row)
+        : [saved, ...rows.filter(row => row.id !== saved.id)]);
+      setAddLoadOpen(null);
+      flash(item ? "Change saved" : "Added");
+    });
+  };
+  const addListItem = title => {
+    const fields = addLoadOpen === "invisible" ? { carry: "You notice · track", handed: false } : { status: "open" };
+    saveListItem(addLoadOpen, null, { ...fields, title: title.trim() });
+  };
+  const handOver = item => saveListItem("invisible", item, { handed: true, handed_to: "shared" });
+  const setDisp = (item, disposition) => {
+    saveListItem("admin", item, { disposition, status: disposition === "delete" ? "done" : "open" });
+  };
+  const changeSeason = next => {
+    if (!profile || next === season) return;
+    writeTool("season", active => saveTool("UserProfile", profile, { life_season: next }, pendingCreate.current, active), saved => {
+      setSeason(saved.life_season);
+      setProfile(saved);
+      flash(`Season: ${SEASONS[next].label}`);
+    });
+  };
   const planReset = label => addToDay(`${label} reset`, "rest");
   const lighterTasks = blocks.filter(block => block.type === "task" && !block.done);
   const jumpTo = (idx) => { setJumpOpen(false); sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); const track = sliderRef.current?.querySelector(".fw-clipboard-track"); if (!track) return; const boards = [...track.children].filter((c) => c.offsetWidth > 40); const child = boards[idx]; if (child) track.scrollLeft = child.offsetLeft - track.offsetLeft; };
@@ -578,10 +674,13 @@ export default function PlannerEliteShell() {
           <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.inkSoft }}>{ph.label}{cycle && ` · Day ${cycle.day}`}{season !== "steady" ? ` · ${sn.label}` : ""}</span>
         </div>
 
+        {profileError && <ToolStatus status="failed" name="profile" retry={() => loadProfile(user.id)} />}
         <SummaryCard eyebrow={offset === 0 ? "Today, at a glance" : dayLabel(offset)} rows={[
           { Icon: CalendarDays, label: "Your day", text: blockError ? "Plans unavailable. Try again below." : blockLoading ? "Opening this day…" : `${blocks.length} on the plan${peakLabel ? ` · estimated peak ${peakLabel}` : ""}`, onClick: () => jumpTo(0) },
           { Icon: Gauge, label: "Reserves", text: pct == null ? "Check your plans and recovery" : `${pct}% of a ${ph.label.toLowerCase()} day — ${over ? "a little full" : "room for more"}`, onClick: () => jumpTo(1) },
-          { Icon: Layers, label: "The load", text: `${invisible.filter((v) => !v.handed).length} invisible · ${admin.filter((a) => !a.disp).length} admin to triage`, onClick: () => jumpTo(1) },
+          { Icon: Layers, label: "The load", text: listStatus.admin === "failed" || listStatus.invisible === "failed" ? "Load unavailable. Try again in Reserves."
+            : listStatus.admin !== "ready" || listStatus.invisible !== "ready" ? "Opening your load…"
+            : `${invisible.filter(v => !v.handed).length}${hasMore.invisible ? "+" : ""} invisible · ${admin.filter(a => !a.disposition).length}${hasMore.admin ? "+" : ""} admin to triage`, onClick: () => jumpTo(1) },
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
@@ -619,13 +718,16 @@ export default function PlannerEliteShell() {
                 <StackedCard topAccent={sage} bottomAccent={cwOf("plum").petal}
                   top={[
                     <Panel key="load" label="Load" Icon={Gauge} accent={sage}><LoadLens load={load} capacity={capacity} pct={pct} over={over} onEase={over && lighterTasks.length ? () => setEaseOpen(true) : null} /></Panel>,
-                    <Panel key="rec" label="Recovery" Icon={MoonI} accent={sage}><RecoveryLens recovery={recovery} onPlanRest={() => addToDay("Rest — protected", "rest")} /></Panel>,
-                    <Panel key="bound" label="Boundaries" Icon={ShieldCheck} accent={sage}><BoundariesLens season={season} setSeason={changeSeason} /></Panel>,
+                    <Panel key="rec" label="Recovery" Icon={MoonI} accent={sage}><RecoveryLens recovery={recoveryDate === date ? recovery : null}
+                      status={recoveryDate === date ? listStatus.recovery : "loading"} retry={() => loadRecovery(user.id, date)}
+                      busy={creating} onPlanRest={() => addToDay("Rest — protected", "rest")} /></Panel>,
+                    <Panel key="bound" label="Boundaries" Icon={ShieldCheck} accent={sage}><BoundariesLens season={season} setSeason={changeSeason} profile={profile}
+                      status={listStatus.season} error={toolMessage("season")} retry={() => loadProfile(user.id)} busy={!!toolWrite} /></Panel>,
                   ]}
                   bottom={[
                     <Panel key="energy" label="Energy" Icon={BatteryCharging} accent={cwOf("plum").petal}><EnergyLens curve={curve} peakIdx={peakIdx} peakLabel={peakLabel} phase={ph} /></Panel>,
-                    <Panel key="inv" label="Invisible labour" Icon={Layers} accent={cwOf("plum").petal}><InvisibleLens items={invisible} onHand={handOver} onAdd={() => setAddLoadOpen("invisible")} /></Panel>,
-                    <Panel key="admin" label="Life admin" Icon={ListChecks} accent={cwOf("plum").petal}><AdminLens items={admin} onDisp={setDisp} onAdd={() => setAddLoadOpen("admin")} /></Panel>,
+                    <Panel key="inv" label="Invisible labour" Icon={Layers} accent={cwOf("plum").petal}><InvisibleLens items={invisible} state={listState("invisible")} onHand={handOver} onAdd={event => openListSheet("invisible", event)} /></Panel>,
+                    <Panel key="admin" label="Life admin" Icon={ListChecks} accent={cwOf("plum").petal}><AdminLens items={admin} state={listState("admin")} onDisp={setDisp} onAdd={event => openListSheet("admin", event)} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -675,7 +777,8 @@ export default function PlannerEliteShell() {
         </div>
       </SheetShell>}
       {editBlock && <BlockSheet restoreFocus={restoreEditorFocus} draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
-      {addLoadOpen && <AddLoadSheet kind={addLoadOpen} onClose={() => setAddLoadOpen(null)} onAdd={(t) => addLoadOpen === "invisible" ? addInvisible(t) : addAdmin(t)} />}
+      {addLoadOpen && <AddLoadSheet kind={addLoadOpen} busy={!!toolWrite} error={toolMessage(addLoadOpen)}
+        restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setAddLoadOpen(null)} onAdd={addListItem} />}
       {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
   );
@@ -898,59 +1001,96 @@ function LoadLens({ load, capacity, pct, over, onEase }) {
     </div>
   );
 }
-function RecoveryLens({ recovery, onPlanRest }) {
-  const stats = recovery ? [recovery.sleep && { k: "Sleep", v: recovery.sleep, cw: "plum" }, recovery.readiness != null && { k: "Readiness", v: String(recovery.readiness), cw: "gold" }, recovery.hrv != null && { k: "HRV", v: `${recovery.hrv}ms`, cw: "crimson" }].filter(Boolean) : [];
+function RecoveryLens({ recovery, onPlanRest, status, retry, busy }) {
+  const [failed, setFailed] = useState(false);
+  const plan = async () => setFailed(!await onPlanRest());
+  const stats = recovery ? [recovery.sleep && { k: `Sleep · ${recovery.sleepSource}`, v: recovery.sleep, cw: "plum" }, recovery.readiness != null && { k: "Readiness", v: String(recovery.readiness), cw: "gold" }, recovery.hrv != null && { k: "HRV", v: `${recovery.hrv}ms`, cw: "crimson" }].filter(Boolean) : [];
   return (
     <div style={{ flex: 1 }}>
-      <p style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 10px" }}>Rest is a booking, not a leftover.{recovery ? "" : " Connect a wearable, or log a check-in, and your recovery shows here."}</p>
+      <ToolStatus name="recovery" status={status} retry={retry} />
       {stats.length > 0 && <div style={{ display: "flex", flexDirection: "column", gap: 7, marginBottom: 12 }}>{stats.map((s) => <div key={s.k} style={{ display: "flex", alignItems: "center", gap: 10, ...subCard(cwOf(s.cw).petal) }}><span style={{ fontFamily: SERIF, fontSize: 20, fontWeight: 600, color: T.ink, width: 70 }}>{s.v}</span><span style={{ ...lbl, color: cwOf(s.cw).petal }}>{s.k}</span></div>)}</div>}
-      {stats.length === 0 && <div style={{ ...subCard(cwOf("sage").petal), background: `${cwOf("sage").petal}10`, marginBottom: 12 }}><p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.ink, margin: 0, lineHeight: 1.45 }}>No wearable data yet — but you can still protect a rest block before the day fills.</p></div>}
-      <div style={{ marginTop: "auto" }}><Pill Icon={MoonI} cw="sage" filled onClick={onPlanRest}>Plan a rest block</Pill></div>
+      {status === "ready" && !stats.length && <p>No recovery data for this day. Log a check-in or connect a wearable.</p>}
+      {failed && <p role="alert">We couldn’t confirm this rest block. Try again.</p>}
+      <button disabled={busy} style={actionButton} onClick={plan}>Plan a rest block</button>
     </div>
   );
 }
-function BoundariesLens({ season, setSeason }) {
+function BoundariesLens({ season, setSeason, profile, status, error, retry, busy }) {
   const sn = SEASONS[season] || SEASONS.steady;
   return (
     <div style={{ flex: 1 }}>
-      <Eyebrow color={cwOf("sage").petal}>Protected windows</Eyebrow>
+      <Eyebrow color={cwOf("sage").petal}>Ideas for protected time</Eyebrow>
       <div style={{ display: "flex", flexDirection: "column", gap: 6, margin: "8px 0 12px" }}>{["Evenings after 8 — no work", "Sunday — open, unplanned"].map((w) => <div key={w} style={{ display: "flex", alignItems: "center", gap: 8, ...subCard(cwOf("sage").petal) }}><ShieldCheck size={14} color={cwOf("sage").petal} style={{ flexShrink: 0 }} /><span style={{ fontFamily: SERIF, fontSize: 15, color: T.ink }}>{w}</span></div>)}</div>
       <Eyebrow color={cwOf("plum").petal}>Your season of life</Eyebrow>
-      <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, margin: "4px 0 8px" }}>{sn.note}</p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{Object.entries(SEASONS).map(([k, v]) => <Pill key={k} Icon={v.Icon} cw={k === "newbaby" ? "blush" : k === "perimenopause" ? "sage" : k === "caregiving" ? "plum" : "gold"} active={season === k} onClick={() => setSeason(k)}>{v.label}</Pill>)}</div>
-    </div>
-  );
-}
-function InvisibleLens({ items, onHand, onAdd }) {
-  return (
-    <div style={{ flex: 1 }}>
-      <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, lineHeight: 1.4, margin: "0 0 9px" }}>The work no one sees — name it, then hand it over <i>fully</i>.</p>
-      {items.length === 0 && <p style={{ fontFamily: SERIF, fontSize: 14, color: T.muted, margin: "0 0 8px" }}>Nothing named yet. Add the mental load you're carrying.</p>}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{items.slice(0, 4).map((v) => (
-        <div key={v.id} style={{ display: "flex", alignItems: "center", gap: 8, ...subCard(v.handed ? cwOf("sage").petal : cwOf("plum").petal), padding: "9px 11px" }}>
-          <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontFamily: SERIF, fontSize: 15, fontWeight: 600, color: T.ink, lineHeight: 1.2 }}>{v.title}</div><div style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: v.handed ? cwOf("sage").petal : T.muted }}>{v.handed ? "Handed over — fully" : v.carry}</div></div>
-          {v.handed ? <Check size={16} color={cwOf("sage").petal} style={{ flexShrink: 0 }} /> : <button onClick={() => onHand(v.id)} className="fw-elite-press" style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 5, padding: "6px 11px", borderRadius: 999, background: cwOf("plum").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><UserPlus size={12} /> Hand over</button>}
+      <ToolStatus name="profile" status={status} error={error} retry={retry} />
+      {status === "ready" && !profile && <p>Set up your profile to choose a season.</p>}
+      {status === "ready" && profile && <>
+        <p style={{ fontFamily: SERIF, fontSize: 15, color: C.slate }}>{sn.note}</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {Object.entries(SEASONS).map(([key, value]) => <button key={key} style={actionButton}
+            aria-pressed={season === key} disabled={busy} onClick={() => setSeason(key)}>
+            <value.Icon size={15} /> {value.label}
+          </button>)}
         </div>
-      ))}</div>
-      <div style={{ marginTop: "auto", paddingTop: 8 }}><Pill Icon={Plus} cw="plum" onClick={onAdd}>Name something</Pill></div>
+      </>}
     </div>
   );
 }
-function AdminLens({ items, onDisp, onAdd }) {
+const actionButton = {
+  display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "8px 12px",
+  minHeight: 44, borderRadius: 14, border: `1px solid ${C.hair}`, background: C.sunk,
+  fontFamily: UI, fontSize: 14, color: C.ink, fontWeight: 600, cursor: "pointer",
+};
+
+function InvisibleLens({ items, state, onHand, onAdd }) {
   return (
     <div style={{ flex: 1 }}>
-      <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, lineHeight: 1.4, margin: "0 0 9px" }}>Biased toward <b>less</b> — go, delegate or automate before "do".</p>
-      {items.length === 0 && <p style={{ fontFamily: SERIF, fontSize: 14, color: T.muted, margin: "0 0 8px" }}>No admin yet. Add the bits that nag at you.</p>}
-      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{items.slice(0, 3).map((a) => {
-        const chosen = ADMIN_DISP.find((d) => d.id === a.disp);
+      <ToolStatus {...state} name="invisible work" />
+      {state.status === "ready" && !items.length && <p>What are you quietly keeping track of?</p>}
+      {items.map(item => (
+        <div key={item.id} style={{ ...subCard(cwOf("plum").petal), marginBottom: 8, overflowWrap: "anywhere" }}>
+          <div style={{ fontFamily: SERIF, fontSize: 16, color: C.ink }}>{item.title}</div>
+          {item.handed ? <p style={{ color: C.slate }}>Marked as handed over</p> : <>
+            {item.carry && <p style={{ color: C.slate }}>{item.carry}</p>}
+            <button style={actionButton} disabled={state.busy || state.status !== "ready"} onClick={() => onHand(item)}>
+              <UserPlus size={15} /> Mark handed over
+            </button>
+          </>}
+        </div>
+      ))}
+      {state.status === "ready" && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button style={actionButton} disabled={state.busy} onClick={onAdd}><Plus size={15} /> Name something</button>
+        {state.more && <button style={actionButton} onClick={state.more}>Show more</button>}
+      </div>}
+    </div>
+  );
+}
+
+function AdminLens({ items, state, onDisp, onAdd }) {
+  return (
+    <div style={{ flex: 1 }}>
+      <ToolStatus {...state} name="life admin" />
+      {state.status === "ready" && !items.length && <p>Add a renewal, form or errand.</p>}
+      {items.map(item => {
+        const choice = ADMIN_DISP.find(option => option.id === item.disposition);
         return (
-          <div key={a.id} style={{ ...subCard(a.disp ? cwOf(chosen.cw).petal : cwOf("gold").petal), padding: "8px 10px" }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 6 }}><span style={{ fontFamily: SERIF, fontSize: 15, fontWeight: 600, color: T.ink }}>{a.title}</span><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted }}>{a.due}</span></div>
-            {chosen ? <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 13, fontWeight: 700, color: cwOf(chosen.cw).petal }}><chosen.Icon size={13} /> {chosen.label === "Delete" ? "Let go" : chosen.label === "Do it" ? "On the list" : chosen.label + "d"}</div> : <div style={{ display: "flex", gap: 5 }}>{ADMIN_DISP.map((d) => <button key={d.id} onClick={() => onDisp(a.id, d.id)} className="fw-elite-press" style={{ flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4, padding: "5px 3px", borderRadius: 9, background: `${cwOf(d.cw).petal}14`, border: `1px solid ${cwOf(d.cw).petal}55`, color: T.inkSoft, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><d.Icon size={12} color={cwOf(d.cw).petal} />{d.label}</button>)}</div>}
+          <div key={item.id} style={{ ...subCard(cwOf(choice?.cw || "gold").petal), marginBottom: 8, overflowWrap: "anywhere" }}>
+            <div style={{ fontFamily: SERIF, fontSize: 16, color: C.ink }}>{item.title}</div>
+            {item.due && <p style={{ color: C.slate }}>{item.due}</p>}
+            {choice ? <p style={{ color: C.slate }}>Marked for {choice.label.toLowerCase()}</p>
+              : <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 6, marginTop: 8 }}>
+                {ADMIN_DISP.map(option => <button key={option.id} style={actionButton}
+                  disabled={state.busy || state.status !== "ready"} onClick={() => onDisp(item, option.id)}>
+                  <option.Icon size={15} /> {option.label}
+                </button>)}
+              </div>}
           </div>
         );
-      })}</div>
-      <div style={{ marginTop: "auto", paddingTop: 8 }}><Pill Icon={Plus} cw="gold" onClick={onAdd}>Add admin</Pill></div>
+      })}
+      {state.status === "ready" && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button style={actionButton} disabled={state.busy} onClick={onAdd}><Plus size={15} /> Add admin</button>
+        {state.more && <button style={actionButton} onClick={state.more}>Show more</button>}
+      </div>}
     </div>
   );
 }
@@ -1078,14 +1218,15 @@ function VoiceSheet({ onClose, onParse, busy, error }) {
     </SheetShell>
   );
 }
-function AddLoadSheet({ kind, onClose, onAdd }) {
+function AddLoadSheet({ kind, onClose, onAdd, busy, error, restoreFocus }) {
   const [text, setText] = useState("");
   const inv = kind === "invisible";
   return (
-    <SheetShell title={inv ? "Name the load" : "Add admin"} eyebrowText={inv ? "The invisible work" : "Life admin"} accent={cwOf(inv ? "plum" : "gold").petal} onClose={onClose}>
+    <SheetShell title={inv ? "Name the load" : "Add admin"} eyebrowText={inv ? "The invisible work" : "Life admin"} restoreFocus={restoreFocus} onClose={onClose}>
       <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "0 0 12px", lineHeight: 1.5 }}>{inv ? "The thing you're quietly noticing, deciding and remembering." : "The renewal, form or errand that's been nagging."}</p>
-      <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={inv ? "Kids' dentist — book + remember" : "Car insurance renewal"} style={{ ...inputBase, marginBottom: 14 }} />
-      <button onClick={() => text.trim() && onAdd(text)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf(inv ? "plum" : "gold").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{inv ? "Name it" : "Add it"}</button>
+      <input autoFocus aria-label={inv ? "Invisible work" : "Life admin"} disabled={busy} value={text} onChange={(e) => setText(e.target.value)} placeholder={inv ? "Kids' dentist — book + remember" : "Car insurance renewal"} style={{ ...inputBase, marginBottom: 14 }} />
+      {error && <p role="alert">{error}</p>}
+      <button disabled={busy || !text.trim()} onClick={() => onAdd(text)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf(inv ? "plum" : "gold").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{busy ? "Saving…" : inv ? "Name it" : "Add it"}</button>
     </SheetShell>
   );
 }
