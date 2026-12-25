@@ -52,7 +52,7 @@ function localDate() {
 
 export async function readPublicPreview(code) {
   const result = await withTimeout(base44.functions.invoke("getPartnerView", {
-    partner_share_code: code, date: localDate(),
+    partner_share_code: code, date: new Date().toISOString().slice(0, 10),
   }), 15000, "Partner preview");
   const snapshot = result.data?.data;
   if (result.data?.success !== true || result.data.error ||

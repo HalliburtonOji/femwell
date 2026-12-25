@@ -271,6 +271,8 @@ describe("Legacy code projection", () => {
     { ...codeRequest, partner_share_code: ["ABC123"] },
     { ...codeRequest, date: "2026-02-30" },
     { ...codeRequest, date: day(-2) },
+    { ...codeRequest, date: day(-1) },
+    { ...codeRequest, date: day(1) },
     { ...codeRequest, date: day(2) },
     { partner_share_code: "ABC123" },
   ])("rejects invalid or mixed credentials %j before any private read", async body => {
@@ -278,14 +280,6 @@ describe("Legacy code projection", () => {
     expectFailure(await read(body), 400);
     expect(caller.UserProfile.filter).not.toHaveBeenCalled();
     expect(caller.DailyCheckins.filter).not.toHaveBeenCalled();
-  });
-
-  it.each([-1, 1])("accepts a local calendar day offset of %i", async offset => {
-    const { read, caller } = legacy();
-    caller.DailyCheckins.filter.mockResolvedValue([{ ...checkin, date: day(offset) }]);
-    const result = await read({ ...codeRequest, date: day(offset) });
-    expect(result.status).toBe(200);
-    expect(result.body.data.mood).toBe(4);
   });
 
   it.each([

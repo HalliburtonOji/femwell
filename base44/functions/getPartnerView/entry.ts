@@ -83,7 +83,7 @@ async function readLegacyProfile(entities: any, code: string) {
 async function legacyView(entities: any, code: string, date: string) {
   const currentDay = dateValue(new Date().toISOString().slice(0, 10));
   if (typeof code !== 'string' || !/^[A-Z0-9]{6}$/.test(code) ||
-      !(Math.abs(dateValue(date) - currentDay) <= 86400000)) {
+      dateValue(date) !== currentDay) {
     return Response.json({ error: 'Invalid partner link' }, { status: 400 });
   }
   const profile = await readLegacyProfile(entities, code);
