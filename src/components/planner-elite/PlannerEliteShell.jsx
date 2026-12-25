@@ -13,7 +13,7 @@
 //   • Invisible labour → InvisibleTask (new entity).  • Life admin → LifeAdminItem (new entity).
 //   • Season of life → UserProfile.life_season (new field).  • Recovery → WearableSync / DailyCheckins (graceful fallback).
 //   • Capacity / energy → derived from the real blocks + the real cycle phase (UserProfile).
-import { useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import { memo, useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
@@ -39,7 +39,7 @@ import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import { lifestyleReturnLink } from "@/lib/lifestyleReturns";
 import {
   lbl, subCard, focusPill, Pill, Panel, Deck, StackedCard, BoardBody, TopChrome,
-  JumpSheet, SliderArrows, fieldLabel, inputBase,
+  SliderArrows, fieldLabel, inputBase,
 } from "@/components/brand/SliderKit";
 
 
@@ -58,6 +58,9 @@ const PLANNER_CSS = `
 .fw-planner .fw-clipboard-track section span {text-shadow:none!important}
 .fw-planner .fw-clipboard-track button,.fw-planner .fw-topchrome,.fw-planner[role="dialog"] button {min-height:44px}
 .fw-planner[role="dialog"] button {color:${C.ink};background:${C.sunk};border:1px solid ${C.hair};border-radius:12px}
+.fw-planner[role="dialog"] button[aria-pressed=true] {background:${C.ink}!important;color:${C.surface}!important}
+.fw-planner[role="dialog"] button[aria-pressed=true] svg {color:${C.surface}!important}
+.fw-planner [role="alert"] {color:${C.crimson};font-size:14px;line-height:1.45}
 .fw-planner[role="dialog"] input,.fw-planner[role="dialog"] select {background:${C.sunk}!important;color:${C.ink}!important;border-color:${C.hair}!important}
 .fw-planner[role="dialog"] button:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
 .fw-planner .fw-clipboard-track button:focus-visible,.fw-planner input:focus-visible {outline:2px solid ${C.ink};outline-offset:2px}
@@ -138,6 +141,20 @@ const pad = (n) => String(n).padStart(2, "0");
 const dkOf = (off) => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const dayLabel = (off) => { const d = new Date(); d.setDate(d.getDate() + off); const b = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }); return off === 0 ? `${b} · Today` : off === 1 ? `${b} · Tomorrow` : b; };
 const nowISO = () => new Date().toISOString();
+
+export function parsePlannerPhrase(value, defaultHour) {
+  const text = value.trim();
+  const match = /\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text)
+    || /\b(?:at\s+)?(\d{1,2}):(\d{2})\b/.exec(text);
+  const title = (match ? text.replace(match[0], "").trim() : text).replace(/^./, char => char.toUpperCase());
+  if (!title) return null;
+  if (!match) return { title, time: defaultHour == null ? null : `${pad(defaultHour)}:00` };
+  const hour = Number(match[1]);
+  const minute = Number(match[2] || 0);
+  if (minute > 59 || hour > 23 || (match[3] && (hour < 1 || hour > 12))) return null;
+  const localHour = match[3] ? hour % 12 + (match[3].toLowerCase() === "pm" ? 12 : 0) : hour;
+  return { title, time: `${pad(localHour)}:${pad(minute)}` };
+}
 // notes encoding (no schema change): blocks "t:<type>;d:<dur>", intentions "intent;dom:<domain>"
 const blkNotes = (type, dur) => `t:${type};d:${dur}`;
 export function preserveBlockNotes(notes, type, dur) {
@@ -192,20 +209,23 @@ export default function PlannerEliteShell() {
   const [intentions, setIntentions] = useState([]);
   const [invisible, setInvisible] = useState([]);
   const [admin, setAdmin] = useState([]);
-  const [season, setSeason] = useState("steady");
+  const season = profile?.life_season || "steady";
   const [recovery, setRecovery] = useState(null);
   const [listStatus, setListStatus] = useState({ invisible: "loading", admin: "loading", recovery: "loading", season: "loading" });
   const [recoveryDate, setRecoveryDate] = useState(null);
   const listRequests = useRef({});
   const [hasMore, setHasMore] = useState({});
-  const [profileError, setProfileError] = useState(false);
+  const profileError = listStatus.season === "failed";
   const [editBlock, setEditBlock] = useState(null);
   const [intentDraft, setIntentDraft] = useState(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const voiceOpener = useRef(null);
   const [calOpen, setCalOpen] = useState(false);
   const [jumpOpen, setJumpOpen] = useState(false);
+  const jumpOpener = useRef(null);
   const [addLoadOpen, setAddLoadOpen] = useState(null); // 'invisible' | 'admin' | null
   const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
   const [blockError, setBlockError] = useState(false);
   const [planMessage, setPlanMessage] = useState("");
   const [creating, setCreating] = useState(false);
@@ -238,7 +258,12 @@ export default function PlannerEliteShell() {
   const blockLoadRef = useRef(0);
   const sliderRef = useRef(null);
 
-  const flash = (m) => { setToast(m); window.clearTimeout(flash._t); flash._t = window.setTimeout(() => setToast(null), 2300); };
+  const flash = message => {
+    setToast(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2300);
+  };
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   const cycle = useMemo(() => plannerCycle(profile, date), [profile, date]);
   const phaseKey = cycle?.phase;
@@ -365,12 +390,9 @@ export default function PlannerEliteShell() {
       if (request !== listRequests.current.season) return;
       const selected = pickProfile(profileRows);
       setProfile(selected);
-      setSeason(selected?.life_season || "steady");
-      setProfileError(false);
       setListStatus(previous => ({ ...previous, season: "ready" }));
     } catch {
       if (request !== listRequests.current.season) return;
-      setProfileError(true);
       setListStatus(previous => ({ ...previous, season: "failed" }));
     }
   }, []);
@@ -442,16 +464,19 @@ export default function PlannerEliteShell() {
     if (!t || !user || createLock.current) return false;
     const owner = activeDay.current;
     const isCurrent = () => activeDay.current === owner;
-    const m = /(\d{1,2})\s?(am|pm)/i.exec(t);
-    const hour = m ? (Number(m[1]) % 12) + (/pm/i.test(m[2]) ? 12 : 0) : peakHour;
+    const phrase = parsePlannerPhrase(t, peakHour);
+    if (!phrase) {
+      setPlanMessage("Include a title and a valid time, such as 10:30am or 15:45.");
+      return false;
+    }
+    const { title, time } = phrase;
     const type = kind || (/walk|run|gym|move|stretch|yoga/i.test(t) ? "move" : /lunch|dinner|coffee|drinks|see |call |meet/i.test(t) ? "life" : /deep|write|focus|pitch|work/i.test(t) ? "focus" : /eat|breakfast|snack|meal/i.test(t) ? "meal" : /rest|nap|breathe|reset|wind/i.test(t) ? "rest" : "task");
-    const title = (t.replace(/(at\s)?\d{1,2}\s?(am|pm)/i, "").trim() || t).replace(/^./, (c) => c.toUpperCase());
     createLock.current = true;
     setCreating(true);
     setPlanMessage("");
     try {
       const row = await createPlannerRow({
-        user_id: user.id, title, date, ...(hour == null ? {} : { time: `${pad(hour)}:00` }),
+        user_id: user.id, title, date, ...(time ? { time } : {}),
         category: TYPE_META[type].cat, notes: blkNotes(type, 45), is_completed: false,
         created_at: nowISO(), updated_at: nowISO(),
       }, pendingCreate.current, isCurrent);
@@ -624,14 +649,25 @@ export default function PlannerEliteShell() {
   const changeSeason = next => {
     if (!profile || next === season) return;
     writeTool("season", active => saveTool("UserProfile", profile, { life_season: next }, pendingCreate.current, active), saved => {
-      setSeason(saved.life_season);
       setProfile(saved);
       flash(`Season: ${SEASONS[next].label}`);
     });
   };
   const planReset = label => addToDay(`${label} reset`, "rest");
   const lighterTasks = blocks.filter(block => block.type === "task" && !block.done);
-  const jumpTo = (idx) => { setJumpOpen(false); sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); const track = sliderRef.current?.querySelector(".fw-clipboard-track"); if (!track) return; const boards = [...track.children].filter((c) => c.offsetWidth > 40); const child = boards[idx]; if (child) track.scrollLeft = child.offsetLeft - track.offsetLeft; };
+  const jumpTo = index => {
+    jumpOpener.current = null;
+    setJumpOpen(false);
+    const slider = sliderRef.current;
+    const target = slider?.querySelectorAll(".fw-clipboard-track > div > section")[index];
+    if (!target) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    slider.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
+    const track = target.closest(".fw-clipboard-track");
+    track.scrollLeft = target.parentElement.offsetLeft - track.offsetLeft;
+    target.tabIndex = -1;
+    requestAnimationFrame(() => target.focus({ preventScroll: true }));
+  };
 
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal, crimson = cwOf("crimson").petal;
   const BOARDS = [{ t: "The day", sub: "Agenda · hour-by-hour · week" }, { t: "Reserves", sub: "Load · recovery · boundaries · energy · the load" }, { t: "Rituals", sub: "Intentions · anchors · reset · focus · rhythm" }];
@@ -660,15 +696,14 @@ export default function PlannerEliteShell() {
   return (
     <div className="fw-clean fw-planner" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
       <style>{floraKeyframes}{ELITE_MOTION}{CLEAN_CSS}{PLANNER_CSS}</style>
-      <TopChrome onJump={() => setJumpOpen(true)} onCalendar={() => setCalOpen(true)} />
+      <TopChrome onJump={event => {
+        jumpOpener.current = event.currentTarget;
+        setJumpOpen(true);
+      }} onCalendar={() => setCalOpen(true)} />
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
         {/* lush flora hero — phase bloom + bouquet + resting creature */}
-        <FwFloraHero title={firstName ? `${firstName}'s day` : "Your day"} colorway={ph.cw} bloom={ph.bloom} flankL="iris" flankR="daffodil" titleColor={C.ink}
-          line="One day, tended to your energy. Build it, hold what matters, and leave room to rest." />
-        <div style={{ display: "flex", justifyContent: "center", marginTop: -6, marginBottom: 2 }}>
-          <Bouquet items={[{ form: ph.bloom, colorway: ph.cw }, { form: "fern", colorway: "sage" }, { form: "snowdrop", colorway: "cream" }]} size={150} animate idx="elite-bq" />
-        </div>
+        <PlannerArtwork firstName={firstName} bloom={ph.bloom} colorway={ph.cw} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, margin: "2px 0 16px" }}>
           <span style={{ width: 9, height: 9, borderRadius: 99, background: ph.hue }} />
           <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.inkSoft }}>{ph.label}{cycle && ` · Day ${cycle.day}`}{season !== "steady" ? ` · ${sn.label}` : ""}</span>
@@ -684,7 +719,7 @@ export default function PlannerEliteShell() {
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-          <button onClick={() => { setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
+          <button onClick={event => { voiceOpener.current = event.currentTarget; setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
           <button onClick={() => setCalOpen(true)} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
         </div>
 
@@ -696,7 +731,7 @@ export default function PlannerEliteShell() {
               <BoardBody>
                 <DateStepper offset={offset} onStep={step => setOffset(previous => previous + step)} phase={ph} pct={pct} over={over} />
                 <AddInline onAdd={addToDay} busy={creating} dayName={dayLabel(offset).split(" · ").pop()} />
-                {planMessage && <p role="alert">{planMessage}</p>}
+                {planMessage && !voiceOpen && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Deck accent={gold}>
                     <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor} anchorState={anchorState} />}</Panel>
@@ -749,14 +784,25 @@ export default function PlannerEliteShell() {
           </ClipboardSlider>
         </div>
 
-        <div style={{ display: "grid", placeItems: "center", margin: "18px 0 0" }}><Pollinator kind="butterfly" size={34} color={ph.hue} color2={cwOf(ph.cw).tip} pattern="bands" animate idx="elite-close" /></div>
+        <PlannerFooter hue={ph.hue} colorway={ph.cw} />
         <p style={{ textAlign: "center", fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "6px auto 0", maxWidth: 300, lineHeight: 1.55 }}>A planned day is a tended one. Only the few things that are truly yours.</p>
       </div>
 
       {intentDraft && <IntentionSheet draft={intentDraft} busy={!!toolWrite} error={toolMessage("intentions")}
         restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setIntentDraft(null)} onSave={saveIntention} />}
-      {voiceOpen && <VoiceSheet onClose={() => setVoiceOpen(false)} onParse={async text => { if (await addToDay(text)) setVoiceOpen(false); }} busy={creating} error={planMessage} />}
-      {jumpOpen && <JumpSheet boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
+      {voiceOpen && <VoiceSheet day={dayLabel(offset)} peakHour={peakHour} restoreFocus={() => voiceOpener.current?.focus()}
+        onClose={() => !creating && setVoiceOpen(false)} onParse={async text => {
+          if (await addToDay(text)) setVoiceOpen(false);
+        }} busy={creating} error={planMessage} />}
+      {jumpOpen && <SheetShell title="Jump to" eyebrowText="This page" onClose={() => setJumpOpen(false)}
+        restoreFocus={() => jumpOpener.current?.focus()}>
+        <div style={{ display: "grid", gap: 8 }}>
+          {BOARDS.map((board, index) => <button key={board.t} style={{ ...actionButton, textAlign: "left", justifyContent: "start" }}
+            onClick={() => jumpTo(index)}>
+            <div><strong>{board.t}</strong><div style={{ color: C.slate }}>{board.sub}</div></div>
+          </button>)}
+        </div>
+      </SheetShell>}
       {calOpen && !logger.open && !scheduleDate && <CalendarOverlay user={user} profile={profile} onClose={closeCalendar}
         selectedDay={calendarDay} setSelectedDay={setCalendarDay} onSchedule={openSchedule} opener={calendarOpener} />}
       {scheduleDate && !logger.open && <SheetShell title="Day schedule" eyebrowText={scheduleDate}
@@ -779,12 +825,30 @@ export default function PlannerEliteShell() {
       {editBlock && <BlockSheet restoreFocus={restoreEditorFocus} draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {addLoadOpen && <AddLoadSheet kind={addLoadOpen} busy={!!toolWrite} error={toolMessage(addLoadOpen)}
         restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setAddLoadOpen(null)} onAdd={addListItem} />}
-      {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
+      {toast && <div role="status" className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
   );
 }
 
 // ── lens components (real-data-driven) ───────────────────────────────────────
+const PlannerArtwork = memo(function PlannerArtwork({ firstName, bloom, colorway }) {
+  return (
+    <>
+        <FwFloraHero title={firstName ? `${firstName}'s day` : "Your day"} colorway={colorway} bloom={bloom} flankL="iris" flankR="daffodil" titleColor={C.ink}
+          line="One day, tended to your energy. Build it, hold what matters, and leave room to rest." />
+        <div style={{ display: "flex", justifyContent: "center", marginTop: -6, marginBottom: 2 }}>
+          <Bouquet items={[{ form: bloom, colorway: colorway }, { form: "fern", colorway: "sage" }, { form: "snowdrop", colorway: "cream" }]} size={150} animate idx="elite-bq" />
+        </div>
+    </>
+  );
+});
+
+const PlannerFooter = memo(function PlannerFooter({ hue, colorway }) {
+  return (
+        <div style={{ display: "grid", placeItems: "center", margin: "18px 0 0" }}><Pollinator kind="butterfly" size={34} color={hue} color2={cwOf(colorway).tip} pattern="bands" animate idx="elite-close" /></div>
+  );
+});
+
 function SheetShell({ title, eyebrowText, onClose, restoreFocus, children }) {
   return (
     <Dialog.Root open onOpenChange={open => !open && onClose()}>
@@ -1206,15 +1270,73 @@ function IntentionSheet({ draft, onClose, onSave, busy, error, restoreFocus }) {
     </SheetShell>
   );
 }
-function VoiceSheet({ onClose, onParse, busy, error }) {
+function VoiceSheet({ onClose, onParse, busy, error, day, peakHour, restoreFocus }) {
   const [text, setText] = useState("");
+  const [listening, setListening] = useState(false);
+  const [speechError, setSpeechError] = useState("");
+  const recognition = useRef(null);
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const preview = parsePlannerPhrase(text, peakHour);
+
+  useEffect(() => () => {
+    const current = recognition.current;
+    recognition.current = null;
+    current?.abort();
+  }, []);
+
+  const dictate = () => {
+    if (recognition.current) {
+      recognition.current.stop();
+      return;
+    }
+    setSpeechError("");
+    try {
+      const current = new Speech();
+      recognition.current = current;
+      current.lang = "en-GB";
+      current.interimResults = false;
+      current.continuous = false;
+      current.onresult = event => {
+        if (recognition.current !== current) return;
+        const transcript = event.results[0]?.[0]?.transcript?.trim();
+        if (transcript) setText(previous => [previous.trim(), transcript].filter(Boolean).join(" "));
+      };
+      current.onerror = () => {
+        if (recognition.current !== current) return;
+        setSpeechError("Dictation couldn’t start. Try again or type your plan.");
+        recognition.current = null;
+        setListening(false);
+      };
+      current.onend = () => {
+        if (recognition.current !== current) return;
+        recognition.current = null;
+        setListening(false);
+      };
+      current.start();
+      setListening(true);
+    } catch {
+      recognition.current = null;
+      setListening(false);
+      setSpeechError("Dictation unavailable. You can type your plan.");
+    }
+  };
+
   return (
-    <SheetShell title="Speak your plan" eyebrowText="Say it like you'd say it" accent={cwOf("plum").petal} onClose={onClose}>
-      <div style={{ display: "grid", placeItems: "center", margin: "4px 0 14px" }}><span style={{ width: 64, height: 64, borderRadius: 999, background: `${cwOf("plum").petal}1F`, display: "grid", placeItems: "center" }}><Mic size={26} color={cwOf("plum").petal} /></span></div>
-      <p style={{ fontFamily: SERIF, fontSize: 15, color: T.muted, textAlign: "center", margin: "0 0 14px", lineHeight: 1.5 }}>Type it the way you'd tell a friend — "deep work at 10" — and I'll lay it into your day.</p>
-      <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Deep work at 10am…" style={{ ...inputBase, marginBottom: 14 }} />
+    <SheetShell title="Speak your plan" eyebrowText={day} onClose={onClose} restoreFocus={restoreFocus}>
+      {Speech ? <button style={actionButton} onClick={dictate} disabled={busy} aria-pressed={listening}>
+        <Mic size={18} /> {listening ? "Stop listening" : "Start dictation"}
+      </button> : <p>Dictation is unavailable here. Type your plan below.</p>}
+      {speechError && <p role="alert">{speechError}</p>}
+      <label htmlFor="planner-voice-input" style={{ ...fieldLabel, marginTop: 14 }}>Your plan</label>
+      <input id="planner-voice-input" autoFocus disabled={busy || listening} value={text}
+        onChange={event => setText(event.target.value)} placeholder="Deep work at 10:30am" style={inputBase} />
+      {preview && <p style={{ overflowWrap: "anywhere" }}>{preview.title} · {preview.time || "Any time"}</p>}
+      {text.trim() && !preview && <p role="status">Add a title and a valid time, such as 10:30am.</p>}
       {error && <p role="alert">{error}</p>}
-      <button disabled={busy} onClick={() => text.trim() && onParse(text)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf("plum").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Lay it into my day</button>
+      <button style={{ ...actionButton, width: "100%", background: C.ink, color: C.surface }}
+        disabled={busy || listening || !preview} onClick={() => onParse(text)}>
+        {busy ? "Saving…" : "Lay it into my day"}
+      </button>
     </SheetShell>
   );
 }

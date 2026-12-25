@@ -47,4 +47,3 @@ export async function saveTool(entity, original, patch, pending, active) {
   if (!matches(confirmed)) throw new Error("Save not confirmed");
   return confirmed;
 }
-

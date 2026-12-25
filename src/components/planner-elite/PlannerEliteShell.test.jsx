@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes } from "./PlannerEliteShell";
+import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes, parsePlannerPhrase } from "./PlannerEliteShell";
 import { createPlannerRow } from "./plannerDay";
 
 const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),admin:vi.fn(),invisible:vi.fn(),invisibleUpdate:vi.fn(),wearable:vi.fn(),checkin:vi.fn(),anchors:vi.fn(),anchorUpdate:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
@@ -37,6 +37,52 @@ describe("Planner precise source returns and note preservation",()=>{
 });
 
 describe("Planner secondary tools", () => {
+  it.each([
+    ["Book tickets at 10:45am", "10:45"],
+    ["Walk at 12:15pm", "12:15"],
+    ["Dog walk at 12am", "00:00"],
+    ["Check in at 18:55", "18:55"],
+    ["Pack a bag", null],
+  ])("interprets the time in %s without losing minutes", (phrase, time) => {
+    expect(parsePlannerPhrase(phrase)?.time).toBe(time);
+  });
+
+  it("keeps a dictated draft editable and saves only after a confirmed tap", async () => {
+    let recognizer;
+    class Speech {
+      constructor() { recognizer = this; }
+      start() {}
+      abort() {}
+    }
+    vi.stubGlobal("SpeechRecognition", Speech);
+    try {
+      mock.create.mockImplementation(async payload => {
+        const row = { ...payload, id: "voice" };
+        mock.blocks.mockResolvedValue([row]);
+        return row;
+      });
+      render(<PlannerEliteShell />);
+      const opener = await screen.findByRole("button", { name: "Speak your plan" }, { timeout: 5000 });
+      fireEvent.click(opener);
+      const sheet = screen.getByRole("dialog", { name: "Speak your plan" });
+      fireEvent.click(within(sheet).getByRole("button", { name: "Start dictation" }));
+      act(() => {
+        recognizer.onresult({ results: [[{ transcript: "Meet Helen at 4:45pm" }]] });
+        recognizer.onend();
+      });
+      expect(within(sheet).getByText("Meet Helen · 16:45")).toBeVisible();
+      expect(mock.create).not.toHaveBeenCalled();
+      fireEvent.click(within(sheet).getByRole("button", { name: "Lay it into my day" }));
+      await waitFor(() => expect(mock.create).toHaveBeenCalledWith(expect.objectContaining({
+        date: today, time: "16:45", title: "Meet Helen", user_id: "owner",
+      })));
+      await waitFor(() => expect(opener).toHaveFocus());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+
   it("keeps an unconfirmed handover visible and ignores other accounts", async () => {
     const row = { id: "inv1", user_id: "owner", title: "School books", handed: false };
     mock.invisible.mockResolvedValue([row, { ...row, user_id: "other", title: "Private task" }]);
