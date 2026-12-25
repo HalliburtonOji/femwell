@@ -3,6 +3,7 @@ import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { decodeSkyPairing, sanitiseSkyLetter, skyReadingKey, validSkyBirthday } from "./skyCompletion";
 import useSkyCompletion from "./useSkyCompletion";
 import useSelectedSkyChart from "./useSelectedSkyChart";
+import { plusUnlocked } from "@/config/plusTier";
 
 const mock=vi.hoisted(()=>({cycles:vi.fn(),plans:vi.fn(),letters:vi.fn(),moon:vi.fn(),me:vi.fn(),charts:vi.fn(),readings:vi.fn(),profiles:vi.fn(),subscribe:vi.fn(),unsubscribe:vi.fn(),invoke:vi.fn()}));
 vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},functions:{invoke:mock.invoke},entities:{CycleEvents:{filter:mock.cycles},Entitlements:{filter:mock.plans},AtelierLetters:{filter:mock.letters},AstroProfile:{filter:mock.charts},HoroscopeReading:{filter:mock.readings,subscribe:mock.subscribe},UserProfile:{filter:mock.profiles}}}}));
@@ -204,11 +205,32 @@ describe("Selected Sky completion owner and partial-read lifecycle",()=>{
   it("ignores a late former-owner response after the current owner's letter has loaded",async()=>{
     const old=deferred();mock.letters.mockImplementation(({user_id})=>user_id==="a" ? old.promise : Promise.resolve([{...published,id:"letter-b",user_id:"b"}]));
     const {result,rerender}=renderHook(({user})=>useSkyCompletion(user,true),{initialProps:{user:{id:"a"}}});
+    await waitFor(()=>expect(mock.letters).toHaveBeenCalledTimes(1));
+    mock.me.mockResolvedValue({id:"b"});
     rerender({user:{id:"b"}});
     await waitFor(()=>expect(result.current.letter?.id).toBe("letter-b"));
     await act(async()=>old.resolve([published]));
     expect(result.current.letter.id).toBe("letter-b");
     expect(mock.letters).toHaveBeenCalledWith({user_id:"b",draft:false},"-month",24);
+  });
+  it("does not accept flagged historical letters, entitlement or cycle history",async()=>{
+    mock.cycles.mockResolvedValue(Object.assign([], {partial:true}));
+    mock.letters.mockResolvedValue([{...published,hidden:true}]);
+    mock.plans.mockResolvedValue([{id:"plan",user_id:"a",plan:"plus",failed:true}]);
+    const {result}=renderHook(()=>useSkyCompletion({id:"a"},true));
+    await waitFor(()=>expect(result.current.loading).toBe(false));
+    expect(result.current.letter).toBeNull();
+    expect(result.current.unlocked).toBe(plusUnlocked(false, false));
+    expect(result.current.cycleError).toContain("Try again?");
+    expect(result.current.letterError).toContain("Try again?");
+  });
+  it("withdraws the whole completion on a changed account after the read",async()=>{
+    mock.letters.mockImplementation(async()=>{mock.me.mockResolvedValue({id:"b"});return [published];});
+    const {result}=renderHook(()=>useSkyCompletion({id:"a"},true));
+    await waitFor(()=>expect(result.current.loading).toBe(false));
+    expect(result.current.letter).toBeNull();
+    expect(result.current.rw).toBeNull();
+    expect(result.current.unlocked).toBe(false);
   });
   it("clears account data immediately on sign-out and ignores pending private reads",async()=>{
     const pending=deferred();mock.letters.mockReturnValue(pending.promise);

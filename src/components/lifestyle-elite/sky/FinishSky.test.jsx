@@ -103,6 +103,26 @@ describe("complete lesson keeps and source-linked notes",()=>{
     render(<SavedSkyLessons userId="a" direction="petal-press" previewRoute="/SkyWorldsDemo"/>);
     const link=await screen.findByRole("link",{name:/Earth lends.*Saved edition/});expect(link.getAttribute("href")).toContain("lessonVersion=9");expect(link.getAttribute("href")).toMatch(/^\/SkyWorldsDemo\?/);
   });
+  it("keeps an unconfirmed diary draft and recovers the same row on retry", async () => {
+    let stored;
+    mock.createSkyNote.mockImplementation(async fields => {
+      stored = { ...fields, id: "note" };
+      return stored;
+    });
+    mock.skyNotes.mockImplementation(async query => query.id ? [{ ...stored, partial: true }] : []);
+    render(<PrivateSkyNotes userId="a" />);
+    const draft = screen.getByLabelText("Anything you’d like to keep?");
+    fireEvent.change(draft, { target: { value: "A private reflection." } });
+    fireEvent.click(screen.getByRole("button", { name: "Keep in Sky diary" }));
+    await screen.findByText(/Couldn’t confirm this note/);
+    expect(draft).toHaveValue("A private reflection.");
+    expect(screen.queryByText(/A moment kept in your Sky diary/)).toBeNull();
+    mock.skyNotes.mockResolvedValue([stored]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep in Sky diary" }));
+    await screen.findByText(/A moment kept in your Sky diary/);
+    expect(mock.createSkyNote).toHaveBeenCalledTimes(1);
+    expect(draft).toHaveValue("");
+  });
   it("isolates Sky diary drafts on owner changes too",async()=>{
     const {rerender}=render(<PrivateSkyNotes userId="a"/>);fireEvent.change(screen.getByLabelText("Anything you’d like to keep?"),{target:{value:"Not B's words."}});rerender(<PrivateSkyNotes userId="b"/>);
     expect(screen.getByLabelText("Anything you’d like to keep?")).toHaveValue("");expect(mock.createSkyNote).not.toHaveBeenCalled();
@@ -110,6 +130,29 @@ describe("complete lesson keeps and source-linked notes",()=>{
 });
 
 describe("complete observed reading and existing client contracts",()=>{
+  it("rejects flagged readings and leaves verified cycle dates usable", async () => {
+    mock.readings.mockResolvedValue([{ id: "old", user_id: "a", reading_date: "2025-03-01", partial: true }]);
+    mock.cycles.mockResolvedValue([{ id: "cycle", user_id: "a", date: "2025-01-01", type: "PeriodStart" }]);
+    const { result } = renderHook(() => useObservedSkyDiary("a"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.readings).toEqual([]);
+    expect(result.current.readingError).toContain("couldn’t load");
+    expect(result.current.periodStarts).toHaveLength(1);
+    expect(result.current.cycleError).toBe("");
+  });
+  it("withdraws both sources when the owner changes during an observed diary read", async () => {
+    mock.readings.mockImplementation(async () => {
+      mock.me.mockResolvedValue({ id: "b" });
+      return [{ id: "old", user_id: "a", reading_date: "2025-03-01" }];
+    });
+    mock.cycles.mockResolvedValue([{ id: "cycle", user_id: "a", date: "2025-01-01", type: "PeriodStart" }]);
+    const { result } = renderHook(() => useObservedSkyDiary("a"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.readings).toEqual([]);
+    expect(result.current.periodStarts).toEqual([]);
+    expect(result.current.readingError).toContain("couldn’t load");
+    expect(result.current.cycleError).toContain("couldn’t load");
+  });
   it("keeps real historical reading substance available when cycle fetch fails",async()=>{
     mock.cycles.mockRejectedValue(new Error("offline"));mock.readings.mockResolvedValue([{id:"reading-a",user_id:"a",reading_date:"2026-09-01",headline:"Earlier light",narrative:"<p>First paragraph.</p><p>Second paragraph.</p>",power_title:"A useful thought",power_body:"A whole interpretation.",triad_sun_desc:"The actual Sun interpretation."}]);
     render(<ObservedSkyDiary userId="a" human/>);fireEvent.click(await screen.findByRole("button",{name:/Earlier light/}));expect(screen.getByText("Second paragraph.")).toBeVisible();expect(screen.getByText("A whole interpretation.")).toBeVisible();expect(screen.getByText("The actual Sun interpretation.")).toBeVisible();

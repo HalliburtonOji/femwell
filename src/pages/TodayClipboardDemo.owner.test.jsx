@@ -7,7 +7,7 @@ import TodayClipboardDemo from "./TodayClipboardDemo";
 import { nutritionToday } from "@/utils/nutritionSummary";
 
 const mocks = vi.hoisted(() => ({
-  owner: "a", auth: vi.fn(), rows: vi.fn(),
+  owner: "a", auth: vi.fn(), rows: vi.fn(), loadLoop: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: mocks.owner } }) }));
 vi.mock("@/api/base44Client", () => ({
@@ -17,11 +17,15 @@ vi.mock("@/api/base44Client", () => ({
     functions: { invoke: vi.fn() },
   },
 }));
-vi.mock("@/components/growth/GrowthLive", () => ({
-  IntentionLive: () => null, LineOfDayLive: () => null, TinyMissionLive: () => null,
-  DayOffLive: () => null, ResonanceLive: () => null,
-}));
+vi.mock("@/components/growth/GrowthLive", () => {
+  mocks.loadLoop();
+  return {
+    IntentionLive: ({ userId }) => <button>Intention for {userId}</button>,
+    LineOfDayLive: () => null, TinyMissionLive: () => null, DayOffLive: () => null, ResonanceLive: () => null,
+  };
+});
 vi.mock("@/components/brand/OmenAlmanac", () => ({ OmenAlmanac: () => null }));
+vi.mock("@/components/demos/growthKit", () => ({ GrowthStyles: () => null }));
 
 const view = active => <MemoryRouter initialEntries={["/Today"]}>
   <TodayClipboardDemo routeActive={active} />
@@ -64,6 +68,13 @@ it("keeps every section usable while deferring offscreen data and artwork", asyn
     expect(corners(cards[8])).toBe(4);
     expect(corners(cards[0])).toBe(0);
     expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
+    expect(mocks.loadLoop).not.toHaveBeenCalled();
+    const openLoop = screen.getByRole("button", { name: "Open today’s loop" });
+    openLoop.focus();
+    fireEvent.click(openLoop);
+    const intention = await screen.findByRole("button", { name: "Intention for a" }, { timeout: 3000 });
+    expect(intention).toHaveFocus();
+    expect(mocks.loadLoop).toHaveBeenCalledTimes(1);
     unmount();
   } finally {
     vi.unstubAllGlobals();
@@ -162,6 +173,24 @@ it("drops mixed owner and wrong-day results, and never imports ownerless reading
   expect(await screen.findByRole("alert")).toHaveTextContent("Some details couldn’t load");
   expect(document.body.textContent).not.toMatch(/Private note|Old appointment|Foreign insight|foreign symptom|Other read|Pick up your current book/);
   expect(mocks.rows.mock.calls.filter(([entity]) => entity === "Programs")).toHaveLength(0);
+});
+
+it("refreshes drinks on a warm return without replacing the rest of Today", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  let amount = 240;
+  mocks.rows.mockImplementation(async name => {
+    if (name === "UserProfile") return [record("a", { display_name: "Audrey", hydration_target_ml: 1800 })];
+    if (name === "DrinkLog") return [record("a", { day_key: day, drink_type: "tea", amount_ml: amount })];
+    return [];
+  });
+  const rendered = render(view(true));
+  expect(await screen.findByText("240 ml of fluids today")).toBeVisible();
+  const reads = mocks.rows.mock.calls.filter(([name]) => name === "UserProfile").length;
+  rendered.rerender(view(false));
+  amount = 480;
+  rendered.rerender(view(true));
+  expect(await screen.findByText("480 ml of fluids today")).toBeVisible();
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(reads);
 });
 
 it.each(["a", "b"])("guards warm returns while verifying the owner, then resolves for %s", async owner => {

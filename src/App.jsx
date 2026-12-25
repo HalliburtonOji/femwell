@@ -59,8 +59,21 @@ const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive, accountId
 const PAGE_ALIASES = { CommunityMP8: "Community", terms: "Terms", privacy: "Privacy", SkinHairLegacy: "SkinHair" };
 const pageNameFromPath = (pathname) => {
   const seg = pathname === "/" ? mainPageKey : pathname.replace(/^\//, "").split("/")[0];
+  if (KEEP_ALIVE.includes(seg) && !["/" + seg, "/" + seg + "/"].includes(pathname)) return "";
   return PAGE_ALIASES[seg] || seg;
 };
+
+// The persistent tabs sit outside the normal, case-insensitive Router match.
+// Canonicalise only a complete tab path, preserving the original deep link.
+function AppRoute() {
+  const { pathname, search, hash, state } = useLocation();
+  const key = pathname.toLowerCase().replace(/\/$/, "");
+  const tab = KEEP_ALIVE.find(name => key === "/" + name.toLowerCase());
+  if (tab && pathname !== "/" + tab) {
+    return <Navigate replace to={{ pathname: "/" + tab, search, hash }} state={state} />;
+  }
+  return <AuthenticatedApp />;
+}
 
 const LayoutWrapper = ({ children, currentPageName }) => Layout ?
   <Layout currentPageName={currentPageName}>{children}</Layout>
@@ -495,7 +508,7 @@ function App() {
             <Route path="/privacy" element={<Privacy />} />
             <Route path="/Terms"   element={<Terms />} />
             <Route path="/terms"   element={<Terms />} />
-            <Route path="*" element={<AuthenticatedApp />} />
+            <Route path="*" element={<AppRoute />} />
           </Routes>
           </Suspense>
         </Router>

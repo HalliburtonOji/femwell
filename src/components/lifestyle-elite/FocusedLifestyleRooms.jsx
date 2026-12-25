@@ -162,7 +162,11 @@ export const TOPIC_STARTS = {
   },
 };
 
-export default function FocusedLifestyleRooms({ active, onClose, onNavigate, user, profile, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview, initialRoom, initialTopic }) {
+export function validGoodLifeRoom(name) {
+  return ROOMS.some(([room]) => room === name);
+}
+
+export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onFullRoom, user, profile, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview, initialRoom, initialTopic, initialReturn }) {
   const [room,setRoom]=useState(() => ROOMS.some(([name]) => name === initialRoom) ? initialRoom : "Becoming");
   const [choices,setChoices]=useState(() => ({ [room]: initialTopic }));
   const [turns,setTurns]=useState({}), [visibleCounts,setVisibleCounts]=useState({});
@@ -173,6 +177,10 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const [item,setItem]=useState(null), [saving,setSaving]=useState(false), [saveError,setSaveError]=useState("");
   const [intention,setIntention]=useState(BLUEPRINTS.Money.INTENTIONS[0]), [goalStatus,setGoalStatus]=useState(""), [goalBusy,setGoalBusy]=useState(false);
   const sheet=useRef(null), positions=useRef({}), pending=useRef(false), owner=useRef(user?.id);
+  const returning = useRef(initialReturn?.room === room && initialReturn?.topic === initialTopic
+    ? { room, owner: user?.id, scrollTop: initialReturn.scrollTop }
+    : null);
+  const fullRoom = useRef(null);
   owner.current=user?.id;
   // One catalogue edition shared across all rooms. Its 500-row history belongs
   // behind the optional Browse disclosure, not to every room opening.
@@ -201,7 +209,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const matches=topic.kws?.length ? pool.filter(row=>d.hasAny(row,topic.kws)) : pool;
   // A chosen topic stays chosen even when it has one or no matching pieces.
   // The existing All reads choice exposes the rest of the eligible room.
-  const candidates=room === "Kindred" && topic.key === "solitude" ? [] : matches;
+  const candidates=topic.editorialOnly ? [] : matches;
   const first=d.rotateDaily(candidates,6), ordered=[...first,...candidates.filter(row=>!first.some(other=>other.id===row.id))];
   const rows=ordered.slice(0,visibleCounts[`${room}:${topic.key}`] || 3);
   const draftSlot=ROOM_DRAFT[room];
@@ -281,10 +289,23 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const followInternal = (event, href) => {
     if (!onNavigate || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
+    if (onFullRoom && href === `/${room}`) {
+      returning.current = { room, owner: user?.id, scrollTop: sheet.current?.scrollTop || 0 };
+      onFullRoom(room, topic.key, returning.current.scrollTop);
+      return;
+    }
     onClose();
     onNavigate(href);
   };
-  return <FocusedLifestyleSheet title={item ? item.title : visualEdition ? room : "Life’s rooms"} eyebrow={item ? `Good life · ${room}` : visualEdition ? "Good life · Life’s rooms" : "The rest of your life"} room="good" active={active} onClose={onClose} contentRef={sheet}
+  const restoreFullRoom = event => {
+    const previous = returning.current;
+    returning.current = null;
+    if (!previous || previous.owner !== user?.id || previous.room !== room || !sheet.current || !fullRoom.current?.isConnected) return;
+    event.preventDefault();
+    sheet.current.scrollTop = previous.scrollTop;
+    fullRoom.current.focus({ preventScroll: true });
+  };
+  return <FocusedLifestyleSheet title={item ? item.title : visualEdition ? room : "Life’s rooms"} eyebrow={item ? `Good life · ${room}` : visualEdition ? "Good life · Life’s rooms" : "The rest of your life"} room="good" active={active} onClose={onClose} contentRef={sheet} onOpenAutoFocus={restoreFullRoom}
     footer={item && <><button className="fw-focused-button" onClick={()=>setItem(null)}><ArrowLeft size={16}/>Back to {room}</button>{item.saveable !== false && <button className="fw-focused-button" onClick={save} disabled={saving} aria-pressed={isSaved(item)}><Bookmark size={16}/>{saving ? "Saving…" : isSaved(item) ? "Saved" : "Save"}</button>}</>}>
     {item ? <div className={visualEdition ? "fw-life-article" : undefined}><FocusedCardContents item={item} publishedHref={item.id === roomDraft?.id ? publishedHref : undefined} onOpenPublished={openPublished} room={visualEdition && ["article","guide"].includes(item.type) ? "read-ideas" : "good"}/>{saveError && <p role="alert" className="fw-focused-note">{saveError}</p>}{!focusedSourceParagraphs(item).length && !item.audioSrc && !item.videoSrc && !item.youtubeId && !item._raw?.content_url && !item._raw?.source_url && item.actions?.map(action=><button key={action.label} className="fw-focused-button" onClick={()=>{onClose();action.onClick?.(item);}}>{action.label}</button>)}</div> : <div className={visualEdition ? "fw-life-preview" : undefined} data-life-room={visualEdition ? room.toLowerCase() : undefined} style={visualEdition ? {"--good-accent":accent,"--good-wash":wash} : undefined}>
       {visualEdition ? <>
@@ -305,7 +326,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
         <label className="fw-focused-note" htmlFor="fw-life-room">Room</label><select id="fw-life-room" className="fw-focused-button" style={{width:"100%",margin:"5px 0 20px"}} value={room} onChange={event=>switchRoom(event.target.value)}>{ROOMS.map(([name])=><option key={name}>{name}</option>)}</select>
         <div className="fw-focused-room-bar"><span className="fw-focused-room-mark"><RoomIcon size={20}/></span><h2>{room}</h2><Flower2 size={17} color="#A8893F" aria-hidden="true"/></div>
       </>}
-      <a className={visualEdition ? "fw-life-full-room" : "fw-focused-button"} href={`/${room}`} onClick={event=>followInternal(event,`/${room}`)}>
+      <a ref={fullRoom} className={visualEdition ? "fw-life-full-room" : "fw-focused-button"} href={`/${room}`} onClick={event=>followInternal(event,`/${room}`)}>
         <span>Open full {room} room</span><ArrowRight size={17} aria-hidden="true"/>
       </a>
       {prompt && (!visualEdition || roomDraft) ? visualEdition && roomDraft

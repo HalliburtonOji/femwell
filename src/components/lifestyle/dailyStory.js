@@ -59,7 +59,7 @@ export async function fetchStoryChapters(seriesKey) {
 
 function incomplete(value) {
   return !value || value.error || value.failed || value.partial || value.partialFailure ||
-    value.ok === false || value.success === false || ["partial", "failed", "error"].includes(value.status);
+    value.ok === false || value.success === false || value.confirmed === false || value.saved === false || ["partial", "failed", "error"].includes(value.status);
 }
 
 function publicChapter(row) {

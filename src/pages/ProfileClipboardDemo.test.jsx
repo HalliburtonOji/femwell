@@ -48,6 +48,49 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("hides an open edit during account verification and restores the same owner’s unsaved field", async () => {
+    const view = show();
+    fireEvent.click(await screen.findByRole("button", { name: /City.*Bath/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Your city" }), { target: { value: "Leeds" } });
+    let finish;
+    api.entities.UserProfile.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    await act(async () => finish([profile]));
+    expect(await screen.findByRole("textbox", { name: "Your city" })).toHaveValue("Leeds");
+    api.viewer = "another";
+    api.auth.me.mockResolvedValue({ id: "another" });
+    api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, id: "another-profile", user_id: "another" }]);
+    view.rerender(page());
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["SkinHair", "Deals", "Events"])("returns focus from %s after fresh verification", async destination => {
+    function WarmProfile() {
+      const { pathname } = useLocation();
+      const navigate = useNavigate();
+      return <>
+        <ProfileClipboardDemo routeActive={pathname === "/Profile"} />
+        {pathname !== "/Profile" && <button onClick={() => navigate(-1)}>Back from {pathname}</button>}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile"]}><WarmProfile /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    const opener = screen.getAllByRole("link").find(link => link.pathname === "/" + destination);
+    fireEvent.click(opener);
+    const back = button("Back from /" + destination);
+    let resolve;
+    api.auth.me.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(back);
+    expect(opener.closest("[inert]")).toBeTruthy();
+    expect(opener).not.toHaveFocus();
+    await act(async () => resolve({ id: "owner" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
   it("joins the startup read once and refreshes only after a verified cached return", async () => {
     const startupProfiles = vi.fn().mockResolvedValue([profile]);
     render(<MemoryRouter><ProfileClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);

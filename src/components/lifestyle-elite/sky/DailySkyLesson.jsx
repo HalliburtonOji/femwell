@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { keepSkyNote, readPrivateNotes } from "./skyNoteReceipt";
 import { ArrowLeft, ArrowRight, Bookmark, Check, PenLine, Play, Pause, Moon } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { saveItem, removeSavedItem, parseSavedMeta } from "@/lib/savedItems";
@@ -238,11 +239,73 @@ function LessonDeck({userId,moon,direction,previewRoute,human,calmLayout}) {
 export function PrivateSkyNotes({userId,moon}) {
   return <PrivateSkyNotesBody key={userId || "signed-out"} userId={userId} moon={moon}/>;
 }
-function PrivateSkyNotesBody({userId,moon}) {
-  const [notes,setNotes]=useState([]);const [draft,setDraft]=useState("");const [busy,setBusy]=useState(false);const [status,setStatus]=useState("");const [error,setError]=useState(false);const [attempt,setAttempt]=useState(0);
-  const active=useRef(true);const pending=useRef(false);
-  useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
-  useEffect(()=>{let cancelled=false;if(!userId){setNotes([]);return;}readSkyOwnedRows(base44.entities.SkyNote,{user_id:userId},"-created_date",40).then(rows=>{if(!cancelled){setNotes(current=>[...current.filter(note=>note.user_id===userId && !rows.some(row=>row.id===note.id)),...rows]);setError(false);}}).catch(()=>{if(!cancelled)setError(true);});return()=>{cancelled=true;};},[userId,attempt]);
-  const write=async event=>{event.preventDefault();if(!userId || pending.current || !draft.trim())return;pending.current=true;setBusy(true);setStatus("");try{await requireSkyOwner(userId);if(!active.current)return;const now=new Date().toISOString();const row=await base44.entities.SkyNote.create({user_id:userId,text:draft.trim(),moon_phase:moon?.name || "",date:localSkyDay(),created_at:now,updated_at:now});await requireSkyOwner(userId);if(!active.current)return;if(!row?.id || row.user_id!==userId)throw new Error("Note wasn't confirmed");setNotes(current=>[row,...current]);setDraft("");setStatus("A moment kept in your Sky diary.");}catch{if(active.current)setStatus("Couldn’t keep this note. Your words are still here.");}finally{pending.current=false;if(active.current)setBusy(false);}};
-  return <Card className="daily-sky" style={{marginTop:18,padding:"18px"}}><Eyebrow cw="lavender" align="left">In your own words</Eyebrow><Title align="left" size={26}>A moment under this sky.</Title><form className="daily-sky-form" onSubmit={write}><label htmlFor="private-sky-note">Anything you’d like to keep?</label><textarea id="private-sky-note" readOnly={busy} rows={2} maxLength={4000} value={draft} onChange={event=>setDraft(event.target.value)}/><button disabled={!userId || busy || !draft.trim()}>{busy ? "Keeping…" : "Keep in Sky diary"}</button></form>{!userId && <p>Sign in to keep your own notes.</p>}{status && <p role="status">{status}</p>}{error ? <p role="alert">Your diary couldn’t load. <button onClick={()=>setAttempt(n=>n+1)}>Try again</button></p> : <>{notes.filter(note=>note.user_id===userId).slice(0,2).map(note=><details key={note.id} className="daily-sky-kept-note"><summary>{note.date || "A moment kept"} · your note</summary><p>{note.text}</p></details>)}{notes.filter(note=>note.user_id===userId).length>2 && <details className="daily-sky-kept-note"><summary>Earlier moments · {notes.filter(note=>note.user_id===userId).length-2}</summary>{notes.filter(note=>note.user_id===userId).slice(2).map(note=><div key={note.id}><small>{note.date}</small><p>{note.text}</p></div>)}</details>}</>}</Card>;
+function PrivateSkyNotesBody({ userId, moon }) {
+  const [notes, setNotes] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const active = useRef(false);
+  const pending = useRef(null);
+  const writing = useRef(false);
+
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    const current = () => active.current && !cancelled;
+    readPrivateNotes(userId, current).then(rows => {
+      if (!current()) return;
+      setNotes(previous => [...previous.filter(note => !rows.some(row => row.id === note.id)), ...rows]);
+      setError(false);
+    }).catch(() => { if (current()) setError(true); });
+    return () => { cancelled = true; };
+  }, [userId, attempt]);
+
+  const write = async event => {
+    event.preventDefault();
+    if (!userId || writing.current || !draft.trim()) return;
+    writing.current = true;
+    setBusy(true);
+    setStatus("");
+    try {
+      const row = await keepSkyNote(userId, draft.trim(), moon?.name, pending, () => active.current);
+      if (!active.current) return;
+      setNotes(previous => [row, ...previous.filter(note => note.id !== row.id)]);
+      setDraft("");
+      setStatus("A moment kept in your Sky diary.");
+    } catch {
+      if (active.current) setStatus("Couldn’t confirm this note. Your words are still here. Try again.");
+    } finally {
+      writing.current = false;
+      if (active.current) setBusy(false);
+    }
+  };
+  return (
+    <Card className="daily-sky" style={{ marginTop: 18, padding: "18px" }}>
+      <Eyebrow cw="lavender" align="left">In your own words</Eyebrow>
+      <Title align="left" size={26}>A moment under this sky.</Title>
+      <form className="daily-sky-form" onSubmit={write}>
+        <label htmlFor="private-sky-note">Anything you’d like to keep?</label>
+        <textarea id="private-sky-note" readOnly={busy || !!pending.current} rows={2} maxLength={4000}
+          value={draft} onChange={event => setDraft(event.target.value)} />
+        <button disabled={!userId || busy || !draft.trim()}>{busy ? "Keeping…" : "Keep in Sky diary"}</button>
+      </form>
+      {!userId && <p>Sign in to keep your own notes.</p>}
+      {status && <p role="status">{status}</p>}
+      {error && <p role="alert">Your diary couldn’t load. <button onClick={() => setAttempt(n => n + 1)}>Try again</button></p>}
+      {notes.slice(0, 2).map(note => <details key={note.id} className="daily-sky-kept-note">
+        <summary>{note.date || "A moment kept"} · your note</summary><p>{note.text}</p>
+      </details>)}
+      {notes.length > 2 && <details className="daily-sky-kept-note">
+        <summary>Earlier moments · {notes.length - 2}</summary>
+        {notes.slice(2).map(note => <div key={note.id}><small>{note.date}</small><p>{note.text}</p></div>)}
+      </details>}
+    </Card>
+  );
 }

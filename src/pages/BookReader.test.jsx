@@ -23,6 +23,10 @@ vi.mock("@/components/lifestyle/DailyStoryReader", async (importOriginal) => ({ 
     {props.source.items.length > 14 && <button onClick={() => props.onChapterReached(14)}>Reach warned chapter</button>}
     {props.onChapterFinished && <button onClick={() => props.onChapterFinished(0)}>Finish first chapter</button>}
     <button onClick={() => props.onMarks({ currentIndex: 1, bookmarks: [{ chapterIndex: 0, ts: 1 }] })}>Mark second chapter</button>
+    <button onClick={() => props.onMarks({ currentIndex: 0, bookmarks: [
+      { chapterId: "ch-2", chapterIndex: 0, ts: 1 },
+      { chapterId: "missing", chapterIndex: 0, ts: 2 },
+    ] })}>Report shifted marks</button>
     <button onClick={props.onReflect}>Reflect on where you are</button>
     <output aria-label="Requested chapter">{props.goToChapter?.index}</output>
   </article>
@@ -87,6 +91,32 @@ describe("daily marks at British summer-time midnight", () => {
     expect(localStorage.getItem(readerKey("other", "105", "schedule"))).toBeNull();
   });
 
+  it("uses verified bookmark identity and ignores a more recent missing chapter", async () => {
+    open(105);
+    fireEvent.click(await screen.findByRole("button", { name: "Report shifted marks" }));
+    expect(screen.getByText("Your bookmark · Chapter 2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Go to your mark" }));
+    expect(screen.getByLabelText("Requested chapter")).toHaveTextContent("1");
+  });
+
+  it("keeps partial account results away from private marks", async () => {
+    api.me.mockResolvedValue({ id: "reader", partial: true });
+    open(105);
+    const reader = await screen.findByRole("article", { name: "Controlled book reader" });
+    expect(reader).not.toHaveAttribute("data-owner");
+    expect(screen.queryByText("Your two marks")).toBeNull();
+    expect(localStorage.getItem(readerKey("reader", "105", "schedule"))).toBeNull();
+  });
+
+  it("keeps a partial book excerpt closed until verified retry", async () => {
+    api.invoke.mockResolvedValueOnce({ data: { partial: true, text: fullText, gutenberg_id: 105 } });
+    open(105);
+    const retry = await screen.findByRole("button", { name: /Tap to try again/ });
+    expect(screen.queryByRole("article")).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole("article")).toBeVisible();
+  });
+
   it("keeps each account’s schedule separate when the reader changes", async () => {
     localStorage.setItem("fw_dailyread_start_105", "2020-01-01");
     const view = open(105);
@@ -149,6 +179,24 @@ describe("Ideas-only reader margin preview", () => {
     expect(await screen.findByText(destination)).toBeVisible();
     expect(api.me).toHaveBeenCalledWith({fresh:true});
   });
+  it.each([["reader", "Planner day"], ["other", "Books shelf"]])(
+    "verifies the active owner %s before returning a planned book", async (owner, destination) => {
+      const search = "?gutenberg_id=105&appearance=calm&from=lifestyle-main";
+      const plannerReturn = { ownerId: "reader", source: "books", ref: "gutenberg:105", date: "2027-01-10", item: "book" };
+      render(<MemoryRouter initialEntries={["/Planner", { pathname: "/BookReader", search, state: { plannerReturn } }]}>
+        <Routes>
+          <Route path="/BookReader" element={<BookReader />} />
+          <Route path="/Planner" element={<p>Planner day</p>} />
+          <Route path="/Lifestyle" element={<p>Books shelf</p>} />
+        </Routes>
+      </MemoryRouter>);
+      await screen.findByRole("article");
+      api.me.mockResolvedValue({ id: owner });
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(await screen.findByText(destination)).toBeVisible();
+      expect(api.me).toHaveBeenCalledWith({ fresh: true });
+    },
+  );
   it("opens an archived club edition in the clean reader and returns to its exact discussion", async () => {
     api.picks.mockImplementation(async (query) => query.pick_key === "archived-a"
       ? [{ ...active, pick_key: "archived-a", active: false }]

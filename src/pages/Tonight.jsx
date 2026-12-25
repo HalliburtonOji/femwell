@@ -78,7 +78,7 @@ const RITUALS = [
 
 function verifiedSky(rows, owner, date) {
   const bad = value => !value || value.error || value.failed || value.partial || value.partialFailure ||
-    value.ok === false || value.success === false || ["failed", "error", "partial"].includes(value.status);
+    value.ok === false || value.success === false || value.confirmed === false || value.saved === false || ["failed", "error", "partial"].includes(value.status);
   if (!Array.isArray(rows) || bad(rows) || rows.length > 1) throw new Error("Sky unavailable");
   if (!rows.length) return null;
   const row = rows[0];

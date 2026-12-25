@@ -51,7 +51,8 @@ import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
-import { loggerReceipt } from "@/components/manualLogger";
+import { loggerReceipt, readWater, readManualDay, syncWater } from "@/components/manualLogger";
+import { WaterNotice } from "@/components/WaterNotice";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -60,12 +61,6 @@ import { loggerReceipt } from "@/components/manualLogger";
 // not a generic prompt. The rest of Today (hero, day-paragraph, Your-Day, cycle, suggestions,
 // closing) is unchanged.
 import JumpToButton from "@/components/layout/JumpToButton";
-// Growth Phase-0 (Halli-approved, live): the daily loop — intention · line of the day ·
-// tiny mission · a day for you · someone like you. Additive; rides real entities. No new function.
-// The Growth Phase-0 loop — the five peer items, composed into a nested swipe-deck (below) instead of a
-// vertical stack. Each is the real GrowthLive component (writes preserved); GrowthStyles carries their keyframes.
-import { IntentionLive, LineOfDayLive, TinyMissionLive, DayOffLive, ResonanceLive } from "@/components/growth/GrowthLive";
-import { GrowthStyles } from "@/components/demos/growthKit";
 // §6.10 Clipboard Stack Slider + the nested CardDeck (slide WITHIN a board) — the shared mechanics.
 import { ClipboardSlider, Clipboard, CardDeck } from "@/components/brand/ClipboardSlider";
 // THE OMEN ENGINE (§10.2–10.5, AGREED canon) — the flagship daily almanac moment.
@@ -85,6 +80,64 @@ const PEONY = FORM_LIST.find((f) => f.key === "peony") || { key: "peony", fern: 
 const CHECKS_KEY = "fw_demo6_checks_v2";
 const SEEN_KEY = "fw_demo6_intro_seen_v1";
 const TodayBloom = memo(RichBloomV2);
+
+function TodayLoop({ userId, active, requested, onOpen }) {
+  const [deck, setDeck] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const panel = useRef(null);
+  const restoreFocus = useRef(false);
+
+  // Load at the first visit, then keep the deck mounted for drafts and swipe position.
+  useEffect(() => {
+    if (!requested || !active || deck || failed) return;
+    let current = true;
+    Promise.all([
+      import("@/components/growth/GrowthLive"),
+      import("@/components/demos/growthKit"),
+    ]).then(([cards, { GrowthStyles }]) => {
+      if (current) setDeck({ ...cards, GrowthStyles });
+    }).catch(() => {
+      if (current) setFailed(true);
+    });
+    return () => { current = false; };
+  }, [active, requested, deck, failed]);
+
+  useLayoutEffect(() => {
+    if (!deck || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (!active || document.activeElement !== document.body) return;
+    const first = panel.current?.querySelector(".fw-deck-track > div");
+    const target = first?.querySelector("button:not(:disabled)") || first?.querySelector('[tabindex="-1"]');
+    (target || panel.current)?.focus();
+  }, [active, deck]);
+
+  if (deck) {
+    const { GrowthStyles, IntentionLive, LineOfDayLive, TinyMissionLive, DayOffLive, ResonanceLive } = deck;
+    return <div ref={panel} tabIndex={-1} aria-label="Today’s loop">
+      <GrowthStyles />
+      <CardDeck accent={T.gold}>
+        <IntentionLive userId={userId} />
+        <LineOfDayLive />
+        <TinyMissionLive userId={userId} />
+        <DayOffLive userId={userId} wide />
+        <ResonanceLive wide />
+      </CardDeck>
+    </div>;
+  }
+  return <div ref={panel}>
+    {failed && <p role="alert">Couldn’t open today’s loop.</p>}
+    <button type="button" aria-disabled={requested && !failed} style={inlineBtn(T.gold)}
+      onFocus={() => { restoreFocus.current = true; }}
+      onBlur={() => { restoreFocus.current = false; }}
+      onClick={() => {
+        if (requested && !failed) return;
+        if (failed) setFailed(false);
+        else onOpen();
+      }}>
+      {failed ? "Try again" : requested ? "Opening today’s loop…" : "Open today’s loop"}
+    </button>
+  </div>;
+}
 
 async function loadTodayCalendar() {
   const [{ default: MonthRibbon }, { PlannerDayView, DayActionsSheet }] = await Promise.all([
@@ -188,7 +241,7 @@ function buildDayParagraph({ name, tod, phase, day, season, nut, journalCount, l
     const macro = nut.keyMacro && nut.keyMacro.value ? `, ${nut.keyMacro.label.toLowerCase()} ${nut.keyMacro.value}${nut.keyMacro.unit}` : "";
     food = ` You've logged ${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} (~${nut.kcal} kcal${macro}).`;
   } else {
-    food = nut.hydrationMl ? ` You've logged ${nut.hydrationMl} ml of water so far.` : ` Nothing logged yet — a warm breakfast would be a kind start.`;
+    food = nut.hydrationMl ? ` You've logged ${nut.hydrationMl} ml of fluids so far.` : ` Nothing logged yet — a warm breakfast would be a kind start.`;
   }
   let jrn;
   if (lastJournalDays === 0) jrn = ` You left a line today — thank you for telling me.`;
@@ -291,12 +344,13 @@ function buildHealthInsight({ phase, cycleDay, season, symptoms, hasCycle }) {
 }
 function buildNutritionInsight(nut, phase) {
   if (!nut) return { hook: "Nutrition unavailable", line: "Try again to check today’s meals and water.", inset: null };
-  if (!nut.hasData) return { hook: nut.hydrationMl ? `${nut.hydrationMl} ml of water today` : "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
-  const glasses = Math.round((nut.hydrationMl || 0) / 250);
+  if (!nut.hasData) return { hook: nut.hydrationMl ? `${nut.hydrationMl} ml of fluids today` : "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
+  const glasses = nut.hydrationMl / 250;
+  const target = nut.hydrationTargetMl / 250;
   const m = nut.keyMacro;
   const head = `${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} · ~${nut.kcal} kcal${m && m.value ? ` · ${m.label.toLowerCase()} ${m.value}${m.unit}` : ""}`;
   let nudge;
-  if (glasses < 4) nudge = `Water's at ${glasses} of 6 — a glass now would round out today.`;
+  if (glasses < Math.min(4, target)) nudge = `You’ve logged ${glasses} of ${target} glasses — a glass now would round out today.`;
   else if (phase === "menstrual") nudge = "Worth topping up iron this week — lentils, spinach or a little red meat.";
   else if (phase === "luteal") nudge = "Magnesium (seeds, dark chocolate) can ease the luteal wind-down.";
   else if (m && m.label === "Protein" && m.value < 40) nudge = "A protein-rich snack would keep your energy steady into the afternoon.";
@@ -332,6 +386,28 @@ function buildProgramsInsight(prog) {
   return { hook: clip(title, 38), line: (len ? `Day ${day} of ${len} · ` : `Day ${day} · `) + clip(prog.prog?.daily_activities_summary || prog.prog?.summary || "Tonight: a 10-minute body-scan to settle.", 64), inset: null };
 }
 
+async function readTodayNutrition(ownerId, day, read, owned) {
+  const [meals, hydration, targets] = await Promise.all([
+    read("meals", () => readManualDay(ownerId, day, "MealLog")),
+    read("water", () => readWater(ownerId, day)),
+    read("nutrition preferences", async () => {
+      const rows = await owned("NutritionProfile", {}, "-updated_at", 2);
+      if (rows.length > 1) throw new Error("Multiple nutrition profiles");
+      return rows;
+    }),
+  ]);
+  return { meals, hydration, targets };
+}
+
+async function todayNutritionSnapshot(ownerId, day, profile, data) {
+  const { meals, hydration, targets } = data;
+  if (!meals || !hydration) return null;
+  const hydrationTargetMl = [targets?.[0]?.hydration_target_ml, profile?.hydration_target_ml]
+    .find(value => Number.isFinite(value) && value > 0) || 2000;
+  const summary = await nutritionToday(ownerId, profile, day, { rows: { meals, hydration: [] }, hydrationTargetMl });
+  return { ...summary, hydrationMl: hydration.total };
+}
+
 function todayReader(ownerId) {
   const query = { user_id: ownerId };
   const failures = [];
@@ -345,7 +421,7 @@ function todayReader(ownerId) {
   };
   const confirmedRows = (rows, entity, fields = {}) => {
     const result = ownedRows(rows, ownerId);
-    const unconfirmed = row => row.error || row.partial || row.failed || row.ok === false || row.success === false;
+    const unconfirmed = row => !loggerReceipt(row);
     if (unconfirmed(rows) || result.length !== rows.length || new Set(result.map(row => row.id)).size !== result.length ||
       result.some(row => typeof row.id !== "string" || !row.id.trim() || unconfirmed(row) ||
       Object.entries(fields).some(([key, value]) => row[key] !== value))) {
@@ -427,6 +503,9 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   const [me, setMe] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nut, setNut] = useState(null);
+  const hydrationIds = useRef(new Set());
+  const foodRequest = useRef(0);
+  const foodReady = useRef(false);
   const mealRows = useRef([]);
   const [journal, setJournal] = useState(null);       // { count, lastDays, lastText }
   const [symptoms, setSymptoms] = useState([]);        // recent rows
@@ -505,7 +584,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   }, [uid]);
 
   useEffect(() => {
-    if (!uid || !verifiedActive || loopRequested || !loopPanel.current) return;
+    if (!uid || !verifiedActive || loopRequested || !loopPanel.current || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) setLoopRequested(true);
     }, { rootMargin: "240px" });
@@ -582,15 +661,14 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
             return confirmedRows(rows, "profile");
           }),
           read("companion", () => readCompanionRow(ownerId)),
-          read("meals", () => owned("MealLog", { day_key: day })),
-          read("water", () => owned("HydrationLog", { day_key: day })),
+          readTodayNutrition(ownerId, day, read, owned),
           read("journal", () => owned("JournalEntries", {}, "-created_date", 80)),
           read("symptoms", () => owned("SymptomLogs", {}, "-date", 40)),
           read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
           read("schedule", readSchedule),
           read("checklist", () => readTodayHabits(ownerId, day)),
         ]);
-        const [profiles, companionRow, meals, hydration, entries, recent, plans, items, checklist] = await essentials;
+        const [profiles, companionRow, nutrition, entries, recent, plans, items, checklist] = await essentials;
         if (!alive) return;
         const verified = await settingsAccount(ownerId);
         if (!alive) return;
@@ -603,12 +681,11 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
         try { setCompanion(getCompanion(ownerId)); } catch { setCompanion(null); }
         try { setCeremony(!localStorage.getItem(SEEN_KEY + ":" + ownerId)); } catch { /* local storage unavailable */ }
 
-        const snapshot = meals && hydration
-          ? await nutritionToday(ownerId, prof, day, { rows: { meals, hydration } })
-          : null;
+        const snapshot = await todayNutritionSnapshot(ownerId, day, prof, nutrition);
         if (!alive) return;
         setNut(snapshot);
-        mealRows.current = meals || [];
+        mealRows.current = nutrition.meals || [];
+        hydrationIds.current = new Set(nutrition.hydration?.water.map(row => row.id));
         setHabits(checklist);
         const last = entries?.[0];
         const lastDate = last?.session_date || String(last?.created_date || "").slice(0, 10);
@@ -631,6 +708,39 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     load();
     return () => { alive = false; };
   }, [ownerId, day, attempt]);
+
+  useEffect(() => {
+    if (!uid || !verifiedActive) return;
+    let alive = true;
+    const refresh = async () => {
+      const request = ++foodRequest.current;
+      const { read, owned, failures } = todayReader(uid);
+      try {
+        const data = await readTodayNutrition(uid, day, read, owned);
+        const snapshot = await todayNutritionSnapshot(uid, day, profile, data);
+        await settingsAccount(uid);
+        if (!alive || request !== foodRequest.current || day !== todayKey()) return;
+        mealRows.current = data.meals || [];
+        hydrationIds.current = new Set(data.hydration?.water.map(row => row.id));
+        setNut(snapshot);
+        if (failures.length) setLoadError("Some details couldn’t load.");
+      } catch {
+        if (!alive || request !== foodRequest.current) return;
+        setUid(null);
+        setLoadError("We couldn’t verify your account.");
+      }
+    };
+    const logged = event => {
+      if (event.detail?.ownerId === uid && event.detail.day === day) refresh();
+    };
+    if (foodReady.current) refresh();
+    foodReady.current = true;
+    window.addEventListener("femwell:meal-logged", logged);
+    return () => {
+      alive = false;
+      window.removeEventListener("femwell:meal-logged", logged);
+    };
+  }, [uid, verifiedActive, day, profile]);
 
   useEffect(() => {
     if (!verifiedActive || !uid || !sectionsRequested || content.sectionsReady) return;
@@ -768,13 +878,18 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     } else if (kind === "symptom") {
       setSymptoms(previous => [...result, ...previous].slice(0, 40));
     } else if (kind === "water") {
-      setNut(previous => previous && { ...previous, hydrationMl: previous.hydrationMl + result.amount_ml });
+      foodRequest.current++;
+      if (!hydrationIds.current.has(result.id)) {
+        hydrationIds.current.add(result.id);
+        setNut(previous => previous && { ...previous, hydrationMl: previous.hydrationMl + result.amount_ml });
+      }
+      syncWater(uid, day, result);
     } else if (kind === "meal") {
       const meals = [result, ...mealRows.current.filter(row => row.id !== result.id)];
       const snapshot = await nutritionToday(uid, profile, day, { rows: { meals, hydration: [] } });
       if (!current()) return;
       mealRows.current = meals;
-      setNut(previous => previous && { ...snapshot, hydrationMl: previous.hydrationMl });
+      setNut(previous => previous && { ...snapshot, hydrationMl: previous.hydrationMl, hydrationTargetMl: previous.hydrationTargetMl });
     }
   };
   const feedGarden = async (plannerItem, note = "Tended from Today", active, count = true) => {
@@ -942,7 +1057,8 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   const schedI = buildScheduleInsight(planItems, planFocus);
   const pulseI = buildPulseInsight(weekly, insightCards);
   const progI = buildProgramsInsight(prog);
-  const hydGlasses = Math.round((nut?.hydrationMl || 0) / 250);
+  const hydGlasses = (nut?.hydrationMl || 0) / 250;
+  const targetGlasses = (nut?.hydrationTargetMl || 2000) / 250;
 
   const CARDS = [
     // HEALTH — a digestible read on the user's own recent symptoms × phase ("something to know today")
@@ -959,7 +1075,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     (() => {
       const accent = T.sage;
       const action = !nut ? { type: "deeplink", Icon: Salad, label: "View meals and water", href: "/Nutrition" }
-        : (nut.hasData && hydGlasses < 6) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses }
+        : (nut.hasData && hydGlasses < targetGlasses) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses, targetGlasses }
         : { type: "sheet", sheet: "meal", Icon: nut.hasData ? Salad : Coffee, label: nut.hasData ? "Log a meal" : "Log breakfast" };
       return { key: "nutrition", section: "Nutrition", accent, Icon: Salad, tag: "Nutrition", flower: "sunflower", open: { href: "/Nutrition", label: "Open Nutrition" }, ...nutI, action };
     })(),
@@ -1060,7 +1176,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     // nutrition — real (nothing logged / hydration gap / iron nudge)
     if (!nut) out.push({ Icon: Salad, accent: T.sage, text: "Check your meals and water in Nutrition.", href: "/Nutrition" });
     else if (!nut.hasData) out.push({ Icon: Coffee, accent: T.sage, text: "No meals logged yet — a warm, iron-friendly breakfast is a kind start.", href: "/Nutrition" });
-    else if ((nut.hydrationMl || 0) < 1000) out.push({ Icon: Droplet, accent: T.sage, text: `${Math.round((nut.hydrationMl || 0) / 250)} of 6 glasses so far — a little more water would round out today.`, href: "/Nutrition" });
+    else if (nut.hydrationMl < Math.min(1000, nut.hydrationTargetMl)) out.push({ Icon: Droplet, accent: T.sage, text: `${hydGlasses} of ${targetGlasses} glasses so far — a little more water would round out today.`, href: "/Nutrition" });
     else out.push({ Icon: Leaf, accent: T.sage, text: "A few seeds or greens would lift today's iron — a 10-minute recipe is waiting.", href: "/Nutrition" });
     // journal recency — real
     const jd = journal?.lastDays;
@@ -1113,6 +1229,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
       <InkFilter />
       <style>{CLEAN_CSS}</style>
       {expired && !sheet && <DayChanged />}
+      <WaterNotice ownerId={uid} day={day} />
       {loadError && <div role="alert" style={{ padding: "12px 16px", color: C.ink }}>
         {loadError} <button style={{ minHeight: 44 }} onClick={() => setAttempt(n => n + 1)}>Try again</button>
       </div>}
@@ -1264,18 +1381,8 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
               the outer board slide. Each item is the real GrowthLive component, so every write is preserved. */}
           <Clipboard title="Today's loop" sub="swipe through your loop →" accent={T.gold} flower="camellia" idx="cb-loop">
             <div ref={loopPanel}>
-              {loopRequested ? <>
-                <GrowthStyles />
-                <CardDeck accent={T.gold}>
-                  <IntentionLive userId={uid} />
-                  <LineOfDayLive />
-                  <TinyMissionLive userId={uid} />
-                  <DayOffLive userId={uid} wide />
-                  <ResonanceLive wide />
-                </CardDeck>
-              </> : <button type="button" onClick={() => setLoopRequested(true)} style={inlineBtn(T.gold)}>
-                Open today’s loop
-              </button>}
+              <TodayLoop userId={uid} active={verifiedActive && !!uid} requested={loopRequested}
+                onOpen={() => setLoopRequested(true)} />
             </div>
           </Clipboard>
 
@@ -1487,7 +1594,7 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
   return attempt.confirmed;
 }
 
-async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem }, attempts, active) {
+async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem, glasses = 1 }, attempts, active) {
   if (!uid || !active()) throw new Error("Account unavailable");
   const day = todayKey();
   const create = (entity, fields) => createTodayEntry(entity, uid, fields, attempts, active);
@@ -1496,7 +1603,10 @@ async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem },
     if (!label) throw new Error("Missing meal");
     return create("MealLog", { day_key: day, meal_type: mealType.toLowerCase(), method: "text", raw_text: label });
   }
-  if (kind === "water") return create("HydrationLog", { day_key: day, amount_ml: 250, source: "manual" });
+  if (kind === "water") {
+    if (!Number.isInteger(glasses) || glasses < 1 || glasses > 8) throw new Error("Invalid amount");
+    return create("HydrationLog", { day_key: day, amount_ml: glasses * 250, source: "manual" });
+  }
   if (kind === "symptom") {
     const rows = [];
     for (const symptom_type of picked) rows.push(await create("SymptomLogs", { date: day, symptom_type }));
@@ -1634,7 +1744,7 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved, opener }) {
   const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onSaved, sheetKey);
   const [text, setText] = useState(draft?.text || "");
   const [picked, setPicked] = useState(draft?.picked || []);
-  const [glasses, setGlasses] = useState(3);
+  const [glasses, setGlasses] = useState(draft?.glasses || 1);
   const [mealType, setMealType] = useState(() => draft?.mealType || (hasMeals ? inferMealTypeFromTime() : "breakfast"));
   useLayoutEffect(() => {
     remember(text || picked.length ? { text, picked, mealType } : null);
@@ -1645,7 +1755,7 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved, opener }) {
   const canSave = !expired && !saved && !busy && (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
   const submit = async () => {
     if (!canSave) return;
-    if (await save(sheetKey, { cycle, text, picked, mealType })) closeTimer.current = setTimeout(onClose, 1400);
+    if (await save(sheetKey, { cycle, text, picked, mealType, glasses })) closeTimer.current = setTimeout(onClose, 1400);
   };
   const toggleChip = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
   const inputStyle = { width: "100%", boxSizing: "border-box", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: C.ink, outline: "none" };
@@ -1696,9 +1806,9 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved, opener }) {
             const stepBtn = { width: 52, height: 52, borderRadius: 14, border: `1.5px solid ${cfg.accent}`, background: "transparent", color: cfg.accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 };
             return (
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "4px 0 8px" }}>
-                <button type="button" onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
-                <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: C.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses + 1} of 6 glasses</span>
-                <button type="button" onClick={() => setGlasses((g) => Math.min(7, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
+                <button type="button" disabled={glasses <= 1} onClick={() => setGlasses((g) => Math.max(1, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
+                <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: C.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses} {glasses === 1 ? "glass" : "glasses"} · {glasses * 250} ml</span>
+                <button type="button" disabled={glasses >= 8} onClick={() => setGlasses((g) => Math.min(8, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
               </div>
             );
           })()}
@@ -1930,13 +2040,13 @@ function WaterAction({ action, accent, uid }) {
   const glasses = Math.max(0, action.startGlasses + adjustment);
   const { save, status, busy } = useTodayWrite(uid, null, "water");
   const add = async () => {
-    if (glasses < 8) await save("water", {});
+    if (glasses < action.targetGlasses) await save("water", {});
   };
   return (
     <><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `3px solid ${accent}`, borderRadius: 12, padding: "10px 13px" }}>
       <button onClick={() => setAdjustment(value => value - 1)} aria-label="One fewer" disabled={busy || glasses === 0} style={{ width: 44, height: 44, borderRadius: 12, border: `1.5px solid ${accent}`, background: "transparent", color: accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Minus size={20} strokeWidth={2.5} /></button>
-      <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of 6 glasses</span>
-      <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= 8} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
+      <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of {action.targetGlasses} glasses</span>
+      <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= action.targetGlasses} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
     </div>
     <p style={{ fontFamily: UI, fontSize: 13, lineHeight: 1.5, color: T.ink, margin: "6px 0 0" }}>
       Minus adjusts this display only. Saved drinks stay in Nutrition.

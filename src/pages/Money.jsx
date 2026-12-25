@@ -137,7 +137,8 @@ export default function Money() {
       if (!current()) return;
       if (error.message === "Account changed") {
         setKept(new Set());
-        setGoalStatus("error");
+        setGoalStatus("loading");
+        setGoalRetryKey(value => value + 1);
       } else setKeepError("That intention isn't confirmed yet. Check again before making another.");
     } finally {
       pending.current.delete(exact);

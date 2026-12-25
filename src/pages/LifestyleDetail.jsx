@@ -209,10 +209,12 @@ function Detail({ id, expectedOwner }) {
     ? requestedSection : isAudio || isVideo ? "listen" : "read";
   const savedTab = urlParams.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(urlParams.get("saved_tab")) ? urlParams.get("saved_tab") : null;
   const savedOrigin = fromLifestyleMain ? "lifestyle-main" : urlParams.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
-  const mediaReturn = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
+  const watchContext = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
+  const mediaReturn = !savedTab && watchContext;
+  const savedSource = watchContext ? ["watch-listen", String(watchContext)].filter(Boolean).join("&") : savedOrigin;
   const backTo = ideasReturn ? `/CalmLifestyleDemo?section=good&${ideasReturn}`
     : mediaReturn ? `/WatchListen?${mediaReturn}`
-    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}`
+    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedSource}`
     : fromToday ? "/Today" : `/Lifestyle?section=${originSection}`;
 
   const [sourceOwner, setSourceOwner] = useState(null);
@@ -1169,7 +1171,7 @@ function Detail({ id, expectedOwner }) {
                 return (
                   <Link
                     key={r.id}
-                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain || originSection === "listen" ? `&from=lifestyle-main${originSection !== "read" ? "&return_section=" + originSection : ""}` : ""}`}
+                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedSource}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain || originSection === "listen" ? `&from=lifestyle-main${originSection !== "read" ? "&return_section=" + originSection : ""}` : ""}`}
                     state={location.state?.lifestyleSource ? {
                       lifestyleSource: location.state.lifestyleSource,
                       lifestyleSteps: (location.state.lifestyleSteps ?? 1) + 1,

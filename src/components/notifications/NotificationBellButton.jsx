@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { Bell } from "lucide-react";
 import { C } from "@/components/brand/cleanTokens";
-import NotificationSheet, { belongsToUser } from "./NotificationSheet";
+import NotificationSheet, { ownedNotifications } from "./NotificationSheet";
 import { settingsAccount } from "@/components/profile/profileData";
 import { withTimeout } from "@/utils/safeEntity";
 
@@ -24,8 +24,8 @@ function AccountBell({ userId }) {
       const notes = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId, is_read: false }, "-sent_at", 50));
       await settingsAccount(userId);
       if (current !== request.current) return;
-      const ids = new Set(notes.filter(note => belongsToUser(note, userId) && note.is_read === false).map(note => note.id));
-      setUnreadCount(ids.size);
+      const unread = ownedNotifications(notes, userId).filter(note => note.is_read === false);
+      setUnreadCount(unread.length);
     } catch {
       if (current === request.current) setUnreadCount(0);
     }

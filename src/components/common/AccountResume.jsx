@@ -1,5 +1,5 @@
 import { createContext, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
@@ -97,9 +97,11 @@ export default function AccountResume({ children }) {
   useLayoutEffect(() => {
     const screen = dialog.current;
     if (!blocked) return;
+    document.body.dataset.fwAccountCheck = "";
     try { screen.showModal(); }
     catch { screen.open = true; }
     return () => {
+      delete document.body.dataset.fwAccountCheck;
       if (screen.close) screen.close();
       else screen.open = false;
     };
@@ -111,9 +113,13 @@ export default function AccountResume({ children }) {
         {children}
       </div>
     </AccountResumeOwner.Provider>}
-    <dialog ref={dialog} aria-label="Account check" onCancel={event => event.preventDefault()}
+    {blocked && createPortal(<dialog ref={dialog} className="fw-account-check" aria-label="Account check" onCancel={event => event.preventDefault()}
+      onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
       style={{ position: "fixed", inset: 0, width: "100%", height: "100%", maxWidth: "none",
-        maxHeight: "none", margin: 0, border: 0, background: "#F5F4F1", color: "#402D46", zIndex: 2147483647 }}>
+        maxHeight: "none", margin: 0, border: 0, background: "#F5F4F1", color: "#402D46", zIndex: 2147483647,
+        pointerEvents: "auto" }}>
+      {/* Sheets can be siblings of the app root, outside its inert wrapper. */}
+      <style>{"body[data-fw-account-check] > :not(.fw-account-check) { visibility: hidden !important; }"}</style>
       <div style={{ minHeight: "100%", display: "grid", placeContent: "center", textAlign: "center" }}>
         {state === "pending" && <p role="status">Checking your account…</p>}
         {state === "failed" && <>
@@ -125,6 +131,6 @@ export default function AccountResume({ children }) {
           <button style={{ minHeight: 44 }} onClick={() => window.location.reload()}>Reload FemWell</button>
         </>}
       </div>
-    </dialog>
+    </dialog>, document.body)}
   </>;
 }

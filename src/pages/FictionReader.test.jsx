@@ -64,6 +64,17 @@ describe("routed fiction from Lifestyle and older direct links", () => {
     expect(screen.getByRole("status", { name: "Destination" })).toHaveTextContent("/Saved?tab=CONTENT&appearance=calm&from=lifestyle-main");
   });
 
+  it.each(["account", "collection", "chapter"])("keeps the cover closed on an incomplete %s", async source => {
+    if (source === "account") api.me.mockResolvedValueOnce({ id: "reader", failed: true });
+    if (source === "collection") api.filter.mockResolvedValueOnce(Object.assign([first], { partial: true }));
+    if (source === "chapter") api.filter.mockResolvedValueOnce([{ ...first, chapters_json: [{ ...first.chapters_json[0], partial: true }] }]);
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The story didn't load.");
+    expect(screen.queryByText(first.title)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(first.title)).toBeVisible();
+  });
+
   it("retries a failed exact-story read once without leaving the page", async () => {
     api.filter.mockRejectedValueOnce(new Error("fixture unavailable")).mockResolvedValueOnce([first]);
     open();

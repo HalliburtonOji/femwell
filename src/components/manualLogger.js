@@ -195,7 +195,7 @@ export async function readWater(owner, day) {
 
 // Keep the original timestamp across retries, including after closing a form.
 const unconfirmed = new Map();
-export async function saveManualLog(owner, name, fields, active) {
+export async function saveManualLog(owner, name, fields, active, { readback = false } = {}) {
   const key = JSON.stringify([owner, name, fields]);
   const entity = base44.entities[name];
   await checkOwner(owner);
@@ -205,11 +205,12 @@ export async function saveManualLog(owner, name, fields, active) {
   const retry = !!attempt;
   if (!attempt) {
     const stamp = nowISO();
-    attempt = { data: { user_id: owner, ...fields, logged_at: stamp, created_at: stamp } };
+    attempt = { data: { user_id: owner, ...fields, ...(name === "MealTemplates" ? {} : { logged_at: stamp }), created_at: stamp } };
     unconfirmed.set(key, attempt);
   }
   attempt.busy = true;
-  const matches = row => validRow(row, owner) && Object.entries(fields).every(([field, value]) => row[field] === value);
+  const matches = row => validRow(row, owner) && Object.entries(fields).every(([field, value]) =>
+    row[field] === value || (readback && value && typeof value === "object" && JSON.stringify(row[field]) === JSON.stringify(value)));
   try {
     let row;
     if (retry) {
@@ -227,11 +228,19 @@ export async function saveManualLog(owner, name, fields, active) {
     if (!row) {
       row = await entity.create(attempt.data);
       if (row?.id) attempt.id = row.id;
+      if (readback) {
+        await checkOwner(owner);
+        if (!active() || !matches(row)) throw new Error("Unconfirmed save");
+        const rows = await withTimeout(entity.filter({ user_id: owner, id: row.id }, undefined, 2));
+        if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length !== 1 ||
+            rows[0]?.id !== row.id || !matches(rows[0])) throw new Error("Unconfirmed save");
+        row = rows[0];
+      }
     }
     await checkOwner(owner);
     if (!active() || !matches(row)) throw new Error("Unconfirmed save");
     unconfirmed.delete(key);
-    window.dispatchEvent(new CustomEvent("femwell:meal-logged", { detail: { ownerId: owner, day: fields.day_key } }));
+    if (fields.day_key) window.dispatchEvent(new CustomEvent("femwell:meal-logged", { detail: { ownerId: owner, day: fields.day_key } }));
     return row;
   } finally {
     attempt.busy = false;

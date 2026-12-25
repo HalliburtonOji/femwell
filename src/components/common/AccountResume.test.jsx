@@ -14,6 +14,24 @@ beforeEach(() => {
 });
 
 describe("account checks on return", () => {
+  it("keeps the recovery panel outside a sheet’s hidden root and restores pointer input", async () => {
+    me.mockRejectedValueOnce(new Error("offline"));
+    const { container } = show();
+    container.setAttribute("aria-hidden", "true");
+    document.body.style.pointerEvents = "none";
+    try {
+      restore();
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      expect(retry.closest("[aria-hidden=true]")).toBeNull();
+      expect(retry.closest("dialog")).toHaveStyle({ pointerEvents: "auto" });
+      expect(container).toHaveStyle({ visibility: "hidden" });
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      document.body.style.pointerEvents = "";
+    }
+  });
+
   it("conceals drafts before the page is cached and checks once on return", async () => {
     show();
     const draft = screen.getByText("Private draft");

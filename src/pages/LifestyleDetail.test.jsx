@@ -299,6 +299,25 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(screen.getByRole("button", { name: "Go back" }));
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Today"));
   });
+  it.each(["editorial_reviewed_at", "rights_confirmed_at"])("withholds a direct editorial read without %s", async field => {
+    api.items.mockResolvedValue([{ ...reviewedEdition, [field]: null }]);
+    open();
+    await screen.findByText("That article isn't here.");
+    expect(screen.queryByText("Third paragraph & its full ending.")).toBeNull();
+    expect(api.expand).not.toHaveBeenCalled();
+  });
+
+  it("keeps a reviewed archive edition readable but excludes an unreviewed neighbour", async () => {
+    api.items.mockImplementation(async query => query.id ? [reviewedEdition] : [
+      { ...reviewedEdition, id: "draft", title: "Unreleased editorial", editorial_reviewed_at: null },
+      { ...reviewedEdition, id: "other", title: "Reviewed editorial" },
+      { ...article, id: "archived", title: "Older published read" },
+    ]);
+    open();
+    await screen.findByRole("link", { name: /Reviewed editorial/ });
+    expect(screen.queryByRole("link", { name: /Unreleased editorial/ })).toBeNull();
+    expect(screen.getByText("Third paragraph & its full ending.")).toBeVisible();
+  });
   it('asks for published neighbours and drops non-published rows even if a response includes them',async()=>{
     api.items.mockImplementation(async q=>q.id ? [article] : [
       {...article,id:'review',title:'Unreviewed neighbour',status:'NEEDS_REVIEW'},
@@ -436,6 +455,8 @@ describe('complete article and last-place recovery',()=>{
     await waitFor(()=>expect(screen.getByTestId('path')).toHaveTextContent('/Saved?tab=LIFESTYLE&appearance=calm&from=lifestyle-main'));
   });
   it.each([
+    ["from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7&via=saved&saved_tab=LIFESTYLE&next=evil",
+      "/Saved?tab=LIFESTYLE&appearance=calm&from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7"],
     ["from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7", "/WatchListen?mode=listen&length=mid&limit=12&item=pod-7"],
     ["from=lifestyle-ideas&via=saved&saved_tab=CONTENT", "/Saved?tab=CONTENT&appearance=calm&from=lifestyle-ideas"],
     ["via=saved&saved_tab=LIFESTYLE", "/Saved?tab=LIFESTYLE&appearance=calm&from=saved"],

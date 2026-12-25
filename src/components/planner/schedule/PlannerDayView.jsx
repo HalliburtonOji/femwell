@@ -2,17 +2,15 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, Plus, X, Check, Trash2, Footprints, Pill, CalendarClock, ListChecks, Stethoscope, CalendarDays, Utensils } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { openLogger } from "@/components/loggerState";
 import { phaseForDay } from "@/hooks/useCycleDay";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
 import { plannerBlockPatch, plannerItemToBlock } from "@/components/planner-v2/plannerItems";
-import { withTimeout } from "@/utils/safeEntity";
+import { changePlannerRow, plannerPageSize, readPlannerDay } from "@/components/planner-elite/plannerDay";
 
 const TYPES = { habit: Footprints, task: ListChecks, med: Pill, event: CalendarClock };
 const tones = { habit: PHASE_CLEAN.follicular, task: PHASE_CLEAN.luteal, med: C.crimson, event: C.gold };
 const hours = Array.from({ length: 18 }, (_, i) => i + 6);
-const readLimit = 200;
 const cap = value => value.charAt(0).toUpperCase() + value.slice(1);
 const toISO = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const hourText = hour => `${hour % 12 || 12} ${hour < 12 ? "AM" : "PM"}`;
@@ -33,32 +31,15 @@ function phaseForDateISO(cycle, dateISO) {
   return phaseForDay(day, cycle.periodLen || 5, len);
 }
 
-async function assertOwner(userId) {
-  if (!userId || (await withTimeout(base44.auth.me(), 3500, "Account check"))?.id !== userId) {
-    throw new Error("Account unavailable");
-  }
-}
-
-async function readRows(userId, date, id) {
-  await assertOwner(userId);
-  const query = { user_id: userId, date, ...(id ? { id } : {}) };
-  const rows = await withTimeout(
-    base44.entities.PlannerItems.filter(query, "-created_date", id ? 2 : readLimit),
-    5000, "Schedule read",
-  );
-  await assertOwner(userId);
-  if (!Array.isArray(rows) || (id && rows.length > 1) || rows.some(row =>
-    !row?.id || row.user_id !== userId || row.date !== date || (id && row.id !== id)
-  )) throw new Error("Unexpected schedule response");
-  return rows;
-}
-
 // Keep unrelated fields and unrecognised legacy values intact. The existing
 // Planner adapter encodes type and duration in notes for the current schema.
 function changesFor(block, draft) {
   const patch = {};
   if (draft.title !== block.title) patch.title = draft.title.trim();
-  if (draft.hour !== block.hour) patch.time = hourTime(draft.hour);
+  if (draft.hour !== block.hour) {
+    patch.time = hourTime(draft.hour);
+    if (block._raw.start_time) patch.start_time = patch.time;
+  }
   if (draft.done !== block.done) patch.is_completed = draft.done;
   if (draft.type !== block.type || draft.duration !== block.duration) {
     const encoded = plannerBlockPatch(draft);
@@ -69,34 +50,6 @@ function changesFor(block, draft) {
     }
   }
   return patch;
-}
-
-const checkedFields = ["title", "time", "start_time", "category", "duration_minutes", "notes", "is_completed", "source", "ref", "repeat"];
-function matches(row, expected) {
-  return !!row && checkedFields.every(field => row[field] === expected[field]);
-}
-
-async function persistBlock(block, draft, stillOpen, attemptedDelete) {
-  const original = block._raw;
-  const { user_id: userId, date, id } = original;
-  const patch = draft && changesFor(block, draft);
-  const [current] = await readRows(userId, date, id);
-  // If a previous write reached the server but its response was lost, a
-  // retry can confirm the requested result without repeating the mutation.
-  if (!draft && !current && attemptedDelete.current) return null;
-  if (draft && matches(current, { ...original, ...patch })) return plannerItemToBlock(current);
-  if (!matches(current, original) || current.updated_date !== original.updated_date ||
-      current.updated_at !== original.updated_at) {
-    throw new Error("This plan changed. Close the editor and reload the day before trying again.");
-  }
-  if (!stillOpen()) throw new Error("Editor closed");
-  if (!draft) attemptedDelete.current = true;
-  const write = draft ? base44.entities.PlannerItems.update(id, patch) : base44.entities.PlannerItems.delete(id);
-  await withTimeout(write, 6000, "Schedule update");
-  const [confirmed] = await readRows(userId, date, id);
-  if (!draft && !confirmed) return null;
-  if (draft && matches(confirmed, { ...original, ...patch })) return plannerItemToBlock(confirmed);
-  throw new Error("The change couldn’t be confirmed. Try again.");
 }
 
 // The calendar owns the outer modal. Radix keeps focus within each inner
@@ -136,7 +89,7 @@ function DaySchedule({ dateISO, userId, returnTarget, onClose }) {
   const isToday = dateISO === toISO(now);
   useEffect(() => {
     let alive = true;
-    readRows(userId, dateISO).then(rows => {
+    readPlannerDay(userId, dateISO, undefined, 0, { strict: true }).then(rows => {
       if (alive) setBlocks(rows.map(plannerItemToBlock));
     }).catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
@@ -181,7 +134,7 @@ function DaySchedule({ dateISO, userId, returnTarget, onClose }) {
           <button type="button" style={secondary} onClick={retry}>Try again</button>
         </div> : !blocks ? <p role="status">Loading this day’s plans…</p> : <>
           <p style={{ color: C.slate }}>Tap a block to edit. Tap a free hour to add.</p>
-          {blocks.length === readLimit && <p role="status">Showing the latest {readLimit} plans. Check Planner for the full day.</p>}
+          {blocks.length === plannerPageSize && <p role="status">Showing the latest {plannerPageSize} plans. Check Planner for the full day.</p>}
           {[...new Set([...hours, ...blocks.map(block => block.hour)])].sort((a, b) => a - b).map(hour =>
             <ScheduleHour key={hour} hour={hour} blocks={blocks.filter(block => block.hour === hour)}
               isCurrent={isToday && hour === now.getHours()} currentMinute={now.getMinutes()}
@@ -226,7 +179,7 @@ function BlockEditSheet({ block, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
   const pending = useRef(false);
-  const attemptedDelete = useRef(false);
+  const pendingDeletes = useRef(new Set());
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -238,11 +191,13 @@ function BlockEditSheet({ block, onClose, onSaved }) {
     setBusy(true);
     setError("");
     try {
-      const result = await persistBlock(block, next, () => mounted.current, attemptedDelete);
-      if (mounted.current) onSaved(result);
+      const patch = next && changesFor(block, next);
+      const result = await changePlannerRow(block._raw, patch, pendingDeletes.current, () => mounted.current);
+      if (mounted.current) onSaved(plannerItemToBlock(result));
     } catch (error) {
       if (mounted.current) {
-        setError(error?.message?.startsWith("This plan changed") ? error.message :
+        setError(error?.message?.startsWith("This block changed") ?
+          "This plan changed. Close the editor and reload the day before trying again." :
           next ? "We couldn’t confirm your changes. Your draft is still here. Try again." :
             "We couldn’t confirm removal. Check the plan or try again.");
       }

@@ -1,6 +1,7 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { queryClientInstance } from "@/lib/query-client";
 
 const api = vi.hoisted(() => ({ me: vi.fn(), items: vi.fn(), profiles: vi.fn(), saved: vi.fn(), createProfile: vi.fn(), updateProfile: vi.fn(), remove: vi.fn(), stories: vi.fn(), readings: vi.fn(), goals: vi.fn(), createGoal: vi.fn() }));
@@ -86,6 +87,54 @@ it("does not offer a dead Read this action for a summary-only Mirror item", asyn
   fireEvent.click(document.querySelector(".fw-mirror-shelf .fw-folio-card__open"));
   expect(await screen.findByText("Only a summary is published here so far.")).toBeVisible();
   expect(screen.queryByRole("button", { name: /Read this|Open full-screen|Watch/ })).toBeNull();
+});
+
+it("keeps one matching movement pick, a truthful empty state and a rest-only choice", async () => {
+  const workout = { ...moveRead, id: "workout", title: "Strength and power workout" };
+  const yoga = { ...moveRead, id: "yoga", title: "Gentle yoga for the evening" };
+  api.items.mockResolvedValue([workout, yoga]);
+  render(<Move />);
+  const response = screen.getByText("Move your way").closest("section");
+  expect(await within(response).findByText(workout.title)).toBeVisible();
+  expect(within(response).queryByText(yoga.title)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Low but willing" }));
+  expect(within(response).getByText(yoga.title)).toBeVisible();
+  expect(within(response).queryByText(workout.title)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Foggy-headed" }));
+  expect(within(response).getByText(/No session for this feeling/)).toBeVisible();
+  expect(response.querySelector(".fw-folio-card")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Not today" }));
+  expect(within(response).getByText(/Rest counts/)).toBeVisible();
+  expect(response.querySelector(".fw-folio-card")).toBeNull();
+  expect(screen.queryByText("A movement snack")).toBeNull();
+  expect(screen.getByText("Book a walk into your day")).not.toBeVisible();
+  fireEvent.click(screen.getByText(/More ways to move/));
+  expect(screen.getByText(workout.title)).toBeVisible();
+  expect(screen.getByRole("link", { name: /Book a walk/ })).toBeVisible();
+});
+
+it("keeps Kindred's single friendship pick separate from the wider love shelf", async () => {
+  const friend = { ...moveRead, id: "friend", category: "Relationships", title: "A friendship that lasts" };
+  const love = { ...friend, id: "love", title: "Dating and marriage" };
+  api.items.mockResolvedValue([friend, love]);
+  render(<Kindred />);
+  const response = screen.getByText("What's your heart asking for?").closest("section");
+  expect(await within(response).findByText(friend.title)).toBeVisible();
+  expect(within(response).queryByText(love.title)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Family" }));
+  expect(within(response).getByText(/Nothing here just now/)).toBeVisible();
+  expect(response.querySelector(".fw-folio-card")).toBeNull();
+  fireEvent.click(screen.getByText(/More on friendship/));
+  expect(screen.getByText(love.title)).toBeVisible();
+});
+
+it.each([
+  ["Move", Move, "rest", "Not today"],
+  ["Kindred", Kindred, "solitude", "Just solitude"],
+])("keeps the chosen %s topic on entry from Good life", (room, Room, topic, label) => {
+  const state = { goodLifeReturn: { source: "/Lifestyle", room, topic } };
+  render(<MemoryRouter initialEntries={[{ pathname: "/" + room, state }]}><Room /></MemoryRouter>);
+  expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
 });
 
 it("shows an honest Move read failure and retries without hiding the movement snack", async () => {
@@ -257,11 +306,15 @@ it("keeps Nest's ritual and Retry when the library fails", async () => {
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-it("rejects hidden or partial day records and retries each source independently", async () => {
+it.each([
+  [{ hidden: true }, { partial: true }],
+  [{ confirmed: false }, { saved: false }],
+  [{ saved: false }, { confirmed: false }],
+])("rejects flagged Tonight records and retries each source independently", async (chapterFlags, skyFlags) => {
   const chapter = { id: "story", series_title: "The evening chapter", is_active: true, segment_text: "A verified chapter." };
   const sky = { id: "sky", user_id: "reader-a", reading_date: isoDay(), power_body: "A verified reading." };
-  api.stories.mockResolvedValueOnce([{ ...chapter, hidden: true }]).mockResolvedValue([chapter]);
-  api.readings.mockResolvedValueOnce([{ ...sky, partial: true }]).mockResolvedValue([sky]);
+  api.stories.mockResolvedValueOnce([{ ...chapter, ...chapterFlags }]).mockResolvedValue([chapter]);
+  api.readings.mockResolvedValueOnce([{ ...sky, ...skyFlags }]).mockResolvedValue([sky]);
   render(<Tonight />);
   await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
   expect(screen.queryByRole("button", { name: /Tonight's chapter/ })).toBeNull();

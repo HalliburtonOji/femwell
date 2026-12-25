@@ -20,9 +20,24 @@ export function validDate(value) {
     Number.isFinite(parseISO(value).getTime());
 }
 
+const failed = value => value?.error || value?.partial || value?.failed || value?.truncated ||
+  value?.has_more || value?.hasMore || value?.ok === false || value?.success === false;
+
+export function verifyTrendPage(rows, owner, limit, offset = 0) {
+  if (!Array.isArray(rows) || failed(rows) || rows.length > limit ||
+      (rows.length < limit && rows.total > offset + rows.length) ||
+      rows.some(row => typeof row?.id !== "string" || !row.id.trim() || row.user_id !== owner || failed(row)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error("Incomplete readings");
+  }
+  return rows;
+}
+
 export async function verifyOwner(owner) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!owner || account?.id !== owner) throw new Error("Account changed");
+  if (typeof owner !== "string" || !owner.trim() || account?.id !== owner || failed(account)) {
+    throw new Error("Account changed");
+  }
 }
 
 export async function readTrendRows(name, owner, from, to) {
@@ -36,9 +51,9 @@ export async function readTrendRows(name, owner, from, to) {
     const page = await withTimeout(base44.entities[name].filter(
       query, correlations ? "-created_date" : "date", limit, rows.length,
     ), 7000, name);
-    if (!Array.isArray(page) || page.length > limit) throw new Error("Trends unavailable");
+    verifyTrendPage(page, owner, limit, rows.length);
     for (const row of page) {
-      if (!row?.id || seen.has(row.id) || row.user_id !== owner || (!correlations && !validDate(row.date))) {
+      if (seen.has(row.id) || (!correlations && !validDate(row.date))) {
         throw new Error("Invalid record");
       }
       seen.add(row.id);

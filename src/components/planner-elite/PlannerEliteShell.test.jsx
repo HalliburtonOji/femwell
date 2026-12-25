@@ -1,5 +1,5 @@
 import React from "react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes, parsePlannerPhrase } from "./PlannerEliteShell";
@@ -49,6 +49,26 @@ it("opens the exact saved block on its day and returns to the original Lifestyle
   expect(mock.blocks).toHaveBeenCalledWith({user_id:"owner",date}, "-created_date", 200);
   fireEvent.click(screen.getByRole("button",{name:"Back to Lifestyle"}));
   expect(screen.getByText("Back at Books")).toBeVisible();
+});
+
+it("returns focus to the chosen source link among two same-title plans", async () => {
+  const date = "2027-01-10";
+  mock.blocks.mockImplementation(async query => query.date === date
+    ? [{ ...block, date }, { ...block, id: "other", date }] : []);
+  function Book() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate(-1)}>Reader back</button>;
+  }
+  render(<MemoryRouter initialEntries={["/Planner?date=" + date + "&item=block"]}>
+    <Routes>
+      <Route path="/Planner" element={<PlannerEliteShell />} />
+      <Route path="/BookReader" element={<Book />} />
+    </Routes>
+  </MemoryRouter>);
+  const links = await screen.findAllByRole("link", { name: /Open this book/ });
+  fireEvent.click(links[1]);
+  fireEvent.click(await screen.findByRole("button", { name: "Reader back" }));
+  await waitFor(() => expect(document.activeElement?.dataset.plannerSource).toBe("other"), { timeout: 6000 });
 });
 
 it("does not focus a foreign or missing target with the same title", async () => {

@@ -78,7 +78,7 @@ const FEELINGS = [
   { key: "tense", label: "Wound up", icon: "FeatherIcon", cw: "plum", kws: ["stretch", "mobility", "yoga", "release", "restorative", "flexibility"], line: "Let it out through your body — stretch, release, unclench. Nothing to achieve." },
   { key: "foggy", label: "Foggy-headed", icon: "Cloud", cw: "sky", kws: ["walk", "outdoor", "run", "fresh air", "cardio"], line: "Move to clear it, not to fix it. A walk changes a mood faster than a to-do list." },
   { key: "play", label: "Playful", icon: "Sparkles", cw: "blush", kws: ["dance", "barre", "fun", "beginner"], line: "Then play. Dance it out, no one's watching, no form to get right." },
-  { key: "rest", label: "Not today", icon: "Moon", cw: "lavender", kws: ["restorative", "gentle", "yoga", "breath", "stretch"], line: "Rest IS training — it's where you get stronger. Maybe just breathe and stretch, or nothing at all. That's allowed." },
+  { key: "rest", label: "Not today", icon: "Moon", cw: "lavender", kws: [], editorialOnly: true, line: "Rest counts. So does doing absolutely nothing." },
 ];
 
 // the ONE truthful cycle line — mostly mood + energy, never "you're stronger in X" (weak evidence)
@@ -130,7 +130,7 @@ const HEART = [
   { key: "family", label: "Family", icon: "Home", cw: "sage", kws: ["family", "mother", "sister", "daughter", "parent", "sibling", "caregiv", "estrange", "grandmother"], line: "Family is complicated for most of us. Closeness, distance, and everything between are all allowed.", nudge: false },
   { key: "love", label: "Love", icon: "Heart", cw: "crimson", kws: ["dating", "marriage", "partner", "romantic", "attachment", "desire", "couple", "breakup"], line: "Love, honestly — attachment and desire, not tactics. However yours looks right now.", nudge: false },
   { key: "belong", label: "To belong", icon: "HandHeart", cw: "plum", kws: ["loneli", "lonely", "belong", "community", "neighbour", "gathering", "isolat"], line: "Wanting to belong is one of the most human things there is. You're not the only one feeling it — the young feel it most of all.", nudge: true },
-  { key: "solitude", label: "Just solitude", icon: "Leaf", cw: "lavender", kws: [], line: "Then solitude it is — and that's not a lesser answer. Being good company for yourself is its own kind of full. Nothing to reach for today.", nudge: false },
+  { key: "solitude", label: "Just solitude", icon: "Leaf", cw: "lavender", kws: [], editorialOnly: true, line: "Then solitude it is — and that's not a lesser answer. Being good company for yourself is its own kind of full. Nothing to reach for today.", nudge: false },
 ];
 
 // honest, cited notes — permission, never pressure

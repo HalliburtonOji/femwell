@@ -73,6 +73,17 @@ describe("Kitchen receipts", () => {
     await expect(createKitchenRow(shop, owner, scope, () => true)).rejects.toThrow();
   });
 
+  it("rejects partial owner, list and receipt results before accepting an edit", async () => {
+    base44.auth.me.mockResolvedValueOnce({ id: owner, failed: true });
+    await expect(createKitchenRow(shop, owner, scope, () => true)).rejects.toThrow();
+    expect(shop.create).not.toHaveBeenCalled();
+    shop.filter.mockResolvedValueOnce(Object.assign([old], { partial: true }));
+    await expect(removeKitchenRow(shop, owner, { id: old.id })).rejects.toThrow();
+    expect(shop.delete).not.toHaveBeenCalled();
+    shop.create.mockResolvedValueOnce({ ...old, confirmed: false });
+    await expect(createKitchenRow(shop, owner, scope, () => true)).rejects.toThrow();
+  });
+
   it("requires a matching updated value and a confirmed removal", async () => {
     shop.update.mockResolvedValue({ ...old, is_checked: true });
     await expect(changeKitchenRow(shop, owner, { id: old.id }, { is_checked: true },
