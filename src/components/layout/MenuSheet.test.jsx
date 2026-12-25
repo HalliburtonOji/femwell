@@ -95,7 +95,27 @@ describe("Menu sheet", () => {
     }
   });
 
+  it("opens Search without launching the calendar or Jess", () => {
+    const openOverlay = vi.fn();
+    window.addEventListener("fw_open_calendar", openOverlay);
+    window.addEventListener("fw_open_assistant", openOverlay);
+    try {
+      fireEvent.click(renderMenu());
+      const menu = screen.getByRole("dialog", { name: "Menu" });
+      const search = screen.getByRole("button", { name: "Search" });
+      expect(menu).toContainElement(search);
+      fireEvent.click(search);
+      expect(screen.getByTestId("path").textContent).toBe("/Search");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(openOverlay).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("fw_open_calendar", openOverlay);
+      window.removeEventListener("fw_open_assistant", openOverlay);
+    }
+  });
+
   it.each([
+    ["Explore", "/Explore"],
     [/Log a meal/i, "/Nutrition"],
     ["Health", "/Health"],
     ["Programs", "/ProgramsHub"],

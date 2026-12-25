@@ -17,7 +17,7 @@
 // gate by data type; Planner 2nd-FAB folded into day-view + Event chip; demo-first.
 //
 // Brand: Editorial cream/plum tokens (T), Cormorant + system-sans, Lucide icons, NO EMOJI.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addDays,
   isSameMonth, parseISO, differenceInCalendarDays,
@@ -32,7 +32,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { T, SERIF, UI, SCRIPT, useEditorialFonts } from "@/components/journal/Editorial";
 import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
-import { C, CLEAN_BG } from "@/components/brand/cleanTokens";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import SwipeMonths from "./SwipeMonths";
 import { commitEntries as commitReal, writePeriod, loadProfile, loadMonthEntries } from "./loggerWrites";
 
@@ -53,11 +53,13 @@ function CornerVines({ color = T.gold }) {
 // the app's meal-photo path. Any timeout / error / 503 → we fall back to the word
 // classifier and advance, so the user is never stuck.
 const VISION_TIMEOUT_MS = 8000;
+const CALENDAR_READ_TIMEOUT_MS = 12000;
 function withTimeout(promise, ms) {
+  let timer;
   return Promise.race([
     promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("vision-timeout")), ms)),
-  ]);
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Timed out")), ms); }),
+  ]).finally(() => clearTimeout(timer));
 }
 // Downscale a data URL to a ~1000px JPEG so the payload is small (a raw multi-MB photo
 // slows/stalls the call). Resolves to the original on any failure — never throws.
@@ -83,8 +85,8 @@ function downscaleDataUrl(dataUrl, maxEdge = 1000) {
   });
 }
 
-const OX = "#7A1A12"; // oxblood — the app-wide heading colour (BRAND_IDENTITY §1)
-const CALM_FORM = { surface: "#fff", tint: "#f7f9f7", line: "#dfe6e1", ink: "#51444e", muted: "#665d63" };
+const OX = C.ink;
+const CALM_FORM = { surface: C.surface, tint: C.sunk, line: C.hair, ink: C.ink, muted: C.slate };
 const PHASE = { menstrual: "#BC2E27", follicular: "#8FAF8F", ovulatory: "#D4AF37", luteal: "#8E6E8E" };
 
 // ── the type catalogue + the LOG/PLAN gate ─────────────────────────────────────
@@ -139,12 +141,12 @@ export function cyclePhase(dateStr) {
 }
 
 // one month's 42-cell grid (the carousel slides three of these). Pure/presentational.
-function MonthGrid({ month, entries, onSelectDate }) {
+function MonthGrid({ month, entries, onSelectDate, active }) {
   const gStart = startOfWeek(startOfMonth(month), { weekStartsOn: 1 });
   const gEnd = endOfWeek(endOfMonth(month), { weekStartsOn: 1 });
   const days = []; for (let d = gStart; d <= gEnd; d = addDays(d, 1)) days.push(new Date(d));
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(7,minmax(0,1fr))", gap: 2 }}>
       {days.map((day, i) => {
         const ds = iso(day);
         const inMonth = isSameMonth(day, month);
@@ -159,18 +161,17 @@ function MonthGrid({ month, entries, onSelectDate }) {
         return (
           <button
             key={i}
-            onClick={() => inMonth && onSelectDate(ds, isFuture)}
+            onClick={() => onSelectDate(ds, isFuture)}
             data-calendar-date={ds}
             aria-current={isTod && inMonth ? "date" : undefined}
             aria-label={`${format(day, "EEEE d MMMM yyyy")}${isTod ? ", today" : ""}${ph ? `, ${PHASE_LABEL[ph]} phase` : ""}${es.length ? `, ${es.length} entries` : ""}`}
-            disabled={!inMonth}
+            disabled={!active || !inMonth}
             style={{
-              aspectRatio: "1 / 1", minHeight: 40, borderRadius: 11, cursor: inMonth ? "pointer" : "default",
-              border: isTod ? `1.8px solid ${OX}` : "1px solid transparent",
-              background: isTod ? "rgba(122,26,18,0.06)" : bg, position: "relative", display: "flex", flexDirection: "column",
+              aspectRatio: "1 / 1", minHeight: 44, minWidth: 0, borderRadius: 11, cursor: inMonth ? "pointer" : "default",
+              border: isTod ? `2px solid ${C.crimson}` : "1px solid transparent",
+              background: isTod ? C.sunk : bg, position: "relative", display: "flex", flexDirection: "column",
               alignItems: "center", justifyContent: "center", padding: 0,
               opacity: inMonth ? 1 : 0.3,
-              boxShadow: isTod ? "0 1px 5px rgba(122,26,18,0.14)" : "none",
             }}
           >
             <span style={{ fontFamily: UI, fontSize: 15, fontWeight: isTod ? 700 : 500, color: isTod ? OX : C.ink, lineHeight: 1 }}>{format(day, "d")}</span>
@@ -190,35 +191,35 @@ function MonthGrid({ month, entries, onSelectDate }) {
 
 // ── ONE month's WHOLE calendar card (chrome + header + grid + legend). This is the unit
 // that slides in the carousel — the entire card moves, not the inner grid. ──
-function FwCalendarCard({ month, entries, onSelectDate, onPrev, onNext }) {
+function FwCalendarCard({ month, entries, onSelectDate, onPrev, onNext, active }) {
   return (
-    <div style={{ position: "relative", overflow: "hidden", background: "transparent", padding: "10px 4px 8px", width: "100%", boxSizing: "border-box", borderRadius: 20 }}>
+    <div style={{ position: "relative", overflow: "hidden", background: C.surface, padding: "10px 4px 8px", width: "100%", boxSizing: "border-box", borderRadius: 20 }}>
       <CornerVines />
       <div style={{ position: "relative", zIndex: 1 }}>
-        {/* header — Ephesis month title in oxblood + a flora glyph; arrows fire the same slide */}
+        {/* Only the centred card takes keyboard focus, including browsers without inert. */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <button onClick={onPrev} style={navBtn} aria-label="Previous month"><ChevronLeft size={16} color={OX} /></button>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1 }}>
+          <button disabled={!active} onClick={onPrev} style={navBtn} aria-label="Previous month"><ChevronLeft size={18} color={C.ink} /></button>
+          <div aria-live={active ? "polite" : undefined} aria-atomic="true" style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
               <FlowerGlyph variant="camellia" size={22} color={T.gold} idx="cal-flower" />
-              <span style={{ fontFamily: SCRIPT, fontWeight: 400, fontSize: 40, color: OX, lineHeight: 0.9 }}>{format(month, "MMMM")}</span>
+              <span style={{ fontFamily: SCRIPT, fontWeight: 400, fontSize: 36, color: C.ink, lineHeight: 1 }}>{format(month, "MMMM")}</span>
             </div>
-            <div style={{ fontFamily: UI, fontSize: 12, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginTop: 5 }}>{format(month, "yyyy")}</div>
+            <div style={{ fontFamily: UI, fontSize: 12, letterSpacing: 1.2, color: C.slate, marginTop: 5 }}>{format(month, "yyyy")}</div>
           </div>
-          <button onClick={onNext} style={navBtn} aria-label="Next month"><ChevronRight size={16} color={OX} /></button>
+          <button disabled={!active} onClick={onNext} style={navBtn} aria-label="Next month"><ChevronRight size={18} color={C.ink} /></button>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", marginBottom: 5 }}>
           {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
-            <div key={i} style={{ textAlign: "center", fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 0.5, color: T.gold }}>{d}</div>
+            <div key={i} style={{ textAlign: "center", fontFamily: UI, fontSize: 12, fontWeight: 700, color: C.slate }}>{d}</div>
           ))}
         </div>
 
-        <MonthGrid month={month} entries={entries} onSelectDate={onSelectDate} />
+        <MonthGrid month={month} entries={entries} onSelectDate={onSelectDate} active={active} />
 
         <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap", marginTop: 13, paddingTop: 11, borderTop: `1px solid ${T.gold}44` }}>
           {[["Period", T.crimson], ["Follicular", T.sage], ["Ovulatory", T.gold], ["Meal", T.gold], ["Plan (ring)", "#A6862B"]].map(([l, c]) => (
-            <span key={l} style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted }}>
+            <span key={l} style={{ display: "flex", alignItems: "center", gap: 4, fontFamily: UI, fontSize: 12, fontWeight: 600, color: C.slate }}>
               <span style={{ width: 7, height: 7, borderRadius: "50%", background: l === "Plan (ring)" ? C.surface : c, border: `1px solid ${c}` }} />{l}
             </span>
           ))}
@@ -239,6 +240,7 @@ function FwCalendar({ month, onMonthChange, onSelectDate, entries }) {
       render={(m) => (
         <FwCalendarCard
           month={m}
+          active={isSameMonth(m, month)}
           entries={entries}
           onSelectDate={onSelectDate}
           onPrev={() => ctl.current?.prev?.()}
@@ -258,8 +260,8 @@ function FwCalendar({ month, onMonthChange, onSelectDate, entries }) {
 export default function CalendarOverlay() {
   useEditorialFonts();
   const { user: authUser } = useAuth();
-  const authOwner = useRef(authUser?.id || null);
-  authOwner.current = authUser?.id || null;
+  const owner = authUser?.id || null;
+  const authOwner = useRef(owner);
   const [month, setMonth] = useState(startOfMonth(TODAY));
   const [calOpen, setCalOpen] = useState(false);
   const [sheet, setSheet] = useState(null);
@@ -271,22 +273,46 @@ export default function CalendarOverlay() {
   const commitBusy = useRef(false);
   const blockedSignature = useRef(null);
   const opener = useRef(null);
-  const returnDate = useRef(null);
+  const [returnDate, setReturnDate] = useState(null);
   const openGeneration = useRef(0);
+  const readGeneration = useRef(0);
   const [, setPhaseTick] = useState(0); // bump to re-tint after a period log
 
+  // Invalidate the whole visit, including unsaved form fields, on an account switch.
+  useLayoutEffect(() => {
+    if (authOwner.current === owner) return;
+    authOwner.current = owner;
+    openGeneration.current++;
+    setCalOpen(false);
+    setSheet(null);
+    setEntries({});
+    setUserId(null);
+    setLiveProfile(null);
+    setReadStatus("");
+    setSaveError("");
+    setToast("");
+    opener.current = null;
+  }, [owner]);
+
+  useEffect(() => () => {
+    openGeneration.current++;
+    setLiveProfile(null);
+  }, []);
+
   const flash = (msg) => { setToast(msg); setTimeout(() => setToast(""), 1900); };
-  const reload = async (id, generation, includeProfile = false) => {
+  const reload = async (id, generation, includeProfile = false, read = ++readGeneration.current) => {
     let partial = false;
     const results = await Promise.allSettled([
-      loadMonthEntries(id, () => { partial = true; }),
-      includeProfile ? loadProfile(id) : null,
+      withTimeout(loadMonthEntries(id, () => { partial = true; }), CALENDAR_READ_TIMEOUT_MS),
+      includeProfile ? withTimeout(loadProfile(id), CALENDAR_READ_TIMEOUT_MS) : null,
     ]);
-    if (generation !== openGeneration.current || authOwner.current !== id) return;
+    if (generation !== openGeneration.current || read !== readGeneration.current || authOwner.current !== id) return;
     const [markers, profile] = results;
     if (markers.status === "fulfilled") setEntries(markers.value);
     if (includeProfile) {
-      setLiveProfile(profile.status === "fulfilled" ? profile.value : null);
+      const live = profile.status === "fulfilled" ? profile.value : null;
+      if (live && live.user_id !== id) partial = true;
+      setLiveProfile(live?.user_id === id ? live : null);
       setPhaseTick(t => t + 1);
     }
     setReadStatus(partial || results.some(r => r.status === "rejected") ? "partial" : "");
@@ -294,10 +320,10 @@ export default function CalendarOverlay() {
 
   // Load only when opened; this root component otherwise made ten 300-row reads
   // on every route, before anyone tapped Calendar.
-  const freshOwner = async (generation = openGeneration.current) => {
+  const freshOwner = async (generation = openGeneration.current, read) => {
     let id = null;
-    try { id = (await base44.auth.me())?.id || null; } catch { /* anonymous */ }
-    if (generation !== openGeneration.current) return null;
+    try { id = (await withTimeout(base44.auth.me(), CALENDAR_READ_TIMEOUT_MS))?.id || null; } catch { /* anonymous or unavailable */ }
+    if (generation !== openGeneration.current || (read != null && read !== readGeneration.current)) return null;
     if (id && id !== authOwner.current) id = null;
     if (id !== userId) {
       setUserId(id);
@@ -334,10 +360,11 @@ export default function CalendarOverlay() {
   };
 
   const refreshCalendar = async generation => {
+    const read = ++readGeneration.current;
     setReadStatus("loading");
-    const id = await freshOwner(generation);
-    if (generation !== openGeneration.current) return;
-    if (id) await reload(id, generation, true);
+    const id = await freshOwner(generation, read);
+    if (generation !== openGeneration.current || read !== readGeneration.current) return;
+    if (id) await reload(id, generation, true, read);
     else setReadStatus("unavailable");
   };
 
@@ -350,8 +377,11 @@ export default function CalendarOverlay() {
         TODAY_STR = iso(TODAY);
         setMonth(startOfMonth(TODAY));
       }
-      opener.current = document.activeElement;
-      returnDate.current = null;
+      const focused = document.activeElement;
+      opener.current = focused === document.body
+        ? document.querySelector('[aria-label="Open calendar — log or plan"]')
+        : focused;
+      setReturnDate(null);
       setSaveError(""); blockedSignature.current = null;
       setEntries({}); setLiveProfile(null); setPhaseTick((t) => t + 1);
       const logToday = event.detail?.logToday === true;
@@ -365,13 +395,23 @@ export default function CalendarOverlay() {
 
   const openDay = (date, isFuture) => { setCalOpen(false); setSheet({ stage: "day", mode: isFuture ? "plan" : "log", date }); };
   const backToCalendar = () => {
-    returnDate.current = sheet.date;
+    setReturnDate(sheet.date);
     setMonth(startOfMonth(parseISO(sheet.date)));
     setSaveError("");
     setSheet(null);
     setCalOpen(true);
   };
-  const closeAll = () => { const generation = ++openGeneration.current; const target = opener.current; setSheet(null); setCalOpen(false); setSaveError(""); blockedSignature.current = null; requestAnimationFrame(() => { if (generation === openGeneration.current) target?.focus?.(); }); };
+  const closeAll = () => {
+    const generation = ++openGeneration.current;
+    const target = opener.current;
+    setSheet(null);
+    setCalOpen(false);
+    setSaveError("");
+    blockedSignature.current = null;
+    requestAnimationFrame(() => {
+      if (generation === openGeneration.current && target?.isConnected) target.focus({ preventScroll: true });
+    });
+  };
 
   // REAL batch commit → base44, then refresh dots.
   const commitAndReload = async (list, label) => {
@@ -404,28 +444,39 @@ export default function CalendarOverlay() {
     finally { commitBusy.current = false; }
   };
 
+  const status = readStatus && (
+    <div role="status" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10, font: `500 14px/1.5 ${UI}`, color: C.ink }}>
+      {readStatus === "loading" ? "Loading your calendar…" : <>
+        <span style={{ flex: 1 }}>{readStatus === "partial" ? "Some calendar details couldn’t load." : "Your calendar couldn’t load."}</span>
+        <button style={ghostBtn} onClick={(event) => {
+          if (commitBusy.current) return;
+          event.currentTarget.closest('[role="dialog"]')?.focus();
+          refreshCalendar(openGeneration.current);
+        }}>Try again</button>
+      </>}
+    </div>
+  );
+
   return (
     <>
       {/* ── the calendar SHEET (opened via the top-bar icon) ── */}
       {calOpen && (
         <Backdrop onClose={closeAll}>
-          <Sheet onClose={closeAll} label="Calendar" returnDate={returnDate.current}>
+          <Sheet onClose={closeAll} label="Calendar" returnDate={returnDate}>
             <SheetHead title="Calendar" onClose={closeAll} />
-            {readStatus && <div role="status" style={{ font: `500 14px/1.5 ${UI}`, color: C.ink }}>
-              {readStatus === "loading" ? "Loading your calendar…" : <>
-                {readStatus === "partial" ? "Some calendar details couldn’t load." : "Your calendar couldn’t load."}
-                <button style={ghostBtn} onClick={() => refreshCalendar(++openGeneration.current)}>Try again</button>
-              </>}
-            </div>}
+            {status}
             <FwCalendar
               month={month}
-              onMonthChange={(m) => setMonth(startOfMonth(m))}
+              onMonthChange={(m) => { setReturnDate(null); setMonth(startOfMonth(m)); }}
               onSelectDate={openDay}
               entries={entries}
             />
             {format(month, "yyyy-MM") !== TODAY_STR.slice(0, 7) && (
               <div style={{ display: "flex", justifyContent: "center", marginTop: 10 }}>
-                <button onClick={() => setMonth(startOfMonth(parseISO(TODAY_STR)))} style={{ ...pill, cursor: "pointer", background: `${T.gold}18`, borderColor: T.gold, color: OX }}>
+                <button onClick={() => {
+                  setReturnDate(TODAY_STR);
+                  setMonth(startOfMonth(parseISO(TODAY_STR)));
+                }} style={{ ...pill, minHeight: 44, cursor: "pointer", background: C.surface, borderColor: C.goldHair, color: C.ink }}>
                   <CornerUpLeft size={12} style={{ verticalAlign: -2, marginRight: 5 }} />Jump to today
                 </button>
               </div>
@@ -436,7 +487,7 @@ export default function CalendarOverlay() {
                 <span><b style={{ color: OX }}>{PHASE_LABEL[ph]}</b> phase{cd ? ` · cycle day ${cd}` : ""}</span>
               </div>
             ) : null; })()}
-            <button onClick={() => { setSheet({ stage: "day", mode: "log", date: TODAY_STR }); setCalOpen(false); }} style={{ ...solidBtn, marginTop: 12 }}>
+            <button onClick={() => openDay(TODAY_STR, false)} style={{ ...solidBtn, marginTop: 12 }}>
               <Clock size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Log for today
             </button>
             <button onClick={() => { setSheet({ stage: "cycle", mode: "log", date: TODAY_STR }); setCalOpen(false); }} style={{ ...ghostBtn, width: "100%", marginTop: 8, borderColor: T.crimson, color: T.crimson }}>
@@ -454,7 +505,7 @@ export default function CalendarOverlay() {
         <Backdrop onClose={closeAll}>
           <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={closeAll} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`}>
             {saveError && <div role="alert" style={{ padding: "10px 13px", marginBottom: 12, borderRadius: 14, background: "#FFF5ED", border: `1px solid ${T.crimson}55`, color: OX, fontFamily: UI, fontSize: 13, lineHeight: 1.45 }}>{saveError}</div>}
-            {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries} onBack={backToCalendar}
+            {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries} status={status} onBack={backToCalendar}
               onPick={(type) => type === "meal"
                 ? setSheet({ stage: "food", mode: sheet.mode, date: sheet.date })
                 : setSheet({ stage: "quick", mode: sheet.mode, date: sheet.date, type })}
@@ -503,7 +554,7 @@ export default function CalendarOverlay() {
       )}
 
       {toast && (
-        <div style={{ position: "fixed", left: "50%", bottom: 28, transform: "translateX(-50%)", zIndex: 2000, background: OX, color: T.paper, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 18px", borderRadius: 999, boxShadow: "0 8px 24px rgba(11,8,5,0.3)" }}>{toast}</div>
+        <div role="status" style={{ position: "fixed", left: "50%", bottom: "var(--fw-sheet-safe)", transform: "translateX(-50%)", zIndex: 2000, background: C.ink, color: C.surface, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 18px", borderRadius: 999, boxShadow: CLEAN_SHADOW }}>{toast}</div>
       )}
     </>
   );
@@ -661,7 +712,7 @@ export function CycleSheet({ sheet, onBack, onClose, onSave }) {
 }
 
 // ── DAY sheet — the log/plan gate lives here ────────────────────────────────────
-function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onBack, onClose }) {
+function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onBack, onClose }) {
   const { date, mode } = sheet;
   const d = parseISO(date);
   const isTod = date === TODAY_STR;
@@ -678,18 +729,19 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
     <>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 4 }}>
         <button onClick={onBack} style={iconBtn} aria-label="Back to calendar"><ArrowLeft size={17} /></button>
-        <div style={{ flex: 1, margin: "0 10px" }}>
-          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 22, color: OX, lineHeight: 1.1 }}>{format(d, "EEEE d MMMM")}</div>
-          <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, marginTop: 2 }}>
+        <div style={{ flex: 1, minWidth: 0, margin: "0 10px" }}>
+          <h2 style={{ fontFamily: SERIF, fontSize: 22, color: C.ink, lineHeight: 1.15, margin: 0 }}>{format(d, "EEEE d MMMM")}</h2>
+          <div style={{ fontFamily: UI, fontSize: 13, color: C.slate, marginTop: 4 }}>
             {rel}{ph ? ` · ${ph} phase` : ""}
-            <span style={{ marginLeft: 8, fontWeight: 800, letterSpacing: 0.6, color: mode === "plan" ? "#A6862B" : OX }}>{mode === "plan" ? "PLAN" : "LOG"}</span>
+            <span style={{ marginLeft: 8, fontWeight: 700, letterSpacing: 0.6, color: C.ink }}>{mode === "plan" ? "PLAN" : "LOG"}</span>
           </div>
         </div>
         <button onClick={onClose} style={iconBtn} aria-label="Close"><X size={15} /></button>
       </div>
 
+      {status}
       {!isTod && onJumpToday && (
-        <button onClick={onJumpToday} style={{ ...pill, cursor: "pointer", marginTop: 6, background: `${T.gold}18`, borderColor: T.gold, color: OX }}>
+        <button onClick={onJumpToday} style={{ ...pill, minHeight: 44, cursor: "pointer", marginTop: 6, background: C.surface, borderColor: C.goldHair, color: C.ink }}>
           <CornerUpLeft size={12} style={{ verticalAlign: -2, marginRight: 5 }} />Jump to today
         </button>
       )}
@@ -706,11 +758,11 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
       )}
 
       <div style={{ ...eyebrow, marginTop: 18, marginBottom: 9 }}>Choose one thing</div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8 }}>
         {available.map((t) => (
-          <button key={t.id} onClick={() => onPick(t.id)} style={{ ...typeCard, minHeight: 54, background: "#FFFFFF" }}>
-            <span style={{ ...typeChip, background: `${t.tone}22`, color: t.tone }}><t.Icon size={15} /></span>
-            <span style={{ fontFamily: UI, fontWeight: 700, fontSize: 13, color: T.ink }}>{isFuture ? (t.planLabel || t.label) : t.label}</span>
+          <button key={t.id} onClick={() => onPick(t.id)} style={{ ...typeCard, minHeight: 54 }}>
+            <span style={{ ...typeChip, background: `${t.tone}22`, color: C.ink }}><t.Icon size={16} /></span>
+            <span style={{ fontFamily: UI, fontWeight: 700, fontSize: 13, lineHeight: 1.4, color: C.ink }}>{isFuture ? (t.planLabel || t.label) : t.label}</span>
           </button>
         ))}
       </div>
@@ -737,7 +789,7 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
             <input value={free} aria-label={isFuture ? "What are you planning?" : "What do you want to note?"} onChange={(e) => setFree(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFree(); } }}
               placeholder={isFuture ? "What are you planning?" : "What do you want to note?"}
               style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: "12px 13px", borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, fontFamily: SERIF, fontSize: 16 }} />
-            <button onClick={submitFree} disabled={!free.trim()} aria-label="Continue" style={{ ...solidBtn, width: "auto", padding: "0 16px", background: isFuture ? "#A6862B" : T.crimson, color: isFuture ? T.ink : T.paper, opacity: free.trim() ? 1 : 0.4, cursor: free.trim() ? "pointer" : "default" }}>
+            <button onClick={submitFree} disabled={!free.trim()} aria-label="Continue" style={{ ...solidBtn, width: 48, flexShrink: 0, padding: 0, background: isFuture ? C.ink : C.crimson, opacity: free.trim() ? 1 : 0.4, cursor: free.trim() ? "pointer" : "default" }}>
               <ArrowRight size={18} />
             </button>
           </div>
@@ -747,7 +799,7 @@ function DaySheet({ sheet, entries, onPick, onRunDay, onSmartShot, onCycle, onFr
       {blocked.length > 0 && (
         <div style={{ marginTop: 12 }}>
           <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, display: "flex", alignItems: "center", gap: 6 }}>
-            <Lock size={13} /> Mood, symptoms, water and notes can be logged after they happen.
+            <Lock size={14} style={{ flexShrink: 0 }} /> Mood, symptoms, water and notes can be logged after they happen.
           </div>
         </div>
       )}
@@ -1847,32 +1899,38 @@ function Backdrop({ children, onClose }) {
 }
 function Sheet({ children, onClose, label, returnDate }) {
   const dialog = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = dialog.current;
     const priorOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const frame = requestAnimationFrame(() => {
-      const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
-      if (selected) selected.focus();
-      else if (!node?.contains(document.activeElement)) node?.querySelector('button:not([disabled]), input, textarea, select')?.focus();
-    });
-    return () => { cancelAnimationFrame(frame); document.body.style.overflow = priorOverflow; };
+    return () => { document.body.style.overflow = priorOverflow; };
+  }, []);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
+    if (selected) selected.focus();
+    else if (!node?.contains(document.activeElement)) node?.querySelector('button:not([disabled]), input, textarea, select')?.focus();
   }, [returnDate]);
   const onKeys = (event) => {
     if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
     if (event.key !== "Tab") return;
-    const focusable = [...(dialog.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]') || [])]
+    const focusable = [...(dialog.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, a[href], [tabindex="0"]') || [])]
       .filter((element) => !element.closest("[inert]") && element.getClientRects().length);
     if (!focusable.length) { event.preventDefault(); dialog.current?.focus(); return; }
-    if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable.at(-1).focus(); }
+    if (event.shiftKey && (document.activeElement === focusable[0] || document.activeElement === dialog.current)) { event.preventDefault(); focusable.at(-1).focus(); }
     else if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus(); }
   };
   return (
-    <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={onKeys} onClick={(e) => e.stopPropagation()} className="fw-sheet-safe" style={{
-      width: "100%", maxWidth: 460, ...CLEAN_BG, borderRadius: "26px 26px 0 0", padding: "16px 18px 22px",
-      boxShadow: "0 -12px 42px rgba(42,24,34,0.17)", maxHeight: "88dvh", overflowY: "auto",
-      border: "1px solid rgba(142,110,142,0.16)", borderBottom: "none",
+    <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={onKeys} onClick={(e) => e.stopPropagation()} className="fw-sheet-safe fw-clean fw-calendar-sheet" style={{
+      width: "100%", maxWidth: 460, ...CLEAN_BG, borderRadius: "26px 26px 0 0", padding: "16px clamp(8px, 3vw, 18px) 22px",
+      boxShadow: CLEAN_SHADOW, maxHeight: "88dvh", overflowY: "auto", overscrollBehavior: "contain",
+      border: `1px solid ${C.hair}`, borderBottom: "none",
     }}>
+      <style>{CLEAN_CSS}{`
+        .fw-calendar-sheet :focus-visible { outline: 2px solid ${C.ink} !important; outline-offset: 2px; }
+        .fw-calendar-sheet :is(input, textarea, select) { min-width: 0; max-width: 100%; font-size: 16px !important; }
+        .fw-calendar-sheet button { overflow-wrap: anywhere; }
+      `}</style>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
         <div style={{ width: 34, height: 4, borderRadius: 999, background: C.hair }} />
       </div>
@@ -1883,7 +1941,7 @@ function Sheet({ children, onClose, label, returnDate }) {
 function SheetHead({ title, onClose }) {
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-      <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: T.gold }}>{title}</span>
+      <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: C.ink }}>{title}</span>
       <button onClick={onClose} style={iconBtn} aria-label="Close"><X size={15} /></button>
     </div>
   );
@@ -1892,13 +1950,13 @@ function SheetHead({ title, onClose }) {
 // ── styles ──────────────────────────────────────────────────────────────────────
 const card = { background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 18, padding: 16, boxShadow: "0 1px 0 rgba(255,255,255,0.5) inset" };
 const inset = { background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "9px 11px" };
-const eyebrow = { fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginBottom: 8 };
-const navBtn = { width: 44, height: 44, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: "#FFFFFF", display: "grid", placeItems: "center", cursor: "pointer" };
-const iconBtn = { width: 44, height: 44, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: "#FFFFFF", color: T.ink, display: "grid", placeItems: "center", cursor: "pointer" };
-const solidBtn = { width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", background: T.crimson, color: T.paper, border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 0.3, cursor: "pointer" };
-const ghostBtn = { display: "inline-flex", alignItems: "center", justifyContent: "center", background: "transparent", color: T.muted, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" };
-const pill = { display: "inline-flex", alignItems: "center", fontFamily: UI, fontSize: 12, fontWeight: 600, padding: "6px 12px", borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.muted };
-const typeCard = { display: "flex", alignItems: "center", gap: 9, padding: "11px 12px", borderRadius: 13, border: `1px solid ${T.paperDeep}`, background: T.paper, cursor: "pointer", textAlign: "left" };
+const eyebrow = { fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase", color: C.slate, marginBottom: 8 };
+const iconBtn = { width: 44, height: 44, flexShrink: 0, borderRadius: 999, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, display: "grid", placeItems: "center", cursor: "pointer" };
+const navBtn = iconBtn;
+const solidBtn = { width: "100%", minHeight: 44, display: "inline-flex", alignItems: "center", justifyContent: "center", background: C.crimson, color: C.surface, border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 0.3, cursor: "pointer" };
+const ghostBtn = { minHeight: 44, display: "inline-flex", alignItems: "center", justifyContent: "center", background: C.surface, color: C.ink, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" };
+const pill = { display: "inline-flex", alignItems: "center", fontFamily: UI, fontSize: 12, fontWeight: 600, padding: "6px 12px", borderRadius: 999, border: `1px solid ${C.hair}`, background: C.sunk, color: C.slate };
+const typeCard = { display: "flex", alignItems: "center", gap: 8, padding: "10px", borderRadius: 13, border: `1px solid ${C.hair}`, background: C.surface, cursor: "pointer", textAlign: "left" };
 const typeChip = { width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", flexShrink: 0 };
 const dtField = { display: "flex", alignItems: "center", gap: 7, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "10px 11px" };
 const inputBox = { background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "11px 12px", fontFamily: SERIF, fontSize: 14, color: T.muted };

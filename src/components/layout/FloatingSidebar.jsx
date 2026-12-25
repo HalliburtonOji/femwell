@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { createPageUrl } from "@/utils";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
+import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { useScrollLock } from "@/utils/useScrollLock";
 import {
-  Sun, Compass, User, BookOpen, Newspaper, Utensils, X, Map, Activity, Feather, Menu, Heart, HeartPulse, Users, CalendarDays
+  Sun, Compass, User, BookOpen, Newspaper, Utensils, X, Map, Activity, HeartPulse, Users, CalendarDays
 } from "lucide-react";
 
 const NAV = [
@@ -101,6 +103,10 @@ const QUICK_ACTIONS = [
 /* ── Mobile ─────────────────────────────────────────────────────────────────── */
 export default function FloatingSidebar({ currentPageName, mode = "full", openQuickLog }) {
   const [open, setOpen] = useState(false);
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+  const reduceMotion = useReducedMotion();
+  useScrollLock(open);
 
   useEffect(() => {
     const openDrawer = () => setOpen(true);
@@ -108,117 +114,162 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
     return () => window.removeEventListener("open-nav-drawer", openDrawer);
   }, []);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    dialog.showModal();
+    closeRef.current.focus({ preventScroll: true });
+    return () => {
+      if (dialog.open) dialog.close();
+      if (opener?.isConnected && document.activeElement === document.body) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const close = () => {
+    // Restore the toolbar trigger before another overlay records its opener.
+    dialogRef.current.close();
+    setOpen(false);
+  };
+
+  const trapTab = (event) => {
+    if (event.key !== "Tab") return;
+    const controls = event.currentTarget.querySelectorAll("button:not(:disabled), a[href]");
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
+
   return (
-    <>
-      {/* Mobile bottom sheet */}
-      <AnimatePresence>
-        {open && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              onClick={() => setOpen(false)}
-              className="fixed inset-0 z-40"
-              style={{ backgroundColor: "rgba(42,32,53,0.4)", backdropFilter: "blur(6px)" }}
-            />
-            <motion.div
-              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
-              transition={{ type: "spring", damping: 30, stiffness: 320 }}
-              className="fixed bottom-0 left-0 right-0 z-50 overflow-y-auto"
-              style={{
-                backgroundColor: "var(--surface)",
-                borderRadius: "28px 28px 0 0",
-                maxHeight: "88vh",
-                boxShadow: "var(--shadow-lg)",
-                paddingBottom: "env(safe-area-inset-bottom, 16px)",
-              }}
-            >
-              {/* Handle */}
-              <div style={{ display: "flex", justifyContent: "center", paddingTop: 14, paddingBottom: 8 }}>
-                <div style={{ width: 32, height: 4, borderRadius: 9999, backgroundColor: "var(--border)" }} />
-              </div>
+    <dialog
+      ref={dialogRef}
+      className="fw-clean fw-program-drawer"
+      aria-label="Programme menu"
+      onCancel={event => { event.preventDefault(); close(); }}
+      onKeyDown={trapTab}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}
+      style={{
+        position: "fixed", inset: 0, margin: 0, padding: 0, border: 0,
+        width: "100%", height: "100%", maxWidth: "none", maxHeight: "none",
+        background: "rgba(25,21,16,.35)", overflow: "hidden",
+      }}
+    >
+      <style>{CLEAN_CSS + ".fw-program-drawer::backdrop{background:transparent}"}</style>
+      <motion.div
+        initial={reduceMotion ? false : { y: "100%" }} animate={{ y: 0 }}
+        transition={{ type: "spring", damping: 30, stiffness: 320 }}
+        className="absolute bottom-0 left-0 right-0 mx-auto fw-sheet-scroll"
+        style={{
+          backgroundColor: C.ground,
+          borderRadius: "28px 28px 0 0",
+          maxHeight: "88%",
+          scrollPaddingTop: 60,
+          maxWidth: 520,
+          boxShadow: CLEAN_SHADOW,
+          color: C.ink,
+        }}
+      >
+        <header className="sticky top-0 z-10 flex items-center justify-between px-4 py-2" style={{ background: C.ground }}>
+          <h2 className="text-lg">Quick actions</h2>
+          <button ref={closeRef} type="button" aria-label="Close programme menu"
+            className="grid h-11 w-11 place-items-center rounded-full"
+            style={{ background: C.surface, border: `1px solid ${C.hair}` }} onClick={close}>
+            <X aria-hidden="true" size={20} />
+          </button>
+        </header>
 
-              <div style={{ padding: "8px 16px 20px" }}>
-                {/* Section: Quick actions */}
-                <p style={{ fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.14em", color: "var(--mauve)", marginBottom: 10 }}>Quick actions</p>
+        <div style={{ padding: "8px 16px 20px" }}>
+          {/* Log today — full width */}
+          <button
+            type="button"
+            onClick={() => { close(); openQuickLog?.(); }}
+            className="flex items-center gap-3.5 w-full mb-2.5 text-left cursor-pointer"
+            style={{ borderRadius: 18, padding: "16px 18px", backgroundColor: C.ink }}
+          >
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl" style={{ backgroundColor: "rgba(255,255,255,0.15)" }}>
+              <Sun aria-hidden="true" className="w-5 h-5" style={{ color: C.surface }} />
+            </div>
+            <div>
+              <p className="text-sm" style={{ color: C.surface, marginBottom: 2 }}>Log today</p>
+              <p className="text-xs" style={{ color: C.ground }}>Check in, meals, symptoms</p>
+            </div>
+          </button>
 
-                {/* Log today — full width */}
-                <button
-                  onClick={() => { setOpen(false); openQuickLog && openQuickLog(); }}
-                  style={{ display: "flex", alignItems: "center", gap: 14, borderRadius: 18, padding: "16px 18px", backgroundColor: "var(--plum)", marginBottom: 10, width: "100%", border: "none", cursor: "pointer" }}
+          {/* 2-col grid of 4 quick links */}
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            {QUICK_ACTIONS.map(({ label, sub, icon: Icon, page, isAssistant }) => {
+              const sharedStyle = {
+                display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6,
+                borderRadius: 16, padding: 12, backgroundColor: C.surface, border: `1px solid ${C.hair}`,
+                textDecoration: "none", textAlign: "left", minWidth: 0, overflowWrap: "anywhere",
+              };
+              const inner = (
+                <>
+                  <Icon aria-hidden="true" size={20} color={C.crimson} />
+                  <div style={{ minWidth: 0 }}>
+                    <strong className="text-sm" style={{ color: C.ink }}>{label}</strong>
+                    <p className="text-xs" style={{ color: C.slate }}>{sub}</p>
+                  </div>
+                </>
+              );
+              if (isAssistant) {
+                return (
+                  <button key="assistant" type="button"
+                    onClick={() => {
+                      close();
+                      window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: {} }));
+                      }}
+                    style={{ ...sharedStyle, cursor: "pointer" }}>
+                    {inner}
+                  </button>
+                );
+              }
+              return (
+                <Link key={page} to={createPageUrl(page)} onClick={close} style={sharedStyle}>
+                  {inner}
+                </Link>
+              );
+            })}
+          </div>
+
+          {/* Divider */}
+          <div style={{ height: 1, backgroundColor: C.hair, marginBottom: 14 }} />
+
+          {/* Section: Navigate */}
+          <h2 className="text-lg mb-2">Navigate</h2>
+          <nav aria-label="Navigate" className="grid grid-cols-3 gap-2">
+            {NAV.map(({ label, icon: Icon, page }) => {
+              const active = currentPageName === page;
+              return (
+                <Link
+                  key={page}
+                  to={createPageUrl(page)}
+                  aria-current={active ? "page" : undefined}
+                  onClick={close}
+                  style={{
+                    display: "flex", flexDirection: "column", alignItems: "center", gap: 6,
+                    borderRadius: 14, padding: "12px 8px",
+                    backgroundColor: active ? C.ink : C.surface,
+                    border: `1px solid ${active ? C.ink : C.hair}`,
+                    color: active ? C.surface : C.ink,
+                    textDecoration: "none", minHeight: 44, overflowWrap: "anywhere",
+                  }}
                 >
-                  <div style={{ width: 36, height: 36, borderRadius: 12, backgroundColor: "rgba(255,255,255,0.15)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                    <Sun className="w-5 h-5" style={{ color: "white" }} />
-                  </div>
-                  <div>
-                    <p style={{ fontSize: 14, fontWeight: 700, color: "white", marginBottom: 2 }}>Log today</p>
-                    <p style={{ fontSize: 11, color: "rgba(255,255,255,0.65)", }}>Check in, meals, symptoms</p>
-                  </div>
-                </button>
-
-                {/* 2-col grid of 4 quick links */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
-                  {QUICK_ACTIONS.map(({ label, sub, icon: Icon, page, isAssistant }) => {
-                    const sharedStyle = { display: "flex", alignItems: "center", gap: 10, borderRadius: 16, padding: "12px 14px", backgroundColor: "var(--ivory)", border: "1px solid var(--border)", textDecoration: "none" };
-                    const inner = (
-                      <>
-                        <div style={{ width: 30, height: 30, borderRadius: 10, backgroundColor: "var(--rose-dust-subtle)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                          <Icon className="w-4 h-4" style={{ color: "var(--rose-dust)" }} />
-                        </div>
-                        <div style={{ minWidth: 0 }}>
-                          <p style={{ fontSize: 12, fontWeight: 700, color: "var(--plum)", }}>{label}</p>
-                          <p style={{ fontSize: 10, color: "var(--mauve)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sub}</p>
-                        </div>
-                      </>
-                    );
-                    if (isAssistant) {
-                      return (
-                        <button key="assistant"
-                          onClick={() => { setOpen(false); requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: {} }))); }}
-                          style={{ ...sharedStyle, cursor: "pointer" }}>
-                          {inner}
-                        </button>
-                      );
-                    }
-                    return (
-                      <Link key={page} to={createPageUrl(page)} onClick={() => setOpen(false)} style={sharedStyle}>
-                        {inner}
-                      </Link>
-                    );
-                  })}
-                </div>
-
-                {/* Divider */}
-                <div style={{ height: 1, backgroundColor: "var(--border-subtle)", marginBottom: 14 }} />
-
-                {/* Section: Navigate */}
-                <p style={{ fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.14em", color: "var(--mauve)", marginBottom: 10 }}>Navigate</p>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-                  {NAV.map(({ label, icon: Icon, page }) => {
-                    const active = currentPageName === page;
-                    return (
-                      <Link
-                        key={page}
-                        to={createPageUrl(page)}
-                        onClick={() => setOpen(false)}
-                        style={{
-                          display: "flex", flexDirection: "column", alignItems: "center", gap: 6,
-                          borderRadius: 14, padding: "12px 8px",
-                          backgroundColor: active ? "var(--plum)" : "var(--ivory)",
-                          border: `1px solid ${active ? "var(--plum)" : "var(--border)"}`,
-                          textDecoration: "none",
-                        }}
-                      >
-                        <Icon className="w-4 h-4" style={{ color: active ? "white" : "var(--mauve)" }} strokeWidth={active ? 2 : 1.5} />
-                        <span style={{ fontSize: 10, fontWeight: 600, color: active ? "white" : "var(--mauve)", textAlign: "center", lineHeight: 1.3 }}>{label}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
-    </>
+                  <Icon aria-hidden="true" size={18} strokeWidth={active ? 2 : 1.5} />
+                  <span className="text-xs font-semibold text-center">{label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      </motion.div>
+    </dialog>
   );
 }
