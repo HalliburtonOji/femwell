@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Notifications | Live notification activity, ownership and return paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Integration | Routing, receipts and independent reviews | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Notifications | Live notification activity, ownership and return paths | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Integration | Routing, receipts and independent reviews | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
 | Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
 | Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |

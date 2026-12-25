@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC48 live. Verify the media, notification and offline queue batch, then continue with Sky, privacy and consent.",
-    "status": "Main 5fc0f37 deployed as index-BTbagb3f.js on both origins. 2,239 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc48-2026-12-25.md"
+    "atom": "LC49 live. Finish the guarded Sky and meal paths, voice and checkout receipts.",
+    "status": "Main 7b443db deployed as index-j3O9pxOE.js on both origins. 2,313 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc49-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,
