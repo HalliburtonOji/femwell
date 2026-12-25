@@ -49,7 +49,7 @@ export default function ContentActionBar({ reflect, discuss, belong, jess, label
           </Link>
         )}
         {discuss && (
-          <Link to={discussHref} style={pill}>
+          <Link to={discussHref} state={discuss.state} style={pill}>
             <Users className="w-3.5 h-3.5" style={{ color: "var(--sage)" }} /> Discuss in Community
           </Link>
         )}

@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import Track from "./Track";
+import { format } from "date-fns";
 
 const api = vi.hoisted(() => ({ auth: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn(), rows: {} }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
@@ -39,6 +40,7 @@ function open(path, state, prior = false) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   api.auth.mockResolvedValue({ id: "owner" });
   api.rows = { UserProfile: [row("profile", { last_period_start_date: "2026-01-08" })] };
   api.filter.mockImplementation(async (name, query, sort, limit, skip = 0) =>
@@ -61,6 +63,90 @@ it("opens cycle logging for the requested day and confirms the event and anchor 
   expect(api.rows.CycleEvents).toHaveLength(1);
   expect(api.rows.CycleEvents[0]).toMatchObject({ user_id: "owner", type: "PeriodStart", date: day });
   expect(api.rows.UserProfile[0].last_period_start_date).toBe(day);
+});
+
+it("counts each local day once and opens the selected day’s actual calendar", async () => {
+  api.rows.HabitLogs = [
+    row("one", { habit_name: "Read", is_completed: true }),
+    row("two", { habit_type: "Read", date: day + "T23:59:00Z", completed: true }),
+    row("three", { habit_type: "Read", date: "2026-03-28", completed: true }),
+    row("four", { habit_type: "Read", date: "2026-03-27", completed: false, is_completed: true }),
+  ];
+  open("?focus=habits&date=" + day);
+  expect(await screen.findByText("2 days in a row")).toBeVisible();
+  expect(screen.getByText("1 habit done")).toBeVisible();
+  click("Show Read history");
+  expect(screen.getByTitle("29 March 2026 completed")).toBeVisible();
+  expect(screen.getByTitle("27 March 2026 no completion logged")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Read completed" })).toBeDisabled();
+});
+
+it("keeps a failed habit draft for retry and confirms both completion fields", async () => {
+  const today = format(new Date(), "yyyy-MM-dd");
+  api.create.mockRejectedValueOnce(Object.assign(new Error("Rejected"), { status: 422 }));
+  open("?focus=habits");
+  fireEvent.click(await screen.findByRole("button", { name: "Add a habit" }));
+  fireEvent.change(screen.getByLabelText("Habit name"), { target: { value: "Read" } });
+  click("Add Habit");
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(screen.getByLabelText("Habit name")).toHaveValue("Read");
+  click("Add Habit");
+  fireEvent.click(await screen.findByRole("button", { name: "Complete Read" }));
+  expect(await screen.findByRole("button", { name: "Read completed" })).toBeDisabled();
+  expect(api.rows.HabitLogs).toHaveLength(1);
+  expect(api.rows.HabitLogs[0]).toMatchObject({ user_id: "owner", date: today, completed: true, is_completed: true });
+});
+
+it("recovers an unacknowledged habit without duplicating the saved row", async () => {
+  api.create.mockImplementationOnce(async (entity, fields) => {
+    api.rows[entity] = [{ ...fields, id: "saved" }];
+    throw new Error("Missing receipt");
+  });
+  open("?focus=habits");
+  fireEvent.click(await screen.findByRole("button", { name: "Add a habit" }));
+  fireEvent.change(screen.getByLabelText("Habit name"), { target: { value: "Read" } });
+  click("Add Habit");
+  await screen.findByRole("alert");
+  click("Add Habit");
+  expect(await screen.findByRole("button", { name: "Complete Read" })).toBeVisible();
+  expect(api.create).toHaveBeenCalledOnce();
+});
+
+it("saves a local ritual only after readback and restores the opening control", async () => {
+  const key = "femwell_custom_rituals_owner";
+  localStorage.setItem(key, JSON.stringify([{ id: "inactive", name: "Old", is_active: false }]));
+  open("?focus=habits");
+  const opener = await screen.findByRole("button", { name: "Build a ritual" });
+  fireEvent.click(opener);
+  fireEvent.change(screen.getByLabelText("Ritual name"), { target: { value: "Evening walk" } });
+  click("Next"); click("Evening"); click("Next"); click("Next");
+  const save = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {});
+  click("Create ritual");
+  expect(await screen.findByRole("alert")).toHaveTextContent("still here");
+  expect(screen.getByText("Evening walk")).toBeVisible();
+  click("Create ritual");
+  expect(await screen.findByText("Saved on this device.")).toBeVisible();
+  save.mockRestore();
+  click("Close");
+  expect(opener).toHaveFocus();
+  expect(JSON.parse(localStorage.getItem(key))).toMatchObject([
+    { id: "inactive" }, { user_id: "owner", name: "Evening walk", time_of_day: "evening" },
+  ]);
+  expect(screen.getByText("Saved rituals on this device")).toBeVisible();
+  expect(localStorage.getItem("femwell_custom_rituals_anon")).toBeNull();
+});
+
+it("rejects a ritual save for a different account and preserves the entered schedule", async () => {
+  open("?focus=habits");
+  fireEvent.click(await screen.findByRole("button", { name: "Build a ritual" }));
+  fireEvent.change(screen.getByLabelText("Ritual name"), { target: { value: "Reflection" } });
+  click("Next"); click("Next"); click("Next");
+  api.auth.mockResolvedValue({ id: "other" });
+  click("Create ritual");
+  expect(await screen.findByRole("alert")).toHaveTextContent("still here");
+  expect(screen.getByText("Reflection")).toBeVisible();
+  expect(localStorage.getItem("femwell_custom_rituals_owner")).toBeNull();
+  expect(localStorage.getItem("femwell_custom_rituals_other")).toBeNull();
 });
 
 it("keeps the exact selected day, focus and caller when changing sections", async () => {

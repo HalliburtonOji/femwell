@@ -39,6 +39,18 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Wellbeing picks", () => {
+  it("hides withdrawn, draft and expired offers even if is_active was left set", async () => {
+    base44.entities.Deals.filter.mockResolvedValue([
+      book, { ...extra, id: "old", title: "Expired", expires_at: "2021-11-04" },
+      { ...extra, id: "draft", title: "Draft offer", status: "draft" },
+      { ...extra, id: "hidden", title: "Hidden", is_published: false },
+    ]);
+    renderPage();
+    await screen.findByText(book.title);
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
+  });
+
   it("shows the active offers with the original details, a safe shop link and lazy image", async () => {
     base44.entities.Deals.filter.mockResolvedValue([book, extra, { ...book, id: "old", title: "Old", is_active: false }]);
     renderPage();

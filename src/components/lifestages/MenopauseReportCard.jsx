@@ -5,6 +5,7 @@ import StageStatus from "./StageStatus";
 import { hasAiConsent } from "@/utils/consent";
 import { withTimeout } from "@/utils/safeEntity";
 import { base44 } from "@/api/base44Client";
+import { settingsAccount } from "@/components/profile/profileData";
 
 function getMondayWeekStart() {
   const d = new Date();
@@ -19,9 +20,15 @@ function parseReport(report) {
   const raw = report.report_data || report.report_json || report;
   const data = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid report");
+  if (data.error || data.failed || data.partial || data.ok === false || data.success === false ||
+      ["id", "user_id", "week_start"].some(key => data[key] != null && data[key] !== report[key])) {
+    throw new Error("Invalid report");
+  }
   const parsed = { ...report, ...data };
   const arrays = ["top_symptoms", "suspected_triggers", "questions_for_clinician", "self_care_plan"];
   const text = ["severity_trend", "ai_summary", "ai_suggestions"];
+  if ([...arrays, ...text].some(key => report[key] != null && data[key] != null &&
+      JSON.stringify(report[key]) !== JSON.stringify(data[key]))) throw new Error("Conflicting report");
   if (arrays.some(key => parsed[key] != null && (!Array.isArray(parsed[key]) || parsed[key].some(item => typeof item !== "string"))) ||
       text.some(key => parsed[key] != null && typeof parsed[key] !== "string") ||
       ![...arrays, ...text].some(key => parsed[key]?.length)) throw new Error("Invalid report");
@@ -38,30 +45,38 @@ export default function MenopauseReportCard({ user, accountProfile }) {
     return parseReport(rows[0]);
   }, [user.id, weekStart]);
   const state = useStageRead(user.id, load);
-  const parsedReport = updated || state.data;
+  const parsedReport = updated?.user_id === user.id && updated.week_start === weekStart ? updated : state.data;
   const generation = useStageAction(user.id, "We couldn’t confirm the weekly report. Try again.");
   const copy = useStageAction(user.id, "We couldn’t copy the report. Please try again.");
   const generating = generation.saving;
-  const canGenerate = hasAiConsent(accountProfile);
+  const canGenerate = hasAiConsent(accountProfile) && accountProfile.consent_health_data === true;
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
     return () => clearTimeout(timer);
   }, [copied]);
   const generate = () => generation.run(async check => {
-    await aiPermission(user.id);
+    await aiPermission(user.id, check);
     check();
     const response = await withTimeout(base44.functions.invoke("generateMenopauseWeeklySummary", {
       user_id: user.id, week_start: weekStart, force: !!parsedReport,
-    }), 18000, "Weekly report");
+      ...(parsedReport ? { report_id: parsedReport.id } : {}),
+    }), 45000, "Weekly report");
+    check();
     const data = response?.data ?? response;
     const row = data?.report;
-    if (data?.success !== true || !row?.id || row.user_id !== user.id || row.week_start !== weekStart) {
-      throw new Error("Report unavailable");
-    }
-    check();
+    if (data?.success !== true || data.error || data.failed || data.partial ||
+        (data.confirmed !== true && data.cached !== true) || row?.error || row?.failed || row?.partial ||
+        !row?.id || row.user_id !== user.id || row.week_start !== weekStart ||
+        (parsedReport && row.id !== parsedReport.id)) throw new Error("Report unavailable");
+    const claimed = parseReport(row);
     const confirmed = await load();
-    if (confirmed?.id !== row.id) throw new Error("Report not confirmed");
+    const fields = ["top_symptoms", "severity_trend", "suspected_triggers", "questions_for_clinician",
+      "self_care_plan", "ai_summary", "ai_suggestions", "updated_at"];
+    if (confirmed?.id !== row.id || fields.some(key => JSON.stringify(confirmed[key]) !== JSON.stringify(claimed[key]))) {
+      throw new Error("Report not confirmed");
+    }
+    await aiPermission(user.id, check);
     return confirmed;
   }, setUpdated);
 
@@ -69,6 +84,7 @@ export default function MenopauseReportCard({ user, accountProfile }) {
     if (!parsedReport) return;
     const text = [
       `Week of ${weekStart} — Menopause Symptom Summary`,
+      ...[parsedReport.ai_summary, parsedReport.ai_suggestions].filter(Boolean),
       `\nTop symptoms: ${parsedReport.top_symptoms?.join(", ") || "—"}`,
       `Severity trend: ${parsedReport.severity_trend || "—"}`,
       `Suspected triggers: ${parsedReport.suspected_triggers?.join(", ") || "—"}`,
@@ -76,7 +92,15 @@ export default function MenopauseReportCard({ user, accountProfile }) {
       `\nSelf-care plan:\n${parsedReport.self_care_plan?.map((a, i) => `${i + 1}. ${a}`).join("\n") || "—"}`,
     ].join("\n");
     setCopied(false);
-    copy.run(() => withTimeout(navigator.clipboard.writeText(text), 5000, "Clipboard"), () => setCopied(true));
+    copy.run(async check => {
+      const latest = await load();
+      await settingsAccount(user.id);
+      check();
+      if (!latest || latest.id !== parsedReport.id || JSON.stringify(latest) !== JSON.stringify(parsedReport)) {
+        throw new Error("Report changed");
+      }
+      await withTimeout(navigator.clipboard.writeText(text), 5000, "Clipboard");
+    }, () => setCopied(true));
   };
 
   const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, padding: 16, boxShadow: "var(--shadow-sm)" };
@@ -107,10 +131,10 @@ export default function MenopauseReportCard({ user, accountProfile }) {
 
         {generation.error && <p role="alert">{generation.error}</p>}
         {copy.error && <p role="alert">{copy.error}</p>}
-        {!canGenerate && <p>Enable AI insights in Settings to generate a report.</p>}
+        {!canGenerate && <p>Enable AI insights and Health data in Settings to generate a report.</p>}
         {!parsedReport ? (
           <p style={{ fontSize: 12, color: "var(--mauve)", }}>
-            Generate your weekly symptom summary and prep notes for your next clinician appointment.
+            Add a daily log or symptom entry this week to prepare a summary for your next clinician appointment.
           </p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>

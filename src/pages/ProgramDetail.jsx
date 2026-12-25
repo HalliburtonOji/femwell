@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { createPageUrl } from "@/utils";
 import { safeWrite, withTimeout } from "@/utils/safeEntity";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { ArrowLeft, Bell, BookOpen, Bookmark, BookmarkCheck, Clock, Flame, Headphones, Lock, Menu, Play, RotateCcw } from "lucide-react";
 import ProgramDayPreviewCard from "../components/programs/ProgramDayPreviewCard";
 import ProgramProgressBar from "../components/programs/ProgramProgressBar";
-import { programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
+import { failedProgramRecord, programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
+import { saveItem, removeSavedItem } from "@/lib/savedItems";
 
 import { canAccessContent } from "@/utils/contentAccess";
 const panel = { background: C.surface, border: `1px solid ${C.hair}`, boxShadow: CLEAN_SHADOW };
@@ -34,17 +36,17 @@ async function readSelection(programKey, userId) {
   ]);
   if (programs.length > 1 || entitlements.length > 1) throw new Error("Ambiguous programme");
   const program = programs[0];
-  if (!program) return null;
+  if (!program || program.is_active === false) return null;
   const tier = program.access_tier || "free";
   const plan = entitlements[0]?.plan || "free";
   const locked = !canAccessContent(tier, plan);
   return { program, locked };
 }
 
-async function loadDetail(programKey) {
+async function loadDetail(programKey, owner) {
   if (!programKey) return null;
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!user?.id) throw new Error("Account required");
+  if (!owner || user?.id !== owner || failedProgramRecord(user)) throw new Error("Account required");
   const selection = await readSelection(programKey, user.id);
   if (!selection) return null;
   const { program } = selection;
@@ -56,6 +58,14 @@ async function loadDetail(programKey) {
     readProgramRows("UserTaskCompletions", scope),
   ]);
   const userProgram = programMembership(memberships, user.id, program);
+  const taskDays = new Map(tasks.map(task => [task.id, task.day_number]));
+  const seen = new Set();
+  for (const row of completions) {
+    if (!taskDays.has(row.task_id) || taskDays.get(row.task_id) !== row.day_number || seen.has(row.task_id)) {
+      throw new Error("Invalid programme progress");
+    }
+    seen.add(row.task_id);
+  }
   const numbers = new Set(days.map(day => day.day_number));
   if (numbers.size !== days.length || days.some(day => !Number.isSafeInteger(day.day_number) || day.day_number < 1)) {
     throw new Error("Invalid programme days");
@@ -69,31 +79,16 @@ async function loadDetail(programKey) {
 // Saved and the programme hub use different collections. Confirm both before
 // changing the bookmark. A retry always targets the same desired state.
 async function syncSavedItem(userId, program, saved) {
-  const scope = { user_id: userId, item_type: "PROGRAM", item_id: program.id };
-  const items = await readProgramRows("SavedItems", scope);
-  let created;
-  if (saved && !items.length) {
-    await requireProgramOwner(userId);
-    created = await safeWrite(base44.entities.SavedItems.create({
-      ...scope,
+  if (saved) {
+    const item = await saveItem({
+      expectedOwnerId: userId, itemType: "PROGRAM", itemId: program.id,
       title: program.title,
-      preview_text: program.summary || program.description || "",
-      created_at: new Date().toISOString(),
-      meta_json: JSON.stringify({ route: createPageUrl(`ProgramsHub?program_key=${encodeURIComponent(program.program_key)}`) }),
-    }));
-    if (!created?.id || Object.entries(scope).some(([field, value]) => created[field] !== value)) {
-      throw new Error("Bookmark receipt mismatch");
-    }
-  } else if (!saved) {
-    for (const item of items) {
-      await requireProgramOwner(userId);
-      await safeWrite(base44.entities.SavedItems.delete(item.id));
-    }
-  }
-  const confirmed = await readProgramRows("SavedItems", scope);
-  if (Boolean(confirmed.length) !== saved || (created && !confirmed.some(item => item.id === created.id))) {
-    throw new Error("Bookmark unconfirmed");
-  }
+      previewText: program.summary || program.description || "",
+      meta: { route: createPageUrl(`ProgramsHub?program_key=${encodeURIComponent(program.program_key)}`) },
+    });
+    if (!item?.id || item.user_id !== userId || item.item_id !== program.id ||
+        item.item_type !== "PROGRAM" || failedProgramRecord(item)) throw new Error("Bookmark receipt mismatch");
+  } else await removeSavedItem("PROGRAM", program.id, userId);
 }
 
 async function restartProgramme(userId, program, original, completions) {
@@ -103,11 +98,16 @@ async function restartProgramme(userId, program, original, completions) {
   if (currentMembership?.id !== original.id || currentMembership.current_day !== original.current_day ||
       currentMembership.status !== original.status) throw new Error("Membership changed");
   const current = await readProgramRows("UserTaskCompletions", scope);
-  const visible = new Set(completions.map(row => row.id));
-  if (current.some(row => !visible.has(row.id))) throw new Error("Progress changed");
+  const visible = new Map(completions.map(row => [row.id, row]));
+  if (current.length !== visible.size || current.some(row => {
+    const prior = visible.get(row.id);
+    return !prior || prior.day_number !== row.day_number || prior.task_id !== row.task_id ||
+      prior.completed_at !== row.completed_at || prior.skipped !== row.skipped;
+  })) throw new Error("Progress changed");
   for (const row of current) {
     await requireProgramOwner(userId);
-    await safeWrite(base44.entities.UserTaskCompletions.delete(row.id));
+    const removed = await safeWrite(base44.entities.UserTaskCompletions.delete(row.id));
+    if (failedProgramRecord(removed) || (removed?.id && removed.id !== row.id)) throw new Error("Progress remains");
   }
   if ((await readProgramRows("UserTaskCompletions", scope)).length) throw new Error("Progress remains");
   return saveProgramme(userId, program, original, {
@@ -124,6 +124,7 @@ function isReminderDue(reminderTime) {
 
 export default function ProgramDetail() {
   const { pathname, search, hash } = useLocation();
+  const owner = useAuth().user?.id;
   const params = new URLSearchParams(search);
   const key = params.getAll("key");
   const programKey = key.length === 1 && key[0].trim() === key[0] ? key[0] : "";
@@ -131,10 +132,10 @@ export default function ProgramDetail() {
   if (returnTo) params.set("return_to", returnTo);
   else params.delete("return_to");
   const detail = `${pathname}?${params}${hash}`;
-  return <Detail key={detail} programKey={programKey} detail={detail} returnTo={returnTo} />;
+  return <Detail key={JSON.stringify([owner, detail])} owner={owner} programKey={programKey} detail={detail} returnTo={returnTo} />;
 }
 
-function Detail({ programKey, detail, returnTo }) {
+function Detail({ programKey, detail, returnTo, owner }) {
   const navigate = useNavigate();
   const [data, setData] = useState(undefined);
   const [loadError, setLoadError] = useState(false);
@@ -158,7 +159,7 @@ function Detail({ programKey, detail, returnTo }) {
     let cancelled = false;
     active.current = true;
     document.body.classList.add("fw-clean-page");
-    loadDetail(programKey).then(result => {
+    loadDetail(programKey, owner).then(result => {
       if (cancelled) return;
       setData(result);
       setExpandedDay(result?.days[0]?.day_number || 1);
@@ -171,7 +172,7 @@ function Detail({ programKey, detail, returnTo }) {
       active.current = false;
       document.body.classList.remove("fw-clean-page");
     };
-  }, [programKey, attempt]);
+  }, [programKey, owner, attempt]);
 
   function retry() {
     setLoadError(false);
@@ -216,6 +217,10 @@ function Detail({ programKey, detail, returnTo }) {
         return;
       }
       let next;
+      if (kind === "start" && userProgram?.status === "completed") {
+        navigate(dayHref(currentDay));
+        return;
+      }
       if (kind === "restart") {
         next = await restartProgramme(userId, program, userProgram, completions);
       } else {
@@ -238,7 +243,7 @@ function Detail({ programKey, detail, returnTo }) {
       if (!active.current) return;
       setData({ ...data, userProgram: next, completions: kind === "restart" ? [] : completions });
       setBookmarkTarget(null);
-      if (kind === "start") window.location.assign(dayHref(next.current_day || 1));
+      if (kind === "start") navigate(dayHref(next.current_day || 1));
       if (kind === "reminder") setNotice("Reminder saved.");
       if (kind === "save") setNotice(saved ? "Programme saved." : "Programme removed from Saved.");
       if (kind === "restart") setNotice("Programme restarted.");

@@ -35,11 +35,15 @@ export async function readLetters(ownerId, query = {}) {
   const rows = new Map();
   for (let skip = 0; ; skip += size) {
     const page = await withTimeout(base44.entities.SealedLetters.filter(
-      { user_id: ownerId, ...query }, "-created_date", size, skip,
+      { ...query, user_id: ownerId }, "-created_date", size, skip,
     ), 6000, "Letters");
-    if (!Array.isArray(page) || (exact && page.length > 1)) throw new Error("Letters unavailable");
+    if (!Array.isArray(page) || page.length > size || page.partial || page.failed || page.error ||
+        page.ok === false || page.success === false || (exact && page.length > 1)) {
+      throw new Error("Letters unavailable");
+    }
     for (const row of page) {
-      if (!row?.id || rows.has(row.id) || row.user_id !== ownerId || row.error || row.success === false ||
+      if (typeof row?.id !== "string" || !row.id.trim() || rows.has(row.id) || row.user_id !== ownerId ||
+          row.error || row.partial || row.failed || row.success === false || row.ok === false ||
           !Object.entries(query).every(([key, value]) => row[key] === value)) throw new Error("Letters unavailable");
       rows.set(row.id, row);
     }
@@ -64,7 +68,7 @@ export async function confirmChange(ownerId, letter, field, active) {
   const stamp = new Date().toISOString();
   const result = await withTimeout(base44.entities.SealedLetters.update(letter.id, { [field]: stamp }));
   if (!active() || result?.id !== letter.id || result.user_id !== ownerId || result[field] !== stamp ||
-      result.error || result.success === false) throw new Error("Change unconfirmed");
+      result.error || result.success === false || result.ok === false) throw new Error("Change unconfirmed");
   const [verified] = await readLetters(ownerId, { id: letter.id });
   if (!active() || !canRead(verified, ownerId) || verified.seal_date !== letter.seal_date ||
       verified[field] !== stamp) throw new Error("Change unconfirmed");

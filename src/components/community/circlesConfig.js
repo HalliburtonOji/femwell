@@ -112,8 +112,7 @@ export const CIRCLE_INFO = {
 
 // ── JESS "FIRST LIGHT" (substance #3) — a warm, circle-specific opener so a live circle never
 // reads empty. Rendered as Jess's voice (client-side; no post created). One warm line per circle,
-// wrapped in a shared frame. When a woman leaves her first line in the circle, the existing
-// jessSupport fn (backstop mode) is prompted so she also gets a real reply — never met with silence.
+// wrapped in a shared frame. The first-post marker records participation for the Garden.
 export const CIRCLE_FIRST_LIGHT = {
   ttc:           "This is a soft place for the wait — the hope, the ache, the not-talking-about-it. Whatever's happening in your cycle, you're among women who get it.",
   pregnancy:     "However this is going for you — the wonder and the worry both belong here, week by week.",

@@ -6,7 +6,7 @@
 // nothing reaches a server but the resulting hash.
 
 const SECRET_KEY = "fw_comm_anon_v1";
-const REACTED_KEY = "fw_comm_reacted_v1";   // "{targetId}:{kind}" I've reacted to
+const REACTED_KEY = "fw_comm_reacted_v2";   // owner-scoped reactions with confirmed receipts
 const REPORTED_KEY = "fw_comm_reported_v2";  // owner and target type scoped
 const QOTD_KEY = "fw_comm_qotd_v1";          // "{day}" I've answered
 
@@ -51,9 +51,15 @@ export function communitySecret() {
 function readSet(key) { try { return new Set(JSON.parse(window.localStorage.getItem(key) || "[]")); } catch { return new Set(); } }
 function writeSet(key, set) { try { window.localStorage.setItem(key, JSON.stringify([...set])); } catch { /* ignore */ } }
 
-export function hasReacted(targetId, kind) { return readSet(REACTED_KEY).has(`${targetId}:${kind}`); }
-export function markReacted(targetId, kind) { const s = readSet(REACTED_KEY); s.add(`${targetId}:${kind}`); writeSet(REACTED_KEY, s); }
-export function unmarkReacted(targetId, kind) { const s = readSet(REACTED_KEY); s.delete(`${targetId}:${kind}`); writeSet(REACTED_KEY, s); }
+export function reactedKinds(targetId, userId) {
+  return userId && targetId ? readSet(JSON.stringify([REACTED_KEY, userId, targetId])) : new Set();
+}
+export function markReacted(targetId, kind, userId) {
+  if (!userId || !targetId || !kind) return;
+  const kinds = reactedKinds(targetId, userId);
+  kinds.add(kind);
+  writeSet(JSON.stringify([REACTED_KEY, userId, targetId]), kinds);
+}
 
 // Older markers have no owner, type or confirmed receipt. Never infer those fields.
 function reportKey(userId, type) {
@@ -61,8 +67,11 @@ function reportKey(userId, type) {
   return JSON.stringify([REPORTED_KEY, userId, type]);
 }
 export function hasReported(targetId, userId, type) {
+  return Boolean(targetId && reportedIds(userId, type).has(targetId));
+}
+export function reportedIds(userId, type) {
   const key = reportKey(userId, type);
-  return Boolean(key && targetId && readSet(key).has(targetId));
+  return key ? readSet(key) : new Set();
 }
 export function markReported(targetId, userId, type) {
   const key = reportKey(userId, type);

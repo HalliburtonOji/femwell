@@ -16,7 +16,9 @@
 //   { id, name, icon, days_of_week, time_of_day, phase_filter,
 //     stage_filter, created_by_user, is_active, created_at }
 
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useScrollLock } from "@/utils/useScrollLock";
+import { settingsAccount } from "@/components/profile/profileData";
 import {
   X, Check, ChevronLeft, ChevronRight, Plus,
   Sparkles, Sun, Moon, Heart, Coffee, BookOpen, Droplets,
@@ -101,17 +103,24 @@ const LIFE_STAGES = [
 
 // ─── Persistence helpers ─────────────────────────────────────────────────
 function lsKey(userId) {
-  return `femwell_custom_rituals_${userId || "anon"}`;
+  if (typeof userId !== "string" || !userId.trim() || userId === "anon") throw new Error("Account unavailable");
+  return `femwell_custom_rituals_${userId}`;
+}
+
+function storedRituals(userId) {
+  const raw = window.localStorage.getItem(lsKey(userId));
+  if (raw === null) return [];
+  const rows = JSON.parse(raw);
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== "string" || !row.id.trim() ||
+    typeof row.name !== "string" || !row.name.trim() || (row.user_id != null && row.user_id !== userId)) ||
+    new Set(rows.map(r => r.id)).size !== rows.length) throw new Error("Rituals unavailable");
+  return rows;
 }
 
 export function listCustomRituals(userId) {
   if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(lsKey(userId));
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter((r) => r?.is_active !== false) : [];
-  } catch { return []; }
+  try { return storedRituals(userId).filter(r => r.is_active !== false); }
+  catch { return []; }
 }
 
 // Returns only the rituals that match the current phase / stage filter
@@ -129,16 +138,44 @@ export function listRitualsForContext(userId, { phase, lifeStage }) {
 }
 
 function saveRitual(userId, ritual) {
-  const existing = listCustomRituals(userId);
-  const next = [...existing, ritual];
-  try {
-    window.localStorage.setItem(lsKey(userId), JSON.stringify(next));
-  } catch { /* swallow quota */ }
-  return next;
+  const existing = storedRituals(userId);
+  const next = existing.some(r => r.id === ritual.id) ? existing : [...existing, ritual];
+  window.localStorage.setItem(lsKey(userId), JSON.stringify(next));
+  const stored = storedRituals(userId).find(r => r.id === ritual.id);
+  if (JSON.stringify(stored) !== JSON.stringify(ritual)) throw new Error("Save unconfirmed");
+}
+
+export function SavedRituals({ userId }) {
+  const rows = listCustomRituals(userId);
+  if (!rows.length) return null;
+  return (
+    <details className="rounded-2xl p-4 text-sm" style={{ background: "white", border: "1px solid var(--border)" }}>
+      <summary className="cursor-pointer font-semibold">Saved rituals on this device</summary>
+      {rows.map(ritual => (
+        <div key={ritual.id} className="mt-3">
+          <Step4 name={ritual.name} SelectedIcon={iconFor(ritual.icon)}
+            days={Array.isArray(ritual.days_of_week) ? ritual.days_of_week : []}
+            time={ritual.time_of_day} phaseFilter={Array.isArray(ritual.phase_filter) ? ritual.phase_filter : []}
+            stageFilter={Array.isArray(ritual.stage_filter) ? ritual.stage_filter : []} />
+        </div>
+      ))}
+    </details>
+  );
 }
 
 // ─── Wizard ──────────────────────────────────────────────────────────────
 export default function RitualBuilder({ open, onClose, userId, onSaved }) {
+  return open ? <RitualWizard key={userId} userId={userId} onClose={onClose} onSaved={onSaved} /> : null;
+}
+
+function RitualWizard({ onClose, userId, onSaved }) {
+  const dialog = useRef(null);
+  const pending = useRef(null);
+  const writing = useRef(false);
+  const active = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useScrollLock();
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("sparkles");
@@ -148,17 +185,31 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
   const [stageFilter, setStageFilter] = useState([]);
   const [saved, setSaved] = useState(false);
 
-  function reset() {
-    setStep(1); setName(""); setIcon("sparkles");
-    setDays(["mon", "tue", "wed", "thu", "fri"]);
-    setTime("morning");
-    setPhaseFilter([]); setStageFilter([]);
-    setSaved(false);
-  }
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    active.current = true;
+    dialog.current?.focus();
+    return () => {
+      active.current = false;
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(onClose, 1200);
+    return () => clearTimeout(timer);
+  }, [saved, onClose]);
+
+  useLayoutEffect(() => {
+    const body = dialog.current?.querySelector("[data-ritual-body]");
+    if (body) body.scrollTop = 0;
+    (body?.querySelector("input") || dialog.current)?.focus({ preventScroll: true });
+  }, [step]);
 
   function handleClose() {
-    onClose && onClose();
-    setTimeout(reset, 200);
+    if (writing.current) return;
+    onClose?.();
   }
 
   function toggleArr(arr, setter, id) {
@@ -171,8 +222,12 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
     return true;
   }
 
-  function handleSave() {
-    const ritual = {
+  async function handleSave() {
+    if (writing.current || saved || !name.trim() || !days.length || !time) return;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    const ritual = pending.current || {
       id: `cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: name.trim(),
       icon,
@@ -181,16 +236,41 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
       phase_filter: phaseFilter,
       stage_filter: stageFilter,
       created_by_user: true,
+      user_id: userId,
       is_active: true,
       created_at: new Date().toISOString(),
     };
-    saveRitual(userId, ritual);
-    setSaved(true);
-    try { onSaved && onSaved(ritual); } catch { /* swallow */ }
-    setTimeout(() => { handleClose(); }, 900);
+    try {
+      lsKey(userId);
+      await settingsAccount(userId);
+      if (!active.current) return;
+      pending.current = ritual;
+      saveRitual(userId, ritual);
+      setSaved(true);
+      onSaved?.(ritual);
+    } catch {
+      if (active.current) setError("We couldn’t confirm this ritual on this device. Your choices are still here.");
+    } finally {
+      writing.current = false;
+      if (active.current) setBusy(false);
+    }
   }
 
-  if (!open) return null;
+  function handleKey(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      handleClose();
+    }
+    if (event.key !== "Tab") return;
+    const controls = dialog.current.querySelectorAll("button:not([disabled]), input:not([disabled])");
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (document.activeElement === dialog.current || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
 
   const SelectedIcon = iconFor(icon);
 
@@ -205,10 +285,12 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
       }}
     >
       <div
+        role="dialog" aria-modal="true" aria-label="Ritual builder"
+        ref={dialog} tabIndex={-1} onKeyDown={handleKey}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%", maxWidth: 520,
-          maxHeight: "90vh",
+          maxHeight: "90dvh",
           background: C.cream,
           borderRadius: "20px 20px 0 0",
           boxShadow: "0 -12px 36px rgba(58,44,26,0.30)",
@@ -225,7 +307,7 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
             marginBottom: 8,
           }}>
             <p style={kicker}>RITUAL BUILDER · STEP {step}/4</p>
-            <button onClick={handleClose} aria-label="Close" style={iconBtn}>
+            <button disabled={busy} onClick={handleClose} aria-label="Close" style={iconBtn}>
               <X size={14} />
             </button>
           </div>
@@ -242,9 +324,9 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
         </div>
 
         {/* Body */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "14px 16px" }}>
+        <div data-ritual-body style={{ flex: 1, overflowY: "auto", padding: "14px 16px", overflowWrap: "anywhere" }}>
           {saved ? (
-            <div style={{ textAlign: "center", padding: "30px 12px" }}>
+            <div role="status" style={{ textAlign: "center", padding: "30px 12px" }}>
               <div style={{
                 width: 56, height: 56, borderRadius: 9999,
                 background: `${C.sage}22`, color: C.sage,
@@ -256,7 +338,7 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
               }}>"{name}" saved</h3>
               <p style={{
                 margin: "6px 0 0", fontSize: 13, color: C.muted,
-                }}>You'll see it in the Rituals row when it's relevant.</p>
+                }}>Saved on this device.</p>
             </div>
           ) : (
             <>
@@ -295,6 +377,7 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
           )}
         </div>
 
+        {error && <p role="alert" style={{ color: C.espresso, margin: "8px 16px" }}>{error}</p>}
         {/* Footer */}
         {!saved && (
           <div className="fw-sheet-safe" style={{
@@ -304,8 +387,8 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
           }}>
             <button
               type="button"
-              onClick={() => setStep((s) => Math.max(1, s - 1))}
-              disabled={step === 1}
+              onClick={() => { pending.current = null; setError(""); setStep((s) => Math.max(1, s - 1)); }}
+              disabled={step === 1 || busy}
               style={{
                 ...secondaryBtn,
                 opacity: step === 1 ? 0.4 : 1,
@@ -325,8 +408,8 @@ export default function RitualBuilder({ open, onClose, userId, onSaved }) {
                 }}
               >Next <ChevronRight size={13} /></button>
             ) : (
-              <button type="button" onClick={handleSave} style={primaryBtn}>
-                <Check size={13} /> Create ritual
+              <button type="button" disabled={busy} onClick={handleSave} style={primaryBtn}>
+                <Check size={13} /> {busy ? "Saving…" : "Create ritual"}
               </button>
             )}
           </div>
@@ -343,7 +426,7 @@ function Step1({ name, setName, icon, setIcon }) {
       <div>
         <p style={fieldLabel}>Name</p>
         <input
-          type="text"
+          type="text" aria-label="Ritual name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. Morning stretch"
@@ -353,7 +436,7 @@ function Step1({ name, setName, icon, setIcon }) {
             background: C.paper,
             border: `1px solid ${C.border}`,
             borderRadius: 12,
-            fontSize: 14, color: C.espresso,
+            fontSize: 16, color: C.espresso,
             outline: "none",
           }}
         />
@@ -379,7 +462,7 @@ function Step1({ name, setName, icon, setIcon }) {
                   background: on ? C.espresso : C.paperHi,
                   color: on ? C.cream : C.espresso,
                   border: `1px solid ${on ? C.espresso : C.border}`,
-                  cursor: "pointer", minHeight: 38,
+                  cursor: "pointer", minHeight: 44,
                   transition: "background 180ms ease",
                 }}
               ><Icon size={16} /></button>
@@ -456,7 +539,7 @@ function Step3({ phaseFilter, togglePhase, stageFilter, toggleStage }) {
         margin: 0, fontSize: 13, color: C.muted, fontStyle: "italic",
         lineHeight: 1.5,
       }}>
-        Leave both blank to show this ritual every day. Pick phases or stages to make it conditional.
+        Leave both blank to keep your chosen days. Pick phases or stages to narrow the schedule.
       </p>
       <div>
         <p style={fieldLabel}>Show only during</p>
@@ -538,7 +621,7 @@ function Step4({ name, SelectedIcon, days, time, phaseFilter, stageFilter }) {
         }}><SelectedIcon size={20} /></span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h3 style={{
-            margin: 0, fontSize: 18, fontWeight: 500, color: C.espresso,
+            margin: 0, fontSize: 18, fontWeight: 500, color: C.espresso, overflowWrap: "anywhere",
           }}>{name || "Untitled ritual"}</h3>
           <p style={{
             margin: "2px 0 0", fontSize: 12, color: C.muted,
@@ -580,7 +663,7 @@ const fieldLabel = {
   letterSpacing: "0.12em", textTransform: "uppercase",
   color: C.muted, };
 const iconBtn = {
-  width: 30, height: 30, borderRadius: 9999,
+  width: 44, height: 44, borderRadius: 9999,
   background: "rgba(58,44,26,0.06)", border: "none",
   color: C.espresso, cursor: "pointer",
   display: "inline-flex", alignItems: "center", justifyContent: "center",

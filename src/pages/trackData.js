@@ -18,7 +18,7 @@ async function verifyTrackOwner(owner) {
   if (account.failed || account.partial || account.id !== owner) throw new Error("Account changed");
 }
 
-async function rowsFor(entity, user_id, fields) {
+export async function rowsFor(entity, user_id, fields) {
   const query = { user_id, ...fields };
   const rows = new Map();
   const size = query.id ? 2 : 100;
@@ -93,8 +93,8 @@ async function createEntry(entity, fields, pending, active) {
     }
     if (existing.length) pending.set(key, { id: existing[0].id });
   }
-  if (entity === "CycleEvents" && !pending.has(key)) {
-    const existing = (await read()).filter(row => row.type === fields.type);
+  if ((entity === "CycleEvents" || entity === "DailyCheckins") && !pending.has(key)) {
+    const existing = (await read()).filter(row => entity === "DailyCheckins" || row.type === fields.type);
     if (existing.length > 1 || (existing.length && !matches(existing[0]))) {
       throw new Error("A different event is already logged for this day.");
     }
@@ -146,10 +146,11 @@ async function changeEntry(entity, original, patch, pending, active) {
   if (!active()) throw new Error("Closed");
   pending.set(id, true);
   const source = base44.entities[entity];
-  const receipt = await withTimeout(patch ? source.update(id, patch) : source.delete(id), 6000, "Save");
-  if (receipt === false || receipt?.error || receipt?.failed || receipt?.partial || receipt?.ok === false ||
-    receipt?.success === false || (receipt?.id && receipt.id !== id) ||
-    (receipt?.user_id && receipt.user_id !== owner)) throw new Error("Change unconfirmed");
+  const result = await withTimeout(patch ? source.update(id, patch) : source.delete(id), 6000, "Save");
+  if (result === false || result?.error || result?.failed || result?.partial || result?.ok === false ||
+      result?.success === false || (result?.id && result.id !== id) || (result?.user_id && result.user_id !== owner)) {
+    throw new Error("Change unconfirmed");
+  }
   const after = await read();
   if (patch ? !matches(after) || !identity(after) : after) throw new Error("Change unconfirmed");
   pending.delete(id);

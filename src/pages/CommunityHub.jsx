@@ -772,7 +772,7 @@ function CommunityHubInner({ ownerId, blocked, refresh, user }) {
           <div style={{ display: "flex", alignItems: "flex-start", gap: 9, marginTop: 14, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px 14px" }}>
             <Lock size={14} style={{ color: T.gold, marginTop: 2, flexShrink: 0 }} />
             <div>
-              <div style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.5, fontWeight: 600 }}>Anonymous, 18+ — no handles, no DMs, no likes or leaderboards.</div>
+              <div style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.5, fontWeight: 600 }}>Anonymous, 18+ — private chats by request. No handles, likes or leaderboards.</div>
               <button onClick={event => { crisisOpener.current = event.currentTarget; setCrisis(true); }} style={{ background: "transparent", border: "none", padding: "4px 0 0", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.crimson }}>
                 <Phone size={12} /> In crisis? Tap for support, any time.
               </button>

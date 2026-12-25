@@ -38,7 +38,7 @@ beforeEach(() => {
     ? [record(user_id, { display_name: user_id === "a" ? "Audrey" : "Beth" })] : []);
 });
 
-it("keeps every section usable while limiting offscreen artwork", async () => {
+it("keeps every section usable while deferring offscreen data and artwork", async () => {
   const observers = new Map();
   vi.stubGlobal("IntersectionObserver", class {
     constructor(callback) { this.callback = callback; }
@@ -55,7 +55,9 @@ it("keeps every section usable while limiting offscreen artwork", async () => {
     expect(cards).toHaveLength(9);
     expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
     expect(corners(cards[0])).toBe(0);
+    expect(mocks.rows.mock.calls.some(([name]) => name === "WeeklyInsights")).toBe(false);
     act(() => observers.get(track)([{ isIntersecting: true }]));
+    await waitFor(() => expect(mocks.rows.mock.calls.filter(([name]) => name === "WeeklyInsights")).toHaveLength(1));
     expect(corners(cards[0])).toBe(4);
     expect(corners(cards[8])).toBe(0);
     fireEvent.click(screen.getAllByRole("button", { name: "Companion" })[0]);
@@ -66,6 +68,19 @@ it("keeps every section usable while limiting offscreen artwork", async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("rejects an invalid startup profile and uses a fresh read on retry", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const startupProfiles = vi.fn().mockResolvedValue([record("a", { display_name: "Invalid", ok: false })]);
+  render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
+  await ready();
+  expect(screen.queryByText(/Good .*Invalid/)).toBeNull();
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/Good .*Audrey/)).toBeVisible();
+  expect(startupProfiles).toHaveBeenCalledTimes(1);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(1);
 });
 
 it("checks ownership again after the last private request and before showing Today", async () => {

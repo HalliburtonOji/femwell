@@ -31,6 +31,9 @@ import {
 import { base44 } from "@/api/base44Client";
 import { plannerBlockPatch } from "@/components/planner-v2/plannerItems";
 import { withTimeout } from "@/utils/safeEntity";
+import {
+  saveManualLog, readManualDay, writeCheckin, syncWater, hydratingDrinks, subscribeMirror, mirrorStatus,
+} from "./manualLogger";
 import { requireAiConsent } from "@/utils/aiConsent";
 import { closeLogger, getLoggerState, isCalendarRequest, openLogger, subscribeLoggerState } from "./loggerState";
 import {
@@ -385,7 +388,8 @@ function _resolveDate(s) {
 // acknowledgement, rather than replaying a potentially successful write.
 async function checkAccount(expected) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account check");
-  if (!account?.id || (expected && account.id !== expected)) throw new Error("Account changed");
+  if (!account?.id || account.error || account.failed || account.ok === false || account.success === false ||
+      (expected && account.id !== expected)) throw new Error("Account changed");
   return account.id;
 }
 
@@ -498,7 +502,7 @@ async function saveVoiceIntent(intent, session) {
       return confirmWrite(session, "HabitLogs", {
         ...common, habit_type: title, habit_name: title, habit_category: "other",
         completed: false, is_completed: false, time_of_day: intent.time_of_day || null,
-      }, ["date", "habit_type"]);
+      }, ["date", "habit_type", "habit_name", "completed", "is_completed", "time_of_day"]);
     case "log_medication":
       if (typeof intent.taken !== "boolean") throw new Error("Choose a medication status");
       return confirmWrite(session, "MedicationLogs", {
@@ -773,6 +777,25 @@ function validDay(date) {
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date;
 }
 
+export function WaterNotice({ ownerId, day, onConfirmed }) {
+  const status = useSyncExternalStore(subscribeMirror, () => mirrorStatus(ownerId, day));
+  if (!status) return null;
+  const retry = async () => {
+    const result = await syncWater(ownerId, day);
+    if (result) onConfirmed?.(result);
+  };
+  return (
+    <div role="status">
+      {status === "saving" ? "Drink saved. Updating your check-in…" : (
+        <>
+          Drink saved. We couldn’t confirm your check-in.
+          <button type="button" style={{ minHeight: 44, textDecoration: "underline" }} onClick={retry}>Retry check-in</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, ownerId }) {
   const config = TYPE_CONFIG[type.id];
   const fromCalendar = isCalendarRequest(ctx);
@@ -792,6 +815,12 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
   const savedSteps = useRef(new Set());
   const busy = useRef(false);
   const [day] = useState(() => selectedDay || _resolveDate("today"));
+  const [entrySaved, setEntrySaved] = useState(false);
+  const confirmedWater = result => {
+    if (!session.active) return;
+    if (result.queued) setError("Drink saved. Your check-in is waiting to sync.");
+    else onSaved();
+  };
   const dayLabel = validDay(selectedDay) && new Date(selectedDay + "T12:00:00").toLocaleDateString("en-GB", { day:"numeric", month:"long", year:"numeric" });
   function set(k, v) { setValues((p) => ({ ...p, [k]: v })); }
 
@@ -800,7 +829,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
   // schema fields (verified against /base44/entities/*.jsonc). Unknown fields
   // are silently dropped by base44 so we keep payloads tight.
   async function handleSave() {
-    if (busy.current || !session.active) return;
+    if (busy.current || !session.active || entrySaved) return;
     busy.current = true;
     setSaving(true);
     setError("");
@@ -832,14 +861,19 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           break;
         }
         case "habit": {
-          const name = values.name || "Habit";
-          await confirmWrite(session, "HabitLogs", {
+          const name = values.name?.trim();
+          if (!name) throw new Error("Empty habit");
+          const time = (values.time || "").toLowerCase();
+          const payload = {
             user_id, date: logDay,
             habit_type: name, habit_name: name,
             habit_category: "other",
             completed: false, is_completed: false,
             created_at: nowISO, updated_at: nowISO,
-          }, ["date", "habit_type"]);
+          };
+          if (["morning", "afternoon", "evening"].includes(time)) payload.time_of_day = time;
+          await confirmWrite(session, "HabitLogs", payload, ["date", "habit_type", "habit_name", "completed", "is_completed",
+            ...(payload.time_of_day ? ["time_of_day"] : [])]);
           break;
         }
         case "med": {
@@ -864,12 +898,9 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           const raw_text = (values.raw_text || "").trim();
           if (!raw_text) throw new Error("Missing meal");
 
-          await loggerOwner(session);
-          await confirmWrite(session, "MealLog", {
-            user_id, logged_at: nowISO, day_key: logDay,
-            meal_type, method: "text",
-            raw_text, portion_size,
-          }, ["day_key", "raw_text", "meal_type", "portion_size"]);
+          await saveManualLog(user_id, "MealLog", {
+            day_key: logDay, meal_type, method: "text", raw_text, portion_size,
+          }, () => session.active);
 
           break;
         }
@@ -890,15 +921,15 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
         }
         case "hydration": {
           const opt = values.amount || "1 glass (250ml)";
-          const m = String(opt).match(/(\d+)\s*ml/i) || String(opt).match(/(\d+)\s*L/i);
-          let amount_ml = 250;
-          if (m) amount_ml = /L/i.test(opt) ? Number(m[1]) * 1000 : Number(m[1]);
-          else if (/^2\b/.test(opt)) amount_ml = 500;
-          await confirmWrite(session, "HydrationLog", {
-            user_id, day_key: logDay, amount_ml,
-            logged_at: nowISO, source: "manual",
-          }, ["day_key", "amount_ml"]);
-          break;
+          const amount_ml = { "1 glass (250ml)": 250, "2 glasses": 500, "500ml": 500, "1L": 1000 }[opt];
+          if (!amount_ml) throw new Error("Invalid amount");
+          const water = await saveManualLog(user_id, "HydrationLog", {
+            day_key: logDay, amount_ml, source: "manual",
+          }, () => session.active);
+          setEntrySaved(true);
+          const result = await syncWater(user_id, logDay, water);
+          if (result) confirmedWater(result);
+          return;
         }
         case "note": {
           if (values.priv) {
@@ -914,23 +945,19 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           break;
         }
         case "checkin": {
-          const existing = await withTimeout(base44.entities.DailyCheckins.filter(
-            { user_id, date: logDay }, "-updated_at", 1,
-          ));
-          if (!Array.isArray(existing) || existing.length > 1 ||
-              existing.some(row => !row?.id || row.user_id !== user_id || row.date !== logDay)) {
-            throw new Error("Unknown check-in");
-          }
-          const row = existing[0];
-          const patch = { user_id, date: logDay, updated_at: nowISO };
+          const patch = {};
           if (values.mood != null) patch.mood = Number(values.mood);
           if (values.energy != null) patch.energy = Number(values.energy);
           if (values.sleep != null && values.sleep !== "") patch.sleep_hours = Number(values.sleep);
           if (values.notes?.trim()) patch.notes = values.notes;
-          const fields = Object.keys(patch).filter(field => field !== "updated_at");
-          if (fields.length <= 2) throw new Error("No check-in values");
-          await loggerOwner(session);
-          await confirmWrite(session, "DailyCheckins", patch, fields, { id: row?.id });
+          if (!Object.keys(patch).length) throw new Error("No check-in values");
+          const result = await writeCheckin(user_id, patch, true, logDay);
+          if (!result || !session.active) throw new Error("Unknown check-in");
+          if (result.queued) {
+            setEntrySaved(true);
+            setError("Kept on this device. Waiting to sync.");
+            return;
+          }
           break;
         }
         case "symptom": {
@@ -950,7 +977,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           // Build a HabitLogs row per item in the ritual list, tagged by
           // the ritual's chosen time of day. Uses the canonical shape:
           // habit_type + habit_name mirror, completed + is_completed mirror.
-          const items = (values.items || []).map(step => step.trim()).filter(Boolean);
+          const items = [...new Set((values.items || []).map(step => step.trim()).filter(Boolean))];
           if (!items.length) throw new Error("Empty ritual");
           const time = (values.time || "").toLowerCase();
           const time_of_day = ["morning", "afternoon", "evening"].includes(time) ? time : undefined;
@@ -961,7 +988,8 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
               completed: false, is_completed: false, created_at: nowISO, updated_at: nowISO,
             };
             if (time_of_day) payload.time_of_day = time_of_day;
-            await confirmWrite(session, "HabitLogs", payload, ["date", "habit_type"], { key: index });
+            await confirmWrite(session, "HabitLogs", payload, ["date", "habit_type", "habit_name", "completed", "is_completed",
+              ...(time_of_day ? ["time_of_day"] : [])], { key: index });
             savedSteps.current.add(index);
           }
           break;
@@ -1100,15 +1128,17 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
         <h2 style={formTitle}>{config.title}{!isEvent && dayLabel && ` · ${dayLabel}`}</h2>
       </div>
       {type.id === "med" && <p>Record what happened. Time, frequency and phase are notes only.</p>}
-      <fieldset disabled={saving || session.requests.size > 0} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <fieldset disabled={entrySaved || saving || session.requests.size > 0 || (type.id === "ritual" && savedSteps.current.size > 0)} style={{ ...fieldList, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         {config.fields.map((f) => (
           <Field key={f.key} field={f} value={values[f.key]} onChange={(v) => set(f.key, v)} />
         ))}
       </fieldset>
+      {type.id === "hydration" && <WaterNotice ownerId={ownerId} day={day}
+        onConfirmed={entrySaved && !saving ? confirmedWater : undefined} />}
       {error && <p ref={errorRef} role="alert" tabIndex={-1}>{error}</p>}
       <div style={formFootRow}>
         <button onClick={onCancel} disabled={saving} style={cancelBtn}>Cancel</button>
-        <button onClick={handleSave} disabled={!valid || saving} style={{
+        <button onClick={handleSave} disabled={!valid || saving || entrySaved} style={{
           ...saveBtn,
           opacity: valid ? 1 : 0.4,
           cursor: valid ? "pointer" : "not-allowed",
@@ -1534,13 +1564,9 @@ function MealMacroBar({ dayKey, session }) {
     try {
       const owner = await loggerOwner(session);
       const day = dayKey;
-      const [meals, drinks] = await Promise.all([
-        withTimeout(base44.entities.MealLog.filter({ user_id: owner, day_key: day })),
-        withTimeout(base44.entities.DrinkLog.filter({ user_id: owner, day_key: day })),
-      ]);
+      const [meals, drinks, water] = await Promise.all(["MealLog", "DrinkLog", "HydrationLog"].map(name =>
+        readManualDay(owner, day, name)));
       await loggerOwner(session);
-      if (![meals, drinks].every(rows => Array.isArray(rows) &&
-          rows.every(row => row.user_id === owner && row.day_key === day))) return;
       const sum = (meals || []).reduce((a, m) => {
         const ai = m?.ai_analysis?.summary || m?.ai_analysis?.nutritional_summary || {};
         return {
@@ -1550,21 +1576,25 @@ function MealMacroBar({ dayKey, session }) {
         };
       }, { kcal: 0, protein: 0, carbs: 0 });
       sum.kcal    += (drinks || []).reduce((a, d) => a + (Number(d?.calories) || 0), 0);
-      const drinkCount = (drinks || []).length;
+      const drinkCount = drinks.length + water.length;
       setStats({
         kcal:    Math.round(sum.kcal),
         protein: Math.round(sum.protein),
         carbs:   Math.round(sum.carbs),
         drinks:  drinkCount,
       });
-    } catch { /* silent */ }
+    } catch {
+      if (session.active) setStats({ kcal: null, protein: null, carbs: null, drinks: null });
+    }
   }, [dayKey, session]);
   useEffect(() => {
     loadStats();
-    const onLogged = () => loadStats();
+    const onLogged = event => {
+      if (event.detail?.ownerId === session.owner && event.detail.day === dayKey) loadStats();
+    };
     window.addEventListener("femwell:meal-logged", onLogged);
     return () => window.removeEventListener("femwell:meal-logged", onLogged);
-  }, [loadStats]);
+  }, [loadStats, dayKey, session]);
   const Pill = ({ label, value, unit }) => (
     <div style={{
       flex: 1, minWidth: 0, padding: "6px 8px", borderRadius: 10,
@@ -1589,8 +1619,7 @@ function MealMacroBar({ dayKey, session }) {
 }
 
 // ─── V3 Task 1 + 3f: DRINKS chip row with +1 toast animation ────────────────
-// One-tap drink logging — creates a DrinkLog row with the canonical drink
-// metadata from the Nourish tab (same ml + kcal pairings). On successful
+// One-tap drinks share the Nourish tab's water and beverage logs. On successful
 // log, a "+1" badge floats up from the tapped chip for 600ms.
 const QUICK_DRINKS = [
   { id: "water",      label: "Water",      ml: 250, kcal: 0,   Icon: Droplets, tone: "#60B4FA" },
@@ -1614,21 +1643,17 @@ function DrinkChipsRow({ dayKey, ownerId }) {
     setPending(d.id);
     try {
       const user_id = await loggerOwner(session);
-      await confirmWrite(session, "DrinkLog", {
-        user_id,
-        day_key: dayKey,
-        drink_type: d.id,
-        amount_ml: d.ml,
-        calories: d.kcal,
-        logged_at: new Date().toISOString(),
-      }, ["day_key", "drink_type", "amount_ml"], { key: d.id });
-      session.requests.delete(d.id);
+      const water = d.id === "water";
+      const row = await saveManualLog(user_id, water ? "HydrationLog" : "DrinkLog", {
+        day_key: dayKey, amount_ml: d.ml,
+        ...(water ? { source: "manual" } : { drink_type: d.id, calories: d.kcal }),
+      }, () => session.active);
+      if (hydratingDrinks.has(d.id)) syncWater(user_id, dayKey, row);
       // +1 toast pop
       setPopping((p) => ({ ...p, [d.id]: true }));
       setTimeout(() => {
         if (session.active) setPopping((p) => ({ ...p, [d.id]: false }));
       }, 700);
-      window.dispatchEvent(new CustomEvent("femwell:meal-logged", { detail: { ownerId: user_id } }));
     } catch {
       if (session.active) setError("Couldn’t confirm " + d.label.toLowerCase() + ". Tap again to retry.");
     } finally {
@@ -1638,6 +1663,7 @@ function DrinkChipsRow({ dayKey, ownerId }) {
   }
   return (
     <div style={{ marginTop: 6 }} aria-label="Quick drink log">
+      <WaterNotice ownerId={ownerId} day={dayKey} />
       <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.18em",
         textTransform: "uppercase", color: C.muted, marginBottom: 6 }}>Drinks</div>
       {error && <p role="alert">{error}</p>}

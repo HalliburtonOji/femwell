@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { format, parseISO } from "date-fns";
+import { format, parseISO, startOfWeek } from "date-fns";
+import { careAverage, careDate, recentCareDays } from "./dailyCare";
 import { careInsight, useStageAction } from "./stageData";
 import useCareForms from "./useCareForms";
+import { DailyPermissions } from "./DailyCareForm";
 import StageTools from "./StageTools";
 import { hasAiConsent } from "@/utils/consent";
 import SupportMetricSlider from "./SupportMetricSlider";
@@ -112,8 +114,8 @@ function SymptomInfo() {
 }
 
 function PatternChart({ logs }) {
-  if (logs.length < 3) return null;
-  const last14 = [...logs].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 14).reverse();
+  const last14 = recentCareDays(logs, 14).sort((a, b) => a.date.localeCompare(b.date));
+  if (last14.length < 3) return null;
   const metrics = [
     { key: "hot_flashes", label: "Hot flashes", color: "#f43f5e" },
     { key: "sleep_quality", label: "Sleep", color: "#6366f1" },
@@ -124,18 +126,23 @@ function PatternChart({ logs }) {
     <div style={card}>
       <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)", marginBottom: 14 }}>14-day symptom pattern</p>
       {metrics.map(({ key, label, color }) => {
-        const values = last14.map(l => l[key] || 0);
+        const average = careAverage(last14, key);
+        if (!average) return null;
         const max = 5;
         return (
           <div key={key} style={{ marginBottom: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
               <span style={{ fontSize: 11, fontWeight: 600, color: "var(--plum)" }}>{label}</span>
-              <span style={{ fontSize: 11, color: "var(--mauve)" }}>avg {(values.reduce((a, b) => a + b, 0) / values.length).toFixed(1)}/5</span>
+              <span style={{ fontSize: 11, color: "var(--mauve)" }}>avg {average}/5</span>
             </div>
             <div style={{ display: "flex", gap: 2, alignItems: "flex-end", height: 32 }}>
-              {values.map((v, i) => (
-                <div key={i} style={{ flex: 1, backgroundColor: color, borderRadius: 3, opacity: 0.7 + (v / max) * 0.3, height: `${(v / max) * 100}%`, minHeight: 2, transition: "height 0.3s" }} title={`${format(parseISO(last14[i].date), "MMM d")}: ${v}`} />
-              ))}
+              {last14.map(row => {
+                const v = row[key];
+                if (!Number.isFinite(v) || v < 1 || v > 5) return <div key={row.date} style={{ flex: 1 }} />;
+                return (
+                  <div key={row.date} style={{ flex: 1, backgroundColor: color, borderRadius: 3, opacity: 0.7 + (v / max) * 0.3, height: `${(v / max) * 100}%`, minHeight: 2, transition: "height 0.3s" }} title={`${format(parseISO(row.date), "MMM d")}: ${v}`} />
+                );
+              })}
             </div>
           </div>
         );
@@ -148,17 +155,19 @@ export default function MenopauseSupportTab({ user, accountProfile, initial, sec
   const { profile, profileForm, setProfileForm, logForm, setLogForm, logs, setup, daily,
     toggleFocus, saveProfile, saveTodayLog } = useCareForms(user, initial, "Menopause",
     { stage: "perimenopause", care_focus: [], cycle_changes: "", current_supports: "", notes: "" },
-    { hot_flashes: 1, night_sweats: 1, sleep_quality: 3, mood: 3, energy: 3, brain_fog: 1, joint_pain: 1, vaginal_dryness: 1, libido: 3, notes: "" });
+    { hot_flashes: 1, night_sweats: 1, sleep_quality: 3, mood: 3, energy: 3, brain_fog: 1, joint_pain: 1, vaginal_dryness: 1, libido: 3, notes: "" }, accountProfile);
   const [aiInsight, setAiInsight] = useState(null);
   const insight = useStageAction(user.id, "We couldn’t confirm your AI settings or load this update. Please try again.");
   const loadingAi = insight.saving;
-  const canGenerate = hasAiConsent(accountProfile);
+  const canGenerate = hasAiConsent(accountProfile) && accountProfile.consent_health_data === true;
 
   const getAiInsight = async () => {
-    const recent = logs.slice(0, 7);
-    const avgHotFlashes = recent.length ? (recent.reduce((a, l) => a + (l.hot_flashes || 0), 0) / recent.length).toFixed(1) : "unknown";
-    const avgSleep = recent.length ? (recent.reduce((a, l) => a + (l.sleep_quality || 0), 0) / recent.length).toFixed(1) : "unknown";
-    const prompt = `I'm in ${profile?.stage || "perimenopause"} and my recent symptoms over 7 days show: hot flashes avg ${avgHotFlashes}/5, sleep quality avg ${avgSleep}/5. My care focus is: ${profile?.care_focus?.join(", ") || "general support"}. Give me 3 personalised, warm, practical tips tailored to my current patterns. Be specific — not generic. No medical claims, say "may help" etc. 3 short paragraphs.`;
+    const recent = recentCareDays(logs, 7);
+    const average = key => careAverage(recent, key) ?? "not recorded";
+    const prompt = `Stage: ${profile?.stage || "not provided"}. Recent entries, rated out of five.
+Hot flashes: ${average("hot_flashes")}. Sleep quality: ${average("sleep_quality")}.
+Care focus: ${profile?.care_focus?.join(", ") || "general support"}.
+Offer three short paragraphs of supportive, practical reflection. Do not infer missing details, make medical claims or advise treatment.`;
     insight.run(check => careInsight(user.id, prompt, check), setAiInsight);
   };
 
@@ -202,7 +211,7 @@ export default function MenopauseSupportTab({ user, accountProfile, initial, sec
         {[
           { label: "Focus areas", value: `${profile?.care_focus?.length || 0}`, color: stageInfo.color },
           { label: "Logs tracked", value: `${logs.length}`, color: "#7A9E8E" },
-          { label: "This week", value: `${logs.filter(l => l.date >= new Date(Date.now() - 7 * 86400000).toISOString().split("T")[0]).length}`, color: "#B89E6A" },
+          { label: "This week", value: `${logs.filter(l => l.date >= format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd") && l.date <= careDate()).length}`, color: "#B89E6A" },
         ].map(s => (
           <div key={s.label} style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 12, textAlign: "center" }}>
             <p style={{ fontSize: 24, fontWeight: 700, color: s.color, }}>{s.value}</p>
@@ -226,7 +235,7 @@ export default function MenopauseSupportTab({ user, accountProfile, initial, sec
               </button>
             </div>
             {insight.error && <p role="alert">{insight.error}</p>}
-            {!canGenerate ? <p>Enable AI insights in Settings to use this tool.</p> : aiInsight ? (
+            {!canGenerate ? <p>Enable AI insights and Health data in Settings to use this tool.</p> : aiInsight ? (
               <p style={{ fontSize: 13, color: "var(--plum)", lineHeight: 1.7, whiteSpace: "pre-line" }}>{aiInsight}</p>
             ) : (
               <p style={{ fontSize: 12, color: "var(--mauve)" }}>Tap "Get tips" for personalised advice based on your recent logs.</p>
@@ -239,9 +248,9 @@ export default function MenopauseSupportTab({ user, accountProfile, initial, sec
                 <div key={item.id} style={{ backgroundColor: "var(--ivory)", borderRadius: 10, padding: "10px 14px", marginBottom: 6 }}>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <p style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)" }}>{format(parseISO(item.date), "EEE MMM d")}</p>
-                    <p style={{ fontSize: 11, color: stageInfo.color }}>Hot flashes {item.hot_flashes}/5</p>
+                    <p style={{ fontSize: 11, color: stageInfo.color }}>Hot flashes {item.hot_flashes == null ? "—" : item.hot_flashes + "/5"}</p>
                   </div>
-                  <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 2 }}>Sleep {item.sleep_quality}/5 · Mood {item.mood}/5 · Energy {item.energy}/5 · Brain fog {item.brain_fog}/5</p>
+                  <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 2 }}>Sleep {item.sleep_quality == null ? "—" : item.sleep_quality + "/5"} · Mood {item.mood == null ? "—" : item.mood + "/5"} · Energy {item.energy == null ? "—" : item.energy + "/5"} · Brain fog {item.brain_fog == null ? "—" : item.brain_fog + "/5"}</p>
                 </div>
               ))}
             </div>
@@ -254,19 +263,21 @@ export default function MenopauseSupportTab({ user, accountProfile, initial, sec
 
       {/* Daily log */}
       {activeSection === "checkin" && (
-        <fieldset disabled={daily.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={daily.saving || !daily.allowed.health} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Today's symptom check-in</p>
           <SupportMetricSlider label="Hot flashes (1=none, 5=severe)" value={logForm.hot_flashes} onChange={v => setLogForm(c => ({ ...c, hot_flashes: v }))} />
           <SupportMetricSlider label="Night sweats" value={logForm.night_sweats} onChange={v => setLogForm(c => ({ ...c, night_sweats: v }))} />
           <SupportMetricSlider label="Sleep quality" value={logForm.sleep_quality} onChange={v => setLogForm(c => ({ ...c, sleep_quality: v }))} />
-          <SupportMetricSlider label="Mood" value={logForm.mood} onChange={v => setLogForm(c => ({ ...c, mood: v }))} />
-          <SupportMetricSlider label="Energy" value={logForm.energy} onChange={v => setLogForm(c => ({ ...c, energy: v }))} />
+          <SupportMetricSlider disabled={!daily.allowed.mood} label="Mood" value={logForm.mood} onChange={v => setLogForm(c => ({ ...c, mood: v }))} />
+          <SupportMetricSlider disabled={!daily.allowed.mood} label="Energy" value={logForm.energy} onChange={v => setLogForm(c => ({ ...c, energy: v }))} />
           <SupportMetricSlider label="Brain fog" value={logForm.brain_fog} onChange={v => setLogForm(c => ({ ...c, brain_fog: v }))} />
           <SupportMetricSlider label="Joint pain" value={logForm.joint_pain} onChange={v => setLogForm(c => ({ ...c, joint_pain: v }))} />
           <SupportMetricSlider label="Vaginal dryness (1=none)" value={logForm.vaginal_dryness} onChange={v => setLogForm(c => ({ ...c, vaginal_dryness: v }))} />
           <SupportMetricSlider label="Libido (1=very low, 5=normal)" value={logForm.libido} onChange={v => setLogForm(c => ({ ...c, libido: v }))} />
           <textarea rows={3} placeholder="Notes from today" value={logForm.notes} onChange={e => setLogForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
+          <DailyPermissions permissions={daily.allowed} />
           {daily.error && <p role="alert">{daily.error}</p>}
+          {daily.saved && <p role="status">Today’s log saved</p>}
           <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{daily.saving ? "Saving..." : "Save today's log"}</button>
         </fieldset>
       )}

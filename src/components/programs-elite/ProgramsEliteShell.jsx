@@ -16,8 +16,9 @@
 // program cards (thumb · meta days/audio/read · tier badge Free/Plus + Lock · progress · enrol/continue) ·
 // program-detail popup → day-by-day list (done/today/upcoming) → start/continue/unlock.
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { memo, useState, useEffect, useMemo, useRef, useId } from "react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
 import {
   Play, Clock, BookOpen, Headphones, Lock, Search, Sparkles, Activity,
@@ -25,7 +26,8 @@ import {
 } from "lucide-react";
 import { useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
-import { requireProgramOwner, readProgramRows, programMembership, saveProgramme } from "@/components/programs/programAccess";
+import { failedProgramRecord, requireProgramOwner, readProgramRows, programMembership, saveProgramme } from "@/components/programs/programAccess";
+import { safeMediaUrl } from "@/lib/workoutMedia";
 import { createPageUrl } from "@/utils";
 import { SERIF, UI, SCRIPT } from "@/components/journal/Editorial";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
@@ -88,10 +90,16 @@ const upgradeUrl = (source) => createPageUrl(`Upgrade?return_to=${encodeURICompo
 
 async function currentPlan(userId) {
   const rows = await readProgramRows("Entitlements", { user_id: userId });
+  if (rows.length > 1) throw new Error("Ambiguous programme access");
   return rows[0]?.plan || "free";
 }
 
 export default function ProgramsEliteShell() {
+  const ownerId = useAuth().user?.id;
+  return <ProgrammeHub key={ownerId} ownerId={ownerId} />;
+}
+
+function ProgrammeHub({ ownerId }) {
   const navigate = useNavigate();
   const location = useLocation();
   const source = location.pathname + location.search + location.hash;
@@ -157,7 +165,7 @@ export default function ProgramsEliteShell() {
       try {
         const u = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (!alive) return;
-        if (!u?.id) throw new Error("Missing account");
+        if (!ownerId || u?.id !== ownerId || failedProgramRecord(u)) throw new Error("Missing account");
         const owner = { user_id: u.id };
         const [progs, memberships, plan, profiles] = await Promise.all([
           readProgramRows("Programs", {}),
@@ -168,13 +176,15 @@ export default function ProgramsEliteShell() {
         await requireProgramOwner(u.id);
         if (!alive) return;
         const keys = new Set();
-        for (const program of progs) {
+        const available = progs.filter(program => program.is_active !== false);
+        for (const program of available) {
+          if (!program.program_key?.trim() || !program.title?.trim()) throw new Error("Invalid programme");
           if (keys.has(program.program_key)) throw new Error("Duplicate programme");
           keys.add(program.program_key);
           programMembership(memberships, u.id, program);
         }
         setUser(u);
-        setPrograms(progs);
+        setPrograms(available);
         setUps(memberships);
         setUserPlan(plan);
         setProfile(profiles[0] || null);
@@ -185,7 +195,7 @@ export default function ProgramsEliteShell() {
       }
     })();
     return () => { alive = false; };
-  }, [revision]);
+  }, [revision, ownerId]);
 
   // Fetch only the open journey's days and tasks. A failed read must never look like an empty journey.
   useEffect(() => {
@@ -201,6 +211,10 @@ export default function ProgramsEliteShell() {
         ]);
         await requireProgramOwner(user.id);
         if (!alive) return;
+        if (days.some(day => !Number.isSafeInteger(day.day_number) || day.day_number < 1) ||
+            new Set(days.map(day => day.day_number)).size !== days.length) {
+          throw new Error("Invalid programme days");
+        }
         setContent({ key, days });
         setSummaries(previous => ({
           ...previous,
@@ -269,7 +283,8 @@ export default function ProgramsEliteShell() {
       ]);
       await requireProgramOwner(user.id);
       if (!mounted.current) return;
-      if (matches.length !== 1 || matches[0].id !== p.id || matches[0].access_tier !== p.access_tier) {
+      if (matches.length !== 1 || matches[0].is_active === false || matches[0].id !== p.id ||
+          matches[0].access_tier !== p.access_tier) {
         throw new Error("Programme changed");
       }
       setUserPlan(plan);
@@ -441,12 +456,30 @@ function TierBadge({ tier }) {
   if (!canAccessContent(tier, "free")) return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontFamily: UI, fontSize: 9.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: C.ink, border: `1px solid ${cwOf("gold").petal}`, borderRadius: 999, padding: "2px 7px" }}><Lock size={9} /> {tier === "pro" ? "Pro" : tier === "plus" ? "Plus" : "Locked"}</span>;
   return <span style={{ fontFamily: UI, fontSize: 9.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: C.ink, border: `1px solid ${cwOf("sage").petal}`, borderRadius: 999, padding: "2px 7px" }}>Free</span>;
 }
-function Thumb({ p, size = 88 }) {
+const Thumb = memo(function Thumb({ p, size = 88 }) {
+  const ref = useRef(null);
+  const id = useId();
+  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+      rootMargin: "180px",
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
   const [fl, cw] = flowerFor(p); const c = cwOf(cw);
-  const url = p.cover_thumbnail_url || p.thumbnail_url;
-  if (url) return <div style={{ width: size, height: size, borderRadius: 16, flexShrink: 0, backgroundImage: `url(${url})`, backgroundSize: "cover", backgroundPosition: "center", border: `1px solid ${C.hair}` }} />;
-  return <div style={{ width: size, height: size, borderRadius: 16, flexShrink: 0, display: "grid", placeItems: "center", background: `linear-gradient(150deg, ${c.petal}22 0%, ${c.tip}33 100%)`, border: `1px solid ${C.hair}` }}><RichBloomV2 form={fl} color={c.petal} color2={c.tip} accent={c.accent} size={Math.round(size * 0.72)} idx={`thumb-${p.program_key || fl}`} /></div>;
-}
+  const url = safeMediaUrl(p.cover_thumbnail_url) || safeMediaUrl(p.thumbnail_url);
+  return <div ref={ref} aria-hidden style={{ width: size, height: size, borderRadius: 16, flexShrink: 0,
+    display: "grid", placeItems: "center", overflow: "hidden", border: `1px solid ${C.hair}`,
+    background: `linear-gradient(150deg, ${c.petal}22 0%, ${c.tip}33 100%)` }}>
+    {visible && (url
+      ? <img src={url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+        width={size} height={size} style={{ objectFit: "cover", height: "100%" }} />
+      : <RichBloomV2 form={fl} color={c.petal} color2={c.tip} accent={c.accent}
+        size={Math.round(size * 0.72)} idx={`thumb-${id}`} />)}
+  </div>;
+});
 function MetaChips({ p, ctx }) {
   const m = ctx.metaOf(p.program_key);
   const chips = ctx.totalDays(p) ? [[`${ctx.totalDays(p)} days`, Clock]] : [];

@@ -8,7 +8,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { Sparkles, Feather, X, Check } from "lucide-react";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
-import { OXBLOOD } from "@/components/brand/SliderKit";
+import { OXBLOOD } from "./sliderTokens";
 import { Pollinator, FlowerGlyph, cwOf } from "@/components/brand/flora";
 import { pickOmen, omenSeed } from "@/components/brand/floraOmen";
 

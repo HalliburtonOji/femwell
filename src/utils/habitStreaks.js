@@ -9,45 +9,34 @@
 // for that habit_name with completed=true OR is_completed=true), then
 // each previous day continues the streak until the chain breaks.
 
-function toDateKey(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) {
-    // Already a YYYY-MM-DD-ish string?
-    return typeof value === "string" ? value.split("T")[0] : null;
-  }
-  return d.toISOString().split("T")[0];
+import { format, isValid, parseISO, subDays } from "date-fns";
+import { habitCompletedOf, habitNameOf } from "@/components/planner/cycle/habitLogNormalise";
+
+export function habitDate(row) {
+  const value = row?.date || row?.logged_at || row?.created_at;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value)) return null;
+  const date = parseISO(value);
+  if (!isValid(date)) return null;
+  return row.date ? value.slice(0, 10) : format(date, "yyyy-MM-dd");
 }
 
-function isCompleted(row) {
-  return row?.completed === true || row?.is_completed === true;
-}
-
-export function computeStreaks(rows) {
+export function computeStreaks(rows, todayKey = format(new Date(), "yyyy-MM-dd")) {
   const byHabitDates = new Map(); // habit_name → Set<dateKey>
   for (const r of rows || []) {
-    if (!isCompleted(r)) continue;
-    const name = r?.habit_name || r?.habit_type;
+    if (!habitCompletedOf(r)) continue;
+    const name = habitNameOf(r);
     if (!name) continue;
-    const day = toDateKey(r?.date || r?.logged_at || r?.created_at);
+    const day = habitDate(r);
     if (!day) continue;
     if (!byHabitDates.has(name)) byHabitDates.set(name, new Set());
     byHabitDates.get(name).add(day);
   }
-  const out = {};
-  const todayKey = new Date().toISOString().split("T")[0];
+  const out = Object.create(null);
+  const today = parseISO(todayKey);
+  if (!isValid(today)) return out;
   for (const [name, set] of byHabitDates.entries()) {
     let streak = 0;
-    const cursor = new Date(todayKey);
-    while (true) {
-      const key = cursor.toISOString().split("T")[0];
-      if (set.has(key)) {
-        streak += 1;
-        cursor.setDate(cursor.getDate() - 1);
-      } else {
-        break;
-      }
-    }
+    while (set.has(format(subDays(today, streak), "yyyy-MM-dd"))) streak++;
     if (streak > 0) out[name] = streak;
   }
   return out;
@@ -55,9 +44,8 @@ export function computeStreaks(rows) {
 
 // Convenience: returns true if `name` has a completed row today.
 export function isCompletedToday(rows, name) {
-  const today = new Date().toISOString().split("T")[0];
+  const today = format(new Date(), "yyyy-MM-dd");
   return (rows || []).some(
-    (r) => isCompleted(r) && (r?.habit_name === name || r?.habit_type === name)
-       && toDateKey(r?.date || r?.logged_at || r?.created_at) === today,
+    (r) => habitCompletedOf(r) && habitNameOf(r) === name && habitDate(r) === today,
   );
 }

@@ -5,6 +5,8 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { readSavedItemsForType, removeSavedItem, saveItem } from "@/lib/savedItems";
 import { withTimeout } from "@/utils/safeEntity";
+import { format } from "date-fns";
+import { listingIsAvailable, validListingRows } from "@/lib/eventListings";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { Eyebrow } from "@/components/brand/cleanKit";
 import ContentActionBar from "@/components/common/ContentActionBar";
@@ -58,16 +60,21 @@ function eventPrice(item) {
 async function readEvents(id) {
   const entity = base44.entities.EventsItems;
   const rows = await withTimeout(id ? entity.filter({ id }, undefined, 1) : entity.list("date", 120));
-  if (!Array.isArray(rows) || rows.some(row => !row?.id || !row.title || (id && row.id !== id))) {
+  if (!validListingRows(rows) || rows.some(row => (id && row.id !== id) ||
+      ["date", "price", "location", "city", "source_name", "ticket_platform"].some(field =>
+        row[field] != null && typeof row[field] !== "string") ||
+      (row.tags != null && (!Array.isArray(row.tags) || row.tags.some(tag => typeof tag !== "string"))))) {
     throw new Error("Events unavailable");
   }
-  if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Duplicate event");
-  return rows;
+  const today = format(new Date(), "yyyy-MM-dd");
+  return rows.filter(row => listingIsAvailable(row, today, true));
 }
 
 async function checkOwner(owner) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!owner || user?.id !== owner) throw new Error("Account changed");
+  if (!owner || user?.id !== owner || user.error || user.ok === false || user.success === false) {
+    throw new Error("Account changed");
+  }
 }
 
 async function readEventSaves(owner) {
@@ -90,7 +97,7 @@ const EventCard = memo(function EventCard({ item, saved, busy, pending, error, o
           {item.date || "Date to be confirmed"}
         </span>
         {item.verified === true && <span className="font-semibold" style={{ color: "#42624B" }}>Verified</span>}
-        {item.verified === false && <span>Link unverified</span>}
+        {item.verified !== true && <span>Link unverified</span>}
       </div>
       <h2 className="text-xl leading-tight">{item.title}</h2>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -207,9 +214,10 @@ function EventsPage({ owner, eventId }) {
     if (!items || eventId) return items;
     return items.filter(item => {
       const source = String(item.ticket_platform || item.source_name || "").toLowerCase();
-      const platformMatch = platform === "All" || source.includes(platform.toLowerCase());
+      const platformMatch = platform === "All" || (platform === "RA"
+        ? /\bra\b|resident advisor/.test(source) : source.includes(platform.toLowerCase()));
       const topicMatch = topic === "all" || (Array.isArray(item.tags) && item.tags.includes(topic));
-      const priceMatch = price === "all" || (price === "free" ? item.is_free : !item.is_free);
+      const priceMatch = price === "all" || (price === "free" ? item.is_free === true : item.is_free !== true);
       return platformMatch && topicMatch && priceMatch && (!onlineOnly || item.is_online === true);
     });
   }, [items, eventId, platform, topic, price, onlineOnly]);
@@ -304,7 +312,7 @@ function EventsPage({ owner, eventId }) {
           </div>
         </header>
         {eventId ? (
-          <Link to="/Events" className="event-action mb-4">Browse all events</Link>
+          <Link to="/Events" replace state={{ ...state, eventsReturn: null }} className="event-action mb-4">Browse all events</Link>
         ) : (
           <section className="space-y-3" aria-label="Event filters">
             <div className="flex flex-wrap gap-2">
@@ -333,6 +341,9 @@ function EventsPage({ owner, eventId }) {
             </div>
           </section>
         )}
+        {visible?.length > 0 && <p className="text-sm mt-3" style={{ color: C.slate }}>
+          Check the organiser, price and details on the ticket site before booking.
+        </p>}
         {loadError ? (
           <div role="alert" className="py-4">
             <p>We couldn’t load events.</p>
@@ -363,7 +374,8 @@ function EventsPage({ owner, eventId }) {
         )}
         <div ref={actions} onClickCapture={rememberDiscussion}>
           <ContentActionBar
-            discuss={{ room: "lounge", seed: "Anywhere good to go lately? Sharing events worth knowing about." }}
+            discuss={{ room: "lounge", seed: "Anywhere good to go lately? Sharing events worth knowing about.",
+              state: { fromListing: "Events" } }}
             jess="things to do near me"
           />
         </div>
