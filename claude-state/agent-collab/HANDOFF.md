@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
+| Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
+| Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
+| Codex | LC48 Lifestyle | Hidden tabs and media performance | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
+| Codex | LC48 Performance | Mobile matrix and independent QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
 | Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
 | Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
 | Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
