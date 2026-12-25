@@ -100,6 +100,26 @@ describe('owned keeps and likes authority',()=>{
   it.each([{id:'wrong',user_id:'reader',saved_item_ids:['article']},{id:'profile',user_id:'other',saved_item_ids:['article']},{id:'profile',user_id:'reader',saved_item_ids:[]}])('does not accept mismatched acknowledgement %j',async ack=>{
     api.profiles.mockResolvedValue([owned()]);api.update.mockResolvedValue(ack);open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await screen.findByRole('alert');expect(screen.getByRole('button',{name:'Keep this find'})).toBeEnabled();
   });
+  it("does not accept a mixed-owner readback after an incomplete write", async () => {
+    const target = owned({ saved_item_ids: ["article"] });
+    api.profiles.mockImplementation(async query => query.id ? [target, { ...target, user_id: "other" }] : [owned()]);
+    api.update.mockResolvedValue({ id: "profile" });
+    open();
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Keep this find" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("confirm");
+    expect(screen.getByRole("button", { name: "Keep this find" })).toBeEnabled();
+  });
+  it("stops before the profile update when a physical removal explicitly fails", async () => {
+    api.profiles.mockResolvedValue([owned({ saved_item_ids: ["article"] })]);
+    api.physical.mockResolvedValue([keep]);
+    api.remove.mockResolvedValue({ failed: true });
+    open();
+    await ready("Remove from keeps");
+    fireEvent.click(screen.getByRole("button", { name: "Remove from keeps" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("confirm");
+    expect(api.update).not.toHaveBeenCalled();
+  });
   it('accepts partial acknowledgement only after exact owned read-back',async()=>{
     api.profiles.mockImplementation(async q=>q.id ? [owned({saved_item_ids:['article']})] : [owned()]);api.update.mockResolvedValue({id:'profile'});open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await waitFor(()=>expect(screen.getByRole('button',{name:'Remove from keeps'})).toBeEnabled());expect(api.profiles).toHaveBeenCalledWith({user_id:'reader',id:'profile'});
   });

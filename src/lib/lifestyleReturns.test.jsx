@@ -32,5 +32,17 @@ describe("exact journal request transitions", () => {
     await act(async () => first([{ id: "note", user_id: "owner", content_key: "sky-lesson:earthshine:v1", text: "The earlier note" }]));
     expect(screen.queryByText("The earlier note")).not.toBeInTheDocument();
   });
-  it.each(["?entry=", "?entry=../other", "?entry=note&content_key=", "?entry=note&content_key=%00oops"])("rejects malformed requests without broadening %s", search => expect(parseJournalEntryRequest(search)?.valid).toBe(false));
+  it.each(["partial", "failed"])("keeps an exact note closed on a %s response", async flag => {
+    const note = { id: "note", user_id: "owner", text: "Unverified words" };
+    const entity = { filter: vi.fn().mockResolvedValueOnce(Object.assign([note], { [flag]: true }))
+      .mockResolvedValueOnce([{ ...note, [flag]: true }]) };
+    const view = render(<ExactNote userId="owner" entity={entity} search="?entry=note" />);
+    expect(await screen.findByText("error")).toBeVisible();
+    expect(screen.queryByText(note.text)).toBeNull();
+    view.rerender(<ExactNote userId="owner" entity={entity} search="?entry=note&content_key=second" />);
+    await waitFor(() => expect(entity.filter).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("error")).toBeVisible();
+    expect(screen.queryByText(note.text)).toBeNull();
+  });
+  it.each(["?entry=", "?entry=../other", "?entry=note&content_key=", "?entry=note&content_key=%00oops", "?entry=note&entry=other", "?entry=note&content_key=a&content_key=b"])("rejects malformed requests without broadening %s", search => expect(parseJournalEntryRequest(search)?.valid).toBe(false));
 });

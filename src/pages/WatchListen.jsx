@@ -117,6 +117,23 @@ function ShowTile({ show }) {
   </article>;
 }
 
+function failedResponse(value) {
+  return value?.error || value?.partial || value?.failed || value?.ok === false || value?.success === false;
+}
+
+function validWindow(rows, limit) {
+  return Array.isArray(rows) && rows.length <= limit && !failedResponse(rows) &&
+    rows.every(row => typeof row?.id === "string" && row.id.trim() && row.status === "PUBLISHED" && !failedResponse(row));
+}
+
+async function verifyOwner(ownerId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (failedResponse(account) || typeof ownerId !== "string" || !ownerId.trim() || account?.id !== ownerId) {
+    throw new Error("Account unavailable");
+  }
+  return ownerId;
+}
+
 function mediaRows(rows, curated = false, owner = null) {
   const out = [];
   const seen = new Set();
@@ -193,16 +210,17 @@ function Directory({ ownerId }) {
       const results = await Promise.allSettled(sources.map(async args =>
         withTimeout(base44.entities.LifestyleItems.filter(...args), 8000, "Directory")));
       if (!alive) return;
-      let failed = results.some(result => result.status !== "fulfilled" || !Array.isArray(result.value));
-      const windows = results.map((result, index) =>
-        result.status === "fulfilled" && Array.isArray(result.value)
-          ? result.value : confirmedWindows.current[index] || []);
+      let failed = false;
+      const windows = results.map((result, index) => {
+        if (result.status === "fulfilled" && validWindow(result.value, sources[index][2])) return result.value;
+        failed = true;
+        return confirmedWindows.current[index] || [];
+      });
       const rows = windows.flat();
       let owner = null;
       if (rows.some(row => episodeOwner(row))) {
         try {
-          owner = (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id || null;
-          if (owner !== ownerId) { owner = null; failed = true; }
+          owner = await verifyOwner(ownerId);
         } catch { failed = true; }
         if (!alive) return;
       }
@@ -238,17 +256,14 @@ function Directory({ ownerId }) {
         { id: savedItem, status: "PUBLISHED" }, "-created_date", 2,
       ), 8000, "Episode");
       if (!active) return;
-      if (!Array.isArray(rows) || rows.length > 1 || rows.error || rows.failed || rows.partial ||
-          rows.ok === false || rows.success === false ||
-          rows.some(row => row?.id !== savedItem || row.status !== "PUBLISHED" ||
-            row.error || row.failed || row.partial || row.ok === false || row.success === false)) {
+      if (!validWindow(rows, 1) || rows.some(row => row.id !== savedItem)) {
         throw new Error("Invalid source");
       }
       const requiredOwner = episodeOwner(rows[0]);
       if (requiredOwner) {
-        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        const verified = await verifyOwner(ownerId);
         if (!active) return;
-        if (!ownerId || verified?.id !== ownerId || requiredOwner !== ownerId) {
+        if (verified !== requiredOwner) {
           throw new Error("Account unavailable");
         }
       }

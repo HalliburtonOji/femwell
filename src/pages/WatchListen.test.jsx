@@ -147,6 +147,32 @@ describe('opened Listen directory', () => {
     expect(screen.getByText(practice.title)).toBeVisible();
   });
 
+  it.each(["partial", "failed"])("retains the confirmed window when a refresh has a %s marker", async marker => {
+    calls.filter.mockImplementation(async query => {
+      if (query.media_type === "PODCAST") return [row];
+      throw new Error("offline");
+    });
+    renderDirectory();
+    expect(await screen.findByText(row.title)).toBeVisible();
+    const unsafe = { ...row, title: "Unverified", id: "invalid" };
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST"
+      ? Object.assign([unsafe], { [marker]: true }) : [{ ...unsafe, [marker]: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled());
+    expect(screen.getByText(row.title)).toBeVisible();
+    expect(screen.queryByText(unsafe.title)).toBeNull();
+  });
+
+  it("does not trust an account result with an explicit error and a matching ID", async () => {
+    calls.me.mockResolvedValue({ id: "owner", failed: true });
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST"
+      ? [row, { ...row, id: "private", title: "Personal episode", user_id: "owner" }] : []);
+    renderDirectory();
+    expect(await screen.findByText(row.title)).toBeVisible();
+    expect(screen.queryByText("Personal episode")).toBeNull();
+    expect(screen.getByRole("alert")).toBeVisible();
+  });
+
   it("preserves confirmed items when retrying a partial failure", async () => {
     calls.filter.mockImplementation(async query => {
       if (query.media_type === "PODCAST") return [row];

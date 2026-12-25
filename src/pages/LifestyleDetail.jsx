@@ -174,6 +174,10 @@ export function renderBodyBlocks(body) {
   return blocks;
 }
 
+function rejectedReceipt(row) {
+  return row?.error || row?.failed || row?.partial || row?.success === false || row?.ok === false;
+}
+
 export default function LifestyleDetail() {
   const location = useLocation();
   const ids = new URLSearchParams(location.search).getAll("id");
@@ -383,7 +387,17 @@ function Detail({ id }) {
       const removedSavedRecordIds=acknowledgedRemovals.current;
       let confirmedWriteId=null;
       if(field==="saved_item_ids" && !target){
-        for(const row of physical){await assertOwner();await withTimeout(base44.entities.SavedItems.delete(row.id));removedSavedRecordIds.add(row.id);}
+        for (const row of physical) {
+          await assertOwner();
+          const receipt = await withTimeout(base44.entities.SavedItems.delete(row.id));
+          if (rejectedReceipt(receipt) || (receipt?.id != null && receipt.id !== row.id) ||
+              (receipt?.user_id != null && receipt.user_id !== ownerId) ||
+              (receipt?.item_id != null && receipt.item_id !== itemId) ||
+              (receipt?.item_type != null && receipt.item_type !== "LIFESTYLE")) {
+            throw new Error("Keep removal not confirmed");
+          }
+          removedSavedRecordIds.add(row.id);
+        }
         // Read back deletion and the latest canonical profile before updating its array.
         ({profile,physical}=await withTimeout(readFindAuthority(ownerId,itemId,assertOwner), 12000, "Keeps and likes"));
         if(physical.length)throw new Error("Keep removal not confirmed");
@@ -395,14 +409,19 @@ function Detail({ id }) {
         const row=profile
           ? await withTimeout(base44.entities.UserProfile.update(profile.id,{[field]:value}))
           : await withTimeout(base44.entities.UserProfile.create({user_id:ownerId,user_email:viewer.email,[field]:value}));
-        const matches=row=>row?.id && row.user_id===ownerId && (!profile || row.id===profile.id) && Array.isArray(row[field]) && JSON.stringify(row[field])===JSON.stringify(value);
-        if(row?.error || row?.success === false || row?.ok === false)throw new Error("Change not confirmed");
+        const matches = entry => !rejectedReceipt(entry) && entry?.id === row.id && entry.user_id === ownerId &&
+          Array.isArray(entry[field]) && JSON.stringify(entry[field]) === JSON.stringify(value);
+        if (rejectedReceipt(row) || typeof row?.id !== "string" || !row.id.trim() ||
+            (profile && row.id !== profile.id) || (row.user_id != null && row.user_id !== ownerId) ||
+            (row[field] !== undefined && (!Array.isArray(row[field]) || JSON.stringify(row[field]) !== JSON.stringify(value)))) {
+          throw new Error("Change not confirmed");
+        }
         if(!matches(row)){
-          if(!row?.id || (profile && row.id!==profile.id) || (row.user_id && row.user_id!==ownerId))throw new Error("Wrong acknowledgement");
           await assertOwner();
           const rows=await withTimeout(base44.entities.UserProfile.filter({user_id:ownerId,id:row.id}));
-          const accepted=Array.isArray(rows) ? rows.find(entry=>entry.id===row.id && matches(entry)) : null;
-          if(!accepted)throw new Error("Change not confirmed");
+          if (!Array.isArray(rows) || rejectedReceipt(rows) || rows.length !== 1 || !matches(rows[0])) {
+            throw new Error("Change not confirmed");
+          }
         }
         confirmedWriteId=row.id;
       }
