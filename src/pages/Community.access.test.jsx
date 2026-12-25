@@ -42,6 +42,29 @@ it("does not share the daily answer marker across accounts", () => {
   expect(answeredQotd("today", "another")).toBe(false);
 });
 
+it.each([
+  ["qotd", "Your answer"],
+  ["echo", "Leave a line"],
+])("keeps Today’s %s composer behind age and preference checks", async (view, label) => {
+  api.preferences.mockRejectedValueOnce(new Error("offline"));
+  render(<MemoryRouter initialEntries={[{ pathname: "/Community", search: "?view=" + view,
+    state: { fromToday: true } }]}><Community /></MemoryRouter>);
+  expect(screen.queryByLabelText(label)).toBeNull();
+  expect(api.other).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("settings couldn’t load");
+  expect(api.other).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  const target = await screen.findByRole(view === "echo" ? "button" : "textbox", { name: label });
+  expect(target).toBeVisible();
+  expect(screen.getByRole("button", { name: "Back to Today" })).toBeVisible();
+  if (view === "echo") {
+    fireEvent.click(target);
+    expect(await screen.findByRole("dialog", { name: "Share as an echo" })).toBeVisible();
+  }
+  expect(api.invoke).not.toHaveBeenCalled();
+});
+
 it("holds the entire peer surface until an explicit confirmation and successful block-list read", async () => {
   api.preferences.mockRejectedValueOnce(new Error("Offline"));
   render(<MemoryRouter initialEntries={["/Community"]}><Community /></MemoryRouter>);

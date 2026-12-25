@@ -27,6 +27,13 @@ beforeEach(() => {
 });
 
 describe("offline replay", () => {
+  it("rejects replay when the current session belongs to a different account", async () => {
+    enqueue(checkin);
+    await expect(flushPending(sdk, "fixture-b")).rejects.toThrow("Account changed");
+    expect(entity.create).not.toHaveBeenCalled();
+    expect(getPending()).toHaveLength(1);
+  });
+
   it("skips foreign and unowned rows, retaining both even when a current save is confirmed", async () => {
     enqueue({ ...checkin, user_id: "fixture-b" });
     enqueue({ date: checkin.date });

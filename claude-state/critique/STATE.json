@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC40 live. Resolve Plus waitlist storage and continue secondary routes and device tests.",
-    "status": "Main fc9d01a deployed as index-CT5MfmEY.js on both origins. 1,450 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc40-2026-12-25.md"
+    "atom": "LC41 live. Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices.",
+    "status": "Main 781d95d deployed as index-D3CRI2x9.js on both origins. 1,714 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc41-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

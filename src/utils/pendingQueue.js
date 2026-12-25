@@ -119,12 +119,12 @@ async function replay(sdk, item, scope) {
   return after?.id === saved.id && matches(after, fields);
 }
 
-async function flush(sdk) {
+async function flush(sdk, expectedOwner) {
   const rows = getPending();
   let flushed = 0;
   let failed = 0;
   if (!rows.length) return { flushed, failed };
-  const owner = await account(sdk);
+  const owner = await account(sdk, expectedOwner);
   for (const { item, scope, entries } of pendingWrites(rows, owner)) {
     if (!sdk.entities?.[item.entityType]) continue;
     try {
@@ -147,11 +147,11 @@ async function flush(sdk) {
   return { flushed, failed };
 }
 
-export function flushPending(sdk) {
+export function flushPending(sdk, expectedOwner) {
   // The mount and reconnect handlers can both fire. Keep the same request
   // until it settles, even if an individual caller times out.
   if (!pendingFlush) {
-    const start = () => flush(sdk);
+    const start = () => flush(sdk, expectedOwner);
     const request = globalThis.navigator?.locks?.request
       ? navigator.locks.request(KEY, start)
       : start();

@@ -16,8 +16,8 @@
 // (3) one-time first-open "bloom grows" ceremony; (4) the deck remembers the last-opened card;
 // (5) the calendar peeks a day on tap + swipes month-to-month. Calm by default.
 
-import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { Link } from "react-router-dom";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { Link, useLocation } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
@@ -33,8 +33,6 @@ import { storyPreview } from "@/utils/chapterProse";
 import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
-import { communityHash } from "@/components/community/communityAnon";
-import { computeCooling } from "@/components/journal/echo/echoSafety";
 import { Bloom } from "@/components/nurture/NurtureGarden";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
 import { qotdForDay } from "@/components/community/communityConfig";
@@ -319,7 +317,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const [journal, setJournal] = useState(null);       // { count, lastDays, lastText }
   const [symptoms, setSymptoms] = useState([]);        // recent rows
   const [companion, setCompanion] = useState(null);
-  const [content, setContent] = useState({});   // real content surfaces (story / foryou / book / echo) — guarded, fail-open
+  const [content, setContent] = useState({});   // real content surfaces (story / foryou / book) — guarded, fail-open
   const [, setDataReady] = useState(false);
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
@@ -401,9 +399,6 @@ export default function TodayClipboardDemo({ routeActive = true }) {
       }).catch(() => {});
       withTimeout(base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)).then((rows) => {
         const b = (rows || []).filter(Boolean)[0]; if (alive && b) setContent((c) => ({ ...c, book: b }));
-      }).catch(() => {});
-      withTimeout(base44.entities.Echo.filter({}, "-created_date", 8)).then((rows) => {
-        const e = (rows || []).filter((r) => r && r.body)[0]; if (alive && e) setContent((c) => ({ ...c, echo: e }));
       }).catch(() => {});
       // ── PLANNER — today's real plan (DailyPlan narrative + PlannerItems list) ──
       withTimeout(base44.entities.DailyPlan.filter({ user_id: id, day_key: todayKey() }, null, 1)).then((rows) => {
@@ -537,7 +532,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
     // hardcoded "Little Women"/514, so changing the club pick never changed Today.
     { id: "chapter", label: content.book?.title ? `Read today's chapter of ${content.book.title}` : "Read today's chapter", kind: "inapp", Icon: BookOpen,
       href: content.book?.gutenberg_id ? `/BookReader?gutenberg_id=${content.book.gutenberg_id}` : "/Lifestyle?tab=books" },
-    { id: "qotd", label: "Answer the Question of the Day", kind: "inapp", Icon: Users, href: "/Community" },
+    { id: "qotd", label: "Answer the Question of the Day", kind: "inapp", Icon: Users, href: "/Community?view=qotd" },
     { id: "line", label: "Leave a line in your journal", kind: "inapp", Icon: PenLine, href: "/Journal" },
     { id: "breakfast", label: "Log breakfast", kind: "inapp", Icon: Coffee, href: "/Nutrition" },
     { id: "walk", label: "A gentle 20-minute walk", kind: "outapp", Icon: Footprints },
@@ -627,15 +622,15 @@ export default function TodayClipboardDemo({ routeActive = true }) {
         : { type: "deeplink", Icon: CalendarDays, label: "Plan your day", href: "/Planner" };
       return { key: "planner", section: "Schedule", accent, Icon: CalendarDays, tag: "Today's schedule", flower: "iris", open: { href: "/Planner", label: "Open Planner" }, ...schedI, action };
     })(),
-    // COMMUNITY — the specific live question (or a real echo) + inline answer
+    // Only Community can open peer content or submit a public contribution.
     (() => {
       const accent = T.crimson;
       const modes = [
-        { hook: clip(qotd.text, 70), line: "Answer the room — anonymous, 18+, everyone's in it.", inset: content.echo?.body ? { eyebrow: "An echo, fading", quote: clip(content.echo.body, 80) } : null, flower: "cornflower", action: { type: "compose", kind: "qotd", Icon: Users, label: "Post anonymously", placeholder: "Answer the room…", doneLabel: "Shared with the room. Thank you." } },
-        { hook: "Leave an echo", line: "A line, left anonymously, that quietly fades. Someone always needs to read it.", inset: content.echo?.body ? { eyebrow: "An echo, fading", quote: clip(content.echo.body, 80) } : null, flower: "cornflower", action: { type: "compose", kind: "echo", Icon: Heart, label: "Release it", placeholder: "A line, left anonymously…", doneLabel: "Released. It's held." } },
+        { hook: clip(qotd.text, 70), line: "Share an anonymous answer in Community, for ages 18 and over.", view: "qotd" },
+        { hook: "Leave an echo", line: "An anonymous line that fades in two days. Community is for ages 18 and over.", view: "echo" },
       ];
       const m = pickMode(modes, 3) || modes[0];
-      return { key: "community", section: "Community", accent, Icon: Users, tag: "Today's question", open: { href: "/Community", label: "Open Community" }, ...m };
+      return { key: "community", section: "Community", accent, Icon: Users, tag: "Community", flower: "cornflower", ...m };
     })(),
     // JOURNAL — a prompt tied to their recent entries / recency
     (() => {
@@ -708,7 +703,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   };
 
   // SMART SUGGESTIONS — driven from REAL signals (nutrition gap · journal recency · today's
-  // symptom · real book pick · real weekly pattern · real echo · real horoscope · cycle phase).
+  // symptom · real book pick · real weekly pattern · real horoscope · cycle phase).
   // Each card only appears when its signal is real; phase-movement is the always-on fallback.
   const SUGGESTIONS = (() => {
     const out = [];
@@ -733,8 +728,6 @@ export default function TodayClipboardDemo({ routeActive = true }) {
     if (content.book?.title) out.push({ Icon: BookOpen, accent: T.crimson, text: "The Books circle is talking about what everyone's reading.", href: "/Community?circle=books" });
     // weekly pattern — real
     if (pulseLine) out.push({ Icon: TrendingUp, accent: "#8E6E8E", text: clip(pulseLine, 92), href: "/Pulse" });
-    // community echo — real
-    if (content.echo?.body) out.push({ Icon: Heart, accent: T.crimson, text: "Someone left an echo today — the room's quietly with you.", href: "/Community" });
     // horoscope — real headline if present
     if (horo?.headline) out.push({ Icon: Star, accent: "#8E6E8E", text: clip(horo.headline, 92), href: "/Lifestyle?tab=horoscope" });
     // movement — phase-aware (real phase); always-on fallback so the rail is never empty
@@ -948,7 +941,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
             onScroll={(e) => { if (programScroll.current) return; const i = Math.round(e.currentTarget.scrollLeft / (CARD_W + GAP)); setSActive(Math.max(0, Math.min(sLast, i))); }}
             style={{ display: "flex", gap: GAP, overflowX: "auto", scrollSnapType: "x mandatory", padding: "0 0 4px", WebkitOverflowScrolling: "touch", margin: "0 -2px" }}>
             {CARDS.map((c) => (
-              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden} />
+              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden} routeActive={routeActive} />
             ))}
             <div style={{ flex: `0 0 ${Math.max(0, COL - CARD_W - 36)}px` }} aria-hidden />
           </div>
@@ -1043,8 +1036,6 @@ const SHEETS = {
   line:    { eyebrow: "Journal", accent: "#A8893F", title: "Leave a line", kind: "text", placeholder: "A line is plenty…", cta: "Keep it", full: "/Journal", done: "Kept. Your companion felt that." },
   meal:    { eyebrow: "Nutrition", accent: "#8FAF8F", title: "Log a meal", kind: "meal", cta: "Log it", full: "/Nutrition", done: "Logged. Your companion felt that." },
   water:   { eyebrow: "Nutrition", accent: "#8FAF8F", title: "A glass of water", kind: "water", cta: "Add water", full: "/Nutrition", done: "Noted — thank you for the water." },
-  qotd:    { eyebrow: "Community", accent: "#BC2E27", title: "Today's question", prompt: "What small thing lifted you today?", kind: "text", placeholder: "Answer the room (anonymous)…", cta: "Post anonymously", full: "/Community", done: "Shared with the room. Thank you." },
-  echo:    { eyebrow: "Community", accent: "#BC2E27", title: "Leave an echo", kind: "text", placeholder: "A line, left anonymously, that fades…", cta: "Release it", full: "/Community", done: "Released. It's held." },
   symptom: { eyebrow: "Cycle & Health", accent: "#8E6E8E", title: "Note a symptom", kind: "chips", chips: ["Cramps", "Low mood", "Tired", "Headache", "Tender", "Bloated", "Calm"], cta: "Save the note", full: "/Health", done: "Noted, gently. Your companion felt that." },
   practice:{ eyebrow: "Programs", accent: "#8FAF8F", title: "Tonight's practice", prompt: "A 10-minute body-scan to settle.", kind: "begin", cta: "Begin", full: "/ProgramsHub", done: "Begun. Rest is part of it." },
 };
@@ -1064,18 +1055,6 @@ function doWrite(kind, { uid, cycle, text, picked, mealType }) {
         for (const s of (picked || [])) { await base44.entities.SymptomLogs.create({ user_id: uid, date: day, symptom_name: s, symptom_type: s }).catch(() => {}); }
       } else if (kind === "line") {
         if (text.trim()) await base44.entities.JournalEntries.create({ user_id: uid, session_date: day, text: text.trim(), tags: ["note"], prompt: "From Today", card_type: "free", card_color: "cream" }).catch(() => {});
-      } else if (kind === "echo") {
-        const wh = await communityHash(uid).catch(() => null);
-        if (wh && text.trim()) {
-          // postEcho REQUIRES live_at + expires_at (the cooling pause + 48h fade) — compute them the
-          // same way the canonical ShareAsEchoSheet does, or the function 400s and the post is lost.
-          const c = computeCooling({ phase: cycle?.phase, cycleDay: cycle?.cycleDay });
-          await base44.functions.invoke("postEcho", { action: "post", user_id: uid, author_hash: wh, body: text.trim().slice(0, 800), phase: cycle?.phase || "unknown", cycle_day: typeof cycle?.cycleDay === "number" ? cycle.cycleDay : undefined, live_at: c.liveAt.toISOString(), expires_at: c.expiresAt.toISOString(), visibility: "all" }).catch(() => {});
-        }
-      } else if (kind === "qotd") {
-        const wh = await communityHash(uid).catch(() => null);
-        const q = qotdForDay(day);
-        if (wh && text.trim()) await base44.functions.invoke("answerQotd", { user_id: uid, author_hash: wh, prompt_day: day, prompt_key: q.key, body: text.trim().slice(0, 800) }).catch(() => {});
       } else if (kind === "practice") {
         const nowISO = new Date().toISOString();
         await base44.entities.HabitLogs.create({ user_id: uid, habit_type: "Tonight's practice", habit_name: "Body-scan · 10m", habit_category: "practice", date: day, day_key: day, completed: true, is_completed: true, source: "today", created_at: nowISO, updated_at: nowISO }).catch(() => {});
@@ -1238,7 +1217,7 @@ function sNavBtn(disabled) {
 
 // ── (8) THE PER-SECTION CARD — the approved Option-2 card (Journal slider size, CARD_W 365) carrying
 //    a REAL synthesis of the user's own data + an INLINE action. ─────────────────────────────────────
-function TodayCard({ card, uid, cycle, onSheet, onTend }) {
+function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive }) {
   const a = card.accent;
   return (
     <section style={{
@@ -1271,13 +1250,59 @@ function TodayCard({ card, uid, cycle, onSheet, onTend }) {
           </div>
         )}
         <div style={{ marginTop: "auto", paddingTop: 6 }}>
-          <InlineAction action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
-          <Link to={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
-            {card.open.label} <ChevronRight size={14} />
-          </Link>
+          {card.key === "community" ? (
+            <TodayCommunityActions view={card.view} routeActive={routeActive} owner={uid} />
+          ) : (
+            <>
+              <InlineAction action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
+              <Link to={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
+                {card.open.label} <ChevronRight size={14} />
+              </Link>
+            </>
+          )}
         </div>
       </div>
     </section>
+  );
+}
+
+export function TodayCommunityActions({ view, routeActive, owner }) {
+  const { key } = useLocation();
+  const returning = useRef(null);
+  const links = useRef(null);
+  useLayoutEffect(() => {
+    if (!routeActive || !returning.current) return;
+    const from = returning.current;
+    returning.current = null;
+    if (from.key !== key || from.owner !== owner) return;
+    const link = links.current?.querySelector('[data-community-view="' + from.view + '"]');
+    const track = link?.closest("#t-section-track");
+    if (track) track.scrollLeft = from.scrollLeft;
+    link?.focus({ preventScroll: true });
+  }, [key, routeActive, owner]);
+
+  function remember(event) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey) return;
+    const link = event.currentTarget;
+    returning.current = { owner, key, view: link.dataset.communityView, scrollLeft: link.closest("#t-section-track")?.scrollLeft };
+  }
+
+  const alternate = view === "qotd" ? "echo" : "qotd";
+  return (
+    <div ref={links} className="flex flex-col items-start gap-1">
+      {[view, alternate, "home"].map(destination => {
+        const primary = destination === view;
+        const label = destination === "qotd" ? "Answer today’s question" : destination === "echo" ? "Leave an echo" : "Open Community";
+        return (
+          <Link key={destination} data-community-view={destination} onClick={remember}
+            to={destination === "home" ? "/Community" : "/Community?view=" + destination}
+            state={{ fromToday: true }} style={primary ? { ...inlineBtn(C.crimson), minHeight: 44 } :
+              { color: C.ink, fontFamily: UI, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 4, minHeight: 44 }}>
+            {label} <ChevronRight size={15} aria-hidden />
+          </Link>
+        );
+      })}
+    </div>
   );
 }
 

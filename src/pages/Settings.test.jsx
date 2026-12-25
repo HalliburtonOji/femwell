@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Settings from "./Settings";
 
@@ -8,7 +8,7 @@ const api = vi.hoisted(() => {
   const names = ["UserProfile", "CycleEvents", "DailyCheckins", "SymptomLogs", "HabitLogs", "MedicationLogs", "NotificationLog"];
   return {
     auth: { me: vi.fn() },
-    entities: Object.fromEntries(names.map(name => [name, { filter: vi.fn(), update: vi.fn() }])),
+    entities: Object.fromEntries(names.map(name => [name, { filter: vi.fn(), update: vi.fn(), create: vi.fn() }])),
   };
 });
 const download = vi.hoisted(() => vi.fn());
@@ -26,6 +26,62 @@ beforeEach(() => {
 });
 
 describe("Settings exports and saved choices", () => {
+  it("blocks a delayed profile after an account switch and reloads only the new profile", async () => {
+    let finish;
+    api.entities.UserProfile.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    open("account");
+    await waitFor(() => expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1));
+    api.auth.me.mockResolvedValue({ id: "other" });
+    api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, user_id: "other", display_name: "Jo" }]);
+    await act(async () => { finish([profile]); });
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
+    expect(screen.queryByLabelText("Display name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Display name")).toHaveValue("Jo");
+    expect(api.auth.me.mock.calls).toEqual(Array(4).fill([{ fresh: true }]));
+  });
+
+  it.each([true, false])("checks the owner immediately before writing a profile with existing=%s", async existing => {
+    const entity = api.entities.UserProfile;
+    const rows = existing ? [profile] : [];
+    entity.filter.mockResolvedValue(rows);
+    open("account");
+    const name = await screen.findByLabelText("Display name");
+    fireEvent.change(name, { target: { value: "Mira" } });
+    entity.filter.mockImplementationOnce(async () => {
+      api.auth.me.mockResolvedValue({ id: "other" });
+      return rows;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+    expect(entity.create).not.toHaveBeenCalled();
+    expect(entity.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["CSV", "JSON"])("blocks %s after a delayed read changes the account", async format => {
+    open("data");
+    const button = await screen.findByRole("button", { name: "Export to " + format });
+    api.entities.CycleEvents.filter.mockImplementationOnce(async () => {
+      api.auth.me.mockResolvedValue({ id: "other" });
+      return [];
+    });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t prepare");
+    expect(download).not.toHaveBeenCalled();
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it("discards a pending download when the data section closes", async () => {
+    let finish;
+    api.entities.CycleEvents.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const page = open("data");
+    fireEvent.click(await screen.findByRole("button", { name: "Export to JSON" }));
+    await waitFor(() => expect(api.entities.CycleEvents.filter).toHaveBeenCalled());
+    page.unmount();
+    await act(async () => { finish([]); });
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it("blocks partial JSON and retries the same five sources without changing the output", async () => {
     api.entities.HabitLogs.filter.mockRejectedValueOnce(new Error("Offline"));
     open("data");

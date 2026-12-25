@@ -6,7 +6,10 @@ import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from ".
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
+  checkin: vi.fn(), readCheckin: vi.fn(), updateCheckin: vi.fn(), ownerId: "owner",
+  med: vi.fn(), journal: vi.fn(), task: vi.fn(), water: vi.fn(),
 }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.ownerId } }) }));
 vi.mock("@/api/base44Client", () => ({ base44: {
   auth: { me: api.me },
   entities: {
@@ -15,6 +18,14 @@ vi.mock("@/api/base44Client", () => ({ base44: {
     MealLog: { create: api.meal, filter: api.filter },
     DrinkLog: { create: api.drink, filter: api.filter },
     SymptomLogs: { create: api.symptom },
+    DailyCheckins: { filter: api.readCheckin, create: api.checkin, update: api.updateCheckin },
+    NutritionProfile: { filter: api.filter },
+    HydrationLog: { filter: api.filter, create: api.water },
+    MedicationLogs: { filter: api.filter, create: api.med },
+    JournalEntries: { filter: api.filter, create: api.journal },
+    PersonalTasks: { filter: api.filter, create: api.task },
+    HabitLogs: { filter: api.filter },
+    CycleEvents: { filter: api.filter, create: api.create },
   },
   functions: { invoke: vi.fn(async () => ({})) },
 } }));
@@ -27,9 +38,12 @@ const fillName = () => fireEvent.change(screen.getByLabelText("Event name"), { t
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.ownerId = "owner";
+  localStorage.removeItem("femwell_pending_queue");
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   api.me.mockResolvedValue({ id: "owner" });
   api.filter.mockResolvedValue([]);
+  api.readCheckin.mockResolvedValue([]);
   for (const create of [api.create, api.meal, api.symptom, api.drink]) {
     create.mockImplementation(async row => ({ id: "new-row", ...row }));
   }
@@ -207,4 +221,154 @@ it("retries only the remaining symptom on the chosen date", async () => {
   expect(api.symptom.mock.calls.map(([row]) => [row.symptom_type, row.date])).toEqual([
     ["Cramps", day], ["Fatigue", day], ["Fatigue", day],
   ]);
+});
+
+it("does not create after an unavailable day lookup or send the saved pulse", async () => {
+  act(() => openLogger());
+  await waitFor(() => expect(api.readCheckin).toHaveBeenCalled());
+  api.readCheckin.mockRejectedValueOnce(new Error("offline"));
+  const pulse = vi.fn();
+  window.addEventListener("femwell:checkin-saved", pulse);
+  try {
+    await act(async () => click("Calm"));
+    expect(api.checkin).not.toHaveBeenCalled();
+    expect(api.updateCheckin).not.toHaveBeenCalled();
+    expect(pulse).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("We couldn’t confirm your check-in.");
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  } finally {
+    window.removeEventListener("femwell:checkin-saved", pulse);
+  }
+});
+
+it("records a start only when explicitly selected, with the chosen flow", async () => {
+  const entry = { id: "daily", user_id: "owner", date: new Date().toISOString().slice(0, 10) };
+  api.readCheckin.mockResolvedValue([entry]);
+  api.updateCheckin.mockImplementation(async (_id, patch) => Object.assign(entry, patch));
+  act(() => openLogger());
+  await act(async () => click("Light"));
+  expect(api.create).not.toHaveBeenCalled();
+  await act(async () => click("Period started today"));
+  expect(api.create).toHaveBeenCalledExactlyOnceWith({
+    user_id: "owner", date: entry.date, type: "PeriodStart", flow_level: "light",
+  });
+});
+
+it("serialises rapid taps into one daily row and confirms each change before the pulse", async () => {
+  let current;
+  api.readCheckin.mockImplementation(async () => current ? [current] : []);
+  api.checkin.mockImplementation(async data => {
+    current = { id: "today", ...data };
+    return current;
+  });
+  api.updateCheckin.mockImplementation(async (_id, patch) => {
+    current = { ...current, ...patch };
+    return current;
+  });
+  const pulse = vi.fn();
+  window.addEventListener("femwell:checkin-saved", pulse);
+  try {
+    act(() => openLogger());
+    click("Calm");
+    click("Happy");
+    await waitFor(() => expect(pulse).toHaveBeenCalledTimes(2));
+    expect(api.checkin).toHaveBeenCalledTimes(1);
+    expect(api.updateCheckin).toHaveBeenCalledExactlyOnceWith("today", expect.objectContaining({ mood_tags: ["Calm", "Happy"] }));
+    expect(pulse.mock.calls[1][0].detail.ownerId).toBe("owner");
+  } finally {
+    window.removeEventListener("femwell:checkin-saved", pulse);
+  }
+});
+
+it("rejects stale or unconfirmed receipts without pulsing", async () => {
+  act(() => openLogger());
+  await waitFor(() => expect(api.readCheckin).toHaveBeenCalled());
+  const pulse = vi.fn();
+  window.addEventListener("femwell:checkin-saved", pulse);
+  try {
+    api.checkin.mockImplementationOnce(async data => ({ id: "today", ...data, user_id: "other" }));
+    await act(async () => click("Calm"));
+    await act(async () => click("Happy"));
+    expect(api.checkin).toHaveBeenCalledTimes(1);
+    api.readCheckin.mockResolvedValue([{ id: "today", user_id: "owner", date: new Date().toISOString().slice(0, 10) }]);
+    api.updateCheckin.mockImplementationOnce(async (_, data) => ({ id: "today", ...data, user_id: "owner", date: new Date().toISOString().slice(0, 10) }));
+    await act(async () => click("Energetic"));
+    expect(api.updateCheckin).toHaveBeenCalledTimes(1);
+    expect(pulse).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("femwell:checkin-saved", pulse);
+  }
+});
+
+it("does not queue a stale account’s check-in after a failed write", async () => {
+  act(() => openLogger());
+  api.checkin.mockImplementationOnce(async () => {
+    api.me.mockResolvedValue({ id: "different-account" });
+    throw new Error("offline");
+  });
+  await act(async () => click("Calm"));
+  expect(api.checkin).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem("femwell_pending_queue")).toBeNull();
+  api.me.mockResolvedValue({ id: "owner" });
+  api.readCheckin.mockResolvedValue([{ id: "today", user_id: "owner", date: new Date().toISOString().slice(0, 10) }]);
+  await act(async () => click("Happy"));
+});
+
+it("queues a failed create for the verified owner and retains the exact day", async () => {
+  act(() => openLogger());
+  api.checkin.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => click("Calm"));
+  const [entry] = JSON.parse(localStorage.getItem("femwell_pending_queue"));
+  expect(entry).toMatchObject({
+    entityType: "DailyCheckins", action: "create",
+    data: { user_id: "owner", date: new Date().toISOString().slice(0, 10), mood_tags: ["Calm"] },
+  });
+});
+
+it("keeps a failed medication draft and only marks a confirmed medication taken", async () => {
+  api.med.mockRejectedValueOnce(new Error("offline"));
+  act(() => openLogger());
+  click("Health");
+  click("Add medication");
+  fireEvent.change(screen.getByPlaceholderText("Med name"), { target: { value: "Test entry" } });
+  await act(async () => click("Save"));
+  expect(screen.getByPlaceholderText("Med name")).toHaveValue("Test entry");
+  expect(screen.queryByText("Test entry added")).toBeNull();
+  api.med.mockImplementation(async data => ({ ...data, id: "med" }));
+  await act(async () => click("Save"));
+  expect(screen.getByText("Test entry added")).toBeVisible();
+  api.med.mockResolvedValueOnce({ id: "med", user_id: "other" });
+  await act(async () => fireEvent.click(screen.getByText("Vitamin D")));
+  expect(screen.queryByText("Taken")).toBeNull();
+  await act(async () => fireEvent.click(screen.getByText("Vitamin D")));
+  expect(screen.getByText("Taken")).toBeVisible();
+});
+
+it("keeps the task and journal drafts when a save fails", async () => {
+  api.task.mockRejectedValueOnce(new Error("offline"));
+  api.journal.mockRejectedValueOnce(new Error("offline"));
+  act(() => openLogger());
+  click("Mind & Life");
+  const task = screen.getByPlaceholderText("What needs doing?");
+  fireEvent.change(task, { target: { value: "Call Jo" } });
+  await act(async () => click("Add"));
+  expect(task).toHaveValue("Call Jo");
+  expect(screen.queryByText("Task added")).toBeNull();
+  const journal = screen.getByPlaceholderText("Write freely…");
+  fireEvent.change(journal, { target: { value: "Today" } });
+  await screen.findByText("We couldn’t confirm this note.", {}, { timeout: 2200 });
+  expect(journal).toHaveValue("Today");
+  expect(screen.queryByText("Journal saved")).toBeNull();
+});
+
+it("increments water only for a confirmed receipt", async () => {
+  api.water.mockRejectedValueOnce(new Error("offline"));
+  act(() => openLogger());
+  const water = screen.getByText("Water — 0 of 8 glasses").parentElement;
+  const plus = water.querySelectorAll("button")[1];
+  await act(async () => fireEvent.click(plus));
+  expect(screen.getByText("Water — 0 of 8 glasses")).toBeVisible();
+  api.water.mockImplementationOnce(async data => ({ ...data, id: "water" }));
+  await act(async () => fireEvent.click(plus));
+  expect(screen.getByText("Water — 1 of 8 glasses")).toBeVisible();
 });

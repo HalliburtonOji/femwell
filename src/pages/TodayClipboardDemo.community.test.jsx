@@ -1,0 +1,125 @@
+import React from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { beforeEach, expect, it, vi } from "vitest";
+import TodayClipboardDemo, { TodayCommunityActions } from "./TodayClipboardDemo";
+import Community from "./Community";
+import { base44 } from "@/api/base44Client";
+
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("@/components/community/communityAnon", async original => ({
+  ...await original(),
+  communityHash: async userId => "fixture-" + userId,
+}));
+vi.mock("@/api/base44Client", () => ({
+  base44: {
+    auth: { me: vi.fn() },
+    functions: { invoke: vi.fn() },
+    entities: new Proxy({}, { get: (_, name) => ({
+      filter: name === "Echo" ? echoRead : vi.fn().mockResolvedValue([]),
+      list: vi.fn().mockResolvedValue([]),
+    }) }),
+  },
+}));
+
+const echoRead = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.resetAllMocks();
+  base44.auth.me.mockResolvedValue({ id: "owner" });
+  echoRead.mockResolvedValue([]);
+});
+
+it("renders both links on the live card without fetching peer Echo content", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1", "1");
+  render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo /></MemoryRouter>);
+  const answer = await screen.findByRole("link", { name: "Answer today’s question" });
+  expect(answer).toHaveAttribute("href", "/Community?view=qotd");
+  expect(screen.getByRole("link", { name: "Leave an echo" })).toHaveAttribute("href", "/Community?view=echo");
+  expect(echoRead).not.toHaveBeenCalled();
+  expect(base44.functions.invoke).not.toHaveBeenCalledWith("postEcho", expect.anything());
+  expect(base44.functions.invoke).not.toHaveBeenCalledWith("answerQotd", expect.anything());
+});
+
+// Today stays mounted while the gated Community page owns the destination.
+function Journey({ owner, gated = false }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const active = location.pathname === "/Today";
+  return (
+    <>
+      <div id="t-section-track" hidden={!active}>
+        <TodayCommunityActions owner={owner} view="qotd" routeActive={active} />
+      </div>
+      {!active && (gated ? <Community /> : (
+        <button onClick={() => navigate(-1)}>
+          {location.pathname + location.search} {location.state?.fromToday ? "from Today" : ""}
+        </button>
+      ))}
+    </>
+  );
+}
+
+it.each([
+  ["Answer today’s question", "/Community?view=qotd"],
+  ["Leave an echo", "/Community?view=echo"],
+  ["Open Community", "/Community"],
+])("opens %s through Community and restores the precise opener on Back", (name, path) => {
+  render(<MemoryRouter initialEntries={["/Today"]}><Journey owner="owner" /></MemoryRouter>);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const opener = screen.getByRole("link", { name });
+  const track = document.getElementById("t-section-track");
+  track.scrollLeft = 600;
+  fireEvent.click(opener);
+  track.scrollLeft = 0;
+  fireEvent.click(screen.getByRole("button", { name: path + " from Today" }));
+  expect(opener).toHaveFocus();
+  expect(track.scrollLeft).toBe(600);
+});
+
+it("keeps the draft after a failed answer and returns to the card only after confirmed sharing", async () => {
+  render(<MemoryRouter initialEntries={["/Today"]}><Journey owner="owner" gated /></MemoryRouter>);
+  const opener = screen.getByRole("link", { name: "Answer today’s question" });
+  fireEvent.click(opener);
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  const draft = await screen.findByRole("textbox", { name: "Your answer" });
+  fireEvent.change(draft, { target: { value: "A kind word" } });
+  const submit = screen.getByRole("button", { name: "Share, then see the room" });
+  base44.functions.invoke.mockResolvedValueOnce({ data: { ok: false } });
+  fireEvent.click(submit);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/still here/);
+  expect(draft).toHaveValue("A kind word");
+  base44.functions.invoke.mockResolvedValueOnce({ data: { ok: true, response: { id: "answer" } } });
+  fireEvent.click(submit);
+  expect(await screen.findByText(/You answered/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Back to Today" }));
+  expect(opener).toHaveFocus();
+});
+
+it("opens the Echo composer only behind the age gate and returns to the same link", async () => {
+  render(<MemoryRouter initialEntries={["/Today"]}><Journey owner="owner" gated /></MemoryRouter>);
+  const opener = screen.getByRole("link", { name: "Leave an echo" });
+  fireEvent.click(opener);
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Leave a line" }));
+  const composer = screen.getByRole("dialog", { name: "Share as an echo" });
+  expect(composer).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to Today" }));
+  expect(opener).toHaveFocus();
+});
+
+it("does not restore the previous account’s focus after an account switch", () => {
+  const page = owner => <MemoryRouter initialEntries={["/Today"]}><Journey owner={owner} /></MemoryRouter>;
+  const { rerender } = render(page("first"));
+  const opener = screen.getByRole("link", { name: "Leave an echo" });
+  fireEvent.click(opener);
+  rerender(page("second"));
+  fireEvent.click(screen.getByRole("button", { name: /from Today/ }));
+  expect(opener).not.toHaveFocus();
+});

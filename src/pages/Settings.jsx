@@ -1,10 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
-import { pickProfile, readProfileRows } from "@/utils/userProfile";
-import { withTimeout } from "@/utils/safeEntity";
 import { readExportRows } from "@/utils/readExportRows";
-import { saveSettingsProfile, ownedRows } from "@/components/profile/profileData";
+import { readSettingsProfile, saveSettingsProfile, settingsAccount } from "@/components/profile/profileData";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
   ArrowLeft, User as UserIcon, Bell, Lock, Database, Info,
@@ -392,28 +389,38 @@ function DataSection({ user, profile }) {
   const [busy, setBusy] = useState(null);
 
   const [error, setError] = useState("");
-  const lock = useRef(false);
+  const lock = useRef(null);
+  useLayoutEffect(() => {
+    setBusy(null);
+    setError("");
+    return () => { lock.current = null; };
+  }, [user?.id]);
 
   const runExport = async format => {
-    if (!user || lock.current) return;
-    lock.current = true;
+    if (!user?.id || lock.current) return;
+    const request = {};
+    lock.current = request;
     setError("");
     setBusy(format);
     try {
-      const owner = await withTimeout(base44.auth.me(), 4500, "Account");
-      if (owner?.id !== user.id || (profile && profile.user_id !== user.id)) throw new Error("Account changed");
+      await settingsAccount(user.id);
+      if (profile && profile.user_id !== user.id) throw new Error("Account changed");
+      if (lock.current !== request) return;
       const entities = ["CycleEvents", "DailyCheckins", "SymptomLogs"];
       if (format === "json") entities.push("HabitLogs", "MedicationLogs");
       const rows = await Promise.all(entities.map(name => readExportRows(name, user.id)));
-      const confirmed = await withTimeout(base44.auth.me(), 4500, "Account");
-      if (confirmed?.id !== user.id) throw new Error("Account changed");
+      if (lock.current !== request) return;
+      await settingsAccount(user.id);
+      if (lock.current !== request) return;
       if (format === "json") exportJson(rows);
       else exportCsv(rows);
     } catch {
-      setError("Couldn’t prepare your file. Try again when you’re connected.");
+      if (lock.current === request) setError("Couldn’t prepare your file. Try again when you’re connected.");
     } finally {
-      lock.current = false;
-      setBusy(null);
+      if (lock.current === request) {
+        lock.current = null;
+        setBusy(null);
+      }
     }
   };
 
@@ -561,14 +568,16 @@ export default function Settings() {
     let current = true;
     setLoading(true);
     setFailed(false);
+    setUser(null);
+    setProfile(null);
     (async () => {
       try {
-        const account = await withTimeout(base44.auth.me(), 4500, "Account");
-        if (!account?.id) throw new Error("No account");
-        const rows = await withTimeout(readProfileRows(account.id), 6000, "Profile");
+        const account = await settingsAccount();
+        if (!current) return;
+        const selected = await readSettingsProfile(account.id);
         if (!current) return;
         setUser(account);
-        setProfile(pickProfile(ownedRows(rows, account.id)));
+        setProfile(selected);
       } catch {
         if (current) setFailed(true);
       } finally {
