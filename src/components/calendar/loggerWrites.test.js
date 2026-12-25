@@ -159,6 +159,55 @@ describe("calendar write acknowledgement and plan semantics", () => {
     expect(mocks.entities.DailyCheckins.create).not.toHaveBeenCalled();
   });
 
+  it("checks for a second same-day check-in before any mood write", async () => {
+    const date = "2026-10-17";
+    const checkins = mocks.entities.DailyCheckins;
+    checkins.filter.mockImplementation(async (_, sort, limit) => [
+      { id: "one", user_id: "owner", date }, { id: "two", user_id: "owner", date },
+    ].slice(0, limit));
+    expect(await commitEntries("owner", [{ type: "mood", mood: 5, date }])).toMatchObject({ saved: 0, attempted: 0 });
+    expect(checkins.filter).toHaveBeenCalledWith({ user_id: "owner", date }, "-updated_at", 2);
+    expect(checkins.update).not.toHaveBeenCalled();
+    expect(checkins.create).not.toHaveBeenCalled();
+  });
+
+  it("serializes overlapping check-ins for the same owner and date", async () => {
+    const date = "2026-10-17";
+    const checkins = mocks.entities.DailyCheckins;
+    let row;
+    checkins.filter.mockImplementation(async () => row ? [row] : []);
+    checkins.create.mockImplementation(async body => { row = { id: "one", ...body }; return row; });
+    checkins.update.mockImplementation(async (_, patch) => Object.assign(row, patch));
+    const results = await Promise.all([2, 5].map(mood => commitEntries("owner", [{ type: "mood", mood, date }])));
+    expect(results).toEqual([{ saved: 1, attempted: 1 }, { saved: 1, attempted: 1 }]);
+    expect(checkins.create).toHaveBeenCalledOnce();
+    expect(checkins.update).toHaveBeenCalledOnce();
+    expect(row.mood).toBe(5);
+  });
+
+  it("prevents a duplicate same-day cycle event and rejects conflicting entries", async () => {
+    const date = "2026-10-17";
+    const events = mocks.entities.CycleEvents;
+    const row = { id: "existing", user_id: "owner", date, type: "Spotting" };
+    events.filter.mockResolvedValueOnce([row]).mockResolvedValueOnce([row, { ...row, id: "duplicate" }]);
+    expect(await writePeriod("owner", date, { type: "Spotting" })).toEqual(row);
+    await expect(writePeriod("owner", date, { type: "Spotting" })).rejects.toThrow("existing period");
+    expect(events.create).not.toHaveBeenCalled();
+  });
+
+  it("does not create a new mood while the day has an offline entry to replay", async () => {
+    const date = "2026-10-17";
+    localStorage.setItem("femwell_pending_queue", JSON.stringify([
+      { id: "pending", entityType: "DailyCheckins", action: "create", data: { user_id: "owner", date, mood: 2 } },
+    ]));
+    try {
+      expect(await commitEntries("owner", [{ type: "mood", mood: 5, date }])).toMatchObject({ saved: 0, attempted: 0 });
+      expect(mocks.entities.DailyCheckins.create).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem("femwell_pending_queue");
+    }
+  });
+
   it("checks the owner again after reading the existing mood", async () => {
     mocks.me.mockResolvedValueOnce({ id: "owner" }).mockResolvedValueOnce({ id: "other" });
     mocks.entities.DailyCheckins.filter.mockResolvedValueOnce([{ id: "row", user_id: "owner", date: "2026-10-17" }]);

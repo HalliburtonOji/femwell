@@ -50,6 +50,7 @@ import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
+import { loggerReceipt } from "@/components/manualLogger";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -108,9 +109,9 @@ async function readTodayHabits(uid, day) {
   const size = 100;
   for (let skip = 0; skip < 500; skip += size) {
     const page = await base44.entities.HabitLogs.filter({ user_id: uid }, "-date", size, skip);
-    if (!Array.isArray(page) || page.length > size) throw new Error("Checklist unavailable");
+    if (!Array.isArray(page) || !loggerReceipt(page) || page.length > size) throw new Error("Checklist unavailable");
     for (const row of page) {
-      if (!row?.id || row.user_id !== uid || row.error || row.ok === false || row.success === false || rows.has(row.id)) {
+      if (!row?.id || row.user_id !== uid || !loggerReceipt(row) || rows.has(row.id)) {
         throw new Error("Unverified checklist");
       }
       rows.set(row.id, row);
@@ -762,7 +763,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday }) {
       const query = { user_id: uid, session_date: fields.session_date, prompt: fields.prompt };
       const rows = await bounded(base44.entities.JournalEntries.filter(query, "-created_date", 20));
       await verifyTodayOwner(uid);
-      if (!active() || !Array.isArray(rows) || rows.some(row => !matchesTodayEntry(row, query))) {
+      if (!active() || !Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !matchesTodayEntry(row, query))) {
         throw new Error("Journal unavailable");
       }
       if (rows.some(row => row.text === fields.text)) return true;
@@ -790,10 +791,11 @@ function TodayBoard({ ownerId, routeActive, day, openToday }) {
       if (matches.length > 1) throw new Error("Habit changed");
       const previous = matches[0];
       let saved = previous;
-      if (!previous && completed) {
-        saved = await createTodayEntry("HabitLogs", uid, {
-          date: day, habit_type: item.label, habit_category: "other", completed,
-        }, tickAttempts.current, active);
+      const fields = { date: day, habit_type: item.label, habit_category: "other", completed };
+      const key = JSON.stringify([uid, "HabitLogs", fields]);
+      if (completed && (!previous || tickAttempts.current.has(key))) {
+        saved = await createTodayEntry("HabitLogs", uid, fields, tickAttempts.current, active);
+        if (previous && previous.id !== saved.id) throw new Error("Habit changed");
         pendingGarden.current.add(item.label);
       } else if (previous && habitCompletedOf(previous) !== completed) {
         const patch = { completed, ...(previous.is_completed !== undefined ? { is_completed: completed } : {}) };
@@ -804,7 +806,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday }) {
         if (!active() || !exact(result)) throw new Error("Habit unconfirmed");
         const verified = await bounded(base44.entities.HabitLogs.filter({ user_id: uid, id: previous.id }, undefined, 2));
         await verifyTodayOwner(uid);
-        if (!active() || !Array.isArray(verified) || verified.length !== 1 || !exact(verified[0])) throw new Error("Habit unconfirmed");
+        if (!active() || !Array.isArray(verified) || !loggerReceipt(verified) || verified.length !== 1 || !exact(verified[0])) throw new Error("Habit unconfirmed");
         saved = verified[0];
         if (completed) pendingGarden.current.add(item.label);
       }
@@ -813,9 +815,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday }) {
       if (completed && pendingGarden.current.has(item.label)) await feedGarden(null, `Today: ${item.label}`, active, false);
       if (!active()) return;
       pendingGarden.current.delete(item.label);
-      tickAttempts.current.delete(JSON.stringify([uid, "HabitLogs", {
-        date: day, habit_type: item.label, habit_category: "other", completed: true,
-      }]));
+      tickAttempts.current.delete(key);
       setHabits(saved ? [...rows.filter(row => row.id !== saved.id), saved] : rows);
       setTickStatus("");
     } catch {
@@ -1383,7 +1383,7 @@ async function verifyTodayOwner(uid) {
 }
 
 function matchesTodayEntry(row, fields) {
-  return !!row?.id && !row.error && row.ok !== false && row.success !== false &&
+  return typeof row?.id === "string" && !!row.id.trim() && loggerReceipt(row) &&
     Object.entries(fields).every(([key, value]) => JSON.stringify(row[key]) === JSON.stringify(value));
 }
 
@@ -1401,7 +1401,7 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
     attempt = { created_at };
     attempts.set(key, attempt);
     attempt.request = entity.create({ user_id: uid, ...fields, created_at }).then(row => {
-      if (row?.id && row.user_id === uid && !row.error && row.ok !== false && row.success !== false) attempt.id = row.id;
+      if (typeof row?.id === "string" && row.id.trim() && row.user_id === uid) attempt.id = row.id;
       return row;
     }).catch(() => {
       attempt.failed = true;
@@ -1411,8 +1411,11 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
   const receipt = await bounded(attempt.request, 6000, "Save");
   await verifyTodayOwner(uid);
   if (!active()) throw new Error("Closed");
-  if (receipt && (receipt.error || receipt.success === false || receipt.ok === false ||
-      (receipt.user_id != null && receipt.user_id !== uid))) throw new Error("Save unconfirmed");
+  if (receipt?.user_id != null && receipt.user_id !== uid) throw new Error("Save unconfirmed");
+  if (receipt && !loggerReceipt(receipt) && !attempt.recheck) {
+    attempt.recheck = true;
+    throw new Error("Save unconfirmed");
+  }
   const identity = attempt.id ? { id: attempt.id } : {
     created_at: attempt.created_at,
     ...(entityName === "SymptomLogs" ? { symptom_type: fields.symptom_type } : {}),
@@ -1420,10 +1423,10 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
   const records = await bounded(entity.filter({ user_id: uid, ...identity }, undefined, 2));
   await verifyTodayOwner(uid);
   if (!active()) throw new Error("Closed");
-  if (!Array.isArray(records) || records.length !== 1 ||
+  if (!Array.isArray(records) || !loggerReceipt(records) || records.length !== 1 ||
       !matchesTodayEntry(records[0], { user_id: uid, ...identity, ...fields })) {
     // A definite rejection with a successful empty read can be retried safely.
-    if (attempt.failed && Array.isArray(records) && records.length === 0) attempts.delete(key);
+    if (attempt.failed && Array.isArray(records) && loggerReceipt(records) && records.length === 0) attempts.delete(key);
     throw new Error("Save unconfirmed");
   }
   attempt.confirmed = records[0];
