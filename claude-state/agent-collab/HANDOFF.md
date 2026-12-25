@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Voice | Guide and session requests | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Routes | Legacy media and device continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Evidence | Director and independent verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
 | Codex | LC47 Books | BookReader, daily story and fiction | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
 | Codex | LC47 Positions | Article, reader and garden device position | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
 | Codex | LC47 Keeps | Saved and Lifestyle exact shelf handoff | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
