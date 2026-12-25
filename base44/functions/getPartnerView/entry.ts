@@ -28,38 +28,66 @@ const PHASE_PARTNER_MSG = {
   luteal: { label: "Luteal phase", description: "She's in her luteal phase — energy begins to wind down and she may need more comfort and understanding. Small acts of care really count here.", emoji: "🍂" },
 };
 
+const unavailable = () => Response.json({ error: 'Invalid or expired link' }, { status: 404 });
+
+async function readAccess(entity: any, token: string) {
+  const rows = await withTimeout(entity.filter({ access_token: token, is_active: true }, '-created_date', 2), 3000, 'access');
+  if (!Array.isArray(rows)) throw new Error('Access unavailable');
+  const grant = rows[0];
+  if (rows.length !== 1 || !grant?.id || grant.access_token !== token || grant.is_active !== true ||
+      typeof grant.owner_user_id !== 'string' || !grant.owner_user_id.trim() ||
+      !Array.isArray(grant.permissions) || !grant.permissions.every((key: unknown) => typeof key === 'string')) {
+    return unavailable();
+  }
+  if (grant.expires_at != null && grant.expires_at !== '' && !(Date.parse(grant.expires_at) > Date.now())) {
+    return Response.json({ error: 'This link has expired' }, { status: 403 });
+  }
+  return grant;
+}
+
+async function readRows(entity: any, query: Record<string, string>) {
+  const rows = await withTimeout(entity.filter(query), 3000, 'partner data');
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== 'string' || !row.id.trim() ||
+      Object.entries(query).some(([key, value]) => row[key] !== value))) {
+    throw new Error('Unverified partner data');
+  }
+  return rows;
+}
+
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
-    const body = await req.json();
-    const { access_token } = body;
+    const body = await req.json().catch(() => null);
+    const access_token = body?.access_token;
 
-    if (!access_token) return Response.json({ error: 'access_token required' }, { status: 400 });
-
-    // Find the PartnerAccess record
-    const accesses = await withTimeout(base44.asServiceRole.entities.PartnerAccess.filter({ access_token, is_active: true }), 2500, 'filter').catch(() => []);
-    const access = accesses[0];
-    if (!access) return Response.json({ error: 'Invalid or expired link' }, { status: 404 });
-
-    // Check expiry
-    if (access.expires_at && new Date(access.expires_at) < new Date()) {
-      return Response.json({ error: 'This link has expired' }, { status: 403 });
+    if (typeof access_token !== 'string' || !access_token.trim() || access_token !== access_token.trim()) {
+      return Response.json({ error: 'access_token required' }, { status: 400 });
     }
 
-    // Update last_accessed_at
-    await withTimeout(base44.asServiceRole.entities.PartnerAccess.update(access.id, { last_accessed_at: new Date().toISOString() }), 6000, 'update').catch(() => null);
-
-    const permissions = access.permissions || [];
+    const entities = base44.asServiceRole.entities;
+    const access = await readAccess(entities.PartnerAccess, access_token);
+    if (access instanceof Response) return access;
+    const permissions = [...access.permissions];
     const uid = access.owner_user_id;
+    const grantId = access.id;
+    const expiry = access.expires_at;
+    const verifyAccess = async () => {
+      const current = await readAccess(entities.PartnerAccess, access_token);
+      if (current instanceof Response) return current;
+      if (current.id !== grantId || current.owner_user_id !== uid || current.expires_at !== expiry ||
+          JSON.stringify(current.permissions) !== JSON.stringify(permissions)) return unavailable();
+      return null;
+    };
 
-    const [profiles, todayCheckins, userPrograms, allPrograms] = await Promise.all([
-      withTimeout(base44.asServiceRole.entities.UserProfile.filter({ user_id: uid }), 2500, 'filter').catch(() => []),
-      withTimeout(base44.asServiceRole.entities.DailyCheckins.filter({ user_id: uid, date: new Date().toISOString().split('T')[0] }), 2500, 'filter').catch(() => []),
-      permissions.includes('programs') ? withTimeout(base44.asServiceRole.entities.UserPrograms.filter({ user_id: uid }), 2500, 'filter').catch(() => []) : Promise.resolve([]),
-      permissions.includes('programs') ? withTimeout(base44.asServiceRole.entities.Programs.list('-created_date', 20), 2500, 'list').catch(() => []) : Promise.resolve([]),
+    const today = new Date().toISOString().split('T')[0];
+    const [profiles, todayCheckins, userPrograms] = await Promise.all([
+      permissions.includes('cycle_phase') ? readRows(entities.UserProfile, { user_id: uid }) : [],
+      permissions.includes('mood') || permissions.includes('energy')
+        ? readRows(entities.DailyCheckins, { user_id: uid, date: today }) : [],
+      permissions.includes('programs') ? readRows(entities.UserPrograms, { user_id: uid }) : [],
     ]);
 
-    const profile = profiles[0];
+    const profile = profiles.find(row => row.last_period_start_date);
     const todayCheckin = todayCheckins[0];
     const phase = profile?.last_period_start_date
       ? getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length || 28, profile.period_length || 5)
@@ -78,10 +106,18 @@ Deno.serve(async (req) => {
     };
 
     if (permissions.includes('programs')) {
-      const activeEntry = (userPrograms || []).find(p => p.status === 'active' || p.is_saved);
-      if (activeEntry) {
-        const prog = allPrograms.find(p => p.id === activeEntry.program_id);
+      const activeEntry = userPrograms.find(p => p.status === 'active');
+      if (activeEntry?.program_id) {
+        const programmes = await readRows(entities.Programs, { id: activeEntry.program_id });
+        if (programmes.length > 1) throw new Error('Ambiguous programme');
+        const prog = programmes[0];
         if (prog) {
+          if (typeof prog.title !== 'string' || !prog.title.trim() ||
+              (prog.duration_days != null && (!Number.isInteger(prog.duration_days) || prog.duration_days < 1)) ||
+              (activeEntry.current_day != null && (!Number.isInteger(activeEntry.current_day) || activeEntry.current_day < 1)) ||
+              (activeEntry.streak_count != null && (!Number.isInteger(activeEntry.streak_count) || activeEntry.streak_count < 0))) {
+            throw new Error('Invalid programme progress');
+          }
           responseData.active_program = {
             title: prog.title,
             current_day: activeEntry.current_day || 1,
@@ -103,8 +139,14 @@ Deno.serve(async (req) => {
       responseData.weekly_message = weeklyMessages[phase];
     }
 
-    return Response.json({ success: true, data: responseData });
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+    // A link can be revoked or narrowed while private reads are in flight.
+    const changed = await verifyAccess();
+    if (changed) return changed;
+    await withTimeout(entities.PartnerAccess.update(grantId, { last_accessed_at: new Date().toISOString() }), 3000, 'access time').catch(() => null);
+    const revoked = await verifyAccess();
+    if (revoked) return revoked;
+    return Response.json({ success: true, data: responseData }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch {
+    return Response.json({ error: 'Partner view is temporarily unavailable' }, { status: 503 });
   }
 });
