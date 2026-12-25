@@ -93,8 +93,6 @@ import { FwCard } from "@/components/brand/Card";
 import { GlanceJessSwipe, JessSheet, JessOpenCTA, GLANCE_SWIPE_H } from "@/components/brand/GlanceJessRow";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { cwOf, floraKeyframes, Pollinator, MeaningRosette } from "@/components/brand/flora";
-import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
-import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import { getCurrentCyclePhase, phaseLabel } from "@/utils/cyclePhase";
 import { pickProfile, displayFirstName } from "@/utils/userProfile";
 import { useCycleDay } from "@/hooks/useCycleDay";
@@ -115,7 +113,13 @@ import {
   JumpSheet, SliderArrows, makeCalendarOverlay,
 } from "@/components/brand/SliderKit";
 
-const CalendarOverlay = makeCalendarOverlay(MonthlyCalendarCard, DayDetailSheet);
+async function loadCalendarOverlay() {
+  const [monthly, daily] = await Promise.all([
+    import("@/components/planner/MonthlyCalendarCard"),
+    import("@/components/planner/DayDetailSheet"),
+  ]);
+  return { default: makeCalendarOverlay(monthly.default, daily.default) };
+}
 
 // ── tasteful, reduced-motion-safe motion ─────────────────────────────────────
 const ELITE_MOTION = `
@@ -918,10 +922,18 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         setSkyNotes(notes);
       }
       setLoading(false);
-      loadGutenberg();
     })();
     return () => { alive = false; };
-  }, [accountId, loadCatalogue, loadGutenberg, readSkyNotes]);
+  }, [accountId, loadCatalogue, readSkyNotes]);
+
+  // An incoming Listen link needs the media catalogue, not a separate
+  // download of classic books. Start that once the visitor leaves Listen.
+  const requestedClassics = useRef(false);
+  useEffect(() => {
+    if (loading || !routeActive || focusSection === "listen" || requestedClassics.current) return;
+    requestedClassics.current = true;
+    loadGutenberg();
+  }, [loading, routeActive, focusSection, loadGutenberg]);
 
   useEffect(() => {
     if (loading || !user?.id) return;
@@ -2294,7 +2306,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       {jumpOpen && (focusedPreview
         ? <LifestyleRoomPicker active={routeActive} boards={heroCards} onClose={() => { setJumpOpen(false); queueMicrotask(() => jumpReturnRef.current?.focus({preventScroll:true})); }} onJump={index => {setJumpOpen(false);selectRoom(heroCards[index].id,index);window.scrollTo?.({top:0,behavior:"smooth"});}} />
         : <JumpSheet boards={selectedPresentation ? heroCards.map(card => ({t:card.label,sub:card.line})) : BOARDS} onClose={() => setJumpOpen(false)} onJump={selectedPresentation ? index => {setJumpOpen(false);selectRoom(heroCards[index].id,index);window.scrollTo?.({top:0,behavior:"smooth"});} : jumpTo} />)}
-      {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
+      {calOpen && <LazyTool name="calendar" loader={loadCalendarOverlay} user={user} profile={profile}
+        close={() => setCalOpen(false)} onClose={() => setCalOpen(false)} />}
       {/* tap-to-expand — the shared card language's full-screen detail (§6.7.7).
           Save is CONTROLLED → real persistence + the feed's learning loop. */}
       {expanded && <ExpandDetailCard item={expanded} active={routeActive} presentation={focusedPreview ? "focused" : selectedPresentation} room={expanded.__goodIdeas ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={() => setExpanded(null)} saved={isCardSaved(expanded)} onSave={onCardSave} ownerId={user?.id} />}

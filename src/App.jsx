@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, mem
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
-import { scheduleNotifications } from '@/utils/notifications';
+import { needsStartupSchedule, scheduleNotifications } from '@/utils/notifications';
 // next-themes removed — caused duplicate React instance (invalid hook call)
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
@@ -89,7 +89,7 @@ function markMorningBriefSeen(uid) {
 }
 
 async function loadMorningBrief(authUser) {
-  const user = authUser || await base44.auth.me().catch(() => null);
+  const user = authUser;
   if (!user?.id || hasSeenMorningBrief(user.id)) return null;
   // A newer, empty profile row can sit above the user's completed one.
   const profiles = await readProfileRows(user.id).catch(() => []);
@@ -213,11 +213,12 @@ const AuthenticatedApp = () => {
   }, [startupOwner]);
 
   useEffect(() => {
-    if (!startupOwner) return;
+    if (!needsStartupSchedule(startupOwner)) return;
     let cancelled = false;
     async function schedule() {
       const profiles = await readProfileRows(startupOwner);
-      if (cancelled || !Array.isArray(profiles) || profiles.some(row => row?.user_id !== startupOwner)) return;
+      if (cancelled || !Array.isArray(profiles) || profiles.error || profiles.partial ||
+          profiles.some(row => !row?.id || row.user_id !== startupOwner)) return;
       const profile = pickProfile(profiles);
       if (profile) await scheduleNotifications(profile, { ownerId: startupOwner, requestPermission: false });
     }
@@ -231,19 +232,24 @@ const AuthenticatedApp = () => {
     const key = 'fw_ob_ok:' + authUser.id;
     try { if (sessionStorage.getItem(key) === '1') return; } catch { /* session storage unavailable */ }
     let cancelled = false;
-    // Run onboarding check in background — never blocks page render
+    // Start the profile read alongside the morning brief and reminders so
+    // overlapping startup consumers share one request. Navigation still waits
+    // for the background check and a fresh account after the private reads.
+    const profileRequest = withTimeout(readProfileRows(startupOwner)).catch(() => null);
     const timeout = setTimeout(async () => {
       try {
         const user = authUser;
-        const [profiles, checkins] = await Promise.all([
-          withTimeout(readProfileRows(user.id)),
-          withTimeout(base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)),
-        ]);
-        if (cancelled || [profiles, checkins].some(rows =>
-          !Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== user.id))) return;
+        const profiles = await profileRequest;
+        if (cancelled || !Array.isArray(profiles) || profiles.error || profiles.partial ||
+            profiles.some(row => !row?.id || row.user_id !== user.id)) return;
+        const isComplete = profiles.some(p => p?.onboarding_complete === true);
+        const checkins = isComplete ? [] : await withTimeout(
+          base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)
+        );
+        if (cancelled || !Array.isArray(checkins) || checkins.error || checkins.partial ||
+            checkins.some(row => !row?.id || row.user_id !== user.id)) return;
         const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (cancelled || account?.id !== user.id) return;
-        const isComplete = profiles.some(p => p?.onboarding_complete === true);
         const hasData = checkins.length > 0;
         if (isComplete || hasData) {
           const primary = pickProfile(profiles);

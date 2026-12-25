@@ -79,6 +79,18 @@ async function nativePlugin() {
 }
 
 const scheduleKey = ownerId => "femwell_notif_schedule:" + ownerId;
+
+// Startup never asks for permission. Without a native scheduler, browser
+// permission or a previous schedule to clear, there is no device work to do.
+export function needsStartupSchedule(ownerId) {
+  if (!ownerId) return false;
+  if (hasCapacitor() || globalThis.Notification?.permission === "granted") return true;
+  try {
+    return localStorage.getItem(scheduleKey(ownerId)) !== null;
+  } catch {
+    return false;
+  }
+}
 const nativeIds = Object.values(NOTIF_IDS).map(id => ({ id }));
 
 async function scheduleNative(items, ownerId, requestPermission) {

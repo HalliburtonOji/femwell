@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelAll, readPrefs, scheduleNotifications } from "./notifications";
+import { cancelAll, needsStartupSchedule, readPrefs, scheduleNotifications } from "./notifications";
 
 const auth = vi.hoisted(() => ({ me: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { auth } }));
@@ -27,6 +27,21 @@ afterEach(() => {
 });
 
 describe("Account-scoped device reminders", () => {
+  it("only reads startup preferences when the device can schedule or has a prior schedule to clear", () => {
+    expect(needsStartupSchedule(null)).toBe(false);
+    expect(needsStartupSchedule(user.id)).toBe(true);
+    notification.permission = "default";
+    expect(needsStartupSchedule(user.id)).toBe(false);
+    localStorage.setItem("femwell_notif_schedule:other", "other");
+    expect(needsStartupSchedule(user.id)).toBe(false);
+    localStorage.setItem(key, "[]");
+    expect(needsStartupSchedule(user.id)).toBe(true);
+    localStorage.removeItem(key);
+    notification.permission = "denied";
+    expect(needsStartupSchedule(user.id)).toBe(false);
+    vi.stubGlobal("Capacitor", {});
+    expect(needsStartupSchedule(user.id)).toBe(true);
+  });
   it("preserves explicit midnight and stores only the selected account's intended times", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 2, 15, 9, 30));
