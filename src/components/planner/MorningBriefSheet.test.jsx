@@ -59,11 +59,18 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
   api.me.mockResolvedValue({ id: "owner-A" });
-  api.checkinsFilter.mockResolvedValue([]);
+  let saved = null;
+  api.checkinsFilter.mockImplementation(async ({ user_id }) => saved?.user_id === user_id ? [saved] : []);
   api.plansFilter.mockResolvedValue([]);
   api.mealsFilter.mockResolvedValue([]);
-  api.checkinsCreate.mockImplementation(async (payload) => row(payload.user_id, payload));
-  api.checkinsUpdate.mockImplementation(async (id, payload) => ({ id, ...payload }));
+  api.checkinsCreate.mockImplementation(async (payload) => {
+    saved = row(payload.user_id, payload);
+    return saved;
+  });
+  api.checkinsUpdate.mockImplementation(async (id, payload) => {
+    saved = { ...saved, id, ...payload };
+    return saved;
+  });
 });
 afterEach(() => { vi.clearAllMocks(); });
 
@@ -77,7 +84,11 @@ it("serialises rapid mood and energy into one owned row with acknowledged values
   fireEvent.click(screen.getByRole("button", { name: /Energy & sleep/ }));
   fireEvent.click(screen.getByRole("button", { name: "Energy: 3 of 5" }));
   expect(api.checkinsUpdate).not.toHaveBeenCalled();
-  await act(async () => first.resolve(row("owner-A", api.checkinsCreate.mock.calls[0][0])));
+  const saved = row("owner-A", api.checkinsCreate.mock.calls[0][0]);
+  api.checkinsFilter.mockResolvedValueOnce([saved]).mockResolvedValueOnce([saved])
+    .mockResolvedValueOnce([{ ...saved, energy: 3, energy_level: 3 }]);
+  api.checkinsUpdate.mockResolvedValueOnce({ ...saved, energy: 3, energy_level: 3 });
+  await act(async () => first.resolve(saved));
   await waitFor(() => expect(api.checkinsUpdate).toHaveBeenCalledTimes(1));
   expect(api.checkinsUpdate.mock.calls[0][0]).toBe("row-owner-A");
   expect(api.checkinsCreate.mock.calls[0][0]).toEqual(expect.objectContaining({ mood: 4, mood_score: 4 }));
@@ -99,7 +110,11 @@ it("never writes the previous owner's row after an account change", async () => 
 });
 
 it("does not overwrite a newer energy value when only mood is changed", async () => {
-  api.checkinsFilter.mockResolvedValue([row("owner-A", { mood: 2, energy: 1 })]);
+  const original = row("owner-A", { mood: 2, energy: 1 });
+  const updated = { ...original, mood: 4, mood_score: 4, energy: 5 };
+  api.checkinsFilter.mockResolvedValueOnce([original]).mockResolvedValueOnce([{ ...original, energy: 5 }])
+    .mockResolvedValue([updated]);
+  api.checkinsUpdate.mockResolvedValueOnce(updated);
   render(<MorningBriefSheet user={{ id: "owner-A" }} profile={{}} onDismiss={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Mood: Low" })).toHaveAttribute("aria-pressed", "true"));
   fireEvent.click(screen.getByRole("button", { name: "Mood: Good" }));
@@ -107,6 +122,28 @@ it("does not overwrite a newer energy value when only mood is changed", async ()
   expect(api.checkinsUpdate.mock.calls[0][1]).toEqual(expect.objectContaining({ mood: 4, mood_score: 4 }));
   expect(api.checkinsUpdate.mock.calls[0][1]).not.toHaveProperty("energy");
   expect(api.checkinsUpdate.mock.calls[0][1]).not.toHaveProperty("energy_level");
+});
+
+it("does not accept a partial check-in or confirm a flagged update", async () => {
+  const initial = row("owner-A", { mood: 4, energy: 3 });
+  api.checkinsFilter.mockResolvedValueOnce([{ ...initial, partial: true }]).mockResolvedValue([initial]);
+  render(<MorningBriefSheet user={{ id: "owner-A" }} profile={{}} onDismiss={vi.fn()} />);
+  const choice = screen.getByRole("button", { name: "Mood: Very good" });
+  await screen.findByText(/Couldn’t confirm this check-in/);
+  expect(choice).toBeDisabled();
+  expect(api.checkinsUpdate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(choice).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Mood: Good" })).toHaveAttribute("aria-pressed", "true");
+  const updated = { ...initial, mood: 5, mood_score: 5 };
+  api.checkinsUpdate.mockResolvedValueOnce({ ...updated, failed: true });
+  fireEvent.click(choice);
+  await screen.findByText(/Couldn’t confirm this check-in/);
+  expect(screen.queryByText("Saved")).toBeNull();
+  api.checkinsFilter.mockResolvedValue([updated]);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Saved");
+  expect(api.checkinsUpdate).toHaveBeenCalledTimes(1);
 });
 
 it("does not report saved if the signed-in owner changes during a pending write", async () => {
@@ -134,9 +171,11 @@ it("does not create on a failed initial read and offers a real retry", async () 
 });
 
 it("reconciles an uncertain create before a retry, without a duplicate", async () => {
-  api.checkinsFilter.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([row("owner-A", { mood: 4 })]);
+  const owner = "owner-retry";
+  api.me.mockResolvedValue({ id: owner });
+  api.checkinsFilter.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([row(owner, { mood: 4, mood_score: 4 })]);
   api.checkinsCreate.mockRejectedValueOnce(new Error("timeout"));
-  render(<MorningBriefSheet user={{ id: "owner-A" }} profile={{}} onDismiss={vi.fn()} />);
+  render(<MorningBriefSheet user={{ id: owner }} profile={{}} onDismiss={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Mood: Good" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Mood: Good" }));
   await waitFor(() => expect(screen.getByText(/Couldn’t confirm this check-in/)).toBeInTheDocument());
