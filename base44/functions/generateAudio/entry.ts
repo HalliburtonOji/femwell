@@ -29,20 +29,31 @@ async function hasConsent(client: any, userId: string) {
     new Set(rows.map(row => row.id)).size === rows.length && await ownsRequest(client, userId);
 }
 
+function available(rows: any, owner: string) {
+  if (!Array.isArray(rows) || rows.length !== 1 || rows.error || rows.partial || rows.failed ||
+      rows.ok === false || rows.success === false) return false;
+  const row = rows[0];
+  if (typeof row?.id !== 'string' || !row.id.trim() || row.error || row.failed || row.partial ||
+      row.ok === false || row.success === false || row.hidden || row.is_hidden || row.is_active === false ||
+      row.deleted || row.is_deleted || row.archived || row.visibility === 'hidden' ||
+      (row.status && !['PUBLISHED', 'ACTIVE'].includes(String(row.status).toUpperCase()))) return false;
+  if ((row.user_id != null && row.user_id !== owner) || (row.owner_id != null && row.owner_id !== owner)) return false;
+  return !(row.private || row.is_private || row.visibility === 'private') ||
+    row.user_id === owner || row.owner_id === owner;
+}
+
 async function readItem(client: any, body: any) {
   const { content_key, content_id, user_id } = body;
   const query = content_id ? { id: content_id } : { content_key };
   if (!Object.values(query).every(value => typeof value === 'string' && value.trim())) return null;
   const rows = await withTimeout(client.entities.ContentItems.filter(query, '-created_date', 2), 5000, 'content');
   const item = rows?.[0];
-  if (!Array.isArray(rows) || rows.length !== 1 || !item || !item.id || typeof item.id !== 'string' ||
-      (content_id && item.id !== content_id) || (content_key && item.content_key !== content_key) ||
-      item.error || item.ok === false || item.success === false) return null;
+  if (!available(rows, user_id) || (content_id && item.id !== content_id) ||
+      (content_key && item.content_key !== content_key)) return null;
   const tier = item.access_tier || 'free';
   if (tier === 'free') return item;
   const plans = await withTimeout(client.entities.Entitlements.filter({ user_id }, '-updated_date', 2), 5000, 'access');
-  if (!Array.isArray(plans) || plans.length !== 1 || plans[0].user_id !== user_id || !plans[0].id ||
-      plans[0].error || plans[0].ok === false || plans[0].success === false) return null;
+  if (!available(plans, user_id) || plans[0].user_id !== user_id) return null;
   const plan = plans[0].plan;
   return (tier === 'plus' && plan === 'plus') || (['plus', 'pro'].includes(tier) && plan === 'pro') ? item : null;
 }

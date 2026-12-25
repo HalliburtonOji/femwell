@@ -28,20 +28,31 @@ async function hasConsent(client: any, userId: string) {
     new Set(rows.map(row => row.id)).size === rows.length && await ownsRequest(client, userId);
 }
 
+function available(rows: any, owner: string) {
+  if (!Array.isArray(rows) || rows.length !== 1 || rows.error || rows.partial || rows.failed ||
+      rows.ok === false || rows.success === false) return false;
+  const row = rows[0];
+  if (typeof row?.id !== 'string' || !row.id.trim() || row.error || row.failed || row.partial ||
+      row.ok === false || row.success === false || row.hidden || row.is_hidden || row.is_active === false ||
+      row.deleted || row.is_deleted || row.archived || row.visibility === 'hidden' ||
+      (row.status && !['PUBLISHED', 'ACTIVE'].includes(String(row.status).toUpperCase()))) return false;
+  if ((row.user_id != null && row.user_id !== owner) || (row.owner_id != null && row.owner_id !== owner)) return false;
+  return !(row.private || row.is_private || row.visibility === 'private') ||
+    row.user_id === owner || row.owner_id === owner;
+}
+
 async function readItem(client: any, body: any) {
   const { content_key, content_id, user_id } = body;
   const query = content_id ? { id: content_id } : { content_key };
   if (!Object.values(query).every(value => typeof value === 'string' && value.trim())) return null;
   const rows = await withTimeout(client.entities.ContentItems.filter(query, '-created_date', 2), 5000, 'content');
   const item = rows?.[0];
-  if (!Array.isArray(rows) || rows.length !== 1 || !item || !item.id || typeof item.id !== 'string' ||
-      (content_id && item.id !== content_id) || (content_key && item.content_key !== content_key) ||
-      item.error || item.ok === false || item.success === false) return null;
+  if (!available(rows, user_id) || (content_id && item.id !== content_id) ||
+      (content_key && item.content_key !== content_key)) return null;
   const tier = item.access_tier || 'free';
   if (tier === 'free') return item;
   const plans = await withTimeout(client.entities.Entitlements.filter({ user_id }, '-updated_date', 2), 5000, 'access');
-  if (!Array.isArray(plans) || plans.length !== 1 || plans[0].user_id !== user_id || !plans[0].id ||
-      plans[0].error || plans[0].ok === false || plans[0].success === false) return null;
+  if (!available(plans, user_id) || plans[0].user_id !== user_id) return null;
   const plan = plans[0].plan;
   return (tier === 'plus' && plan === 'plus') || (['plus', 'pro'].includes(tier) && plan === 'pro') ? item : null;
 }
@@ -91,7 +102,7 @@ Deno.serve(async (req: Request) => {
 
     const cue = ['cue_inhale', 'cue_hold', 'cue_exhale', 'cue_finish'].includes(voice_script_key);
     const item = body.content_key || body.content_id ? await readItem(client, body) : null;
-    if (!item && !cue) return denied();
+    if (!item && (!cue || body.content_id || body.content_key)) return denied();
     let text = dynamic_text;
     let profileKey = voice_profile_key;
     if (scriptRequest) {
@@ -102,8 +113,7 @@ Deno.serve(async (req: Request) => {
         { voice_script_key }, '-created_date', 2,
       ), 5000, 'script');
       const script = scripts?.[0];
-      if (!Array.isArray(scripts) || scripts.length !== 1 || !script?.id || script.voice_script_key !== voice_script_key ||
-          script.error || script.ok === false || script.success === false) {
+      if (!available(scripts, user_id) || script.voice_script_key !== voice_script_key) {
         return Response.json({ error: 'Script unavailable.' }, { status: 404 });
       }
       if (script.audio_data) {
@@ -128,8 +138,7 @@ Deno.serve(async (req: Request) => {
       if (!Array.isArray(profiles) || profiles.length > 1) throw new Error('Invalid voice profile');
       if (profiles.length) {
         const profile = profiles[0];
-        if (!profile?.id || profile.profile_key !== profileKey || profile.error || profile.ok === false ||
-            profile.success === false) throw new Error('Invalid voice profile');
+        if (!available(profiles, user_id) || profile.profile_key !== profileKey) throw new Error('Invalid voice profile');
         if (Number.isFinite(profile.speed)) speed = Math.min(Math.max(profile.speed, 0.25), 4);
       }
     }

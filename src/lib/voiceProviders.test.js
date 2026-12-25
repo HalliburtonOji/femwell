@@ -95,6 +95,48 @@ it.each(["generateAudio", "voiceTTS"])("%s handles larger audio buffers locally"
   expect(f.fetch).toHaveBeenCalledTimes(1);
 });
 
+it.each(["generateAudio", "voiceTTS", "generateVoiceScript"])("%s rejects ambiguous, foreign and withheld content before provider calls", async name => {
+  const f = fixture(name);
+  const current = { ...item, voice_script_key: script.voice_script_key };
+  for (const rows of [
+    [{ ...current, user_id: "other" }],
+    [{ ...current, owner_id: "other" }],
+    [{ ...current, hidden: true }],
+    [{ ...current, status: "DRAFT" }],
+    [{ ...current, private: true }],
+    Object.assign([current], { partial: true }),
+  ]) {
+    f.content.mockResolvedValueOnce(rows);
+    expect((await f.call()).status).toBe(403);
+  }
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(f.complete).not.toHaveBeenCalled();
+  expect(f.scripts).not.toHaveBeenCalled();
+});
+
+it.each(["voiceTTS", "generateVoiceScript"])("%s withholds a foreign cached script or partial script list", async name => {
+  const f = fixture(name);
+  f.content.mockResolvedValue([{ ...item, voice_script_key: script.voice_script_key }]);
+  const cached = { ...script, audio_data: "https://media.example.invalid/existing.mp3" };
+  for (const rows of [
+    [{ ...cached, user_id: "other" }],
+    [{ ...cached, owner_id: "other" }],
+    Object.assign([cached], { partial: true }),
+  ]) {
+    f.scripts.mockResolvedValueOnce(rows);
+    expect((await f.call()).status).toBe(404);
+  }
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(f.complete).not.toHaveBeenCalled();
+});
+
+it("cannot use a cue to bypass an unverified supplied item", async () => {
+  const f = fixture("voiceTTS");
+  f.content.mockResolvedValue([{ ...item, user_id: "other" }]);
+  expect((await f.call({ ...requests.voiceTTS, voice_script_key: "cue_inhale" })).status).toBe(403);
+  expect(f.scripts).not.toHaveBeenCalled();
+});
+
 it("returns a cached recording only for an entitled, matching item, without contacting AI", async () => {
   const f = fixture("voiceTTS");
   const audio_data = "https://media.example.invalid/existing.mp3";

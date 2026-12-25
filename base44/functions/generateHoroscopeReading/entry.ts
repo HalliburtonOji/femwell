@@ -270,6 +270,9 @@ Deno.serve(async (req) => {
   }
   const astro = aps[0];
   if (!astro) return Response.json({ error: 'No AstroProfile — user has not onboarded.' }, { status: 422 });
+  const chartUnavailable = () => Response.json({ error: 'Your chart update could not be confirmed.', retryable: true }, { status: 503 });
+  const verifiedChart = (row: any) => ownedRows([row], requestedUserId) && row.id === astro.id &&
+    row.birth_date === astro.birth_date && row.birth_time === astro.birth_time && row.birth_place === astro.birth_place;
 
   // Idempotency: existing reading — but only short-circuit when the chart is
   // already complete enough that re-running wouldn't add anything new.
@@ -335,7 +338,10 @@ Deno.serve(async (req) => {
         try {
           astroUpdated = await withTimeout(sb.entities.AstroProfile.update(astro.id, patch), 6000, 'write');
         } catch {
-          astroUpdated = { ...astro, ...patch };
+          return chartUnavailable();
+        }
+        if (!verifiedChart(astroUpdated) || Object.keys(patch).some(key => astroUpdated[key] !== patch[key])) {
+          return chartUnavailable();
         }
       }
     }
@@ -355,8 +361,10 @@ Deno.serve(async (req) => {
           asteroids_computed_at: new Date().toISOString(),
         }), 6000, 'write');
       } catch {
-        astroUpdated = { ...astroUpdated, asteroid_signs: asteroidSigns };
+        return chartUnavailable();
       }
+      if (!verifiedChart(astroUpdated) || Object.keys(asteroidSigns).some(key =>
+        astroUpdated.asteroid_signs?.[key] !== asteroidSigns[key])) return chartUnavailable();
     }
   }
 
