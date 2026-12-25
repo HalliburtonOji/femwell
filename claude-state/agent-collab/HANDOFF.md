@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC64 Library | Topic, content and catalogue continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
+| Codex | LC64 Home | Day rollover and owner-scoped receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
+| Codex | LC64 Session | Private state, offline and return paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
+| Codex | LC64 Performance | Initial load and first scroll on constrained phones | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
+| Codex | LC64 Review | Cross-app verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
 | Codex | LC58 Continuity | Legacy page links and account workflow | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
 | Codex | LC58 Offline | Startup/reconnection and draft recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
 | Codex | LC58 Health | Live logs across two tabs | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
