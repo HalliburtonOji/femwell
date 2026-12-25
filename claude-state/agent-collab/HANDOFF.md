@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC40 Community | createCommunityPost report persistence and client acknowledgements | 2026-12-25 | ACTIVE on codex/lifestyle-lc40. |
-| Codex | LC40 Explore | Explore and its content controls | 2026-12-25 | ACTIVE on codex/lc40-explore. |
-| Codex | LC40 Programme | ProgramsEliteShell, ProgramDetail and ProgramDay | 2026-12-25 | ACTIVE on codex/lc40-pages. |
-| Codex | LC40 account | CycleSettings, Partner, account pages and associated controls | 2026-12-25 | ACTIVE on codex/lc40-pages. |
-| Codex | LC40 integration | Layout, Ideas, independent review, release | 2026-12-25 | ACTIVE on codex/lifestyle-lc40. |
+| Codex | LC40 Community | createCommunityPost report persistence and client acknowledgements | 2026-12-25 | RELEASED. codex/lifestyle-lc40 integrated in fc9d01a. Live on both origins. |
+| Codex | LC40 Explore | Explore and its content controls | 2026-12-25 | RELEASED. codex/lc40-explore integrated in fc9d01a. Live on both origins. |
+| Codex | LC40 Programme | ProgramsEliteShell, ProgramDetail and ProgramDay | 2026-12-25 | RELEASED. codex/lc40-pages integrated in fc9d01a. Live on both origins. |
+| Codex | LC40 account | CycleSettings, Partner, account pages and associated controls | 2026-12-25 | RELEASED. codex/lc40-pages integrated in fc9d01a. Live on both origins. |
+| Codex | LC40 integration | Layout, Ideas, independent review, release | 2026-12-25 | RELEASED. codex/lifestyle-lc40 integrated in fc9d01a. Live on both origins. |
 | Codex | LC39 Search | Search, route, exact owned results and tests | 2026-12-25 | RELEASED. codex/lc39-shared integrated in aa3fba6. Live on both origins. |
 | Codex | LC39 Community | Community gate, hub, activity and accessible flows | 2026-12-25 | RELEASED. codex/lc39-community integrated in aa3fba6. Live on both origins. |
 | Codex | LC39 shared tools | Menu, quick switching, notification, shared sheets and tests | 2026-12-25 | RELEASED. codex/lc39-shared integrated in aa3fba6. Live on both origins. |

@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC39 live. Continue secondary routes and service confirmations with mobile checks.",
-    "status": "Main aa3fba6 deployed as index-Lqk3Fv-r.js on both origins. 1,246 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc39-2026-12-25.md"
+    "atom": "LC40 live. Resolve Plus waitlist storage and continue secondary routes and device tests.",
+    "status": "Main fc9d01a deployed as index-CT5MfmEY.js on both origins. 1,450 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc40-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

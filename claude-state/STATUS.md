@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC40 COMMUNITY REPORTING, EXPLORE, PROGRAMMES AND ACCOUNT SETTINGS LIVE
+>
+> - **Done:** Base44 deployed fc9d01a as index-CT5MfmEY.js on both domains. [LC40 checks](critique/lifestyle-lc40-2026-12-25.md) cover eight concurrent agents, Director and independent reviews, 1,450 distinct tests and three-width fixtures. Live Explore and Programmes loaded. Community acknowledges reports after readback. Report interactions used local fixtures.
+> - **Next:** resolve Plus waitlist storage with Halli, continue the [journey ledger](critique/LEGACY_SURFACES.md) and check physical phones. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC39 SEARCH, COMMUNITY, SHARED TOOLS AND GARDEN LIVE
 >
 > - **Done:** Base44 deployed aa3fba6 as index-Lqk3Fv-r.js on both domains. [LC39 checks](critique/lifestyle-lc39-2026-12-25.md) cover two eight-agent batches, 1,246 distinct tests and three-width fixtures. Live Menu opened Search and Community showed the age gate. The matched Garden task fell from 2,029 to 908ms.

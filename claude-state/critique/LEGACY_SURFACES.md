@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC40
+
+[Community reports, Explore and account journeys](lifestyle-lc40-2026-12-25.md) cover confirmed reports, bookmark return and owner switching, Programme enrolment and day progress, cycle and partner settings and the Plus form. The live NotificationLog schema lacks waitlist. Resolve private storage with Halli. Recheck concurrent reporting, remaining secondary routes and actual phones.
+
 ## 25 December · LC39
 
 [Search, Community and Garden](lifestyle-lc39-2026-12-25.md) cover owner-safe results, sensitive circle consent, scoped rooms, shared controls, notifications and Garden performance. Follow through on Community service read and write confirmations, legacy secondary pages including Explore and programme routes, and phone testing. Keep account ownership checked at the time each private result arrives.
