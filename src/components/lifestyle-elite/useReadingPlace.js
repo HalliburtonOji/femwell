@@ -12,13 +12,15 @@ export default function useReadingPlace({ itemId, content, active, containerRef,
     let key = null;
     const scroller = containerNode || containerRef?.current || window;
     const root = containerNode || containerRef?.current || document;
-    const elements = () => [...root.querySelectorAll('[data-fw-reading-paragraph]')];
+    // Each reader owns one ordered, single-column body for this effect's
+    // lifetime. The body is replaced when its content or container changes.
+    const paragraphs = root.querySelectorAll('[data-fw-reading-paragraph]');
     const scrollTop = () => scroller === window ? window.scrollY : scroller.scrollTop;
     const viewportTop = () => scroller === window ? 0 : scroller.getBoundingClientRect().top;
     let suppressScrollUntil = 0;
     const goTo = (index, y = 0) => {
       suppressScrollUntil = Date.now() + 350;
-      const target = elements().find(el => Number(el.dataset.fwReadingParagraph) === index);
+      const target = Array.from(paragraphs).find(el => Number(el.dataset.fwReadingParagraph) === index);
       if (target) {
         const next = target.getBoundingClientRect().top - viewportTop() + scrollTop() - 78;
         if (scroller === window) window.scrollTo(0, Math.max(0, next)); else scroller.scrollTop = Math.max(0, next);
@@ -58,8 +60,17 @@ export default function useReadingPlace({ itemId, content, active, containerRef,
     const onScroll = () => {
       if (!ready || Date.now() < suppressScrollUntil) return;
       lastObservedScroll = scrollTop();
-      const visible = elements().filter(el => el.getBoundingClientRect().top <= viewportTop() + 130);
-      const index = Number(visible.at(-1)?.dataset.fwReadingParagraph);
+      const threshold = viewportTop() + 130;
+      // Find the last paragraph above the reading line, using fresh geometry
+      // so a font swap or orientation change cannot leave cached offsets.
+      let low = 0;
+      let high = paragraphs.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (paragraphs[middle].getBoundingClientRect().top <= threshold) low = middle + 1;
+        else high = middle;
+      }
+      const index = Number(paragraphs[low - 1]?.dataset.fwReadingParagraph);
       if (!Number.isSafeInteger(index) || index < 0 || index === lastIndex) return;
       lastIndex = index;
       if (localTimer) clearTimeout(localTimer);

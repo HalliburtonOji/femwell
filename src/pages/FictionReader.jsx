@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { ArrowLeft, RefreshCw } from "lucide-react";
@@ -120,6 +120,14 @@ function FictionReaderEdition({ routeSearch }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showReader, setShowReader] = useState(false);
+  const coverAction = useRef(null);
+  const returningToCover = useRef(false);
+  useLayoutEffect(() => {
+    if (!showReader && returningToCover.current && coverAction.current) {
+      returningToCover.current = false;
+      coverAction.current.focus();
+    }
+  }, [showReader]);
   const [retryKey, setRetryKey] = useState(0);
 
   // textSize is owned HERE so we can re-paginate chapters whenever the user
@@ -214,6 +222,7 @@ function FictionReaderEdition({ routeSearch }) {
           item={item}
           calm={calm}
           chapterCount={chapterCount}
+          actionRef={coverAction}
           onOpen={() => setShowReader(true)}
         />
       </Frame>
@@ -232,14 +241,17 @@ function FictionReaderEdition({ routeSearch }) {
       onTextSizeChange={handleTextSizeChange}
       defaultImmersive
       cleanPreview={calm}
-      onExit={() => setShowReader(false)}
+      onExit={() => {
+        returningToCover.current = true;
+        setShowReader(false);
+      }}
       bookId={item?.id}
     />
   );
 }
 
 // ─── Cover page ──────────────────────────────────────────────────────────────
-function CoverPage({ item, chapterCount, onOpen, calm = false }) {
+function CoverPage({ item, chapterCount, onOpen, actionRef, calm = false }) {
   const { gradient, accent, initial } = getBookCover(item.title);
   const subtitle = item.summary || item.why_it_matters || "";
   const tags = Array.isArray(item.tags) ? item.tags.slice(0, 3) : [];
@@ -266,7 +278,7 @@ function CoverPage({ item, chapterCount, onOpen, calm = false }) {
           ))}
         </div>
       )}
-      <button type="button" onClick={onOpen} style={openButtonStyle}>
+      <button ref={actionRef} type="button" onClick={onOpen} style={openButtonStyle}>
         {cta}
       </button>
     </div>

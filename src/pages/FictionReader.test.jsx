@@ -47,6 +47,7 @@ describe("routed fiction from Lifestyle and older direct links", () => {
     expect(reader).toHaveTextContent("The complete first chapter, with its ending intact.");
     expect(reader).toHaveTextContent("The whole second chapter and its final line.");
     fireEvent.click(screen.getByRole("button", { name: "Close story" }));
+    expect(screen.getByRole("button", { name: /Open book · 2 chapters/ })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByRole("status", { name: "Destination" })).toHaveTextContent("/Lifestyle?section=books");
     expect(api.filter).toHaveBeenCalledWith({ id: first.id }, undefined, 1);

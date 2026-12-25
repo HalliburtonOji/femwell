@@ -432,7 +432,9 @@ function ChapterPage({ chapter, dayLabel, indexHint, total, animClass, textSize,
       // callbacks. A completed hidden font cycle has a new ready promise.
       if (previous?.key === current.key && previous.content === current.content
         && previous.fontsReady === current.fontsReady && document.fonts?.status !== "loading") return;
-      const ps = Array.from(measureRef.current.querySelectorAll(".ds-measure-p"));
+      // Snapshot each paragraph once per measurement pass. Page boundaries
+      // and the tall-paragraph guard share the same sub-pixel geometry.
+      const ps = Array.from(measureRef.current.querySelectorAll(".ds-measure-p"), node => node.getBoundingClientRect());
       if (!ps.length) {
         setSlices([[0, 0]]);
         measurementEnvironment.current = current;
@@ -468,18 +470,18 @@ function ChapterPage({ chapter, dayLabel, indexHint, total, animClass, textSize,
       const out = [];
       const tall = [];   // slices that CANNOT fit — see the guard below
       let start = 0;
-      let topAtStart = ps[0].getBoundingClientRect().top;
+      let topAtStart = ps[0].top;
       const pushSlice = (a, b) => {
-        const h = ps[b].getBoundingClientRect().bottom - ps[a].getBoundingClientRect().top;
+        const h = ps[b].bottom - ps[a].top;
         if (h > available) tall.push(out.length);   // a single paragraph taller than the page
         out.push([a, b]);
       };
       for (let i = 0; i < ps.length; i++) {
-        const bottom = ps[i].getBoundingClientRect().bottom;
+        const bottom = ps[i].bottom;
         if (bottom - topAtStart > available && i > start) {
           pushSlice(start, i - 1);
           start = i;
-          topAtStart = ps[i].getBoundingClientRect().top;
+          topAtStart = ps[i].top;
         }
       }
       pushSlice(start, ps.length - 1);
