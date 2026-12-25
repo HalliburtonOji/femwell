@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import SavedItemCard from "@/components/saved/SavedItemCard";
 import { ArrowLeft, Bookmark, BookMarked } from "lucide-react";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
 import { withTimeout } from "@/utils/safeEntity";
+import { readExportRows } from "@/utils/readExportRows";
 import { useInRouterContext, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
-import { mergeSavedCollections, readOwnerSavedRows } from "@/lib/savedCollections";
+import { mergeSavedCollections, readOwnerSavedRows, resolveLifestyleKeeps } from "@/lib/savedCollections";
 export { savedReturnRoute, mergeSavedCollections } from "@/lib/savedCollections";
 
 const BASE_TABS = [
@@ -63,20 +65,22 @@ function StandaloneSaved() {
 }
 function RoutedSaved() {
   const navigate = useNavigate();
-  const { pathname, search, state } = useLocation();
+  const { user } = useAuth();
+  const { pathname, search, hash, state } = useLocation();
   const returning = useNavigationType() === "POP";
+  if (!user?.id) return <p role="status">Sign in to open your saves.</p>;
   const remember = event => {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest("a[data-saved-item]");
-    if (link) navigate(pathname + search, {
+    if (link) navigate(pathname + search + hash, {
       replace: true, preventScrollReset: true,
-      state: { ...state, savedReturn: { id: link.dataset.savedItem, scroll: window.scrollY } },
+      state: { ...state, savedReturn: { ownerId: user.id, id: link.dataset.savedItem, scroll: window.scrollY } },
     });
   };
-  return <SavedPage search={search} navigate={navigate} state={state} remember={remember}
-    restore={returning ? state?.savedReturn : null} />;
+  return <SavedPage key={user.id} ownerId={user.id} search={search} hash={hash} navigate={navigate} state={state} remember={remember}
+    restore={returning && state?.savedReturn?.ownerId === user.id ? state.savedReturn : null} />;
 }
-function SavedPage({ search, navigate, state, remember, restore }) {
+function SavedPage({ search, hash = "", navigate, state, remember, restore, ownerId }) {
   const params = new URLSearchParams(search);
   const returnToMain = params.get("from") === "lifestyle-main";
   const fromPreview = params.get("from") === "lifestyle-ideas" || (!params.has("from") && params.get("appearance") === "calm");
@@ -92,7 +96,7 @@ function SavedPage({ search, navigate, state, remember, restore }) {
   const tab = BASE_TABS.some(item => item.id === requested) || requested === "EVENT" ? requested : "ADVICE";
   const chooseTab = id => {
     params.set("tab", id);
-    navigate(`/Saved?${params}`, { replace: true, state });
+    navigate(`/Saved?${params}${hash}`, { replace: true, state: { ...state, savedReturn: null } });
   };
   const [loading, setLoading] = useState(true);
 
@@ -102,7 +106,7 @@ function SavedPage({ search, navigate, state, remember, restore }) {
       try {
         const currentUser = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
-        if (!currentUser?.id) throw new Error("No authenticated owner");
+        if (!currentUser?.id || (ownerId && ownerId !== currentUser.id)) throw new Error("No authenticated owner");
         if (confirmed.current?.ownerId !== currentUser.id) {
           confirmed.current = ownerSnapshot(currentUser.id);
           removingRef.current = false;
@@ -113,12 +117,14 @@ function SavedPage({ search, navigate, state, remember, restore }) {
         const profileReadVersion = snapshot.profileMutation;
         const [savedRead, profileRead] = await Promise.allSettled([
           readOwnerSavedRows(currentUser.id),
-          withTimeout(base44.entities.UserProfile.filter({ user_id: currentUser.id })),
+          readExportRows("UserProfile", currentUser.id),
         ]);
         if (request !== generation.current) return;
         const messages = [];
         if (savedRead.status === "rejected") messages.push("Some saves couldn’t load.");
-        const profileComplete = profileRead.status === "fulfilled" && Array.isArray(profileRead.value);
+        const profileComplete = profileRead.status === "fulfilled" && Array.isArray(profileRead.value) &&
+          profileRead.value.every(row => row?.id && row.user_id === currentUser.id && !row.error && row.success !== false &&
+            (row.saved_item_ids === undefined || isOwnedKeepProfile(row, row.id, currentUser.id)));
         if (!profileComplete) messages.push("Your Lifestyle keeps couldn’t load.");
         if (profileComplete) {
           // A successful read started after an acknowledgement is fresh authority: the
@@ -136,23 +142,17 @@ function SavedPage({ search, navigate, state, remember, restore }) {
         const saved = [...new Map(candidates.filter(row => row?.id && row.user_id === currentUser.id && !snapshot.deletedRows.has(row.id)).map(row => [row.id, row])).values()];
         const profile = survivingProfile(profileComplete
           ? pickProfile(profileRead.value.filter(row => row?.user_id === currentUser.id)) : snapshot.profile, snapshot);
-        const ids = [...new Set([
-          ...(Array.isArray(profile?.saved_item_ids) ? profile.saved_item_ids : []),
-          ...saved.filter(row => row.item_type === "LIFESTYLE" && parseSavedMeta(row)?.kind !== "sky-lesson").map(row => row.item_id),
-        ].filter(id => typeof id === "string" && id))];
-        const resolutions = new Map();
-        // Exact-ID reads also find keeps outside the ranked/capped Lifestyle feed.
-        for (let start = 0; start < ids.length; start += 6) {
-          const batch = ids.slice(start, start + 6);
-          const resolved = await Promise.allSettled(batch.map(id => withTimeout(base44.entities.LifestyleItems.filter({ id }, undefined, 1))));
-          resolved.forEach((result, index) => {
-            const id = batch[index];
-            resolutions.set(id, result.status === "fulfilled" && Array.isArray(result.value) &&
-              result.value.length <= 1 && result.value.every(row => row?.id === id)
-              ? { item: result.value[0] || null }
-              : { error: true, item: snapshot.resolutions.get(id)?.item || null });
-          });
-          if (request !== generation.current) return;
+        const physicalIds = saved.filter(row => row.item_type === "LIFESTYLE" && parseSavedMeta(row)?.kind !== "sky-lesson")
+          .map(row => row.item_id);
+        const already = new Set([...physicalIds, ...saved.filter(row => parseSavedMeta(row)?.kind === "sky-lesson").map(row => row.item_id)]);
+        const profileIds = (profile?.saved_item_ids || []).filter(id => !already.has(id));
+        const active = () => request === generation.current;
+        const resolutions = await resolveLifestyleKeeps(currentUser.id, [...physicalIds, ...profileIds], { active });
+        if (!active()) return;
+        for (const [id, result] of resolutions) {
+          if (result.error && !result.blocked && snapshot.resolutions.get(id)?.item) {
+            resolutions.set(id, { error: true, item: snapshot.resolutions.get(id).item });
+          }
         }
         const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
@@ -175,18 +175,32 @@ function SavedPage({ search, navigate, state, remember, restore }) {
       } finally {
         if (request === generation.current) setLoading(false);
       }
-  }, []);
-  useEffect(() => { load(); return () => { generation.current++; confirmed.current = null; removingRef.current = false; }; }, [load]);
+  }, [ownerId]);
+  useLayoutEffect(() => { load(); return () => { generation.current++; confirmed.current = null; removingRef.current = false; }; }, [load]);
+  useLayoutEffect(() => {
+    const refresh = event => {
+      if (event.type === "pageshow" && !event.persisted) return;
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [load]);
 
   const tabs = useMemo(() => {
     const extra = tab === "EVENT" || items.some((item) => item.item_type === "EVENT") ? [{ id: "EVENT", label: "Events" }] : [];
     return [...BASE_TABS, ...extra];
   }, [items, tab]);
 
-  const visibleItems = items.filter((item) => item.item_type === tab);
+  const visibleItems = useMemo(() => items.filter(item => item.item_type === tab), [items, tab]);
   const results = useRef(null);
+  const category = useRef(null);
+  const focusAfterRemoval = useRef(null);
   const restored = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loading || !restore?.id || restored.current) return;
     const link = Array.from(results.current?.querySelectorAll("a[data-saved-item]") || [])
       .find(node => node.dataset.savedItem === restore.id);
@@ -194,8 +208,20 @@ function SavedPage({ search, navigate, state, remember, restore }) {
       restored.current = true;
       if (Number.isFinite(restore.scroll)) window.scrollTo(0, restore.scroll);
       link.focus({ preventScroll: true });
+    } else if (!errors.length) {
+      restored.current = true;
+      category.current?.focus({ preventScroll: true });
     }
-  }, [loading, restore, tab]);
+  }, [loading, restore, tab, errors]);
+
+  useLayoutEffect(() => {
+    if (loading || removing || focusAfterRemoval.current === null) return;
+    const index = focusAfterRemoval.current;
+    focusAfterRemoval.current = null;
+    const cards = results.current?.children;
+    const next = cards?.[Math.min(index, cards.length - 1)]?.querySelector("button");
+    (next || category.current)?.focus({ preventScroll: true });
+  }, [loading, removing, visibleItems]);
 
   const removeItem = async (item) => {
     if (!user?.id || removingRef.current || item.user_id !== user.id) return;
@@ -264,6 +290,7 @@ function SavedPage({ search, navigate, state, remember, restore }) {
         snapshot.profile = survivingProfile({ ...snapshot.profile, ...acknowledgedProfile }, snapshot);
       }
       await assertOwner();
+      focusAfterRemoval.current = visibleItems.findIndex(entry => entry.id === item.id);
       setItems(current => current.filter(entry => entry.id !== item.id));
       window.dispatchEvent(new CustomEvent("fw_sky_lesson_saved", { detail: {
         ownerId: snapshot.ownerId, itemId: item.item_id,
@@ -298,7 +325,7 @@ function SavedPage({ search, navigate, state, remember, restore }) {
 
         <div className="fw-calm-saved-tabs" role="group" aria-label="Saved categories" style={{ marginBottom: "16px" }}>
           {tabs.map((item) => (
-            <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => chooseTab(item.id)}
+            <button key={item.id} type="button" ref={tab === item.id ? category : null} aria-pressed={tab === item.id} onClick={() => chooseTab(item.id)}
               style={{
                 borderRadius: "9999px", padding: "10px 16px", minHeight:44,
                 fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", cursor: "pointer",

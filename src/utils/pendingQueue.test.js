@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addToPending, flushPending, getPending } from "./pendingQueue";
+import { addToPending, flushPending, getPending, pendingCount, removePending } from "./pendingQueue";
 
 const owner = "fixture-a";
 const checkin = { user_id: owner, date: "2026-12-25", energy: 3, updated_at: "2026-12-25T08:00:00Z" };
@@ -27,6 +27,49 @@ beforeEach(() => {
 });
 
 describe("offline replay", () => {
+  it("only reports durable local queuing and keeps corrupt storage visible as unavailable", () => {
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {});
+    try {
+      expect(enqueue(checkin)).toBe(false);
+      expect(pendingCount(owner)).toBe(0);
+    } finally { write.mockRestore(); }
+    localStorage.setItem("femwell_pending_queue", "corrupt");
+    expect(enqueue(checkin)).toBe(false);
+    expect(pendingCount(owner)).toBeNull();
+  });
+
+  it("keeps same-ID entries from a different owner and anonymous rows out of active status", () => {
+    enqueue(checkin);
+    enqueue({ ...checkin, user_id: "different" });
+    enqueue({ date: checkin.date });
+    expect(pendingCount(owner)).toBe(1);
+    expect(removePending("pending")).toBe(false);
+    expect(removePending("pending", owner)).toBe(true);
+    expect(getPending().map(item => item.data.user_id)).toEqual(["different", undefined]);
+  });
+
+  it("does not attach a new account to an existing owner’s in-flight flush", async () => {
+    enqueue(checkin);
+    let release;
+    entity.filter.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const first = flushPending(sdk, owner);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    enqueue({ ...checkin, user_id: "different" });
+    const second = expect(flushPending(sdk, "different")).rejects.toThrow("Account changed");
+    release([]);
+    await first;
+    await second;
+    expect(entity.create).toHaveBeenCalledOnce();
+  });
+
+  it("does not apply fields that could transfer ownership or move a record to another date", async () => {
+    rows.push({ ...checkin, id: "record" });
+    addToPending("invalid", "DailyCheckins", "update", { user_id: owner, id: "record",
+      baseline: { date: checkin.date }, patch: { date: "2026-12-26" } });
+    expect(await flushPending(sdk, owner)).toEqual({ flushed: 0, failed: 1 });
+    expect(entity.update).not.toHaveBeenCalled();
+    expect(getPending()).toHaveLength(1);
+  });
   it("rejects replay when the current session belongs to a different account", async () => {
     enqueue(checkin);
     await expect(flushPending(sdk, "fixture-b")).rejects.toThrow("Account changed");

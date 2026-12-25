@@ -1,12 +1,12 @@
 import { useState, useEffect, useMemo, useRef, useCallback, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Lock, ArrowLeft, Bookmark, Feather } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { useScrollLock } from "@/utils/useScrollLock";
 // §6.7.8 — the reader reads its measure/type standard from the ONE source, so it can never
 // drift from the other readers again.
 import { READING } from "@/components/brand/ReadingColumn";
-import { isoDay } from "./dailyStory";
+import { fetchStoryChapters, isoDay } from "./dailyStory";
+import { readerKey, readReaderPosition, readReaderBookmarks, saveReaderPosition, saveReaderBookmarks } from "./readerStorage";
 
 // v4c — persisted reader preferences (theme, typeface, line, margins).
 // All keys live in one place so other components could read them if needed.
@@ -653,7 +653,14 @@ function LockedCliffhanger({ cliffhanger, animClass, active = true }) {
 }
 
 // ─── Main reader ──────────────────────────────────────────────────────────────
-export default function DailyStoryReader({
+export default function DailyStoryReader(props) {
+  // Never carry mounted prose, bookmarks, jumps or callbacks across accounts.
+  const key = JSON.stringify([props.ownerId, props.bookId, props.seriesKey, props.source?.kind]);
+  return <ReaderSession key={key} {...props} />;
+}
+
+function ReaderSession({
+  ownerId,
   // Cached Lifestyle keeps this session mounted; only its active route owns UI/effects.
   active = true,
   source: providedSource,
@@ -677,10 +684,7 @@ export default function DailyStoryReader({
   // button or ✕ close. When FictionReader wraps us, this returns to the
   // book cover. Falls back to "exit immersive only" when not provided.
   onExit,
-  // v4d — per-book persistence key. When provided, the reader saves
-  // reading position + bookmarks under fw_reader_pos_{bookId} /
-  // fw_reader_bookmarks_{bookId}. Falls back to no-persistence (Daily
-  // Story tab, where each chapter is its own day).
+  // Bookmarks and positions are personal to the current account and book.
   bookId,
   // Phase-1 Books — fired (with the 0-based chapter index) whenever a chapter
   // is REACHED, including the first chapter on mount. Spoiler-safe by contract:
@@ -711,6 +715,7 @@ export default function DailyStoryReader({
   const initialPositionRef = useRef(false);
   const fetchingChaptersRef = useRef(!providedSource);
   const [appliedJump, setAppliedJump] = useState(null);
+  const [unavailableChapter, setUnavailableChapter] = useState(false);
   const jumpKind = typeof goToChapter === "number" ? "number" : "object";
   const rawJumpIndex = jumpKind === "number" ? goToChapter : goToChapter?.index;
   const jumpIndex = Number.isFinite(rawJumpIndex) ? Math.trunc(rawJumpIndex) : null;
@@ -720,32 +725,10 @@ export default function DailyStoryReader({
   // chapter is visible. Resets to 0 on chapter change.
   const [pageInChapter, setPageInChapter] = useState(0);
   // v4d — bookmarks live in localStorage per book.
-  const bookmarksKey = bookId ? `fw_reader_bookmarks_${bookId}` : null;
-  const posKey = bookId ? `fw_reader_pos_${bookId}` : null;
-  const [bookmarks, setBookmarks] = useState(() => {
-    if (!bookmarksKey) return [];
-    try { return JSON.parse(localStorage.getItem(bookmarksKey) || "[]"); }
-    catch { return []; }
-  });
-  const isCurrentBookmarked = useMemo(() => {
-    return bookmarks.some(
-      (b) => b.chapterIndex === currentIndex && b.pageInChapter === pageInChapter
-    );
-  }, [bookmarks, currentIndex, pageInChapter]);
-  const toggleBookmark = useCallback(() => {
-    if (!bookmarksKey) return;
-    setBookmarks((prev) => {
-      const exists = prev.some(
-        (b) => b.chapterIndex === currentIndex && b.pageInChapter === pageInChapter
-      );
-      const next = exists
-        ? prev.filter((b) => !(b.chapterIndex === currentIndex && b.pageInChapter === pageInChapter))
-        : [...prev, { chapterIndex: currentIndex, pageInChapter, ts: Date.now() }];
-      try { localStorage.setItem(bookmarksKey, JSON.stringify(next)); }
-      catch { /* silent */ }
-      return next;
-    });
-  }, [bookmarksKey, currentIndex, pageInChapter]);
+  const bookmarksKey = readerKey(ownerId, bookId, "bookmarks");
+  const posKey = readerKey(ownerId, bookId);
+  const [bookmarks, setBookmarks] = useState(() => readReaderBookmarks(ownerId, bookId));
+  const [storageError, setStorageError] = useState("");
   // chapter id → page count (reported back by ChapterPage's measurement pass)
   const [chapterPageCounts, setChapterPageCounts] = useState({});
   const [measurementRevision, setMeasurementRevision] = useState(0);
@@ -868,14 +851,12 @@ export default function DailyStoryReader({
       initialPositionRef.current = false;
       setPositionReady(false);
       setAppliedJump(null);
+      setUnavailableChapter(false);
       setLoading(true);
       setError(false);
       try {
         const today = isoDay();
-        const all = await base44.entities.DailyStory.filter(
-          { series_key: seriesKey, is_active: true }
-        );
-        if (!Array.isArray(all)) throw new Error("Daily Story did not return chapters");
+        const all = await fetchStoryChapters(seriesKey);
         const visible = (all || [])
           .filter((r) => !r.published_date || r.published_date <= today)
           .sort((a, b) => (a.day_number || 0) - (b.day_number || 0));
@@ -899,6 +880,32 @@ export default function DailyStoryReader({
 
   const latestRevealed = chapters.length - 1;
   const currentChapterRef = chapters[currentIndex];
+  const atThisPage = mark => {
+    const chapter = currentChapterRef;
+    if (!chapter || (mark.chapterId ? mark.chapterId !== chapter.id : mark.chapterIndex !== currentIndex)) return false;
+    const slice = chapterSlicesRef.current[chapter.id]?.[pageInChapter];
+    return mark.paragraphIndex != null && slice
+      ? mark.paragraphIndex >= slice[0] && mark.paragraphIndex <= slice[1]
+      : mark.pageInChapter === pageInChapter;
+  };
+  const isCurrentBookmarked = bookmarks.some(atThisPage);
+  const toggleBookmark = () => {
+    if (!bookmarksKey || !active || !currentChapterRef || showLocked) return;
+    const previous = readReaderBookmarks(ownerId, bookId);
+    const next = previous.some(atThisPage)
+      ? previous.filter(mark => !atThisPage(mark))
+      : [...previous, {
+        chapterId: currentChapterRef.id, chapterIndex: currentIndex, pageInChapter,
+        paragraphIndex: chapterSlicesRef.current[currentChapterRef.id]?.[pageInChapter]?.[0] ?? null,
+        ts: Date.now(),
+      }];
+    if (!saveReaderBookmarks(ownerId, bookId, next)) {
+      setStorageError("We couldn’t save your bookmark. Try again.");
+      return;
+    }
+    setStorageError("");
+    setBookmarks(next);
+  };
   // measuredPages is undefined until ChapterPage reports this chapter's real page count.
   // Until then we must NOT advance to the next chapter (else a fast flip skips a whole,
   // unmeasured chapter — the "Chapter 4 for 30 pages then 5 then 6" jump). Default 1 only
@@ -943,45 +950,44 @@ export default function DailyStoryReader({
     // Keep the original paragraph through both; never recapture the start
     // of an intermediate page, which can be earlier than that paragraph.
     if (chapterFontSettledRef.current[currentChapterRef.id] !== false) pendingAnchorRef.current = null;
-  }, [active, measurementRevision, measuredPages, currentChapterRef, pageForParagraph]);
+  }, [active, measurementRevision, measuredPages, currentChapterRef, pageForParagraph, appliedJump]);
 
   // Resolve once after loading. Explicit numeric/marks-bar selections outrank resume;
   // an ordinary book open retains its saved paragraph anchor or legacy page number.
   useEffect(() => {
     if (!active || loading || fetchingChaptersRef.current || !chapters.length) return;
     const clamp = value => Math.min(Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0), chapters.length - 1);
-    if (!initialPositionRef.current) {
-      let index = providedSource ? clamp(providedSource.currentIndex ?? 0) : chapters.length - 1;
-      let page = 0;
-      if (jumpIndex !== null) {
-        index = clamp(jumpIndex);
-        setAppliedJump({kind: jumpKind, nonce: jumpNonce});
-      } else if (posKey) {
-        try {
-          const saved = JSON.parse(localStorage.getItem(posKey) || "null");
-          if (saved) {
-            index = clamp(saved.chapterIndex);
-            pendingAnchorRef.current = Number.isFinite(saved.paragraphIndex) ? Math.max(0, saved.paragraphIndex) : null;
-            page = pendingAnchorRef.current == null && Number.isFinite(saved.pageInChapter) ? Math.max(0, saved.pageInChapter) : 0;
-            pendingPageRef.current = page;
-          }
-        } catch { /* invalid saved positions leave the normal starting chapter intact */ }
-      }
+    const firstOpen = !initialPositionRef.current;
+    if (!firstOpen && !jumpPending) return;
+    const saved = jumpPending
+      ? { ...goToChapter, chapterIndex: jumpIndex }
+      : readReaderPosition(ownerId, bookId);
+    const requested = saved?.chapterId
+      ? chapters.findIndex(chapter => chapter.id === saved.chapterId)
+      : saved?.chapterIndex;
+    const validPlace = Number.isSafeInteger(requested) && requested >= 0 && requested < chapters.length;
+    if (jumpPending && !validPlace) {
       initialPositionRef.current = true;
-      setCurrentIndex(index);
-      setPageInChapter(page);
-      setPositionReady(true);
+      setUnavailableChapter(true);
+      setAppliedJump({kind: jumpKind, nonce: jumpNonce});
+      setPositionReady(false);
       return;
     }
-    if (!jumpPending) return;
-    // Consume the request only when it can actually be applied, never before fetch.
-    pendingAnchorRef.current = null;
-    pendingPageRef.current = null;
+    setUnavailableChapter(false);
+    let index = firstOpen ? (providedSource ? clamp(providedSource.currentIndex ?? 0) : chapters.length - 1) : currentIndex;
+    if (validPlace) index = requested;
+    const anchor = validPlace ? saved.paragraphIndex : null;
+    pendingAnchorRef.current = Number.isSafeInteger(anchor) && anchor >= 0 ? anchor : null;
+    const page = validPlace && pendingAnchorRef.current == null && Number.isSafeInteger(saved.pageInChapter)
+      ? Math.max(0, saved.pageInChapter) : 0;
+    pendingPageRef.current = validPlace ? page : null;
+    initialPositionRef.current = true;
     setShowLocked(false);
-    setPageInChapter(0);
-    setCurrentIndex(clamp(jumpIndex));
-    setAppliedJump({kind: jumpKind, nonce: jumpNonce});
-  }, [active, loading, chapters.length, posKey, jumpIndex, jumpKind, jumpNonce, jumpPending, providedSource?.currentIndex]);
+    setPageInChapter(page);
+    setCurrentIndex(index);
+    setPositionReady(true);
+    if (jumpPending) setAppliedJump({kind: jumpKind, nonce: jumpNonce});
+  }, [active, loading, chapters, ownerId, bookId, goToChapter, jumpIndex, jumpKind, jumpNonce, jumpPending, providedSource?.currentIndex, currentIndex]);
 
   // Phase-1 Books — fire the chapter-boundary hook whenever the reader REACHES a
   // chapter (initial mount included). Fire-and-forget + guarded so a throwing or
@@ -1021,19 +1027,21 @@ export default function DailyStoryReader({
       if (pageInChapter !== pendingPageRef.current) return;
       pendingPageRef.current = null;
     }
-    try {
-      const slices = currentChapterRef ? chapterSlicesRef.current[currentChapterRef.id] : null;
-      const paragraphIndex = slices && slices[pageInChapter] ? slices[pageInChapter][0] : null;
-      localStorage.setItem(posKey, JSON.stringify({
+    if (!currentChapterRef || measuredPages === undefined) return;
+    const slices = chapterSlicesRef.current[currentChapterRef.id];
+    const paragraphIndex = slices?.[pageInChapter]?.[0] ?? null;
+    const saved = saveReaderPosition(ownerId, bookId, {
+        chapterId: currentChapterRef.id,
         chapterIndex: currentIndex,
         // the ANCHOR — survives any reflow (type size, margins, rotation, a font swap)
         paragraphIndex,
         // kept for backwards-compat with older builds reading this key
         pageInChapter,
         ts: Date.now(),
-      }));
-    } catch { /* silent */ }
-  }, [active, posKey, currentIndex, pageInChapter, measuredPages, positionReady, jumpPending]);
+      });
+    if (!saved) setStorageError("We couldn’t keep your place on this device.");
+    else setStorageError(previous => previous.includes("your place") ? "" : previous);
+  }, [active, ownerId, bookId, posKey, currentChapterRef, currentIndex, pageInChapter, measuredPages, positionReady, jumpPending]);
 
   // Report the live marks (current chapter + bookmarks) up to the host marks bar.
   const onMarksRef = useRef(onMarks);
@@ -1201,7 +1209,11 @@ export default function DailyStoryReader({
       if (owner.controls.length && !ownEscapeControl) return;
       if (e.key === "ArrowRight") { e.preventDefault(); flipForward(); }
       else if (e.key === "ArrowLeft") { e.preventDefault(); flipBackward(); }
-      else if (immersive) { e.preventDefault(); setImmersive(false); }
+      else if (immersive) {
+        e.preventDefault();
+        if (onExit) onExit();
+        else setImmersive(false);
+      }
     };
     window.addEventListener("keydown", capture, true);
     window.addEventListener("keydown", onKey);
@@ -1209,7 +1221,7 @@ export default function DailyStoryReader({
       window.removeEventListener("keydown", capture, true);
       window.removeEventListener("keydown", onKey);
     };
-  }, [active, flipForward, flipBackward, immersive]);
+  }, [active, flipForward, flipBackward, immersive, onExit]);
 
   // Touch swipe
   const controlOwnsTouch = e => {
@@ -1248,12 +1260,12 @@ export default function DailyStoryReader({
     else if (immersive) toggleChrome();
   };
 
-  const readerWaiting = loading || (!positionReady && chapters.length > 0);
+  const readerWaiting = loading || (!unavailableChapter && !positionReady && chapters.length > 0);
   const readerStateRootRef = useRef(null);
   const readerStateActionRef = useRef(null);
   useEffect(() => {
-    if (active && (readerWaiting || error || !chapters.length)) readerStateActionRef.current?.focus({ preventScroll: true });
-  }, [active, readerWaiting, error, chapters.length]);
+    if (active && (readerWaiting || error || unavailableChapter || !chapters.length)) readerStateActionRef.current?.focus({ preventScroll: true });
+  }, [active, readerWaiting, error, unavailableChapter, chapters.length]);
   const onReaderStateKeyDown = event => {
     if (!onExit || event.key !== "Tab") return;
     const buttons = [...(readerStateRootRef.current?.querySelectorAll("button:not(:disabled)") || [])];
@@ -1263,7 +1275,7 @@ export default function DailyStoryReader({
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   };
   useEffect(() => {
-    if (!active || !onExit || (!readerWaiting && !error && chapters.length)) return undefined;
+    if (!active || !onExit || (!readerWaiting && !error && !unavailableChapter && chapters.length)) return undefined;
     const closeOnEscape = event => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -1271,7 +1283,7 @@ export default function DailyStoryReader({
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [active, onExit, readerWaiting, error, chapters.length]);
+  }, [active, onExit, readerWaiting, error, unavailableChapter, chapters.length]);
 
   const readerStateStyle = { minHeight: "100dvh", padding: "max(24px, env(safe-area-inset-top)) 24px calc(32px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, textAlign: "center", background: "#f8f6f3", color: "#30252d" };
   const readerStateButton = { minHeight: 44, padding: "10px 20px", border: "1px solid #b9a7b7", borderRadius: 999, background: "#fff", color: "#463647", font: "600 14px Inter, sans-serif", cursor: "pointer" };
@@ -1286,10 +1298,12 @@ export default function DailyStoryReader({
     );
   }
 
-  if (error || !chapters.length) {
+  if (error || unavailableChapter || !chapters.length) {
     return (
-      <div ref={readerStateRootRef} className="ds-reader-empty" style={readerStateStyle} hidden={!active} inert={!active ? "" : undefined} role={onExit ? "dialog" : error ? "alert" : "status"} aria-modal={onExit ? "true" : undefined} aria-label={onExit ? "Daily Story reader" : undefined} onKeyDown={onReaderStateKeyDown}>
-        <p role={error ? "alert" : "status"}>{error ? "This chapter couldn’t load." : "No chapter is ready yet."}</p>
+      <div ref={readerStateRootRef} className="ds-reader-empty" style={readerStateStyle} hidden={!active} inert={!active ? "" : undefined} role={onExit ? "dialog" : "status"} aria-modal={onExit ? "true" : undefined} aria-label={onExit ? "Daily Story reader" : undefined} onKeyDown={onReaderStateKeyDown}>
+        <p role={error || unavailableChapter ? "alert" : "status"}>{unavailableChapter
+          ? "This chapter isn’t available in this edition."
+          : error ? "This chapter couldn’t load." : "No chapter is ready yet."}</p>
         {!providedSource && <button ref={readerStateActionRef} type="button" style={readerStateButton} onClick={() => setFetchAttempt(attempt => attempt + 1)}>Try again</button>}
         {onExit && <button ref={providedSource ? readerStateActionRef : undefined} type="button" style={readerStateButton} onClick={onExit}>Close reader</button>}
       </div>
@@ -1347,6 +1361,10 @@ export default function DailyStoryReader({
     >
       <ReaderStyles reducedMotion={reducedMotion} />
       {cleanPreview && <><CleanReaderStyles /><CleanReaderDialogStyles /></>}
+      {storageError && <p role="alert" style={{
+        position: "absolute", zIndex: 8, left: 16, right: 16, bottom: "calc(100px + env(safe-area-inset-bottom))",
+        padding: 10, borderRadius: 10, margin: 0, color: "#30252d", background: "#fff", pointerEvents: "none",
+      }}>{storageError}</p>}
 
       {/* Reader controls — non-immersive: series label + volume-style font + ⤢
           Immersive: a slim top bar with ← (exit immersive) + Aa volume +
@@ -2494,6 +2512,8 @@ function ReaderStyles({ reducedMotion }) {
 
       /* Nav row */
       .ds-reader-nav {
+        position: relative;
+        z-index: 20;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -2502,8 +2522,8 @@ function ReaderStyles({ reducedMotion }) {
       }
 
       .ds-reader-nav-btn {
-        width: 38px;
-        height: 38px;
+        width: 44px;
+        height: 44px;
         border-radius: 50%;
         border: 1px solid var(--border, #EDE8E4);
         background: var(--paper, #ECE7DA);

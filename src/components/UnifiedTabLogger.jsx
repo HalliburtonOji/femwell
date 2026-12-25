@@ -27,7 +27,7 @@ import { withTimeout } from "@/utils/safeEntity";
 import { requireAiConsent } from "@/utils/aiConsent";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { computeStreaks } from "@/utils/habitStreaks";
-import { addToPending, genQueueId } from "@/utils/pendingQueue";
+import { addToPending, genQueueId, getPending, withPendingLock, flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -91,22 +91,55 @@ async function readCheckin(scope) {
   return rows[0] || null;
 }
 
-async function queueCreate(entity, payload) {
-  await checkOwner(payload.user_id);
-  addToPending(genQueueId(), entity, "create", payload);
-  window.dispatchEvent(new CustomEvent("femwell:offline-queued", { detail: { entity } }));
+async function queueCheckin(scope, body, previous) {
+  // The user and day were verified before the original write. An offline
+  // recheck may fail, but a known account switch must stop the producer.
+  try {
+    const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+    if (account?.id !== scope.user_id || account.error || account.ok === false || account.success === false) return false;
+  } catch (error) {
+    if ([401, 403].includes(error?.response?.status || error?.status)) return false;
+  }
+  const baseline = {};
+  const missing = [];
+  if (previous) {
+    for (const field of Object.keys(body)) {
+      if (field === "updated_at") continue;
+      if (Object.hasOwn(previous, field)) baseline[field] = previous[field];
+      else missing.push(field);
+    }
+  }
+  const action = previous ? "update" : "create";
+  const data = previous ? { ...scope, id: previous.id, patch: body, baseline, missing } : { ...scope, ...body };
+  const queued = addToPending(genQueueId(), "DailyCheckins", action, data);
+  if (queued) window.dispatchEvent(new CustomEvent("femwell:offline-queued", { detail: { entity: "DailyCheckins" } }));
+  return queued;
 }
 
 async function saveCheckin(scope, patch, pulse, key) {
   await checkOwner(scope.user_id);
+  const body = { ...patch, updated_at: nowISO() };
+  const queued = getPending().filter(entry => entry?.entityType === "DailyCheckins" &&
+    entry.data?.user_id === scope.user_id && entry.data?.date === scope.date);
+  if (queued.some(entry => entry.action === "create")) {
+    // Don't start a second online create while the first intent waits for replay.
+    if (await queueCheckin(scope, body, null)) return { queued: true };
+    throw new Error("Check-in unavailable");
+  }
   const previous = await readCheckin(scope);
   await checkOwner(scope.user_id);
+  if (queued.some(entry => entry.action === "update")) {
+    // Keep a later tap behind the earlier edit. Otherwise an older retry can
+    // overwrite the newest choice after the connection recovers.
+    if (previous && queued.every(entry => entry.data.id === previous.id) &&
+        await queueCheckin(scope, body, previous)) return { queued: true };
+    throw new Error("Check-in unavailable");
+  }
   if (unconfirmedDays.has(key)) {
     const expectedId = unconfirmedDays.get(key);
     if (!previous || (expectedId && expectedId !== previous.id)) throw new Error("Check-in still unconfirmed");
     unconfirmedDays.delete(key);
   }
-  const body = { ...patch, updated_at: nowISO() };
   let result;
   try {
     if (!previous) unconfirmedDays.set(key, null);
@@ -114,7 +147,10 @@ async function saveCheckin(scope, patch, pulse, key) {
       ? await base44.entities.DailyCheckins.update(previous.id, body)
       : await base44.entities.DailyCheckins.create({ ...scope, ...body });
   } catch (error) {
-    if (!previous) await queueCreate("DailyCheckins", { ...scope, ...body });
+    if (await queueCheckin(scope, body, previous)) {
+      unconfirmedDays.delete(key);
+      return { queued: true };
+    }
     throw error;
   }
   if (!result?.id || result.error || result.success === false || result.ok === false ||
@@ -140,7 +176,7 @@ function writeCheckin(ownerId, patch, pulse = true) {
   // Every tap must read the result of the preceding tap before deciding to
   // create a day. A timeout must never release the underlying write early.
   const previous = checkinWrites.get(key) || Promise.resolve();
-  const request = previous.then(() => saveCheckin(scope, patch, pulse, key)).catch(() => null);
+  const request = previous.then(() => withPendingLock(() => saveCheckin(scope, patch, pulse, key))).catch(() => null);
   checkinWrites.set(key, request);
   request.finally(() => {
     if (checkinWrites.get(key) === request) checkinWrites.delete(key);
@@ -418,6 +454,48 @@ function Toast({ message, visible, success }) {
   );
 }
 
+function PendingCheckins({ ownerId }) {
+  const count = useSyncExternalStore(subscribePending, () => pendingCount(ownerId));
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  const retry = async () => {
+    if (!ownerId || checking) return;
+    setMessage("");
+    setChecking(true);
+    try {
+      const result = await flushPending(base44, ownerId);
+      if (!active.current) return;
+      if (result.failed || pendingCount(ownerId) !== 0) {
+        setMessage("Some entries are still waiting. Check the original day before editing.");
+      } else if (result.flushed > 0) {
+        setMessage("Your queued entries are confirmed.");
+      }
+    } catch {
+      if (active.current) setMessage("We couldn’t confirm your entries. Try again when connected.");
+    } finally {
+      if (active.current) setChecking(false);
+    }
+  };
+  if (!count && count !== null && !message) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 16px", flexWrap: "wrap",
+      color: T.espresso, fontSize: 14, lineHeight: 1.45, background: T.cardBg }}>
+      <span role="status" style={{ flex: 1, minWidth: 150 }}>
+        {checking ? "Checking your entries…" : count === null ? "We couldn’t read offline saves on this device." :
+          count ? message || "Check-ins are waiting to sync." : message}
+      </span>
+      {count !== 0 && <button type="button" disabled={checking} onClick={retry}
+        style={{ minHeight: 44, color: T.espresso, textDecoration: "underline" }}>Retry sync</button>}
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // CARD 1 — Check-in (mood tags + arc dials + sleep + water + period + influences)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -438,7 +516,9 @@ const INFLUENCE_OPTIONS = [
 
 function CheckinCard({ showToast, ownerId }) {
   const save = async patch => {
-    if (!await writeCheckin(ownerId, patch)) showToast("We couldn’t confirm your check-in.", false);
+    const result = await writeCheckin(ownerId, patch);
+    if (!result) showToast("We couldn’t confirm your check-in.", false);
+    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
   };
   const [moodTags, setMoodTags]           = useState(new Set());
   const [energy, setEnergy]               = useState(0);
@@ -670,7 +750,9 @@ const SEX_OPTIONS = [
 
 function BodyCard({ ownerId, showToast }) {
   const save = async patch => {
-    if (!await writeCheckin(ownerId, patch)) showToast("We couldn’t confirm your check-in.", false);
+    const result = await writeCheckin(ownerId, patch);
+    if (!result) showToast("We couldn’t confirm your check-in.", false);
+    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
   };
   const [symptoms, setSymptoms]         = useState(new Set());
   const [activity, setActivity]         = useState(new Set());
@@ -951,7 +1033,7 @@ function NourishCard({ showToast, ownerId }) {
   const mirrorHydration = async (newTotalMl) => {
     if (!userId) return;
     const confirmed = await writeCheckin(userId, { hydration_glasses: Math.round(newTotalMl / 250) }, false);
-    if (confirmed) setCheckin(confirmed);
+    if (confirmed && !confirmed.queued) setCheckin(confirmed);
   };
 
   // ── logMeal pipeline (mirrors NutritionTodayTab) ─────────────────────────
@@ -2658,6 +2740,7 @@ function LoggerSession({ ownerId }) {
                 </div>}
 
                 {/* Content */}
+                {activeTab === "log" && <PendingCheckins ownerId={ownerId} />}
                 {activeTab === "log" ? (
                   <LogTab key={request.sequence} cards={cards} showToast={showToast} ownerId={ownerId} />
                 ) : (

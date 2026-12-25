@@ -22,6 +22,8 @@
 // pick — so if the series is ever refilled (authored, generated, or repointed at StoryPack), this
 // module needs no change; it simply stops falling back.
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { readerKey } from "./readerStorage";
 
 export const DAILY_STORY_SERIES = "the_long_room";
 
@@ -42,13 +44,20 @@ export function monthShape(date = new Date()) {
 // (Series-aware since the authored refill: a new series must be able to become the daily read
 // without a code change. Pass a seriesKey only when you want one specific series.)
 export async function loadStoryChapters(seriesKey) {
-  try {
-    const where = seriesKey ? { series_key: seriesKey, is_active: true } : { is_active: true };
-    const rows = await base44.entities.DailyStory.filter(where, "day_number", 400);
-    return (Array.isArray(rows) ? rows : [])
-      .filter((r) => r && r.segment_text)
-      .sort((a, b) => (a.day_number || 0) - (b.day_number || 0));
-  } catch { return []; }
+  return fetchStoryChapters(seriesKey).catch(() => []);
+}
+
+export async function fetchStoryChapters(seriesKey) {
+  const where = seriesKey ? { series_key: seriesKey, is_active: true } : { is_active: true };
+  const rows = await withTimeout(base44.entities.DailyStory.filter(where, "day_number", 400), 6000, "Daily story");
+  if (!Array.isArray(rows)) throw new Error("Chapters unavailable");
+  const chapters = rows.filter(row => row?.id && row.is_active !== false &&
+    !row.user_id && !row.owner_id && !row.private && !row.is_private &&
+    !(Array.isArray(row.tags) && row.tags.some(tag => typeof tag === "string" && tag.startsWith("user:"))) &&
+    (!seriesKey || !row.series_key || row.series_key === seriesKey) &&
+    typeof row.segment_text === "string" && row.segment_text.trim());
+  if (new Set(chapters.map(row => row.id)).size !== chapters.length) throw new Error("Duplicate chapter");
+  return chapters.sort(byDay);
 }
 
 const byDay = (a, b) => (a.day_number || 0) - (b.day_number || 0);
@@ -65,7 +74,7 @@ const readableRows = (list, key, today) =>
 //                       and a new run starts on the 1st.
 // `index` is the position within what the reader can open (published <= today) → goToChapter-safe.
 export function chapterForDay(chapters, date = new Date()) {
-  const list = (chapters || []).filter((c) => c && c.segment_text);
+  const list = (chapters || []).filter((c) => c && c.segment_text && c.is_active !== false);
   if (!list.length) return null;
   const today = isoDay(date);
   const m = monthShape(date);
@@ -101,20 +110,25 @@ export function nextChapterOf(chapters, date = new Date()) {
 }
 
 // ── read state — the SAME app-wide key the Today reel already uses, so "read" means one thing ──
-export const readKeyOf = (id) => `fw_read_chapter_${id}`;
-export function isChapterRead(id) {
-  if (!id) return false;
-  try { return !!window.localStorage.getItem(readKeyOf(id)); } catch { return false; }
+export const readKeyOf = (id, ownerId) => readerKey(ownerId, id, "chapter");
+export function isChapterRead(id, ownerId) {
+  const key = readKeyOf(id, ownerId);
+  if (!key) return false;
+  try { return window.localStorage.getItem(key) === "read"; } catch { return false; }
 }
-export function markChapterRead(id) {
-  if (!id) return;
-  try { window.localStorage.setItem(readKeyOf(id), "read"); } catch { /* private mode — fine */ }
+export function markChapterRead(id, ownerId) {
+  const key = readKeyOf(id, ownerId);
+  if (!key) return false;
+  try {
+    window.localStorage.setItem(key, "read");
+    return isChapterRead(id, ownerId);
+  } catch { return false; }
 }
 // how many of THIS series she's read (the kind "you're N of 30 in" line — never a streak)
-export function readCount(chapters, pick) {
+export function readCount(chapters, pick, ownerId) {
   const key = pick?.seriesKey;
   const list = key ? (chapters || []).filter((c) => c && c.series_key === key) : (chapters || []);
-  return list.filter((c) => c && isChapterRead(c.id)).length;
+  return list.filter((c) => c && isChapterRead(c.id, ownerId)).length;
 }
 
 // ── HER READING POSITION (Halli 2026-09-22: "smart to the individual user, not the calendar") ──
@@ -122,7 +136,7 @@ export function readCount(chapters, pick) {
 // reopening must NOT jump ahead — it waits at her next unread chapter, and she catches up one at a
 // time. Returns { index, chapter, waiting, caughtUp, unlockedCount, total } — `waiting` = how many
 // unlocked chapters she hasn't read yet (the gentle "3 waiting for you"), never a scold.
-export function readingPosition(chapters, pick, date = new Date()) {
+export function readingPosition(chapters, pick, date = new Date(), ownerId) {
   if (!pick) return null;
   const key = pick.seriesKey;
   const today = isoDay(date);
@@ -130,16 +144,16 @@ export function readingPosition(chapters, pick, date = new Date()) {
   if (!pool.length) return null;
   const unlockedCount = Math.min(pool.length, pick.complete ? pool.length : (pick.dayOfMonth || pool.length));
   const unlocked = pool.slice(0, unlockedCount);                  // what the calendar has opened
-  const firstUnread = unlocked.findIndex((c) => c?.id && !isChapterRead(c.id));
+  const firstUnread = unlocked.findIndex((c) => c?.id && !isChapterRead(c.id, ownerId));
   const caughtUp = firstUnread === -1;                            // she's read everything open to her
   // caught up → hold on the newest unlocked chapter (re-readable); else wait at her first unread
   const index = caughtUp ? unlockedCount - 1 : firstUnread;
-  const waiting = caughtUp ? 0 : unlocked.slice(firstUnread).filter((c) => c?.id && !isChapterRead(c.id)).length;
+  const waiting = caughtUp ? 0 : unlocked.slice(firstUnread).filter((c) => c?.id && !isChapterRead(c.id, ownerId)).length;
   return { index, chapter: pool[index], waiting, caughtUp, unlockedCount, total: pool.length, seriesKey: key, pool };
 }
 // the chapter she should be offered next — her position, never the calendar's chapter.
-export function chapterForHer(chapters, pick, date = new Date()) {
-  const p = readingPosition(chapters, pick, date);
+export function chapterForHer(chapters, pick, date = new Date(), ownerId) {
+  const p = readingPosition(chapters, pick, date, ownerId);
   return p ? p.chapter : (pick?.chapter || null);
 }
 

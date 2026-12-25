@@ -3,11 +3,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { format } from "date-fns";
 
-const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), profiles: vi.fn() }));
+const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), profiles: vi.fn(), read: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: {
   auth: { me: api.me }, entities: { UserProfile: { filter: api.profiles } }, functions: { invoke: api.invoke },
 } }));
-import { FoodLogSheet, cycleDayFor, cyclePhase, setLiveProfile } from "./CalendarOverlay";
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("./loggerWrites", () => ({ loadMonthEntries: api.read, loadProfile: async () => null }));
+import CalendarOverlay, { FoodLogSheet, cycleDayFor, cyclePhase, setLiveProfile } from "./CalendarOverlay";
 
 const deferred = () => {
   let resolve;
@@ -16,6 +18,21 @@ const deferred = () => {
 };
 
 afterEach(() => { vi.restoreAllMocks(); api.invoke.mockReset(); api.me.mockReset(); api.profiles.mockReset(); setLiveProfile(null); });
+
+it("releases the calendar and ignores a late month read when browser Back leaves its page", async () => {
+  const read = deferred();
+  api.me.mockResolvedValue({ id: "owner" });
+  api.read.mockReturnValueOnce(read.promise);
+  render(<CalendarOverlay launch={{ logToday: true }} />);
+  await screen.findByRole("dialog", { name: /^Log / });
+  await waitFor(() => expect(api.read).toHaveBeenCalledOnce());
+  expect(document.body.style.position).toBe("fixed");
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.style.position).not.toBe("fixed");
+  await act(async () => read.resolve({}));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 
 it("counts UK spring clock-change dates as separate calendar days", () => {
   const previousTimezone = process.env.TZ;

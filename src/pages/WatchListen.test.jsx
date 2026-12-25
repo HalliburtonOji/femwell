@@ -4,8 +4,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { playableEpisode, episodeSourceUrl } from '@/components/lifestyle/listen/episode';
 
-const calls = vi.hoisted(() => ({ filter: vi.fn(), audio: vi.fn() }));
-vi.mock('@/api/base44Client', () => ({ base44: { entities: { LifestyleItems: { filter: calls.filter } } } }));
+const calls = vi.hoisted(() => ({ filter: vi.fn(), audio: vi.fn(), me: vi.fn() }));
+vi.mock('@/api/base44Client', () => ({ base44: { auth: { me: calls.me }, entities: { LifestyleItems: { filter: calls.filter } } } }));
 vi.mock('@/components/brand/PageTop', () => ({ FwFloraHero: () => <h1>Listen & watch</h1> }));
 vi.mock('@/components/brand/FloraCover', () => ({ default: () => <div /> }));
 vi.mock('@/components/brand/expandCards', () => ({
@@ -25,10 +25,34 @@ const row = {
 
 const renderDirectory = (url = "/WatchListen?appearance=calm&from=lifestyle-main&mode=listen") =>
   render(<MemoryRouter initialEntries={[url]}><WatchListen /></MemoryRouter>);
-beforeEach(() => { calls.filter.mockReset(); calls.audio.mockClear(); });
+beforeEach(() => { calls.filter.mockReset(); calls.audio.mockClear(); calls.me.mockReset().mockResolvedValue({ id: "owner" }); });
 afterEach(cleanup);
 
 describe('opened Listen directory', () => {
+  it("filters personal, conflicting and unsafe sources before handing catalogue items to a player", async () => {
+    const rows = [
+      row, { ...row, id: "mine", title: "Mine", tags: ["user:owner"] },
+      { ...row, id: "theirs", title: "Other", tags: ["user:different"] },
+      { ...row, id: "mixed", title: "Conflicting", owner_id: "owner", user_id: "different" },
+      { ...row, id: "unsafe", title: "Unsafe", audio_url: "javascript:invalid" },
+    ];
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST" ? rows : []);
+    renderDirectory();
+    expect(await screen.findByText("Mine")).toBeVisible();
+    expect(calls.me).toHaveBeenCalledWith({ fresh: true });
+    expect(screen.queryByText("Other")).toBeNull();
+    expect(screen.queryByText("Conflicting")).toBeNull();
+    expect(calls.audio.mock.calls.some(([props]) => props.item.id === "unsafe")).toBe(false);
+  });
+
+  it("retains the public shelf but hides private entries when owner verification fails", async () => {
+    calls.me.mockRejectedValue(new Error("Offline"));
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST" ? [row, { ...row, id: "mine", title: "Mine", user_id: "owner" }] : []);
+    renderDirectory();
+    expect(await screen.findByText(row.title)).toBeVisible();
+    expect(screen.queryByText("Mine")).toBeNull();
+    expect(screen.getByRole("alert")).toBeVisible();
+  });
   it("keeps the active filter, expanded window and exact source through an opened episode", async () => {
     const rows = Array.from({ length: 8 }, (_, i) => ({ ...row, id: "pod-" + i, title: "Episode " + i, duration_seconds: 420 }));
     calls.filter.mockImplementation(async query => query.media_type === "PODCAST" ? rows : []);

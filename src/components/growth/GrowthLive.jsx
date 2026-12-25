@@ -467,29 +467,48 @@ export function BucketLive({ userId, items, setItems }) {
 // The flagship live view — appended BELOW the NurtureGarden companion (additive;
 // the companion is untouched). Goals + bucket list as living flora; a tiny mission
 // that waters the garden; the stage-legend key.
-export function GardenGrowth() {
+export function GardenGrowth({ ownerId }) {
+  return ownerId ? <GrowthSection key={ownerId} id={ownerId} ready /> : <StandaloneGrowth />;
+}
+
+function StandaloneGrowth() {
   const { id, ready } = useMe();
+  return <GrowthSection key={id} id={id} ready={ready} />;
+}
+
+function GrowthSection({ id, ready }) {
   const [goals, setGoals] = useState([]);
   const [bucket, setBucket] = useState([]);
   const [failed, setFailed] = useState([]);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!id) return;
+    if (!id) {
+      if (ready) setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
     Promise.allSettled([
       readGardenRecords("Goal", id),
       readGardenRecords("BucketItem", id),
-    ]).then(([goalsResult, bucketResult]) => {
+    ]).then(async ([goalsResult, bucketResult]) => {
+      if (!alive) return;
+      await checkGardenOwner(id);
       if (!alive) return;
       if (goalsResult.status === "fulfilled") setGoals(goalsResult.value);
       if (bucketResult.status === "fulfilled") setBucket(bucketResult.value);
       setFailed([goalsResult.status === "rejected" && "goals", bucketResult.status === "rejected" && "quests"].filter(Boolean));
       setLoading(false);
+    }).catch(() => {
+      if (!alive) return;
+      setGoals([]);
+      setBucket([]);
+      setFailed(["account"]);
+      setLoading(false);
     });
     return () => { alive = false; };
-  }, [id, attempt]);
+  }, [id, ready, attempt]);
 
   return (
     <div style={{ marginTop: 30 }}>
@@ -501,10 +520,10 @@ export function GardenGrowth() {
       <StageLegend Art={GardenArt} />
       {loading && <p role="status">Opening your goals and quests…</p>}
       {failed.length > 0 && <div role="alert">Couldn’t load your {failed.join(" and ")}. <button disabled={loading} onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
-      {!loading && !failed.includes("goals") && <GoalsLive userId={id} goals={goals} setGoals={setGoals} />}
-      {!loading && !failed.includes("quests") && <BucketLive userId={id} items={bucket} setItems={setBucket} />}
+      {!loading && id && !failed.includes("account") && !failed.includes("goals") && <GoalsLive userId={id} goals={goals} setGoals={setGoals} />}
+      {!loading && id && !failed.includes("account") && !failed.includes("quests") && <BucketLive userId={id} items={bucket} setItems={setBucket} />}
       <div style={{ maxWidth: 600, margin: "8px auto 0", padding: "0 16px" }}>
-        <TinyMissionLive userId={id} garden />
+        {!loading && id && !failed.includes("account") && <TinyMissionLive userId={id} garden />}
         <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5, marginTop: 10, textAlign: "center" }}>Each kept intention, goal step and finished mission feeds this garden — the companion above grows from all of it. {ready && !id ? "Sign in to grow your own." : ""}</p>
       </div>
     </div>

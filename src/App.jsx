@@ -17,12 +17,11 @@ import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import AccountResume from './components/common/AccountResume';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import { getLoggerState, subscribeLoggerState, closeLogger } from './components/loggerState';
-import ErrorBoundary from './components/common/ErrorBoundary';
+import LazyTool from './components/common/LazyTool';
 const loadLogger = () => import('./components/UnifiedTabLogger');
 const loadCalendar = () => import('./components/calendar/CalendarOverlay');
-import MorningBriefSheet from './components/planner/MorningBriefSheet';
+const loadMorningBriefSheet = () => import('./components/planner/MorningBriefSheet');
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
-import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
 
 
 const Partner = lazy(() => import('./pages/Partner'));
@@ -168,6 +167,11 @@ const AuthenticatedApp = () => {
   const [brief, setBrief] = useState(null);
   const briefRequest = useRef(null);
   const briefOwner = authUser?.id;
+  const dismissBrief = () => {
+    markMorningBriefSeen(briefOwner);
+    briefRequest.current = null;
+    setBrief(null);
+  };
   const briefDay = new Date().toDateString();
   const onboarding = location.pathname === "/Onboarding";
   // A browser-modal brief would intercept gestures on a peer consent dialog.
@@ -283,7 +287,9 @@ const AuthenticatedApp = () => {
 
   // Bare routes render with NO app shell (public partner view / admin tools).
   if (location.pathname === "/PartnerView") return <PartnerView />;
-  if (location.pathname === "/admin/migrations") return <AdminMigrations />;
+  if (location.pathname === "/admin/migrations") {
+    return authUser?.role === "admin" ? <AdminMigrations key={authUser.id} accountId={authUser.id} /> : <Navigate to="/Today" replace />;
+  }
   if (location.pathname === "/admin/jess-conversations") {
     return authUser?.role === "admin" ? <AdminJessConversations key={authUser.id} accountId={authUser.id} /> : <Navigate to="/Today" replace />;
   }
@@ -295,20 +301,15 @@ const AuthenticatedApp = () => {
           open per day. Dismissal sets a localStorage flag so it stays
           gone until tomorrow. */}
       {brief && brief.owner === briefOwner && !authError && briefVisible && (
-        // Sprint 3 S3-3 — variant="hidden" so a crash silently skips
-        // the overlay rather than blocking the rest of the app.
-        <JessErrorBoundary variant="hidden" label="MorningBriefSheet">
-          <MorningBriefSheet
-            key={brief.user.id}
-            user={brief.user}
-            profile={brief.profile}
-            onDismiss={() => {
-              markMorningBriefSeen(brief.user.id);
-              briefRequest.current = null;
-              setBrief(null);
-            }}
-          />
-        </JessErrorBoundary>
+        <LazyTool
+          key={brief.user.id}
+          name="morning brief"
+          loader={loadMorningBriefSheet}
+          user={brief.user}
+          profile={brief.profile}
+          close={dismissBrief}
+          onDismiss={dismissBrief}
+        />
       )}
     {/* ONE persistent shell (nav/sidebar/footer) wraps the animated page swap.
         The page cross-fades; the nav stays put + its active pill migrates. */}
@@ -388,46 +389,6 @@ function AppTools() {
   const { user, isAuthenticated } = useAuth();
   const owner = isAuthenticated ? user?.id : null;
   return <ToolSession key={owner || "guest"} />;
-}
-
-function ToolLoading({ children }) {
-  return (
-    <div role="status" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
-      <span className="rounded-2xl px-5 py-3 bg-white text-[#191510] shadow-lg">
-        {children}
-      </span>
-    </div>
-  );
-}
-
-function LazyTool({ loader, name, close, launch }) {
-  const [Tool, setTool] = useState(() => lazy(loader));
-  const [attempt, setAttempt] = useState(0);
-  const origin = useRef(launch?.opener || document.activeElement);
-  const restoreFocus = () => {
-    if (origin.current?.isConnected) origin.current.focus({ preventScroll: true });
-  };
-  const retry = () => {
-    restoreFocus();
-    setTool(() => lazy(loader));
-    setAttempt(n => n + 1);
-  };
-  const failed = (
-    <div role="alert" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
-      <div className="rounded-2xl p-5 bg-white text-[#191510] shadow-lg pointer-events-auto">
-        <p>We couldn’t open the {name}.</p>
-        <button autoFocus type="button" className="min-h-11 px-3" onClick={retry}>Try again</button>
-        <button type="button" className="min-h-11 px-3" onClick={() => { close(); restoreFocus(); }}>Dismiss</button>
-      </div>
-    </div>
-  );
-  return (
-    <ErrorBoundary key={attempt} fallback={failed}>
-      <Suspense fallback={<ToolLoading>Opening {name}…</ToolLoading>}>
-        <Tool launch={launch} />
-      </Suspense>
-    </ErrorBoundary>
-  );
 }
 
 function ToolSession() {

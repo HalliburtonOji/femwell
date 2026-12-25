@@ -8,7 +8,7 @@ import { requireAiConsent } from "@/utils/aiConsent";
 import { hasAiConsent } from "@/utils/consent";
 import { audioSource } from "@/components/content/sessionAudio";
 import { pickProfile } from "@/utils/userProfile";
-import { ArrowLeft, Play, Lock, BookmarkCheck, Bookmark, Flower2, Sparkles } from "lucide-react";
+import { ArrowLeft, Lock, BookmarkCheck, Bookmark, Flower2, Sparkles } from "lucide-react";
 
 const PHASE_ACCENTS = {
   menstrual: "var(--rose-dust)",
@@ -21,62 +21,12 @@ import { loadExploreBookmarks, saveExploreBookmark } from "@/components/explore/
 import GuidedPlayer from "../components/content/GuidedPlayer";
 import AudioPlayer from "../components/content/AudioPlayer";
 import BreathworkLoopPlayer from "../components/content/BreathworkLoopPlayer";
-import WorkoutPlayer from "../components/content/WorkoutPlayer";
+import WorkoutPlayer, { SessionVideo } from "../components/content/WorkoutPlayer";
+import { workoutMedia } from "@/lib/workoutMedia";
 import GuideReadingPlayer from "../components/content/GuideReadingPlayer";
 import ManualCompleteButton from "../components/sessions/ManualCompleteButton";
 
 import { canAccessContent } from "@/utils/contentAccess";
-
-function getYoutubeId(url) {
-  if (!url) return null;
-  const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{11})/);
-  return m ? m[1] : null;
-}
-
-function getVimeoId(url) {
-  if (!url) return null;
-  const m = url.match(/vimeo\.com\/(?:video\/)?(\d+)/);
-  return m ? m[1] : null;
-}
-
-function VideoPlayer({ embedUrl }) {
-  const [clicked, setClicked] = useState(false);
-  const ytId = getYoutubeId(embedUrl);
-  const thumbUrl = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null;
-
-  let iframeSrc = embedUrl;
-  if (ytId) {
-    iframeSrc = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1&rel=0`;
-  } else {
-    const vimeoId = getVimeoId(embedUrl);
-    if (vimeoId) iframeSrc = `https://player.vimeo.com/video/${vimeoId}?autoplay=1&playsinline=1`;
-  }
-
-  if (!clicked) {
-    return (
-      <button type="button" aria-label="Play video" className="relative w-full aspect-video rounded-2xl overflow-hidden cursor-pointer group"
-        style={{ backgroundColor: "#111" }} onClick={() => setClicked(true)}>
-        {thumbUrl
-          ? <img src={thumbUrl} alt="Video thumbnail" className="w-full h-full object-cover" />
-          : <div className="w-full h-full" style={{ backgroundColor: "#0B0805" }} />
-        }
-        <div className="absolute inset-0 flex items-center justify-center"
-          style={{ backgroundColor: "rgba(0,0,0,0.25)" }}>
-          <div className="w-16 h-16 rounded-full flex items-center justify-center"
-            style={{ backgroundColor: "rgba(255,255,255,0.92)", boxShadow: "0 4px 20px rgba(0,0,0,0.3)" }}>
-            <Play className="w-7 h-7 ml-1" style={{ color: "var(--rose-dust)" }} />
-          </div>
-        </div>
-      </button>
-    );
-  }
-
-  return (
-    <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black">
-      <iframe src={iframeSrc} className="w-full h-full" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen title="Content Player" />
-    </div>
-  );
-}
 
 export default function ContentPlayer() {
   const location = useLocation();
@@ -85,11 +35,13 @@ export default function ContentPlayer() {
   const urlParams = new URLSearchParams(location.search);
   const contentKey = urlParams.get("key");
   const contentId = urlParams.get("id"); // fallback for old links
+  const ambiguous = urlParams.getAll("key").length > 1 || urlParams.getAll("id").length > 1;
   const savedVideo = /^youtube:([A-Za-z0-9_-]{11})$/.exec(contentId || "");
-  if (savedVideo && !contentKey) {
+  if (savedVideo && !ambiguous && !contentKey) {
     return <Navigate replace to={"/Explore?type=Saved&video=" + savedVideo[1]} />;
   }
-  return <Session key={JSON.stringify([location.search, ownerId])} ownerId={ownerId} contentId={contentId} contentKey={contentKey} />;
+  return <Session key={JSON.stringify([ownerId, location.search])} ownerId={ownerId}
+    contentId={ambiguous ? null : contentId} contentKey={ambiguous ? null : contentKey} />;
 }
 
 function Session({ ownerId, contentId, contentKey }) {
@@ -103,7 +55,11 @@ function Session({ ownerId, contentId, contentKey }) {
   const [bookmarkError, setBookmarkError] = useState("");
   const [readError, setReadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const back = () => location.key === "default" ? navigate("/Explore") : navigate(-1);
+  const back = () => {
+    const index = window.history.state?.idx;
+    if (index > 0 || (index == null && location.key !== "default")) navigate(-1);
+    else navigate("/Explore", { replace: true });
+  };
   const [userProfile, setUserProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [generatingAudio, setGeneratingAudio] = useState(false);
@@ -134,9 +90,11 @@ function Session({ ownerId, contentId, contentKey }) {
     setBookmarkError("");
     const load = async () => {
       try {
+        if (!contentKey && !contentId) return;
+        if (!ownerId) throw new Error("Account unavailable");
         const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (!ownerId || owner?.id !== ownerId || owner.error || owner.ok === false || owner.success === false) throw new Error("Account unavailable");
-        if (!active || (!contentKey && !contentId)) return;
+        if (!active) return;
         const filter = contentKey ? { content_key: contentKey } : { id: contentId };
         const [rows, plans, profiles, saved] = await Promise.all([
           withTimeout(base44.entities.ContentItems.filter(filter, "-created_date", 2)),
@@ -152,15 +110,15 @@ function Session({ ownerId, contentId, contentKey }) {
             plans.some(plan => plan?.user_id !== owner.id || plan.error || plan.ok === false || plan.success === false)) {
           throw new Error("Couldn’t verify access");
         }
-        const matches = rows.filter(row => row?.id && !row.error && row.ok !== false && row.success !== false &&
+        const matches = rows.filter(row => row?.id && !row.error && !row.failed && !row.partial && row.ok !== false && row.success !== false &&
           (!row.user_id || row.user_id === ownerId) && (!row.owner_id || row.owner_id === ownerId) &&
           (!contentKey || row.content_key === contentKey) && (!contentId || row.id === contentId));
-        if (matches.length > 1) throw new Error("Ambiguous session");
+        if (rows.length > 1 || matches.length !== rows.length) throw new Error("Unverified session");
         const current = matches[0] || null;
         setUser(owner);
         setItem(current);
-        const validProfiles = Array.isArray(profiles) && !profiles.error && !profiles.failed &&
-          profiles.every(row => row?.id && row.user_id === ownerId && !row.error && row.ok !== false && row.success !== false);
+        const validProfiles = Array.isArray(profiles) && !profiles.error && !profiles.failed && !profiles.partial &&
+          profiles.every(row => row?.id && row.user_id === ownerId && !row.error && !row.failed && !row.partial && row.ok !== false && row.success !== false);
         setUserProfile(validProfiles ? pickProfile(profiles) : null);
         setUserPlan(plans[0]?.plan || "free");
         setBookmarked(!!current && !!saved?.has(current.id));
@@ -246,8 +204,22 @@ function Session({ ownerId, contentId, contentKey }) {
     }
   };
 
+  const retryBookmarks = async () => {
+    if (saving || !user || !item) return;
+    setSaving(true);
+    try {
+      const saved = await loadExploreBookmarks(user.id);
+      setBookmarked(saved.has(item.id));
+      setBookmarkError("");
+    } catch {
+      setBookmarkError("Couldn’t load your saved sessions.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (loading) return (
-    <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
+    <div role="status" aria-label="Opening session" className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
       <div className="w-10 h-10 rounded-full border-4 border-t-transparent animate-spin"
         style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
     </div>
@@ -264,10 +236,12 @@ function Session({ ownerId, contentId, contentKey }) {
   const locked = !canAccessContent(item.access_tier, userPlan);
   const isBreathwork = item.content_type === "BREATHWORK";
   const isMeditation = item.content_type === "MEDITATION";
-  const isWorkout = item.content_type === "WORKOUT" || item.content_type === "MOBILITY";
+  const isWorkout = item.content_type === "WORKOUT" || item.content_type === "MOBILITY" ||
+    (item.content_type === "FITNESS" && item.play_mode === "VIDEO");
   const isGuideType = item.content_type === "GUIDE";
   const isGuided = item.play_mode === "GUIDED";
-  const embedUrl = item.embed_url || null;
+  const video = !locked && !isWorkout ? workoutMedia(item) : null;
+  const workoutDetails = isWorkout && !locked;
 
   const shouldShowPhaseTag = Array.isArray(item.cycle_phases)
     && item.cycle_phases.length > 0
@@ -309,7 +283,7 @@ function Session({ ownerId, contentId, contentKey }) {
         </div>
 
         {bookmarkError && <div role="alert">
-          {bookmarkError} <button onClick={() => setAttempt(n => n + 1)}>Check saved sessions</button>
+          {bookmarkError} <button disabled={saving} onClick={retryBookmarks}>Check saved sessions</button>
         </div>}
         <div style={{ textAlign: "center", padding: "8px 0" }}>
           <h1 className="fw-display" style={{ fontSize: 32, margin: 0, overflowWrap: "anywhere" }}>{item.title || "Session"}</h1>
@@ -382,8 +356,8 @@ function Session({ ownerId, contentId, contentKey }) {
           <GuidedPlayer item={item} ownerId={ownerId} />
         ) : item.audio_file_url ? (
           <AudioPlayer item={item} ownerId={ownerId} />
-        ) : embedUrl ? (
-          <VideoPlayer embedUrl={embedUrl} />
+        ) : video ? (
+          <SessionVideo key={video.src} media={video} title={item.title || "Content Player"} />
         ) : (
           <div className="aspect-video rounded-2xl flex items-center justify-center"
             style={{ backgroundColor: "var(--rose-dust-subtle)" }}>
@@ -396,7 +370,7 @@ function Session({ ownerId, contentId, contentKey }) {
         <div className="mt-5 space-y-3">
           <div>
             <div className="flex items-start justify-between gap-2">
-              <h2 className="fw-heading leading-tight">{item.title}</h2>
+              <h2 className="fw-heading leading-tight" style={{ overflowWrap: "anywhere", minWidth: 0 }}>{item.title}</h2>
               {item.access_tier && item.access_tier !== "free" && (
                 <span className="flex-shrink-0 text-xs font-bold px-2 py-1 rounded-full uppercase"
                   style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)" }}>{item.access_tier}</span>
@@ -411,14 +385,14 @@ function Session({ ownerId, contentId, contentKey }) {
 
           {item.summary && <p className="text-sm leading-relaxed" style={{ color: "var(--mauve)" }}>{item.summary}</p>}
 
-          {item.safety_notes && (
+          {!workoutDetails && item.safety_notes && (
             <div className="rounded-xl p-3" style={{ backgroundColor: "#FBF6E6", border: "1px solid #E6D49A" }}>
               <p className="text-xs font-semibold mb-1" style={{ color: "#8A6D1F" }}>Safety notes</p>
               <p className="text-xs" style={{ color: "#8A6D1F" }}>{item.safety_notes}</p>
             </div>
           )}
 
-          {item.modifications && (
+          {!workoutDetails && item.modifications && (
             <div className="rounded-xl p-3" style={{ backgroundColor: "#EDF2ED", border: "1px solid #C7D8C7" }}>
               <p className="text-xs font-semibold mb-1" style={{ color: "#4A634A" }}>Modifications</p>
               <p className="text-xs" style={{ color: "#4A634A" }}>{item.modifications}</p>

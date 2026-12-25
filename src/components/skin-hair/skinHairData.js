@@ -2,6 +2,7 @@ import { format, parseISO, subDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { readExportRows } from "@/utils/readExportRows";
 import { withTimeout } from "@/utils/safeEntity";
+import { storyScope } from "@/components/lifestyle/readStorySource";
 import { pickProfile } from "@/utils/userProfile";
 import { hasAiConsent } from "@/utils/consent";
 
@@ -78,7 +79,7 @@ async function readTrends() {
     { content_type: "TREND", status: "PUBLISHED" }, "-published_at", 30,
   ));
   if (!Array.isArray(rows)) throw new Error("Trends unavailable");
-  return rows.filter(row => row?.id && row.title && row.content_type === "TREND" &&
+  return rows.filter(row => storyScope(row) === "public" && row.title && row.content_type === "TREND" &&
     row.status === "PUBLISHED" && ["Skincare", "Fashion", "Haircare", "Beauty", "Skin & Hair"].includes(row.category))
     .slice(0, 10);
 }

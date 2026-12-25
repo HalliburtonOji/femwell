@@ -4,11 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Layout from "./Layout";
 
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn(async () => ({ id: "reader" })) } } }));
-vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "reader" } }) }));
-vi.mock("./components/layout/FloatingSidebar", () => ({ default: () => null }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn(async () => ({ id: "owner" })) } } }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("./components/layout/FloatingSidebar", () => ({ default: ({ openQuickLog }) =>
+  <button onClick={() => openQuickLog()}>Log today</button> }));
 vi.mock("./components/layout/MobileBottomNav", () => ({ default: ({ currentPageName }) => <nav aria-label={currentPageName} /> }));
-vi.mock("./components/today/CheckinModal", () => ({ default: () => null }));
+vi.mock("./components/today/CheckinModal", () => ({ default: ({ userId, onClose }) =>
+  <button onClick={onClose}>Close log for {userId}</button> }));
 vi.mock("./components/programs/MilestoneCelebrationModal", () => ({ MilestoneEventListener: () => null }));
 vi.mock("./components/lifestyle/listen/PodcastPlayerProvider", () => ({ PodcastPlayerProvider: ({ children }) => children }));
 vi.mock("./components/lifestyle/listen/MiniPlayer", () => ({ default: () => null }));
@@ -19,6 +21,21 @@ vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) =>
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
+  it("loads Quick Log for the verified owner and returns focus to the opener", async () => {
+    const { base44 } = await import("@/api/base44Client");
+    base44.auth.me.mockResolvedValue({ id: "owner" });
+    render(<MemoryRouter><Layout currentPageName="ProgramDetail"><p>Programme</p></Layout></MemoryRouter>);
+    const opener = screen.getByRole("button", { name: "Log today" });
+    opener.focus();
+    fireEvent.click(opener);
+    expect(screen.getByRole("status")).toHaveTextContent("Opening quick log");
+    const close = await screen.findByRole("button", { name: "Close log for owner" });
+    expect(base44.auth.me).toHaveBeenCalledWith({ fresh: true });
+    close.focus();
+    fireEvent.click(close);
+    expect(opener).toHaveFocus();
+  });
+
   it.each([
     "Today", "TodayClipboardDemo", "Planner", "PlannerLiveTest", "Saved", "WatchListen", "Health", "Pulse",
     "Nutrition", "Journal", "Garden", "GardenElite", "Profile", "Settings", "Search", "Community",

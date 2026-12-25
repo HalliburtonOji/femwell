@@ -138,8 +138,14 @@ function markPending(userId, key, pending) {
   try { localStorage.setItem(pendingKey(userId), JSON.stringify([...keys])); } catch { /* offline cache unavailable */ }
 }
 
+// Keep the local archive immediate while backfilling older months one at a time.
+// A second refresh joins an in-flight upload instead of queuing it again.
+const chapterUploads = new Map();
+
 export async function archiveChapter(userId, row) {
   if (!userId || !row?.chapter_key) return false;
+  const queue = chapterUploads.get(userId) || new Map();
+  if (queue.has(row.chapter_key)) return queue.get(row.chapter_key);
   const existing = localChapters(userId);
   const local = existing.find(chapter => chapter.chapter_key === row.chapter_key);
   if (local && !pendingChapters(userId).includes(row.chapter_key)) return true;
@@ -151,11 +157,21 @@ export async function archiveChapter(userId, row) {
     season: row.season || "", top_area: row.top_area || "", active_days: row.active_days || 0,
     summary: row.summary || "", archived_at: new Date().toISOString(),
   };
-  try {
-    await saveGardenRecord("GardenChapter", body, { chapter_key: row.chapter_key });
-    markPending(userId, row.chapter_key, false);
-    return true;
-  } catch {
-    return false;
-  }
+  const previous = [...queue.values()].at(-1);
+  const upload = (async () => {
+    await previous;
+    try {
+      await saveGardenRecord("GardenChapter", body, { chapter_key: row.chapter_key });
+      markPending(userId, row.chapter_key, false);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      queue.delete(row.chapter_key);
+      if (!queue.size) chapterUploads.delete(userId);
+    }
+  })();
+  queue.set(row.chapter_key, upload);
+  chapterUploads.set(userId, queue);
+  return upload;
 }

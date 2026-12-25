@@ -3,7 +3,7 @@
 // interests + history + phase), then stories & fiction. Deliberately ordered resume → today → fresh
 // → fiction. Reads real state (what she's part-way through, her ranked feed). Tap → resumes /opens
 // the exact reader in place. Reuses the real CoverCard reader in the cream design.
-import React from "react";
+import React, { useState } from "react";
 import { BookOpen, Flower2 } from "lucide-react";
 import { CoverCard } from "@/components/brand/expandCards";
 import { SERIF } from "@/components/journal/Editorial";
@@ -33,11 +33,17 @@ function ReadEditionChoice({ item, onOpen, onDetails, resume = false, compact = 
     <h2>{item.title}</h2>
     <div className="fw-read-edition-bottom">
       {source && <span className="fw-read-edition-source">{source}</span>}
-      <button className="fw-read-edition-open" aria-label={`${resume ? "Continue" : "Read"} ${item.title}`} onClick={() => onOpen?.(item)}>{resume ? "Continue" : "Read"} <span aria-hidden="true">→</span></button>
+      <button className="fw-read-edition-open" data-fw-reading-id={item.id} aria-label={`${resume ? "Continue" : "Read"} ${item.title}`} onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        onOpen?.(item);
+      }}>{resume ? "Continue" : "Read"} <span aria-hidden="true">→</span></button>
     </div>
     {line && !resume && <p className="fw-read-edition-standfirst">{line}</p>}
     {raw.release_href && <a className="fw-read-edition-details" href={raw.release_href}>Open published version</a>}
-    {onDetails && <button className="fw-read-edition-details" onClick={() => onDetails(item)} aria-label={`Details & tools for ${item.title}`}>Details &amp; tools</button>}
+    {onDetails && <button className="fw-read-edition-details" data-fw-reading-id={item.id} onClick={event => {
+      event.currentTarget.focus({ preventScroll: true });
+      onDetails(item);
+    }} aria-label={`Details & tools for ${item.title}`}>Details &amp; tools</button>}
   </div>;
 }
 
@@ -72,15 +78,30 @@ function ReadCard({ eyebrow, title, accent = "plum", children, style, className 
 }
 
 export default function ReadFocus({ continueCards = [], articleCards = [], storyCards = [], followedCategories = [], phaseWord, onOpen, onDetails, onBooks, legacyRecovery = false, onRecoverLegacy, presentation, calmLayout = false, editorialPreview = false, visualEdition = false, segment = "all" }) {
-  const recovery = legacyRecovery && onRecoverLegacy ? <div className="fw-read-legacy-recovery"><p>Old reading places on this device? If they were yours, bring them into this account.</p><button type="button" onClick={onRecoverLegacy}>Bring my places here</button></div> : null;
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(false);
+  const recover = async () => {
+    if (recovering) return;
+    setRecovering(true);
+    setRecoveryError(false);
+    try {
+      if (!await onRecoverLegacy()) setRecoveryError(true);
+    } catch { setRecoveryError(true); }
+    finally { setRecovering(false); }
+  };
+  const recovery = legacyRecovery && onRecoverLegacy ? <div className="fw-read-legacy-recovery">
+    <p>Old reading places on this device? If they were yours, bring them into this account.</p>
+    <button type="button" disabled={recovering} onClick={recover}>{recovering ? "Checking places…" : "Bring my places here"}</button>
+    {recoveryError && <p role="alert">We couldn’t bring those places here. Try again.</p>}
+  </div> : null;
   const hasAny = continueCards.length || articleCards.length || storyCards.length;
   if (!hasAny) {
-    if (segment === "rest") return null;
+    if (segment === "rest") return recovery;
     return (
       <ReadCard eyebrow="Something to read" title="Fresh reads land here">
         <p style={{ fontFamily: SERIF, fontSize: 16, color: C.ink, lineHeight: 1.6, margin: 0 }}>No new reads just now. Books is next door if you fancy a chapter.</p>
         {onBooks && <button type="button" className="fw-focused-button" onClick={onBooks}>Open Books</button>}
-        {recovery}
+        {segment !== "lead" && recovery}
       </ReadCard>
     );
   }
@@ -105,9 +126,10 @@ export default function ReadFocus({ continueCards = [], articleCards = [], story
     const currentStory = storyCards.find(item => !item.archived && item.body?.length);
     // A reviewed first-party essay opens the main Read issue, with her saved
     // place directly beneath. Without one, retain the prior resume-first order.
-    const primary = editorialPreview && completeEditorial?._raw?.editorial_local
+    const chosen = editorialPreview && completeEditorial?._raw?.editorial_local
       ? completeEditorial || namedResume || continueCards[0] || labelledFiction || currentStory || null
       : reviewedLead || namedResume || continueCards[0] || completeEditorial || labelledFiction || currentStory || null;
+    const primary = continueCards.find(item => item.id === chosen?.id) || chosen;
     const isResume = item => !!item?.id && continueCards.some(saved => saved.id === item.id);
     const nextDifferent = (...choices) => choices.find(item => item?.id && item.id !== primary?.id) || null;
     const second = isResume(primary) ? nextDifferent(completeEditorial, labelledFiction, currentStory)
@@ -125,7 +147,7 @@ export default function ReadFocus({ continueCards = [], articleCards = [], story
     const lead = <ReadCard className="fw-selected-reading-choice fw-selected-lead" eyebrow={visualEdition || editorialPreview ? undefined : primaryIsResume ? "Your saved place" : "Your next page"} accent="plum">
       {presentation && <SelectedRoomDetail section="read"/>}
       {!primary ? <div className="fw-calm-read-empty"><p>{emptyLine}</p>{!archiveOnly && onBooks && <button type="button" className="fw-focused-button" onClick={onBooks}>Open Books</button>}</div>
-        : visualEdition || editorialPreview ? <ReadEditionChoice item={primary} onOpen={onOpen} onDetails={onDetails} resume={primaryIsResume} reason={(editorialPreview && matchingEssay?.id === primary.id) || (matchingReviewed?.id === primary.id) ? `Because you follow ${primary._raw.category}` : undefined}/>
+        : visualEdition || editorialPreview ? <ReadEditionChoice item={primary} onOpen={onOpen} onDetails={onDetails} resume={primaryIsResume} reason={(editorialPreview && matchingEssay?.id === primary.id) || (matchingReviewed?.id === primary.id) ? `Because you follow ${chosen._raw.category}` : undefined}/>
         : <CalmFindRow item={primary} onOpen={onOpen} onDetails={onDetails} label={primaryIsResume ? "Continue" : "Read"}/>}
     </ReadCard>;
     const more = <>
@@ -160,7 +182,7 @@ export default function ReadFocus({ continueCards = [], articleCards = [], story
     return <ReadCard className="fw-selected-reading-choice" eyebrow="Your next page" accent="plum">
       {presentation && <SelectedRoomDetail section="read"/>}
       {!primary ? <div className="fw-calm-read-empty"><p>No new read just now. Try Books next door.</p>{onBooks && <button type="button" className="fw-focused-button" onClick={onBooks}>Open Books</button>}</div>
-        : visualEdition || editorialPreview ? <ReadEditionChoice item={primary} onOpen={onOpen} onDetails={onDetails} resume={primaryIsResume} reason={(editorialPreview && matchingEssay?.id === primary.id) || (matchingReviewed?.id === primary.id) ? `Because you follow ${primary._raw.category}` : undefined}/>
+        : visualEdition || editorialPreview ? <ReadEditionChoice item={primary} onOpen={onOpen} onDetails={onDetails} resume={primaryIsResume} reason={(editorialPreview && matchingEssay?.id === primary.id) || (matchingReviewed?.id === primary.id) ? `Because you follow ${chosen._raw.category}` : undefined}/>
         : <CalmFindRow item={primary} onOpen={onOpen} onDetails={onDetails} label={primaryIsResume ? "Continue" : "Read"}/>}
       {recovery}{visibleMore}
     </ReadCard>;

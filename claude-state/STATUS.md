@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC47 READING, SAVED AND MEDIA CONTINUITY LIVE
+>
+> - **Done:** Base44 deployed e2572a7 as index-DvT-fNbA.js on both domains. [LC47 checks](critique/lifestyle-lc47-2026-12-25.md) cover 2,217 distinct tests, Director and review agents, and three-width fixtures. Stories, saved shelves and playback restore the selected item and return position. Owner-scoped storage protects shared devices.
+> - **Next:** Measure deferred rooms, Morning Brief and Community on lower-end mobile profiles. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC46 JESS CONSENT, CHAT HISTORY AND VOICE LIVE
 >
 > - **Done:** Base44 deployed 9949549 as index-nOE3j05Y.js on both domains. [LC46 checks](critique/lifestyle-lc46-2026-12-25.md) cover 2,166 distinct tests, Director and review agents, and three-width fixtures. Jess verifies the account and AI permission before sending. Voice needs deliberate recording and review. Past chats stay read-only when past references are off. The admin page checks the role before displaying data.

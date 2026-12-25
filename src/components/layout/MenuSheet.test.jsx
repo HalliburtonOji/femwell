@@ -1,9 +1,10 @@
 import React, { useRef, useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { base44 } from "@/api/base44Client";
 import MenuSheet from "./MenuSheet";
+import MobileBottomNav from "./MobileBottomNav";
 
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { logout: vi.fn() } } }));
 vi.mock("@/utils/useScrollLock", () => ({ useScrollLock: vi.fn() }));
@@ -31,6 +32,44 @@ function press(key, shiftKey = false) {
 }
 
 describe("Menu sheet", () => {
+  it("toggles on a second tap, shields page and player controls and releases them on route changes", () => {
+    function Shell() {
+      const navigate = useNavigate();
+      const { pathname } = useLocation();
+      return <>
+        <main><button onClick={() => navigate(-1)}>Back</button></main>
+        <div aria-label="Podcast mini player"><button>Play</button></div>
+        <MobileBottomNav currentPageName={pathname.slice(1)} />
+        <output data-testid="page">{pathname}</output>
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile", "/Today"]}><Shell /></MemoryRouter>);
+    const opener = screen.getByRole("button", { name: "Open menu" });
+    const back = screen.getByRole("button", { name: "Back" });
+    const main = screen.getByRole("main");
+    const player = screen.getByLabelText("Podcast mini player");
+    fireEvent.click(opener);
+    expect(main.inert).toBe(true);
+    expect(player.inert).toBe(true);
+    expect(opener.closest("nav").inert).not.toBe(true);
+    fireEvent.click(opener);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(main.inert).toBe(false);
+    fireEvent.click(opener);
+    fireEvent.click(back);
+    expect(screen.getByTestId("page")).toHaveTextContent("/Profile");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(player.inert).toBe(false);
+  });
+
+  it("lets a backdrop tap dismiss the menu", () => {
+    const opener = renderMenu();
+    fireEvent.click(opener);
+    const backdrop = screen.getByRole("presentation");
+    expect(backdrop.inert).not.toBe(true);
+    fireEvent.click(backdrop);
+    expect(opener).toHaveFocus();
+  });
   it("leaves focus and keyboard navigation alone while closed", () => {
     const { rerender } = render(<MemoryRouter><button>Continue writing</button></MemoryRouter>);
     const writing = screen.getByRole("button", { name: "Continue writing" });

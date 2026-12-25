@@ -128,6 +128,9 @@ export default function MobileBottomNav({ currentPageName }) {
   // the same window events so the pill can sit on Jess while it's open.
   const [assistantOpen, setAssistantOpen] = useState(false);
   useLayoutEffect(() => {
+    closeMenu();
+  }, [routeKey, closeMenu]);
+  useLayoutEffect(() => {
     const open = () => {
       closeMenu();
       setAssistantOpen(true);
@@ -172,7 +175,7 @@ export default function MobileBottomNav({ currentPageName }) {
     event.currentTarget.focus({ preventScroll: true });
     // A page can also host its own Jess overlay outside Layout's open state.
     window.dispatchEvent(new CustomEvent("fw_close_assistant", { detail: { fromNav: true } }));
-    setMenuOpen(true);
+    setMenuOpen(open => !open);
   };
 
   // Honour prefers-reduced-motion: when set, the capsule never shrinks and the

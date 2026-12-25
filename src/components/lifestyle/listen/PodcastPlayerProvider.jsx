@@ -1,5 +1,7 @@
 import { createContext, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { base44 } from '@/api/base44Client';
+import { withTimeout } from '@/utils/safeEntity';
+import { episodeOwner, mediaUrl } from './episode';
 
 const SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 // The sleep timer FADES rather than cutting — a meditation stopped mid-breath is a jolt in
@@ -28,33 +30,63 @@ const STORAGE_KEY_SPEED = 'fw_podcast_playback_rate';
 // ─────────────────────────────────────────────────────────────────────────────
 let _singletonAudio = null;
 let _singletonEpisode = null; // current episode object, mirrors React state
-let _singletonRate = 1.0;
 let _singletonIntent = 0;
 let _singletonStatus = 'idle';
 let _singletonOwner = null;
 let _singletonProgressReady = false;
+let _singletonError = null;
+let _singletonProgressError = null;
+let _sleep = null;
+let _sleepListener = null;
+let _lastProgress = 0;
 const _listenWrites = new Map();
 const _pendingPositions = new Map();
 const finiteSeconds = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+async function freshOwner() {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, 'Account');
+  if (account?.error || account?.ok === false || account?.success === false) throw new Error('Account unavailable');
+  return account?.id || null;
+}
+function readListens(uid, id) {
+  return withTimeout(base44.entities.PodcastListens.filter(
+    { user_id: uid, lifestyle_item_id: id }, '-updated_at', 10,
+  ), 6000, 'Saved place').then(rows => ownedListens(rows, uid, id));
+}
 function ownedListens(rows, uid, id) {
-  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== uid || row.lifestyle_item_id !== id)) throw new Error('Listen lookup unavailable');
+  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== uid || row.lifestyle_item_id !== id ||
+      row.error || row.ok === false || row.success === false || !Number.isFinite(row.position_sec) || row.position_sec < 0 ||
+      (row.completed != null && typeof row.completed !== 'boolean') ||
+      (row.duration_sec != null && (!Number.isFinite(row.duration_sec) || row.duration_sec < 0)))) {
+    throw new Error('Listen lookup unavailable');
+  }
   const timestamp = row => [row.updated_at,row.updated_date,row.created_at,row.created_date].map(value=>Date.parse(value || '')).find(Number.isFinite) || 0;
   return [...rows].sort((a,b)=>timestamp(b)-timestamp(a));
 }
 function confirmsListen(row, payload, id) {
-  return row?.id === id && row.user_id === payload.user_id &&
+  return row?.id === id && !row.error && row.ok !== false && row.success !== false && row.user_id === payload.user_id &&
     row.lifestyle_item_id === payload.lifestyle_item_id &&
     Number(row.position_sec) === payload.position_sec &&
     Number(row.duration_sec) === payload.duration_sec &&
     row.completed === payload.completed;
 }
-// Subscribers used so other components could read state directly; today
-// only the provider subscribes, but the hook is here for future use.
-const _singletonSubscribers = new Set();
-function _notifySingleton() {
-  for (const fn of _singletonSubscribers) {
-    try { fn(); } catch { /* noop */ }
+function clearSleep() {
+  clearInterval(_sleep?.interval);
+  _sleep = null;
+  if (_singletonAudio) { try { _singletonAudio.volume = 1; } catch { /* platform controls volume */ } }
+  _sleepListener?.(0);
+}
+function tickSleep() {
+  if (!_sleep?.deadline) return;
+  const remaining = Math.max(0, Math.ceil((_sleep.deadline - Date.now()) / 1000));
+  if (remaining <= 0) {
+    _singletonAudio?.pause();
+    clearSleep();
+    return;
   }
+  if (remaining <= SLEEP_FADE_SEC && _singletonAudio) {
+    try { _singletonAudio.volume = remaining / SLEEP_FADE_SEC; } catch { /* platform controls volume */ }
+  }
+  _sleepListener?.(remaining);
 }
 
 // Singleton-ish podcast player context. Wrapped around the app shell in
@@ -78,14 +110,10 @@ export const PodcastTransportContext = createContext(null);
  */
 export function PodcastPlayerProvider({ children }) {
   const audioRef = useRef(null);
-  const userIdRef = useRef(null);
   const episodeOwnerRef = useRef(_singletonOwner);
   const progressReadyRef = useRef(_singletonProgressReady);
   const resumeCleanupRef = useRef(null);
   const controlsRef = useRef(null);
-  const lastPersistAtRef = useRef(0);
-  const sleepTimerRef = useRef(null);
-  const sleepAtEndRef = useRef(false);
   // Refs that mirror state so the (mount-once) audio-event handlers can
   // read the current values without stale closures.
   const currentEpisodeRef = useRef(null);
@@ -95,9 +123,17 @@ export function PodcastPlayerProvider({ children }) {
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, updateError] = useState(_singletonError);
   const [playbackStatus, setPlaybackStatus] = useState('idle');
-  const [progressError, setProgressError] = useState(null);
+  const [progressError, updateProgressError] = useState(_singletonProgressError);
+  const setError = useCallback(message => {
+    _singletonError = message;
+    updateError(message);
+  }, []);
+  const setProgressError = useCallback(message => {
+    _singletonProgressError = typeof message === "function" ? message(_singletonProgressError) : message;
+    updateProgressError(_singletonProgressError);
+  }, []);
   const setTransport = useCallback(status => {
     _singletonStatus = status;setPlaybackStatus(status);setIsPlaying(status === 'playing');
   }, []);
@@ -114,28 +150,24 @@ export function PodcastPlayerProvider({ children }) {
       return 1.0;
     }
   });
-  const [sleepTimerMin, setSleepTimerMinState] = useState(null); // null = off
+  const [sleepTimerMin, setSleepTimerMinState] = useState(_sleep?.minutes || null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
   const [sleepFading, setSleepFading] = useState(false);          // true during the final fade-out
-  const [sleepAtEnd, setSleepAtEndState] = useState(false);
-  const clearEndSleep = useCallback(() => {
-    sleepAtEndRef.current = false;
-    setSleepAtEndState(false);
-    setSleepFading(false);
-  }, []);
-
-  // Resolve current user once for PodcastListens upserts. Non-fatal if it
-  // fails — anonymous playback still works, just no resume persistence.
+  const [sleepAtEnd, setSleepAtEndState] = useState(!!_sleep?.atEnd);
   useEffect(() => {
-    let cancelled = false;
-    base44.auth.me().then((u) => {
-      if (!cancelled && u?.id) userIdRef.current = u.id;
-    }).catch(() => { /* not signed in — that's fine */ });
-    return () => { cancelled = true; };
+    const update = seconds => {
+      setSleepTimerMinState(_sleep?.minutes || null);
+      setSleepAtEndState(!!_sleep?.atEnd);
+      setSleepRemainingSec(seconds);
+      setSleepFading(!!_sleep && seconds > 0 && seconds <= SLEEP_FADE_SEC);
+    };
+    _sleepListener = update;
+    if (_sleep?.deadline) tickSleep();
+    return () => { if (_sleepListener === update) _sleepListener = null; };
   }, []);
 
   // Persist position + completion. Debounced server-side via the
-  // lastPersistAtRef gate (one upsert per ~5s while playing). Used by
+  // shared progress gate (one upsert per ~5s while playing). Used by
   // resume-from-position on the next episode load. Non-fatal — silently
   // skips if user_id is missing.
   const upsertListenRow = useCallback(async (episode, posSec, durSec, isCompleted, owner = episodeOwnerRef.current) => {
@@ -147,12 +179,10 @@ export function PodcastPlayerProvider({ children }) {
     _pendingPositions.set(key,snapshot);
     const task = (_listenWrites.get(key) || Promise.resolve()).catch(()=>{}).then(async()=>{
       try {
-      if ((await base44.auth.me())?.id !== uid) return;
-      const existing = ownedListens(await base44.entities.PodcastListens.filter(
-        { user_id: uid, lifestyle_item_id: episode.id }, '-updated_at', 10,
-      ),uid,episode.id);
+      if (await freshOwner() !== uid) return;
+      const existing = await readListens(uid, episode.id);
       // Auth can change while a read is in flight. Never write using mount-time identity.
-      if ((await base44.auth.me())?.id !== uid) return;
+      if (await freshOwner() !== uid) return;
       const payload = {
         user_id: uid,
         lifestyle_item_id: episode.id,
@@ -161,21 +191,25 @@ export function PodcastPlayerProvider({ children }) {
         completed: !!isCompleted,
         updated_at: new Date().toISOString(),
       };
-      const acknowledgement = existing[0]?.id
-        ? await base44.entities.PodcastListens.update(existing[0].id,payload)
-        : await base44.entities.PodcastListens.create({...payload,created_at:new Date().toISOString()});
+      const acknowledgement = await withTimeout(existing[0]?.id
+        ? base44.entities.PodcastListens.update(existing[0].id,payload)
+        : base44.entities.PodcastListens.create({...payload,created_at:new Date().toISOString()}), 6000, 'Save place');
+      if (await freshOwner() !== uid) return;
+      if (acknowledgement?.error || acknowledgement?.ok === false || acknowledgement?.success === false ||
+          (acknowledgement?.user_id && acknowledgement.user_id !== uid)) throw new Error('Listen not confirmed');
       const savedId = existing[0]?.id || acknowledgement?.id;
       if (!savedId || (acknowledgement?.id && acknowledgement.id !== savedId)) throw new Error('Listen not confirmed');
       // Base44 may return a sparse acknowledgement. Only pay for read-back when
       // the response cannot prove the exact owner, episode and saved position.
       if (!confirmsListen(acknowledgement,payload,savedId)) {
-        const confirmed = ownedListens(await base44.entities.PodcastListens.filter(
-          { user_id: uid, lifestyle_item_id: episode.id }, '-updated_at', 10,
-        ),uid,episode.id);
+        const confirmed = await readListens(uid, episode.id);
+        if (await freshOwner() !== uid) return;
         if (!confirmsListen(confirmed.find(row=>row.id===savedId),payload,savedId)) throw new Error('Listen not confirmed');
       }
-      if (_pendingPositions.get(key) === snapshot) _pendingPositions.delete(key);
-      if (currentEpisodeRef.current?.id === episode.id && episodeOwnerRef.current === uid) setProgressError(null);
+      if (_pendingPositions.get(key) === snapshot) {
+        _pendingPositions.delete(key);
+        if (currentEpisodeRef.current?.id === episode.id && episodeOwnerRef.current === uid) setProgressError(null);
+      }
       } catch {
         if (currentEpisodeRef.current?.id === episode.id && episodeOwnerRef.current === uid) setProgressError('Your place hasn’t synced yet.');
       }
@@ -205,7 +239,7 @@ export function PodcastPlayerProvider({ children }) {
         setCurrentEpisode(_singletonEpisode);
         currentEpisodeRef.current = _singletonEpisode;
       }
-      setTransport(a.paused ? (_singletonEpisode ? 'paused' : 'idle') : _singletonStatus);
+      setTransport(a.paused && !['failed', 'ended'].includes(_singletonStatus) ? (_singletonEpisode ? 'paused' : 'idle') : _singletonStatus);
       setPosition(finiteSeconds(a.currentTime));
       setDuration(finiteSeconds(a.duration));
     } else {
@@ -225,23 +259,27 @@ export function PodcastPlayerProvider({ children }) {
     audioRef.current = a;
 
     const onTime = () => {
+      if (!currentEpisodeRef.current) return;
       const pos = finiteSeconds(a.currentTime);
       const dur = finiteSeconds(a.duration);
-      setPosition(pos);
-      if (sleepAtEndRef.current && dur > 0) {
+      // The display uses whole seconds. Avoid re-rendering the expanded
+      // player and artwork on every native timeupdate.
+      if (!document.hidden) setPosition(previous => Math.floor(previous) === Math.floor(pos) ? previous : pos);
+      if (_sleep?.atEnd && dur > 0) {
         const remaining = Math.max(0, dur - pos);
         setSleepFading(remaining <= SLEEP_FADE_SEC);
         try { a.volume = Math.max(0, Math.min(1, remaining / SLEEP_FADE_SEC)); } catch { /* iOS may own volume */ }
       }
       // Debounced persistence — single PodcastListens upsert per ~5s.
       const now = Date.now();
-      if (now - lastPersistAtRef.current > PERSIST_DEBOUNCE_MS && currentEpisodeRef.current) {
-        lastPersistAtRef.current = now;
+      if (now - _lastProgress > PERSIST_DEBOUNCE_MS && currentEpisodeRef.current && !a.paused && progressReadyRef.current &&
+          !_listenWrites.has(`${episodeOwnerRef.current}:${currentEpisodeRef.current.id}`)) {
+        _lastProgress = now;
         const completed = dur > 0 && pos / dur >= COMPLETED_THRESHOLD;
         upsertListenRow(currentEpisodeRef.current, pos, dur, completed);
       }
     };
-    const onMeta = () => setDuration(finiteSeconds(a.duration));
+    const onMeta = () => { if (currentEpisodeRef.current) setDuration(finiteSeconds(a.duration)); };
     const onPlay = () => {
       if (a.paused || !currentEpisodeRef.current) return;
       setTransport('loading');
@@ -255,7 +293,7 @@ export function PodcastPlayerProvider({ children }) {
     };
     const onPause = () => {
       // pause events are queued: a newer Play may already have taken effect.
-      if (!a.paused) return;
+      if (!a.paused || a.ended || _singletonStatus === 'failed') return;
       cancelResume();setTransport(currentEpisodeRef.current ? 'paused' : 'idle');
       if (typeof navigator !== 'undefined' && navigator.mediaSession) {
         navigator.mediaSession.playbackState = 'paused';
@@ -286,10 +324,7 @@ export function PodcastPlayerProvider({ children }) {
     const onWaiting = () => { if (currentEpisodeRef.current && !a.paused) setTransport('buffering'); };
     const onEnd = () => {
       cancelResume();setTransport('ended');
-      if (sleepAtEndRef.current) {
-        clearEndSleep();
-        try { a.volume = 1; } catch { /* iOS may own volume */ }
-      }
+      if (_sleep?.atEnd) clearSleep();
       // Mark completed.
       const ep = currentEpisodeRef.current;
       if (ep) {
@@ -298,6 +333,22 @@ export function PodcastPlayerProvider({ children }) {
       }
     };
 
+    const saveOnHide = () => {
+      if (!currentEpisodeRef.current || a.paused) return;
+      const pos = finiteSeconds(a.currentTime);
+      const dur = finiteSeconds(a.duration);
+      if (pos > 0) upsertListenRow(currentEpisodeRef.current, pos, dur, dur > 0 && pos / dur >= COMPLETED_THRESHOLD);
+    };
+    const onVisibility = () => {
+      if (document.hidden) saveOnHide();
+      else tickSleep();
+    };
+    const onVideoStart = () => {
+      if (currentEpisodeRef.current && !a.paused) controlsRef.current?.pause();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', saveOnHide);
+    window.addEventListener('fw-video-start', onVideoStart);
     a.addEventListener('timeupdate', onTime);
     a.addEventListener('loadedmetadata', onMeta);
     a.addEventListener('durationchange', onMeta);
@@ -315,6 +366,9 @@ export function PodcastPlayerProvider({ children }) {
       // singleton survive so playback continues across navigation. The
       // remounted provider will re-attach its own listeners and re-sync
       // React state from the live element.
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', saveOnHide);
+      window.removeEventListener('fw-video-start', onVideoStart);
       a.removeEventListener('timeupdate', onTime);
       a.removeEventListener('loadedmetadata', onMeta);
       a.removeEventListener('durationchange', onMeta);
@@ -342,20 +396,28 @@ export function PodcastPlayerProvider({ children }) {
       navigator.mediaSession.metadata = null;
       return;
     }
-    navigator.mediaSession.metadata = new window.MediaMetadata({
-      title: ep.title || 'Untitled episode',
-      artist: ep.source_name || 'FemWell',
-      album: ep.source_name || 'FemWell',
-      artwork: ep.image_url
-        ? [
-            { src: ep.image_url, sizes: '512x512', type: 'image/jpeg' },
-            { src: ep.image_url, sizes: '256x256', type: 'image/jpeg' },
-            { src: ep.image_url, sizes: '96x96', type: 'image/jpeg' },
-          ]
-        : [],
-    });
+    if (typeof window.MediaMetadata === 'function') {
+      const image = mediaUrl(ep.image_url);
+      try {
+        navigator.mediaSession.metadata = new window.MediaMetadata({
+          title: ep.title || 'Untitled episode',
+          artist: ep.source_name || 'FemWell',
+          album: ep.source_name || 'FemWell',
+          artwork: image ? [{ src: image }] : [],
+        });
+      } catch { /* browser may not accept artwork metadata */ }
+    }
     const handlers = [
-      ['play', () => controlsRef.current?.play(currentEpisodeRef.current)],
+      ['play', async () => {
+        const episode = currentEpisodeRef.current;
+        const uid = episodeOwnerRef.current;
+        const intent = _singletonIntent;
+        if (!episode || !uid) return;
+        try {
+          if (await freshOwner() !== uid || intent !== _singletonIntent || currentEpisodeRef.current !== episode) return;
+          controlsRef.current?.play(episode);
+        } catch { /* don't resume under an unverified owner */ }
+      }],
       ['pause', () => controlsRef.current?.pause()],
       ['seekbackward', (d) => controlsRef.current?.seekBy(-(d?.seekOffset || 15))],
       ['seekforward', (d) => controlsRef.current?.seekBy(d?.seekOffset || 30)],
@@ -377,34 +439,41 @@ export function PodcastPlayerProvider({ children }) {
     setError(null);
     const a = audioRef.current;
     if (!a || !episode) return;
-    const audioUrl = episode.audio_url;
-    if (!audioUrl) {
+    const audioUrl = mediaUrl(episode.audio_url);
+    if (!audioUrl || !episode.id) {
       setError('Episode has no audio URL');
       return;
     }
     // Same-episode resume vs new-episode load.
     cancelResume();let intent = _singletonIntent;
+    const owner = episodeOwner(episode);
+    if (owner !== null) {
+      try {
+        if (!owner || await freshOwner() !== owner) throw new Error('Owner unavailable');
+      } catch {
+        if (intent === _singletonIntent && currentEpisodeRef.current === episode) controlsRef.current?.clearAccount();
+        return false;
+      }
+      if (intent !== _singletonIntent || audioRef.current !== a) return;
+    }
     const retryOwner = episodeOwnerRef.current;
     const retryAt = currentEpisodeRef.current?.id === episode.id && a.error ? finiteSeconds(a.currentTime) : 0;
     const switching = !currentEpisodeRef.current || currentEpisodeRef.current.id !== episode.id || a.getAttribute('src') !== audioUrl || !!a.error;
     const resumeNeeded = switching || !progressReadyRef.current;
     const isCurrent = () => intent === _singletonIntent && audioRef.current === a && currentEpisodeRef.current?.id === episode.id && a.getAttribute('src') === audioUrl;
     if (switching) {
-      if (sleepAtEndRef.current) {
-        clearEndSleep();
-        try { a.volume = 1; } catch { /* iOS may own volume */ }
-      }
+      if (_sleep?.atEnd) clearSleep();
       const previous = currentEpisodeRef.current;
       if (previous) upsertListenRow(previous,finiteSeconds(a.currentTime),finiteSeconds(a.duration),finiteSeconds(a.duration)>0 && a.currentTime/a.duration>=COMPLETED_THRESHOLD);
-      currentEpisodeRef.current = null;episodeOwnerRef.current = null;
+      currentEpisodeRef.current = null;episodeOwnerRef.current = null;_singletonOwner = null;
       a.pause();
       // pause may invalidate previous work; this request now owns the source.
       intent = _singletonIntent;setProgressReady(false);
       setCurrentEpisode(episode);
       currentEpisodeRef.current = episode;
       _singletonEpisode = episode; // module-level so a remounted provider can re-sync
-      _notifySingleton();
       setPosition(0);
+      _lastProgress = Date.now();
       setDuration(finiteSeconds(episode.duration_seconds));setProgressError(null);
       a.src = audioUrl;
       a.load();
@@ -412,6 +481,7 @@ export function PodcastPlayerProvider({ children }) {
       try { a.playbackRate = playbackRateRef.current || 1.0; } catch { /* noop */ }
     }
     // Start synchronously within the tap: awaiting SDK calls first loses Safari's gesture.
+    window.dispatchEvent(new Event('fw-audio-start'));
     setTransport('loading');
     let startResult;
     const failedStart = () => { if (isCurrent()) { setError('Couldn’t start. Tap play to try again.');setTransport('failed'); } };
@@ -420,13 +490,14 @@ export function PodcastPlayerProvider({ children }) {
     // Static editorial shorts have their own exact SavedItems identity. There
     // is no useful per-five-second PodcastListens row for a one-minute story.
     if (episode.save_progress === false) {
-      episodeOwnerRef.current = null;
+      episodeOwnerRef.current = owner;
+      _singletonOwner = owner;
       setProgressReady(false);
       await startResult;
       return;
     }
     try {
-      const uid = (await base44.auth.me())?.id || null;
+      const uid = owner || await freshOwner();
       if (!isCurrent()) return;
       const ownerChanged = episodeOwnerRef.current !== uid;
       if (ownerChanged) {
@@ -434,11 +505,15 @@ export function PodcastPlayerProvider({ children }) {
         // An explicit play under a different account starts from that account's place.
         if (!switching) { try { a.currentTime=0;setPosition(0); } catch { /* source not ready */ } }
       }
-      userIdRef.current = uid;episodeOwnerRef.current = uid;_singletonOwner=uid;
+      episodeOwnerRef.current = uid;_singletonOwner=uid;
       if ((resumeNeeded || ownerChanged) && uid) {
-        const rows = ownedListens(await base44.entities.PodcastListens.filter({user_id:uid,lifestyle_item_id:episode.id},'-updated_at',10),uid,episode.id);
-        const confirmedOwner = (await base44.auth.me())?.id;
-        if (!isCurrent() || confirmedOwner !== uid || episodeOwnerRef.current !== uid) return;
+        const rows = await readListens(uid, episode.id);
+        const confirmedOwner = await freshOwner();
+        if (!isCurrent() || episodeOwnerRef.current !== uid) return;
+        if (confirmedOwner !== uid) {
+          controlsRef.current?.clearAccount();
+          return;
+        }
         const ownedRetryAt = retryOwner === uid ? retryAt : 0;
         const saved = rows[0], resumeAt = ownedRetryAt || finiteSeconds(saved?.position_sec);
         const confirmPlace = () => {
@@ -449,7 +524,9 @@ export function PodcastPlayerProvider({ children }) {
           const restore = async () => {
             try {
             if (!isCurrent()) return;
-            if ((await base44.auth.me())?.id !== uid || !isCurrent()) return;
+            const restoredOwner = await freshOwner();
+            if (!isCurrent()) return;
+            if (restoredOwner !== uid) { controlsRef.current?.clearAccount(); return; }
             const actualDuration = finiteSeconds(a.duration);
             const target = actualDuration ? Math.min(resumeAt,Math.max(0,actualDuration - 0.01)) : resumeAt;
             a.currentTime = target;setPosition(target);confirmPlace();
@@ -467,7 +544,7 @@ export function PodcastPlayerProvider({ children }) {
       if (isCurrent()) setProgressError('Your saved place couldn’t load.');
     }
     await startResult;
-  }, [cancelResume,setTransport,upsertListenRow,setProgressReady,clearEndSleep]);
+  }, [cancelResume,setTransport,upsertListenRow,setProgressReady]);
 
   const pause = useCallback(() => {
     cancelResume();
@@ -478,7 +555,7 @@ export function PodcastPlayerProvider({ children }) {
   const togglePlay = useCallback(() => {
     const a = audioRef.current;
     if (!a) return;
-    if (a.paused || a.error) play(currentEpisodeRef.current);
+    if (a.paused || a.error || _singletonStatus === 'failed' || _singletonStatus === 'ended') play(currentEpisodeRef.current);
     else pause();
   }, [play,pause]);
 
@@ -500,12 +577,12 @@ export function PodcastPlayerProvider({ children }) {
     seek((a.currentTime || 0) + delta);
   }, [seek]);
 
-  const close = useCallback(() => {
+  const close = useCallback((persist = true) => {
     cancelResume();
     const a = audioRef.current;
     // Persist final position before tearing down.
     const ep = currentEpisodeRef.current;
-    if (a && ep) {
+    if (persist && a && ep) {
       const dur = finiteSeconds(a.duration);
       const pos = finiteSeconds(a.currentTime);
       upsertListenRow(ep, pos, dur, dur > 0 && pos / dur >= COMPLETED_THRESHOLD);
@@ -517,24 +594,17 @@ export function PodcastPlayerProvider({ children }) {
     setCurrentEpisode(null);
     currentEpisodeRef.current = null;
     _singletonEpisode = null;
-    _notifySingleton();
     setTransport('idle');setSleepFading(false);setProgressError(null);
-    clearEndSleep();
+    clearSleep();
     setPosition(0);
     setDuration(0);
     setIsExpanded(false);
     setError(null);
-    if (sleepTimerRef.current) {
-      clearInterval(sleepTimerRef.current);
-      sleepTimerRef.current = null;
-    }
-    setSleepTimerMinState(null);
-    setSleepRemainingSec(0);
     if (typeof navigator !== 'undefined' && navigator.mediaSession) {
       navigator.mediaSession.metadata = null;
       navigator.mediaSession.playbackState = 'none';
     }
-  }, [upsertListenRow,cancelResume,setTransport,setProgressReady,clearEndSleep]);
+  }, [upsertListenRow,cancelResume,setTransport,setProgressReady]);
 
   // Speed control — cycles through SPEED_OPTIONS. Persists to localStorage
   // so the user's preferred rate sticks across sessions + new episodes.
@@ -563,67 +633,20 @@ export function PodcastPlayerProvider({ children }) {
   // the last SLEEP_FADE_SEC and only then pause. `sleepFading` is exposed so the UI can fold
   // the flora closed as it goes. Volume is always restored (on end, on cancel, on unmount).
   const setSleepTimer = useCallback((min) => {
-    clearEndSleep();
-    // Clear any existing interval first.
-    if (sleepTimerRef.current) {
-      clearInterval(sleepTimerRef.current);
-      sleepTimerRef.current = null;
-    }
-    const restoreVolume = () => { const a = audioRef.current; if (a) { try { a.volume = 1; } catch { /* noop */ } } };
-    restoreVolume();
-    if (!min || min <= 0) {
-      setSleepTimerMinState(null);
-      setSleepRemainingSec(0);
-      setSleepFading(false);
-      restoreVolume();   // cancelling mid-fade must not leave her audio quiet
-      return;
-    }
-    setSleepTimerMinState(min);
-    setSleepRemainingSec(Math.floor(min * 60));
-    setSleepFading(false);
-    sleepTimerRef.current = setInterval(() => {
-      setSleepRemainingSec((prev) => {
-        const next = prev - 1;
-        const a = audioRef.current;
-        if (next <= 0) {
-          // Faded to nothing — now pause, clear, and restore the volume for next time.
-          clearInterval(sleepTimerRef.current);
-          sleepTimerRef.current = null;
-          if (a) { try { a.pause(); } catch { /* noop */ } }
-          restoreVolume();
-          setSleepTimerMinState(null);
-          setSleepFading(false);
-          return 0;
-        }
-        // The last stretch: ease the volume down instead of cutting it.
-        if (next <= SLEEP_FADE_SEC) {
-          setSleepFading(true);
-          if (a) { try { a.volume = Math.max(0, Math.min(1, next / SLEEP_FADE_SEC)); } catch { /* noop */ } }
-        }
-        return next;
-      });
-    }, 1000);
-  }, [clearEndSleep]);
-
-  const setSleepAtEnd = useCallback(() => {
-    if (sleepTimerRef.current) { clearInterval(sleepTimerRef.current); sleepTimerRef.current = null; }
-    sleepAtEndRef.current = true;
-    setSleepAtEndState(true);
-    setSleepTimerMinState(null);
-    setSleepRemainingSec(0);
-    setSleepFading(false);
-    const a = audioRef.current;
-    if (a) { try { a.volume = 1; } catch { /* iOS may own volume */ } }
+    clearSleep();
+    if (!Number.isFinite(min) || min <= 0) return;
+    _sleep = {
+      minutes: min,
+      deadline: Date.now() + min * 60000,
+      interval: setInterval(tickSleep, 1000),
+    };
+    tickSleep();
   }, []);
 
-  // Clean up the sleep timer interval on unmount.
-  useEffect(() => () => {
-    if (sleepTimerRef.current) {
-      clearInterval(sleepTimerRef.current);
-      sleepTimerRef.current = null;
-    }
-    // The audio survives this provider. A cancelled fade must not leave it quiet.
-    if (_singletonAudio) { try { _singletonAudio.volume = 1; } catch { /* iOS may own volume */ } }
+  const setSleepAtEnd = useCallback(() => {
+    clearSleep();
+    _sleep = { atEnd: true };
+    setSleepAtEndState(true);
   }, []);
 
   // Apply playback rate whenever audio element changes (covers initial mount).
@@ -633,7 +656,38 @@ export function PodcastPlayerProvider({ children }) {
     playbackRateRef.current = playbackRate;
   }, [playbackRate]);
 
-  controlsRef.current = {play,pause,seek,seekBy};
+  controlsRef.current = {play,pause,seek,seekBy,clearAccount: () => close(false)};
+  useEffect(() => {
+    const discard = () => {
+      _pendingPositions.clear();
+      controlsRef.current?.clearAccount();
+    };
+    window.addEventListener('fw_account_changed', discard);
+    return () => window.removeEventListener('fw_account_changed', discard);
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const verify = async () => {
+      const episode = currentEpisodeRef.current;
+      const uid = episodeOwnerRef.current;
+      if (!episode || !uid || document.hidden) return;
+      const intent = _singletonIntent;
+      try {
+        const actual = await freshOwner();
+        if (alive && intent === _singletonIntent && currentEpisodeRef.current === episode && actual !== uid) {
+          controlsRef.current?.clearAccount();
+        }
+      } catch { /* account recovery is handled by the shell */ }
+    };
+    if (_singletonEpisode) verify();
+    document.addEventListener('visibilitychange', verify);
+    window.addEventListener('pageshow', verify);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', verify);
+      window.removeEventListener('pageshow', verify);
+    };
+  }, []);
   // Playback ticks only belong to the active clock. Cards, the Listen ranking
   // and the mini player need transport changes, even while browsing elsewhere.
   const transport = useMemo(() => ({

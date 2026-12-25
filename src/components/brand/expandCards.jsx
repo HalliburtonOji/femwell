@@ -47,9 +47,11 @@ import { OXBLOOD } from "@/components/brand/SliderKit";
 import { base44 } from "@/api/base44Client";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 import { Link, useInRouterContext } from "react-router-dom";
-import { playableEpisode, episodeSourceUrl } from "@/components/lifestyle/listen/episode";
+import { playableEpisode, episodeSourceUrl, episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
+import { withTimeout } from "@/utils/safeEntity";
 import ReadingColumn from "@/components/brand/ReadingColumn";
 import FloraCover from "@/components/brand/FloraCover";
+import { FloraVisualiser } from "./FloraVisualiser";
 import FocusedLifestyleSheet, { FocusedText, firstSentences } from "@/components/lifestyle-elite/FocusedLifestyleSheet";
 import ReadStoryVoice from "@/components/lifestyle-elite/ReadStoryVoice";
 import { isCurrentEditorialNews } from "@/data/lifestyleEditorialDrafts";
@@ -335,60 +337,7 @@ function SummaryBlock({ text, accent }) {
   );
 }
 
-// ── §2 THE FLORA VISUALISER — our living-ecosystem answer to a bar meter. A row of
-// stems topped with blooms that SWAY + PULSE while audio plays, each on its own seeded
-// phase so it breathes like a meadow, not an equaliser. Pure CSS animation (GPU-cheap,
-// zero JS loop) with `animationPlayState` tied to playback; reduced-motion → it rests.
-const VIZ_KEYS = `
-@keyframes fwVizStem{0%{transform:scaleY(.5)}100%{transform:scaleY(1)}}
-@keyframes fwVizBloom{0%{transform:scale(.78) rotate(-7deg)}100%{transform:scale(1.14) rotate(7deg)}}
-@media (prefers-reduced-motion:reduce){.fw-viz-stem,.fw-viz-bloom{animation:none!important}}
-`;
-function MiniBloom({ size = 11, color, accent }) {
-  const r = size / 2;
-  return (
-    <svg width={size} height={size} viewBox="0 0 20 20" style={{ display: "block", overflow: "visible" }} aria-hidden>
-      {[0, 72, 144, 216, 288].map((a) => (
-        <ellipse key={a} cx="10" cy="5.6" rx="3.1" ry="4.4" fill={color} opacity="0.92" transform={`rotate(${a} 10 10)`} />
-      ))}
-      <circle cx="10" cy="10" r="2.4" fill={accent} />
-    </svg>
-  );
-}
-// `fading` — the sleep timer's final ramp: the meadow visibly FOLDS CLOSED over the same
-// ~20s the volume eases away, so the ending is watched, not suffered.
-export function FloraVisualiser({ playing, height = 66, fading = false }) {
-  // oxblood · gold · sage · cream — the brand's own palette, not a rainbow
-  const STEMS = [
-    { h: 0.42, c: T.sage, a: T.gold, d: 1.55, p: -0.2 },
-    { h: 0.68, c: T.gold, a: OXBLOOD, d: 1.15, p: -0.9 },
-    { h: 0.92, c: OXBLOOD, a: T.gold, d: 1.35, p: -0.45 },
-    { h: 0.6, c: T.sage, a: T.gold, d: 1.7, p: -1.3 },
-    { h: 0.8, c: T.gold, a: OXBLOOD, d: 1.25, p: -0.6 },
-    { h: 0.5, c: T.crimson, a: T.gold, d: 1.45, p: -1.05 },
-    { h: 0.72, c: T.sage, a: OXBLOOD, d: 1.6, p: -0.3 },
-  ];
-  return (
-    <div aria-hidden style={{
-      display: "flex", alignItems: "flex-end", justifyContent: "center", gap: 9, height, padding: "0 4px",
-      transformOrigin: "bottom", transform: fading ? "scaleY(0.45)" : "scaleY(1)", opacity: fading ? 0.4 : 1,
-      transition: fading ? "transform 20s linear, opacity 20s linear" : "transform .4s ease, opacity .4s ease",
-    }}>
-      <style>{VIZ_KEYS}</style>
-      {STEMS.map((s, i) => {
-        const run = playing ? "running" : "paused";
-        return (
-          <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" }}>
-            <span className="fw-viz-bloom" style={{ lineHeight: 0, transformOrigin: "center bottom", animation: `fwVizBloom ${s.d}s ease-in-out ${s.p}s infinite alternate`, animationPlayState: run }}>
-              <MiniBloom size={12} color={s.c} accent={s.a} />
-            </span>
-            <span className="fw-viz-stem" style={{ width: 2.5, height: Math.round(height * s.h), borderRadius: 999, background: `linear-gradient(180deg, ${s.c}, ${T.sage}66)`, transformOrigin: "bottom", animation: `fwVizStem ${s.d}s ease-in-out ${s.p}s infinite alternate`, animationPlayState: run }} />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+export { FloraVisualiser } from "./FloraVisualiser";
 
 const fmtTime = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
 
@@ -428,22 +377,36 @@ export function FloraAudio({ src, label, accent, initialDuration = 0, item = {},
   const [localDur, setLocalDur] = useState(initialDuration);
   const [err, setErr] = useState(false);
 
-  const isThis = !!player && player.currentEpisode?.id === item.id;
   const episode = playableEpisode(item,src,initialDuration,label);
+  const isThis = !!player?.currentEpisode && player.currentEpisode.id === episode.id &&
+    player.currentEpisode.audio_url === episode.audio_url;
   const externalUrl = episodeSourceUrl(episode);
   const playerError = isThis && player.error;
   const busy = isThis && ['loading','buffering'].includes(player.playbackStatus);
   const playing = player ? (isThis && player.isPlaying) : localPlaying;
   const dur = player ? (isThis ? (player.duration || initialDuration) : initialDuration) : localDur;
 
-  const toggle = () => {
+  const toggle = async () => {
     if (player) {
       if (isThis) { player.togglePlay(); return; }
-      player.play(episode);
+      setErr(false);
+      const started = await player.play(episode);
+      if (started === false) setErr(true);
       return;
     }
     const a = ref.current; if (!a) return;
-    if (a.paused) { a.play().then(() => setLocalPlaying(true)).catch(() => setErr(true)); }
+    if (a.paused) {
+      setErr(false);
+      try {
+        const owner = episodeOwner(episode);
+        if (owner === false || (owner && (await base44.auth.me({ fresh: true }))?.id !== owner)) throw new Error("Owner changed");
+        if (ref.current !== a || !mediaUrl(src)) return;
+        window.dispatchEvent(new Event("fw-audio-start"));
+        if (a.getAttribute("src") !== src) a.src = src;
+        await a.play();
+        if (ref.current === a && !a.paused) setLocalPlaying(true);
+      } catch { if (ref.current === a) setErr(true); }
+    }
     else { a.pause(); setLocalPlaying(false); }
   };
 
@@ -464,11 +427,12 @@ export function FloraAudio({ src, label, accent, initialDuration = 0, item = {},
           want to READ the sleep story instead of hearing it. */}
       {(playerError || err) && <p role="alert" style={{fontFamily:UI,fontSize:13,lineHeight:1.5,margin:'10px 0 0',color:T.ink}}>{playerError || 'This one didn’t play.'} {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer" style={{color:accent}}>Open episode</a>}</p>}
       {episode.transcript && <TranscriptDisclosure text={episode.transcript} accent={accent} focused={focused} />}
-      {!player && <audio ref={ref} src={src} preload="none"
+      {!player && <audio ref={ref} src={episodeOwner(episode) === null ? mediaUrl(src) || undefined : undefined} preload="none"
+        onPause={() => setLocalPlaying(false)}
         onLoadedMetadata={(e) => setLocalDur(e.currentTarget.duration)}
         onTimeUpdate={(e) => setLocalT(e.currentTarget.currentTime)}
         onEnded={() => { setLocalPlaying(false); setLocalT(0); }}
-        onError={() => setErr(true)} />}
+        onError={() => { setErr(true); setLocalPlaying(false); }} />}
     </div>
   );
 }
@@ -503,13 +467,51 @@ function TranscriptDisclosure({ text, accent, focused = false }) {
 //    range-fetch per card on her mobile data). We render NO <video> at all until she taps —
 //    and then `preload="none"`. The FloraCover poster is generative SVG: zero fetch.
 const isRemote = (u) => { try { return new URL(u, window.location.href).origin !== window.location.origin; } catch { return false; } };
-export function FloraVideo({ src, item, accent }) {
+function useWatchPlayback(item, source) {
   const [started, setStarted] = useState(false);
-  const [err, setErr] = useState(false);
-  if (err) return null;
+  const [error, setError] = useState(false);
+  const request = useRef(0);
+  const stop = () => { request.current += 1; setStarted(false); };
+  useEffect(() => {
+    setStarted(false);
+    setError(false);
+    return () => { request.current += 1; };
+  }, [source, item.id]);
+  useEffect(() => {
+    if (!started) return;
+    const interrupt = event => { if (event.detail !== request) stop(); };
+    window.addEventListener("fw-audio-start", interrupt);
+    window.addEventListener("fw-video-start", interrupt);
+    window.addEventListener("pagehide", interrupt);
+    return () => {
+      window.removeEventListener("fw-audio-start", interrupt);
+      window.removeEventListener("fw-video-start", interrupt);
+      window.removeEventListener("pagehide", interrupt);
+    };
+  }, [started]);
+  const play = async () => {
+    const ticket = ++request.current;
+    const owner = episodeOwner(item);
+    setError(false);
+    try {
+      if (!source || owner === false) throw new Error("Video unavailable");
+      if (owner && (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id !== owner) throw new Error("Owner changed");
+      if (ticket !== request.current) return;
+      window.dispatchEvent(new CustomEvent("fw-video-start", { detail: request }));
+      setStarted(true);
+    } catch {
+      if (ticket === request.current) setError(true);
+    }
+  };
+  const fail = () => { stop(); setError(true); };
+  return { started, error, play, fail };
+}
+
+export function FloraVideo({ src, item, accent }) {
+  const { started, error, play, fail } = useWatchPlayback(item, mediaUrl(src));
   if (started) {
     return (
-      <video src={src} controls autoPlay playsInline preload="none" loading="lazy" onError={() => setErr(true)}
+      <video src={src} controls autoPlay playsInline preload="none" loading="lazy" onError={fail}
         crossOrigin={item.captionsSrc && isRemote(item.captionsSrc) ? "anonymous" : undefined}
         style={{ width: "100%", maxHeight: 260, borderRadius: 16, display: "block", background: T.ink, border: `1px solid ${T.paperDeep}` }}>
         {item.captionsSrc && <track default kind="captions" srcLang={item.captionsLang || "en"} label={item.captionsLabel || "English"} src={item.captionsSrc} />}
@@ -517,14 +519,14 @@ export function FloraVideo({ src, item, accent }) {
     );
   }
   return (
-    <button onClick={() => setStarted(true)} aria-label="Play" className="fw-ce-press" style={{ position: "relative", width: "100%", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 16, overflow: "hidden", cursor: "pointer", display: "block", background: "transparent" }}>
+    <><button onClick={play} aria-label={error ? "Retry video" : "Play"} className="fw-ce-press" style={{ position: "relative", width: "100%", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 16, overflow: "hidden", cursor: "pointer", display: "block", background: "transparent" }}>
       <FloraCover title={item.title} category={item.category} colorway={item.cw} seed={`${item.id}-poster`} height={180} radius={0} showTitle={false} idx={`vpost-${item.id}`} />
       <span style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", background: "rgba(28,20,12,0.16)" }}>
         <span style={{ width: 60, height: 60, borderRadius: 999, background: "rgba(244,239,227,0.94)", border: `1px solid ${accent}`, display: "grid", placeItems: "center", boxShadow: "0 6px 20px rgba(58,44,26,0.28)" }}>
           <Play size={26} color={accent} style={{ marginLeft: 3 }} />
         </span>
       </span>
-    </button>
+    </button>{error && <p role="alert">This video couldn’t play. Try again.</p>}</>
   );
 }
 
@@ -544,10 +546,12 @@ export function FloraVideo({ src, item, accent }) {
 //    today. We treat unknown as playable and only honour an explicit `false`. YouTube itself
 //    degrades gracefully with its own "watch on YouTube" if a video ever refuses to embed.
 export function FloraYouTube({ videoId, item, accent }) {
-  const [started, setStarted] = useState(false);
+  const valid = /^[A-Za-z0-9_-]{11}$/.test(videoId) && item.is_embeddable !== false && item._raw?.is_embeddable !== false;
+  const { started, error, play, fail } = useWatchPlayback(item, valid ? videoId : null);
   if (started) {
     return (
       <iframe
+        onError={fail}
         src={`https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1&playsinline=1`}
         title={item.title || "Video"} loading="lazy" allowFullScreen
         allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
@@ -556,7 +560,7 @@ export function FloraYouTube({ videoId, item, accent }) {
     );
   }
   return (
-    <button onClick={() => setStarted(true)} aria-label={`Play ${item.title || "video"}`} className="fw-ce-press"
+    <><button onClick={play} aria-label={`Play ${item.title || "video"}`} className="fw-ce-press"
       style={{ position: "relative", width: "100%", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 16, overflow: "hidden", cursor: "pointer", display: "block", background: "transparent" }}>
       <FloraCover title={item.title} category={item.category} colorway={item.cw} seed={`${item.id}-poster`} height={180} radius={0} showTitle={false} idx={`ypost-${item.id}`} />
       <span style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", background: "rgba(28,20,12,0.16)" }}>
@@ -564,7 +568,7 @@ export function FloraYouTube({ videoId, item, accent }) {
           <Play size={26} color={accent} style={{ marginLeft: 3 }} />
         </span>
       </span>
-    </button>
+    </button>{error && <p role="alert">This video couldn’t open. Try again.</p>}</>
   );
 }
 

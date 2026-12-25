@@ -11,8 +11,13 @@ export default function AccountResume({ children }) {
   const [state, setState] = useState("ready");
   const dialog = useRef(null);
   const retry = useRef(null);
+  const previousOwner = useRef(owner);
 
   useLayoutEffect(() => {
+    if (previousOwner.current && previousOwner.current !== owner) {
+      window.dispatchEvent(new Event("fw_account_changed"));
+    }
+    previousOwner.current = owner;
     if (!owner) return;
     let request = 0;
     let checking = false;
@@ -31,7 +36,10 @@ export default function AccountResume({ children }) {
         if (account?.error || account?.ok === false || account?.success === false || !account?.id) {
           throw new Error("Account unavailable");
         }
-        if (request === current) setState(account?.id === owner ? "ready" : "changed");
+        if (request === current) {
+          if (account.id !== owner) window.dispatchEvent(new Event("fw_account_changed"));
+          setState(account.id === owner ? "ready" : "changed");
+        }
       } catch {
         if (request === current) setState("failed");
       } finally {
