@@ -55,6 +55,7 @@ export function baseCompanion(userId) {
 // entity upsert — never awaited on the interaction path, so a slow/hung backend never blocks
 // or breaks the companion (see [[base44-fetch-no-timeout-hangs]]). Reads are guarded + fail-open.
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
 
 const keyFor = (userId) => "fw_companion_" + hash(userId);
 function read(userId) { try { return JSON.parse(localStorage.getItem(keyFor(userId)) || "{}") || {}; } catch { return {}; } }
@@ -66,12 +67,13 @@ const rowIdCache = {};
 // HYDRATE from the entity (call once on mount). Merges server state into the local cache —
 // name/formKey from the server, tendedAt = the later of the two — so choices made on another
 // device appear here. Fail-open: any error just leaves the local cache untouched.
-export async function loadCompanionState(userId) {
+export async function loadCompanionState(userId, suppliedRow) {
   if (!userId) return false;
   try {
-    const rows = await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1).catch(() => []);
-    const row = Array.isArray(rows) && rows[0];
-    if (!row) return false;
+    const row = suppliedRow === undefined
+      ? (await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1))?.[0]
+      : suppliedRow;
+    if (!row?.id || row.user_id !== userId) return false;
     rowIdCache[userId] = row.id;
     const ov = read(userId);
     const localT = ov.tendedAt ? Date.parse(ov.tendedAt) : 0;
@@ -80,11 +82,50 @@ export async function loadCompanionState(userId) {
       name: row.name || ov.name || "",
       formKey: row.form_key || ov.formKey || "",
       tendedAt: (remoteT >= localT ? row.tended_at : ov.tendedAt) || null,
-      tendNote: (remoteT >= localT ? row.tended_note : ov.tendNote) || ov.tendNote || "",
+      tendNote: (remoteT >= localT ? row.tended_note : ov.tendNote) ?? "",
     };
     write(userId, merged);
     return true;
   } catch { return false; }
+}
+
+// The Garden shell reads one owned image of the companion for its identity,
+// milestones and all visible editors. Failed reads never authorise a create.
+export async function readCompanionRow(userId) {
+  if (!userId) throw new Error("Account unavailable");
+  const rows = await withTimeout(base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1), 6000, "Companion");
+  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== userId)) throw new Error("Companion unavailable");
+  return rows[0] || null;
+}
+
+export async function saveGardenCompanion(userId, action, value) {
+  const account = async () => {
+    if ((await withTimeout(base44.auth.me(), 4000, "Account"))?.id !== userId) throw new Error("Account changed");
+  };
+  await account();
+  const row = await readCompanionRow(userId);
+  const text = String(value ?? "").trim();
+  const fields = action === "rename" ? { name: text.slice(0, 40) }
+    : action === "reshape" && FORMS.some(form => form.key === text) ? { form_key: text }
+    : action === "tend" ? { tended_at: new Date().toISOString(), tended_note: text.slice(0, 120) } : null;
+  if (!fields) throw new Error("Invalid companion choice");
+  const matches = saved => saved?.id && saved.user_id === userId &&
+    Object.entries(fields).every(([key, val]) => saved[key] === val);
+  await account();
+  const writeRequest = row
+    ? base44.entities.CompanionState.update(row.id, fields)
+    : base44.entities.CompanionState.create({ user_id: userId, ...fields });
+  const response = await withTimeout(writeRequest, 6000, "Saving companion").catch(() => null);
+  const confirmed = matches(response) ? response : await readCompanionRow(userId);
+  if (!matches(confirmed) || (row && row.id !== confirmed.id)) throw new Error("Change unconfirmed");
+  await account();
+  const local = read(userId);
+  if (action === "rename") local.name = fields.name;
+  if (action === "reshape") local.formKey = fields.form_key;
+  if (action === "tend") { local.tendedAt = fields.tended_at; local.tendNote = fields.tended_note; }
+  rowIdCache[userId] = confirmed.id;
+  write(userId, local);
+  return true;
 }
 
 // WRITE-THROUGH upsert — fire-and-forget, guarded. Never awaited by the caller's UI path.

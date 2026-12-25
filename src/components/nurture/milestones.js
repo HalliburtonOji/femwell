@@ -87,12 +87,13 @@ function persist(userId, keys) {
 // HYDRATE from the entity (fail-open). Merges any server-side milestone keys into the
 // local cache (union — a rare bloom, once grown, is never taken away). Returns true if
 // the local set changed, so the caller can re-render.
-export async function loadMilestones(userId) {
+export async function loadMilestones(userId, suppliedRow) {
   if (!userId) return false;
   try {
-    const rows = await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1).catch(() => []);
-    const row = Array.isArray(rows) && rows[0];
-    if (!row) return false;
+    const row = suppliedRow === undefined
+      ? (await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1))?.[0]
+      : suppliedRow;
+    if (!row?.id || row.user_id !== userId) return false;
     rowIdCache[userId] = row.id;
     const remote = Array.isArray(row.milestones) ? row.milestones.filter((k) => BY_KEY[k]) : [];
     const before = localMilestones(userId);
