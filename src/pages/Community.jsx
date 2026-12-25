@@ -3310,7 +3310,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   const safety = useMemo(() => ({ blocked, ready, refresh }), [blocked, ready, refresh]);
   useEffect(() => {
     let active = true;
-    setAccess("loading");
+    setAccess(user?.id ? "refreshing" : "loading");
     setPosts([]);
     const start = async () => {
       try {
@@ -3324,6 +3324,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
         setUser(owner);
         setBlocked(new Set(hashes));
         setAccess("ready");
+        if (user?.id === owner.id) return;
         readProfileRows(owner.id).then(profiles => {
           if (!active) return;
           const selected = pickProfile(profiles.filter(row => row?.user_id === owner.id));
@@ -3394,7 +3395,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ }
   }, [navigate]);
 
-  if (!ready) return <div className="fw-clean fw-community" style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }}>
+  if (access === "failed" || access === "loading") return <div className="fw-clean fw-community" style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }}>
     <style>{CLEAN_CSS}{COMMUNITY_CSS}</style>
     {access === "failed" ? <p role="alert">Your Community settings couldn’t load. <button onClick={refresh}>Try again</button></p>
       : <p role="status">Opening Community…</p>}
@@ -3475,7 +3476,11 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       {crisis && <CrisisSheet onClose={() => setCrisis(false)} />}
       {shareTo && <ShareToSheet user={user} onCrisis={() => setCrisis(true)} onClose={() => setShareTo(false)} />}
       {letterOpen && <SealedLetterComposeSheet open onClose={() => setLetterOpen(false)} onSealed={() => setLetterOpen(false)} />}
-      {connectOpen && <ConnectPrefsSheet user={user} onClose={() => setConnectOpen(false)} />}
+      {connectOpen && <ConnectPrefsSheet user={user} onClose={() => {
+        setConnectOpen(false);
+        const target = openFrom.current;
+        requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+      }} />}
       <CommunityHubSheet open={hubOpen} onClose={() => setHubOpen(false)} onSelect={onHubSelect} />
     </div>
     </CommunitySafetyContext.Provider>
