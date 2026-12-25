@@ -4,12 +4,14 @@
 // the existing doors/tabs. Witness/Phase Twin live on the Journal side, so they deep-link there.
 // No emoji; Lucide only.
 
+import { useId, useLayoutEffect, useRef } from "react";
 import {
   X, Waves, MessageCircle, Users, HeartHandshake, BookOpen, Dices,
   Heart, Briefcase, Sparkles, Moon, Stethoscope, Eye, HelpCircle,
 } from "lucide-react";
-import { T, UI, HAND, PRESS, useEscape } from "@/components/journal/Editorial";
-import { useScrollLock } from "@/utils/useScrollLock";
+import { C, CLEAN_BG } from "@/components/brand/cleanTokens";
+import { UI, HAND } from "@/components/journal/Editorial";
+import JournalDialog from "@/components/journal/JournalDialog";
 import { TWIN_ENABLED } from "@/components/journal/twin/twinConfig";
 
 // id values are Community view keys, except witness/twin which route to the Journal.
@@ -31,39 +33,52 @@ const AREAS = [
 ];
 
 export default function CommunityHubSheet({ open, onClose, onSelect }) {
-  useEscape(open ? onClose : null);
-  useScrollLock(open);   // lock background scroll while the switcher is open
-  if (!open) return null;
-  return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 90, background: "rgba(51,41,28,0.45)", display: "flex", alignItems: "flex-end" }}>
-      <div
-        role="dialog" aria-modal="true" aria-label="Community menu"
-        onClick={(e) => e.stopPropagation()}
-        style={{ background: T.paperHi, width: "100%", borderRadius: "18px 18px 0 0", padding: "20px 16px 36px", maxHeight: "82vh", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: "var(--fw-sheet-safe)" }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20, paddingBottom: 14, borderBottom: `1px solid ${T.paperDeep}` }}>
-          <div>
-            <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.5, textTransform: "uppercase", color: T.muted, marginBottom: 2 }}>Your Community</div>
-            <div style={{ fontFamily: HAND, fontSize: 22, fontWeight: 700, color: T.ink, textShadow: PRESS }}>Jump to</div>
-          </div>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 4, display: "inline-flex" }}>
-            <X size={20} />
-          </button>
-        </div>
+  const opener = useRef(null);
+  const descriptionId = useId();
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-          {AREAS.map((a) => {
-            const Ic = a.icon;
-            return (
-              <button key={a.id} onClick={() => { onSelect(a.id); onClose(); }} style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "16px 14px", textAlign: "left", cursor: "pointer", transition: "background 0.15s" }}>
-                <div style={{ marginBottom: 8 }}><Ic size={20} style={{ color: T.gold }} /></div>
-                <div style={{ fontFamily: HAND, fontWeight: 700, fontSize: 17, color: T.ink, textShadow: PRESS, marginBottom: 2, lineHeight: 1.2 }}>{a.label}</div>
-                <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.4 }}>{a.sub}</div>
-              </button>
-            );
-          })}
+  // The shared Jump to button lives outside the Radix root.
+  useLayoutEffect(() => {
+    if (open) opener.current = document.activeElement;
+  }, [open]);
+
+  if (!open) return null;
+
+  function restoreFocus() {
+    const target = opener.current;
+    if (target?.isConnected && document.activeElement === document.body) {
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <JournalDialog title="Community menu" onClose={onClose} restoreFocus={restoreFocus}
+      style={{ ...CLEAN_BG, padding: "20px 16px", maxHeight: "82dvh" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+        <div>
+          <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, letterSpacing: 1.5, textTransform: "uppercase", color: C.slate }}>Your Community</div>
+          <h2 style={{ fontFamily: HAND, fontSize: 26, lineHeight: 1.2 }}>Jump to</h2>
         </div>
+        <button type="button" onClick={onClose} aria-label="Close"
+          style={{ display: "grid", placeItems: "center", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: "50%", cursor: "pointer", color: C.ink }}>
+          <X size={20} aria-hidden="true" />
+        </button>
       </div>
-    </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+        {AREAS.map(({ id, icon: Icon, label, sub }) => (
+          <button key={id} type="button" aria-label={label} aria-describedby={`${descriptionId}-${id}`}
+            onClick={() => { onSelect(id); onClose(); }}
+            style={{
+              background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 12,
+              padding: "14px 12px", textAlign: "left", cursor: "pointer",
+              display: "flex", alignItems: "flex-start", flexDirection: "column", gap: 6,
+            }}>
+            <Icon size={20} aria-hidden="true" style={{ color: C.slate }} />
+            <span style={{ fontFamily: HAND, fontWeight: 600, fontSize: 19, color: C.ink, lineHeight: 1.2 }}>{label}</span>
+            <span id={`${descriptionId}-${id}`} style={{ fontFamily: UI, fontSize: 13, color: C.slate, lineHeight: 1.4 }}>{sub}</span>
+          </button>
+        ))}
+      </div>
+    </JournalDialog>
   );
 }

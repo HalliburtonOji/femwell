@@ -2,71 +2,109 @@
 // replied / your turn / a new message). In-app markers stay the primary path — this is best-effort.
 // On iOS-not-installed, web push can't work, so we show a soft, DISMISSIBLE "add to home screen" nudge
 // instead of a permission prompt that would do nothing. Never nags: dismissal is remembered.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { Bell, BellOff, Share, X } from "lucide-react";
-import { T, UI } from "@/components/journal/Editorial";
+import { UI } from "@/components/journal/Editorial";
+import { C, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { pushSupported, iosNeedsInstall, isPushOn, enablePush, disablePush, notifyPermission } from "./push";
 
-const SAGE = "#5F7A56";
-const OXBLOOD = "#7A1A12";
 const NUDGE_KEY = "fw_ios_install_nudge_dismissed";
+const panel = { background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "12px 14px", fontFamily: UI };
+const caption = { fontSize: 14, fontWeight: 600, lineHeight: 1.4, color: C.slate };
+const control = { minHeight: 44, minWidth: 44, padding: 0, display: "grid", placeItems: "center", background: "transparent", border: "none", flexShrink: 0 };
 
 export default function NotifyOptIn({ user }) {
-  const [on, setOn] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
   const [nudgeDismissed, setNudgeDismissed] = useState(() => { try { return localStorage.getItem(NUDGE_KEY) === "1"; } catch { return false; } });
-
-  useEffect(() => { isPushOn().then(setOn).catch(() => {}); }, []);
 
   // iOS, not installed → the gentle install nudge (not a dead toggle)
   if (iosNeedsInstall()) {
     if (nudgeDismissed) return null;
     return (
-      <div style={{ position: "relative", background: `${SAGE}12`, border: `1px solid ${SAGE}44`, borderRadius: 12, padding: "13px 14px" }}>
-        <button onClick={() => { try { localStorage.setItem(NUDGE_KEY, "1"); } catch { /* ignore */ } setNudgeDismissed(true); }}
-          aria-label="Dismiss" style={{ position: "absolute", top: 8, right: 8, background: "transparent", border: "none", cursor: "pointer", color: T.muted }}><X size={16} /></button>
+      <div className="fw-clean" style={panel}>
+        <style>{CLEAN_CSS}</style>
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <Bell size={15} color={SAGE} />
-          <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink }}>Want a gentle nudge when someone replies?</div>
+          <Bell size={18} color={C.slate} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <div style={{ ...caption, color: C.ink, flex: 1 }}>Want a gentle nudge when someone replies?</div>
+          <button type="button" onClick={() => { try { localStorage.setItem(NUDGE_KEY, "1"); } catch { /* ignore */ } setNudgeDismissed(true); }}
+            aria-label="Dismiss home screen tip" style={{ ...control, cursor: "pointer", color: C.slate }}><X size={18} aria-hidden="true" /></button>
         </div>
-        <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5 }}>
-          On iPhone, add FemWell to your home screen first: tap <Share size={12} style={{ verticalAlign: "-1px" }} /> <b>Share</b>, then <b>Add to Home Screen</b>. Then you can turn nudges on here. No pressure — the in-app markers always show your turn.
+        <div style={caption}>
+          On iPhone, tap <Share size={14} aria-hidden="true" style={{ verticalAlign: "-1px" }} /> <b>Share</b>, then <b>Add to Home Screen</b>. Open FemWell from your home screen to turn nudges on here. The in-app markers always show your turn.
         </div>
       </div>
     );
   }
 
   if (!pushSupported()) return null; // silently absent where the browser can't do it
+  return <PushSwitch key={user?.id} user={user} />;
+}
+
+function PushSwitch({ user }) {
+  const descriptionId = useId();
+  const [on, setOn] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const blocked = notifyPermission() === "denied";
+  const unavailable = on === null || busy || blocked || !user?.id;
+
+  useEffect(() => {
+    let active = true;
+    isPushOn().then((subscribed) => {
+      if (active) setOn(subscribed);
+    }).catch(() => {
+      if (active) setMsg("We couldn't check nudges on this device. Reopen these settings to try again.");
+    }).finally(() => {
+      if (active) setChecking(false);
+    });
+    return () => { active = false; };
+  }, []);
 
   const toggle = async () => {
-    setBusy(true); setMsg("");
+    if (unavailable || notifyPermission() === "denied") return;
+    setBusy(true);
+    setMsg("");
     try {
-      if (on) { await disablePush(user); setOn(false); }
-      else {
-        const r = await enablePush(user);
-        if (r.ok) setOn(true);
-        else setMsg(r.reason === "denied" ? "Notifications are blocked in your browser settings." : "Couldn't turn nudges on just now.");
+      const result = on ? await disablePush(user) : await enablePush(user);
+      // The unsubscribe helper can resolve even when the device subscription remains.
+      if (!result?.ok || (on && await isPushOn())) {
+        setMsg(result?.reason === "denied" ? "Allow notifications in your browser settings to turn nudges on."
+          : `Couldn't turn nudges ${on ? "off" : "on"} just now. Please try again.`);
+        return;
       }
-    } finally { setBusy(false); }
+      setOn(!on);
+    } catch {
+      setMsg("Couldn't update nudges just now. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px 14px" }}>
+    <div className="fw-clean" style={panel}>
+      <style>{CLEAN_CSS}</style>
       <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
-        <span style={{ width: 32, height: 32, borderRadius: 999, background: `${SAGE}1F`, display: "grid", placeItems: "center", flexShrink: 0 }}>
-          {on ? <Bell size={16} color={SAGE} /> : <BellOff size={16} color={T.muted} />}
+        <span aria-hidden="true" style={{ width: 32, height: 32, borderRadius: 999, background: C.ground, display: "grid", placeItems: "center", flexShrink: 0 }}>
+          {on && !blocked ? <Bell size={18} color={C.crimson} /> : <BellOff size={18} color={C.slate} />}
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontFamily: UI, fontSize: 13.5, fontWeight: 700, color: T.ink }}>Gentle nudges</div>
-          <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, lineHeight: 1.4 }}>A quiet ping when someone replies or it's your turn. Off by default; in-app markers always show too.</div>
+          <div style={{ ...caption, color: C.ink }}>Gentle nudges</div>
+          <div id={descriptionId} style={caption}>A quiet ping on this device when someone replies or it's your turn. Off by default. In-app markers always show too.</div>
         </div>
-        <button disabled={busy || notifyPermission() === "denied"} onClick={toggle} role="switch" aria-checked={on}
-          style={{ flexShrink: 0, width: 46, height: 27, borderRadius: 999, border: "none", cursor: busy ? "default" : "pointer", background: on ? SAGE : T.paperDeep, position: "relative", transition: "background .2s" }}>
-          <span style={{ position: "absolute", top: 3, left: on ? 22 : 3, width: 21, height: 21, borderRadius: 999, background: "#fff", transition: "left .2s", boxShadow: "0 1px 3px rgba(0,0,0,0.25)" }} />
+        <button type="button" onClick={toggle} role="switch" aria-label="Gentle nudges" aria-describedby={descriptionId}
+          aria-checked={on === true && !blocked} aria-disabled={unavailable} aria-busy={busy || checking}
+          style={{ ...control, width: 48, cursor: unavailable ? "default" : "pointer" }}>
+          <span style={{ display: "flex", justifyContent: on && !blocked ? "flex-end" : "flex-start", width: 46, padding: 3, borderRadius: 999, background: on && !blocked ? C.crimson : C.slate }}>
+            <span style={{ width: 21, height: 21, borderRadius: 999, background: C.surface }} />
+          </span>
         </button>
       </div>
-      {msg && <p style={{ fontFamily: UI, fontSize: 11.5, color: OXBLOOD, margin: "8px 0 0" }}>{msg}</p>}
+      <div role="status" style={{ ...caption, color: C.ink }}>
+        {blocked ? "Notifications are blocked in your browser settings."
+          : !user?.id ? "Sign in to manage nudges."
+          : checking ? "Checking nudges on this device…"
+          : busy ? "Updating nudges…" : msg}
+      </div>
     </div>
   );
 }
