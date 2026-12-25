@@ -19,7 +19,7 @@ import { ArrowLeft, Moon, Feather, Sparkles, Wind, BookOpen, MessageCircle, Cale
 import { ExpandDetailCard, FocusedCardContents, decodeEntities } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet from "@/components/lifestyle-elite/FocusedLifestyleSheet";
 import { useAuth } from "@/lib/AuthContext";
-import { settingsAccount } from "@/components/profile/profileData";
+import { readSettingsProfile, settingsAccount } from "@/components/profile/profileData";
 import { withTimeout } from "@/utils/safeEntity";
 import { recordProgress } from "@/components/community/readingActivity";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
@@ -27,7 +27,6 @@ import { useGoodLifeKeep } from "@/components/lifestyle-elite/useGoodLifeKeep";
 import { chapterForDay, chapterForHer, fetchStoryChapters, isoDay, isChapterRead, markChapterRead } from "@/components/lifestyle/dailyStory";
 import "./GoodLifeRoomsClean.css";
 import { cwOf } from "@/components/brand/flora";
-import { pickProfile } from "@/utils/userProfile";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
 import { isClickbait } from "@/utils/clickbait";
@@ -77,6 +76,22 @@ const RITUALS = [
   "Put tomorrow's clothes out, then stop planning and let the evening be yours.",
 ];
 
+function verifiedSky(rows, owner, date) {
+  const bad = value => !value || value.error || value.failed || value.partial || value.partialFailure ||
+    value.ok === false || value.success === false || ["failed", "error", "partial"].includes(value.status);
+  if (!Array.isArray(rows) || bad(rows) || rows.length > 1) throw new Error("Sky unavailable");
+  if (!rows.length) return null;
+  const row = rows[0];
+  if (bad(row) || typeof row.id !== "string" || !row.id.trim() || row.user_id !== owner ||
+      (row.owner_id != null && row.owner_id !== owner) || row.reading_date !== date ||
+      row.hidden || row.is_hidden || row.removed || row.deleted || row.is_deleted || row.archived ||
+      row.visibility === "hidden" || (row.tags != null && (!Array.isArray(row.tags) ||
+        row.tags.some(tag => typeof tag === "string" && tag.startsWith("user:") && tag !== "user:" + owner)))) {
+    throw new Error("Sky unavailable");
+  }
+  return row;
+}
+
 export default function Tonight() {
   const { user } = useAuth();
   if (!user?.id) return <p role="status">Sign in to open Tonight.</p>;
@@ -92,52 +107,78 @@ function Evening({ ownerId }) {
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [storyStatus, setStoryStatus] = useState("loading");
   const [skyStatus, setSkyStatus] = useState("loading");
-  const [retryKey, setRetryKey] = useState(0);
+  const [storyRetry, setStoryRetry] = useState(0);
+  const [skyRetry, setSkyRetry] = useState(0);
+  const [itemsRetry, setItemsRetry] = useState(0);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded?.saveable === false ? null : expanded);
   const lav = cwOf("lavender").petal;
 
   useEffect(() => {
     let alive = true;
-    const load = async (read, show, status) => {
-      try {
-        const rows = await withTimeout(read(), 6000, "Tonight");
-        if (!alive) return;
-        await settingsAccount(ownerId);
-        if (!alive) return;
-        show(rows);
-        status?.("ready");
-      } catch {
-        if (alive) status?.("error");
-      }
-    };
-    const visible = row => row?.id && (!row.user_id || row.user_id === ownerId) &&
-      (!row.owner_id || row.owner_id === ownerId) &&
-      (!Array.isArray(row.tags) || row.tags.every(tag => typeof tag !== "string" || !tag.startsWith("user:") || tag === "user:" + ownerId));
-    settingsAccount(ownerId).then(user => {
+    setItemsStatus("loading");
+    withTimeout(goodLifePublishedCatalog(), 6000, "Tonight").then(rows => {
       if (!alive) return;
-      load(goodLifePublishedCatalog, rows => setItems(rows.filter(row => visible(row) && !isClickbait(row.title))
-        .map(row => ({ ...row, title: cleanTitle(row.title) }))), setItemsStatus);
-      load(fetchStoryChapters, rows => {
-        const chapters = rows.filter(visible);
-        const date = new Date();
-        const pick = chapterForDay(chapters, date);
-        setStory(chapterForHer(chapters, pick, date, ownerId));
-      }, setStoryStatus);
-      load(() => base44.entities.HoroscopeReading.filter({ user_id: ownerId }, "-reading_date", 1),
-        rows => setSky(rows.find(row => row?.user_id === ownerId && row.reading_date === isoDay()) || null), setSkyStatus);
-      load(() => base44.entities.UserProfile.filter({ user_id: ownerId }), rows => {
-        const profile = pickProfile(rows.filter(row => row?.user_id === ownerId));
-        const name = String(profile?.display_name || user.full_name || "").trim().split(/\s+/)[0] || "";
-        if (name && !/\d/.test(name) && name.length <= 16) setFirstName(name[0].toUpperCase() + name.slice(1));
-      });
+      setItems(rows.filter(row => !isClickbait(row.title)).map(row => ({ ...row, title: cleanTitle(row.title) })));
+      setItemsStatus("ready");
+    }).catch(() => { if (alive) setItemsStatus("error"); });
+    return () => { alive = false; };
+  }, [itemsRetry]);
+
+  useEffect(() => {
+    let alive = true;
+    settingsAccount(ownerId).then(async user => {
+      if (!alive) return;
+      const profile = await readSettingsProfile(ownerId);
+      const name = String(profile?.display_name || user.full_name || "").trim().split(/\s+/)[0];
+      if (alive && name && !/\d/.test(name) && name.length <= 16) setFirstName(name[0].toUpperCase() + name.slice(1));
+    }).catch(() => { if (alive) setFirstName(""); });
+    return () => { alive = false; };
+  }, [ownerId]);
+
+  useEffect(() => {
+    let alive = true;
+    setStoryStatus("loading");
+    settingsAccount(ownerId).then(async () => {
+      if (!alive) return;
+      const chapters = await fetchStoryChapters();
+      if (!alive) return;
+      await settingsAccount(ownerId);
+      if (!alive) return;
+      const date = new Date();
+      setStory(chapterForHer(chapters, chapterForDay(chapters, date), date, ownerId));
+      setStoryStatus("ready");
     }).catch(() => {
       if (!alive) return;
-      setItemsStatus("error");
+      setStory(null);
+      setExpanded(card => card?.type === "daily_story" ? null : card);
       setStoryStatus("error");
+    });
+    return () => { alive = false; };
+  }, [ownerId, storyRetry]);
+
+  useEffect(() => {
+    let alive = true;
+    const day = isoDay();
+    setSkyStatus("loading");
+    settingsAccount(ownerId).then(async () => {
+      if (!alive) return;
+      const rows = await withTimeout(base44.entities.HoroscopeReading.filter(
+        { user_id: ownerId, reading_date: day }, "-reading_date", 2,
+      ), 6000, "Tonight");
+      if (!alive) return;
+      await settingsAccount(ownerId);
+      if (!alive) return;
+      if (isoDay() !== day) throw new Error("Day changed");
+      setSky(verifiedSky(rows, ownerId, day));
+      setSkyStatus("ready");
+    }).catch(() => {
+      if (!alive) return;
+      setSky(null);
+      setExpanded(card => card?.kind === "Read · The night sky" ? null : card);
       setSkyStatus("error");
     });
     return () => { alive = false; };
-  }, [ownerId, retryKey]);
+  }, [ownerId, skyRetry]);
 
   const rituals = useMemo(() => rotateDaily(RITUALS, 4), []);
   const calmCards = useMemo(() => rotateDaily(
@@ -197,8 +238,8 @@ function Evening({ ownerId }) {
             {chapterCard ? <button type="button" onClick={() => setExpanded(chapterCard)}><BookOpen size={20}/><span><strong>Tonight's chapter</strong><small>{chapterCard.title} · {chapterCard.subtitle}</small></span><span aria-hidden="true">→</span></button> : <p>{storyStatus === "loading" ? "Finding tonight's chapter…" : storyStatus === "error" ? "The chapter didn't arrive." : "No chapter is published tonight."}</p>}
             {skyCard ? <button type="button" onClick={() => setExpanded(skyCard)}><Stars size={20}/><span><strong>Your sky tonight</strong><small>{skyCard.subtitle || "A little night sky"}</small></span><span aria-hidden="true">→</span></button> : <GoodLifeRouteLink href="/Lifestyle?section=sky"><Stars size={20}/><span><strong>Open Sky</strong><small>{skyStatus === "error" ? "Your reading didn't arrive here" : "Moon, stars and your reading"}</small></span><span aria-hidden="true">→</span></GoodLifeRouteLink>}
           </div>
-          {storyStatus === "error" && <div role="alert" className="fw-good-load-error">The chapter didn't arrive. <button type="button" onClick={() => { setStoryStatus("loading"); setRetryKey(x => x + 1); }}>Try again</button></div>}
-          {skyStatus === "error" && <div role="alert" className="fw-good-load-error">Your sky didn't arrive. <button type="button" onClick={() => { setSkyStatus("loading"); setRetryKey(x => x + 1); }}>Try again</button></div>}
+          {storyStatus === "error" && <div role="alert" className="fw-good-load-error">The chapter didn't arrive. <button type="button" onClick={() => { setStoryStatus("loading"); setStoryRetry(x => x + 1); }}>Try again</button></div>}
+          {skyStatus === "error" && <div role="alert" className="fw-good-load-error">Your sky didn't arrive. <button type="button" onClick={() => { setSkyStatus("loading"); setSkyRetry(x => x + 1); }}>Try again</button></div>}
         </Section>
 
         <details className="fw-good-library"><summary>More ways to wind down · calm listens and reads <span aria-hidden="true">+</span></summary>
@@ -206,7 +247,7 @@ function Evening({ ownerId }) {
           <Section Icon={Wind} title="Something calm to end on" accent={cwOf("sage").petal}>
             <Shelf room="tonight" cards={calmCards} onOpen={setExpanded} empty={itemsStatus === "loading" ? "Finding calm reads…" : itemsStatus === "error" ? "" : "No calm piece just now."}/>
           </Section>
-          {itemsStatus === "error" && <div role="alert" className="fw-good-load-error">The calm reads didn't arrive. <button type="button" onClick={() => { setItemsStatus("loading"); setRetryKey(x => x + 1); }}>Try again</button></div>}
+          {itemsStatus === "error" && <div role="alert" className="fw-good-load-error">The calm reads didn't arrive. <button type="button" onClick={() => { setItemsStatus("loading"); setItemsRetry(x => x + 1); }}>Try again</button></div>}
         </details>
 
         <details className="fw-good-library"><summary>Elsewhere tonight · Jess, Journal, Planner <span aria-hidden="true">+</span></summary>
@@ -218,7 +259,7 @@ function Evening({ ownerId }) {
         </details>
       </div>
       {expanded?.type === "daily_story" ? <NightChapter item={expanded} ownerId={ownerId}
-        onClose={() => setExpanded(null)} onRead={() => setRetryKey(x => x + 1)} />
+        onClose={() => setExpanded(null)} onRead={() => setStoryRetry(x => x + 1)} />
         : expanded && <ExpandDetailCard item={expanded} onClose={() => setExpanded(null)} presentation="focused" room="good" saved={saved} onSave={onSave} error={saveError}/>}
     </div>
   );

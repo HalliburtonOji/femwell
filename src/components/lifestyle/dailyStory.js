@@ -50,21 +50,37 @@ export async function loadStoryChapters(seriesKey) {
 export async function fetchStoryChapters(seriesKey) {
   const where = seriesKey ? { series_key: seriesKey, is_active: true } : { is_active: true };
   const rows = await withTimeout(base44.entities.DailyStory.filter(where, "day_number", 400), 6000, "Daily story");
-  if (!Array.isArray(rows)) throw new Error("Chapters unavailable");
-  const chapters = rows.filter(row => row?.id && row.is_active !== false &&
-    !row.user_id && !row.owner_id && !row.private && !row.is_private &&
-    !(Array.isArray(row.tags) && row.tags.some(tag => typeof tag === "string" && tag.startsWith("user:"))) &&
-    (!seriesKey || !row.series_key || row.series_key === seriesKey) &&
-    typeof row.segment_text === "string" && row.segment_text.trim());
+  if (!Array.isArray(rows) || incomplete(rows) || rows.some(incomplete)) throw new Error("Chapters unavailable");
+  const chapters = rows.filter(row => publicChapter(row) && (!seriesKey || !row.series_key || row.series_key === seriesKey));
+  if (rows.length && !chapters.length) throw new Error("Chapters unavailable");
   if (new Set(chapters.map(row => row.id)).size !== chapters.length) throw new Error("Duplicate chapter");
   return chapters.sort(byDay);
+}
+
+function incomplete(value) {
+  return !value || value.error || value.failed || value.partial || value.partialFailure ||
+    value.ok === false || value.success === false || ["partial", "failed", "error"].includes(value.status);
+}
+
+function publicChapter(row) {
+  if (incomplete(row) || typeof row.id !== "string" || !row.id.trim() || (row.is_active != null && row.is_active !== true) ||
+      row.hidden || row.is_hidden || row.removed || row.deleted || row.is_deleted || row.archived ||
+      row.private || row.is_private || row.user_id || row.owner_id ||
+      (row.status && !["published", "active"].includes(String(row.status).toLowerCase())) ||
+      (row.visibility && String(row.visibility).toLowerCase() !== "public") ||
+      (row.tags != null && (!Array.isArray(row.tags) || row.tags.some(tag => typeof tag === "string" && tag.startsWith("user:")))) ||
+      typeof row.segment_text !== "string" || !row.segment_text.trim()) return false;
+  if (!row.published_date) return true;
+  const day = Date.parse(row.published_date);
+  return /^\d{4}-\d{2}-\d{2}$/.test(row.published_date) && Number.isFinite(day) &&
+    new Date(day).toISOString().slice(0, 10) === row.published_date;
 }
 
 const byDay = (a, b) => (a.day_number || 0) - (b.day_number || 0);
 const seriesRows = (list, key) => list.filter((c) => c.series_key === key).sort(byDay);
 // what she may READ today — never a chapter dated in the future (that would spoil it)
 const readableRows = (list, key, today) =>
-  seriesRows(list, key).filter((c) => !c.published_date || c.published_date <= today);
+  seriesRows(list, key).filter((c) => publicChapter(c) && (!c.published_date || c.published_date <= today));
 
 // THE gate. Returns { chapter, index, total, fresh, seriesKey, complete, dayOfMonth, monthEnd,
 // daysLeft, monthName } — null only if there is nothing.
@@ -74,7 +90,7 @@ const readableRows = (list, key, today) =>
 //                       and a new run starts on the 1st.
 // `index` is the position within what the reader can open (published <= today) → goToChapter-safe.
 export function chapterForDay(chapters, date = new Date()) {
-  const list = (chapters || []).filter((c) => c && c.segment_text && c.is_active !== false);
+  const list = (chapters || []).filter(publicChapter);
   if (!list.length) return null;
   const today = isoDay(date);
   const m = monthShape(date);

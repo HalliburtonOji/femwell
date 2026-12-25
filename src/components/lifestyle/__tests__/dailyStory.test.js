@@ -27,6 +27,14 @@ function isoAdd(start, days) {
 const on = (s) => new Date(s + "T12:00:00");
 
 describe("chapterForDay — the one gating contract", () => {
+  it("filters hidden, failed and invalid-day chapters before selecting a public chapter", () => {
+    const chapter = mk("daily", "Short story", 1, "2026-07-17");
+    for (const flags of [{ hidden: true }, { is_hidden: true }, { partial: true }, { failed: true },
+      { is_active: false }, { visibility: "private" }, { published_date: "2026-02-30" }]) {
+      expect(chapterForDay([{ ...chapter, ...flags }], on("2026-07-17"))).toBeNull();
+    }
+  });
+
   it("never returns null while any readable chapter exists", () => {
     expect(chapterForDay(LONG_ROOM, on("2026-07-17"))).toBeTruthy();
   });

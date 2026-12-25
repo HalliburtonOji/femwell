@@ -257,10 +257,39 @@ it("keeps Nest's ritual and Retry when the library fails", async () => {
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+it("rejects hidden or partial day records and retries each source independently", async () => {
+  const chapter = { id: "story", series_title: "The evening chapter", is_active: true, segment_text: "A verified chapter." };
+  const sky = { id: "sky", user_id: "reader-a", reading_date: isoDay(), power_body: "A verified reading." };
+  api.stories.mockResolvedValueOnce([{ ...chapter, hidden: true }]).mockResolvedValue([chapter]);
+  api.readings.mockResolvedValueOnce([{ ...sky, partial: true }]).mockResolvedValue([sky]);
+  render(<Tonight />);
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  expect(screen.queryByRole("button", { name: /Tonight's chapter/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Your sky tonight/ })).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]);
+  expect(await screen.findByRole("button", { name: /Tonight's chapter/ })).toBeVisible();
+  expect(api.readings).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: /Your sky tonight/ })).toBeVisible();
+  expect(api.stories).toHaveBeenCalledTimes(2);
+  expect(api.readings).toHaveBeenCalledTimes(2);
+});
+
+it.each([{ hidden: true }, { is_hidden: true }, { partial: true }, { failed: true }, { owner_id: "reader-b" }])(
+  "rejects an unverified current sky %o", async flags => {
+    api.readings.mockResolvedValue([{ id: "today", user_id: "reader-a", reading_date: isoDay(),
+      moon_phase: "Hidden moon", power_body: "Hidden reading", ...flags }]);
+    render(<Tonight />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your sky didn't arrive");
+    expect(screen.queryByText("Hidden moon")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Your sky tonight/ })).toBeNull();
+  }
+);
+
 it("never shows another account's nightly horoscope in Tonight", async () => {
   api.readings.mockResolvedValue([{ id: "other-sky", user_id: "reader-b", moon_phase: "Private moon", power_title: "Another woman's reading" }]);
   render(<Tonight />);
-  await waitFor(() => expect(api.readings).toHaveBeenCalledWith({ user_id: "reader-a" }, "-reading_date", 1));
+  await waitFor(() => expect(api.readings).toHaveBeenCalledWith({ user_id: "reader-a", reading_date: isoDay() }, "-reading_date", 2));
   expect(screen.queryByText("Another woman's reading")).toBeNull();
   expect(screen.queryByText("The night sky")).toBeNull();
 });
@@ -279,7 +308,7 @@ it("opens Tonight's complete chapter in a clean sheet and keeps the sky owner sc
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.click(await screen.findByRole("button", { name: /Your sky tonight/ }));
   expect(await screen.findByText("Your private reading.")).toBeVisible();
-  expect(api.readings).toHaveBeenCalledWith({ user_id: "reader-a" }, "-reading_date", 1);
+  expect(api.readings).toHaveBeenCalledWith({ user_id: "reader-a", reading_date: isoDay() }, "-reading_date", 2);
 });
 
 it("does not offer a future chapter or an archived sky as tonight's", async () => {
