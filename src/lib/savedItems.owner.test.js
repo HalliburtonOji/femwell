@@ -71,6 +71,38 @@ describe("confirmed event saves", () => {
     expect(mock.me).toHaveBeenLastCalledWith({ fresh: true });
   });
 
+  it("shares a timed-out write until the underlying request settles", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish;
+      mock.create.mockImplementationOnce(data => new Promise(resolve => {
+        finish = () => {
+          const created = { id: "late", ...data };
+          mock.rows.push(created);
+          resolve(created);
+        };
+      }));
+      const expired = expect(saveItem(event)).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(18000);
+      await expired;
+      const retry = saveItem(event);
+      await expect(removeSavedItem("EVENT", event.itemId, "a")).rejects.toThrow("still pending");
+      finish();
+      expect(await retry).toMatchObject({ id: "late" });
+      expect(mock.create).toHaveBeenCalledTimes(1);
+      expect(mock.remove).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects matching IDs with different saved metadata", async () => {
+    mock.filter.mockResolvedValueOnce([]).mockImplementationOnce(async () => [{
+      ...mock.rows.find(item => item.id === "new"), meta_json: JSON.stringify({ route: "/Events?event=other" }),
+    }]);
+    await expect(saveItem(event)).rejects.toThrow("Save unconfirmed");
+  });
+
   it.each(["user_id", "item_id", "item_type", "id"])("rejects a mismatched %s receipt", async field => {
     mock.create.mockImplementationOnce(async data => ({ id: "new", ...data, [field]: null }));
     await expect(saveItem(event)).rejects.toThrow("receipt mismatch");
