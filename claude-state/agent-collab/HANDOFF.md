@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC61 Identity | Account continuity and permissions | 2026-12-25 | ACTIVE on codex/lifestyle-lc61. |
+| Codex | LC61 Tools | Opened shared sheets and receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc61. |
+| Codex | LC61 Readers | Active saves, notes, and reading-place recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc61. |
+| Codex | LC61 Performance | Lower-end device cost and focused assets | 2026-12-25 | ACTIVE on codex/lifestyle-lc61. |
+| Codex | LC61 Director | Independent route and brand review | 2026-12-25 | ACTIVE on codex/lifestyle-lc61. |
 | Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
 | Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
 | Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
