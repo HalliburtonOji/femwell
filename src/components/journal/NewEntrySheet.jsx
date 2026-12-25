@@ -4,7 +4,7 @@ import { C } from "@/components/brand/cleanTokens";
 import JournalDialog from "./JournalDialog";
 import { changeEntry, createEntry } from "./journalWrites";
 import { T, UI, HAND, SERIF, PRESS, Script, Hand, Heart, Eyebrow, Rule, Chip } from "./Editorial";
-import ShareAsEchoSheet from "./echo/ShareAsEchoSheet";
+import JournalPeer from "./JournalPeer";
 import { liveTranscript, tidyTranscript } from "./voiceTranscribe";
 
 
@@ -886,15 +886,11 @@ export default function NewEntrySheet({
 
       {/* Share-as-Echo composer overlay (Echo Wall entry point) */}
       {showShareEcho && (
-        <ShareAsEchoSheet
-          user={user}
-          phase={phase}
-          cycleDay={cycleDay}
-          seedText={text}
-          sourceEntryId={editEntry?.id || null}
-          restoreFocus={() => echoButton.current?.focus({ preventScroll: true })}
-          onClose={() => setShowShareEcho(false)}
-        />
+        <JournalPeer user={user} phase={phase} cycleDay={cycleDay} session={{
+          peer: { kind: "share", ownerId: user?.id, entry: { id: editEntry?.id, text } },
+          restoreFocus: () => echoButton.current?.focus({ preventScroll: true }),
+          closePeer: () => setShowShareEcho(false),
+        }} />
       )}
     </JournalDialog>
   );

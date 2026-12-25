@@ -1,17 +1,18 @@
-import { useEffect, useState, useRef } from "react";
-import { format, parseISO, differenceInWeeks, differenceInDays, addDays } from "date-fns";
-import { base44 } from "@/api/base44Client";
+import { useState } from "react";
+import { format, parseISO, differenceInDays } from "date-fns";
+import { careInsight, useStageAction } from "./stageData";
+import useCareForms from "./useCareForms";
+import StageTools from "./StageTools";
+import { hasAiConsent } from "@/utils/consent";
 import SupportMetricSlider from "./SupportMetricSlider";
 import SupportInsightCard from "./SupportInsightCard";
-import { Baby, Heart, Zap, Moon, AlertCircle, Plus, Check, X, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import PregnancyWeekCard from "./PregnancyWeekCard";
 import KickTrackerSection from "./KickTrackerSection";
 import ContractionTimerSection from "./ContractionTimerSection";
 import TeenSafetyNudge from "@/components/compliance/TeenSafetyNudge";
-import { toast } from "sonner";
 
 const FOCUSES = ["Sleep", "Nausea", "Movement", "Nutrition", "Birth prep", "Calm", "Pelvic health", "Breastfeeding prep"];
-const todayStr = new Date().toISOString().split("T")[0];
 const inp = { width: "100%", padding: 12, borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--ivory)", color: "var(--plum)", fontSize: 13, outline: "none", resize: "none", boxSizing: "border-box" };
 const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, padding: 16, boxShadow: "var(--shadow-sm)" };
 
@@ -56,76 +57,40 @@ const HOSPITAL_BAG = [
   "Receiving blankets", "Going-home outfit for you", "Breast pads & nipple cream",
 ];
 
-const KICK_COUNTER_GOAL = 10;
-
-function KickCounter() {
-  const [kicks, setKicks] = useState(0);
-  const [startTime, setStartTime] = useState(null);
-  const [elapsed, setElapsed] = useState(0);
-  const timerRef = useRef(null);
-
-  useEffect(() => {
-    if (startTime) {
-      timerRef.current = setInterval(() => setElapsed(Math.floor((Date.now() - startTime) / 1000)), 1000);
-    } else {
-      clearInterval(timerRef.current);
-    }
-    return () => clearInterval(timerRef.current);
-  }, [startTime]);
-
-  const addKick = () => {
-    if (!startTime) setStartTime(Date.now());
-    const newKicks = kicks + 1;
-    setKicks(newKicks);
-    if (newKicks >= KICK_COUNTER_GOAL) toast.success(`🎉 ${KICK_COUNTER_GOAL} kicks in ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`);
+function HospitalBagChecklist({ ownerId }) {
+  const key = "hospital_bag:" + ownerId;
+  const read = () => {
+    const items = JSON.parse(localStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(items) || items.some(item => !HOSPITAL_BAG.includes(item))) throw new Error("Bag unavailable");
+    return items;
   };
-
-  const reset = () => { setKicks(0); setStartTime(null); setElapsed(0); };
-  const mins = Math.floor(elapsed / 60), secs = elapsed % 60;
-
-  return (
-    <div style={{ ...card, textAlign: "center" }}>
-      <p style={{ fontSize: "0.6rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--rose-dust)", marginBottom: 8, }}>Kick counter</p>
-      <p style={{ fontSize: 12, color: "var(--mauve)", marginBottom: 12, }}>Goal: {KICK_COUNTER_GOAL} kicks. Tap for each movement.</p>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 20, marginBottom: 14 }}>
-        <div style={{ textAlign: "center" }}>
-          <p style={{ fontSize: 42, fontWeight: 700, color: "var(--plum)", lineHeight: 1 }}>{kicks}</p>
-          <p style={{ fontSize: 10, color: "var(--mauve)" }}>kicks</p>
-        </div>
-        {startTime && (
-          <div style={{ textAlign: "center" }}>
-            <p style={{ fontSize: 24, fontWeight: 600, color: "var(--mauve)", }}>{mins}:{secs.toString().padStart(2, "0")}</p>
-            <p style={{ fontSize: 10, color: "var(--mauve)" }}>elapsed</p>
-          </div>
-        )}
-      </div>
-      <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
-        <button onClick={addKick} style={{ width: 70, height: 70, borderRadius: "50%", backgroundColor: kicks >= KICK_COUNTER_GOAL ? "var(--sage)" : "var(--rose-dust)", color: "white", border: "none", cursor: "pointer", fontSize: 24 }}>👶</button>
-      </div>
-      {kicks > 0 && <button onClick={reset} style={{ marginTop: 12, fontSize: 12, color: "var(--mauve)", background: "none", border: "none", cursor: "pointer" }}>Reset</button>}
-      {kicks >= KICK_COUNTER_GOAL && <p style={{ marginTop: 8, fontSize: 12, color: "var(--sage)", fontWeight: 600 }}>Goal reached! 🎉 Log time with your midwife if concerned.</p>}
-    </div>
-  );
-}
-
-function HospitalBagChecklist() {
   const [checked, setChecked] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("hospital_bag") || "[]"); } catch { return []; }
+    try { return read(); } catch { return null; }
   });
+  const action = useStageAction(ownerId, "We couldn’t confirm this checklist on your device. Try again.");
   const toggle = (item) => {
-    const next = checked.includes(item) ? checked.filter(i => i !== item) : [...checked, item];
-    setChecked(next);
-    localStorage.setItem("hospital_bag", JSON.stringify(next));
+    action.run(() => {
+      const current = read();
+      const next = current.includes(item) ? current.filter(i => i !== item) : [...current, item];
+      localStorage.setItem(key, JSON.stringify(next));
+      if (JSON.stringify(read()) !== JSON.stringify(next)) throw new Error("Bag not saved");
+      return next;
+    }, setChecked);
   };
+  if (!checked) return <div role="alert">We couldn’t read this checklist.
+    <button onClick={() => action.run(read, setChecked)} disabled={action.saving}>Try again</button>
+  </div>;
   return (
     <div style={card}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
         <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Hospital bag checklist</p>
         <span style={{ fontSize: 11, color: "var(--mauve)" }}>{checked.length}/{HOSPITAL_BAG.length}</span>
       </div>
+      {action.error && <p role="alert">{action.error}</p>}
+      <p>Saved on this device.</p>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         {HOSPITAL_BAG.map(item => (
-          <button key={item} onClick={() => toggle(item)}
+          <button key={item} onClick={() => toggle(item)} disabled={action.saving} aria-pressed={checked.includes(item)}
             style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 10, backgroundColor: checked.includes(item) ? "var(--sage-subtle)" : "var(--ivory)", border: "none", cursor: "pointer", textAlign: "left" }}>
             <div style={{ width: 18, height: 18, borderRadius: 5, backgroundColor: checked.includes(item) ? "var(--sage)" : "var(--border)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
               {checked.includes(item) && <Check style={{ width: 10, height: 10, color: "white" }} />}
@@ -138,61 +103,39 @@ function HospitalBagChecklist() {
   );
 }
 
-export default function PregnancySupportTab({ user, profile, setProfile, logs, setLogs }) {
-  const [profileForm, setProfileForm] = useState({ due_date: "", pregnancy_week: "", trimester: "first", care_focus: [], birth_preferences: "", notes: "" });
-  const [logForm, setLogForm] = useState({ date: todayStr, energy: 3, mood: 3, sleep_quality: 3, nausea: 1, pelvic_pain: 1, swelling: 1, movement_notes: "", notes: "" });
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [savingLog, setSavingLog] = useState(false);
-  const [activeSection, setActiveSection] = useState("overview");
+export default function PregnancySupportTab({ user, accountProfile, initial, section, onSection }) {
+  const { profile, profileForm, setProfileForm, logForm, setLogForm, logs, setup, daily,
+    toggleFocus, saveProfile, saveTodayLog } = useCareForms(user, initial, "Pregnancy",
+    { due_date: "", pregnancy_week: "", trimester: "first", care_focus: [], birth_preferences: "", notes: "" },
+    { energy: 3, mood: 3, sleep_quality: 3, nausea: 1, pelvic_pain: 1, swelling: 1, movement_notes: "", notes: "" });
   const [aiInsight, setAiInsight] = useState(null);
-  const [loadingAi, setLoadingAi] = useState(false);
+  const insight = useStageAction(user.id, "We couldn’t confirm your AI settings or load this update. Please try again.");
+  const loadingAi = insight.saving;
+  const canGenerate = hasAiConsent(accountProfile);
 
-  useEffect(() => {
-    if (profile) setProfileForm({ due_date: profile.due_date || "", pregnancy_week: profile.pregnancy_week || "", trimester: profile.trimester || "first", care_focus: profile.care_focus || [], birth_preferences: profile.birth_preferences || "", notes: profile.notes || "" });
-  }, [profile]);
-
-  useEffect(() => {
-    const todayLog = logs.find(l => l.date === todayStr);
-    if (todayLog) setLogForm({ date: todayStr, energy: todayLog.energy || 3, mood: todayLog.mood || 3, sleep_quality: todayLog.sleep_quality || 3, nausea: todayLog.nausea || 1, pelvic_pain: todayLog.pelvic_pain || 1, swelling: todayLog.swelling || 1, movement_notes: todayLog.movement_notes || "", notes: todayLog.notes || "" });
-  }, [logs]);
-
-  const toggleFocus = (v) => setProfileForm(c => ({ ...c, care_focus: c.care_focus.includes(v) ? c.care_focus.filter(i => i !== v) : [...c.care_focus, v] }));
-
-  const saveProfile = async () => {
-    setSavingProfile(true);
-    const payload = { user_id: user.id, due_date: profileForm.due_date || undefined, pregnancy_week: profileForm.pregnancy_week ? Number(profileForm.pregnancy_week) : undefined, trimester: profileForm.trimester, care_focus: profileForm.care_focus, birth_preferences: profileForm.birth_preferences || undefined, notes: profileForm.notes || undefined };
-    const saved = profile ? await base44.entities.PregnancyProfile.update(profile.id, payload) : await base44.entities.PregnancyProfile.create(payload);
-    setProfile(saved);
-    toast.success("Pregnancy setup saved");
-    setSavingProfile(false);
+  const [setupError, setSetupError] = useState("");
+  const saveSetup = () => {
+    const { pregnancy_week: weekInput, ...fields } = profileForm;
+    const week = Number(weekInput);
+    if (weekInput !== "" && (!Number.isInteger(week) || week < 1 || week > 42)) {
+      setSetupError("Enter a whole week from 1 to 42.");
+      return;
+    }
+    setSetupError("");
+    if (weekInput !== "") fields.pregnancy_week = week;
+    else if (profile?.pregnancy_week != null) fields.pregnancy_week = null;
+    saveProfile(fields);
   };
-
-  const saveTodayLog = async () => {
-    setSavingLog(true);
-    const todayLog = logs.find(l => l.date === todayStr);
-    const payload = { user_id: user.id, ...logForm };
-    const saved = todayLog ? await base44.entities.PregnancyDailyLog.update(todayLog.id, payload) : await base44.entities.PregnancyDailyLog.create(payload);
-    setLogs([saved, ...logs.filter(l => l.id !== saved.id)].sort((a, b) => b.date.localeCompare(a.date)));
-    toast.success("Today's log saved");
-    setSavingLog(false);
-  };
-
   const getWeeklyAiUpdate = async () => {
     if (!profile?.pregnancy_week) return;
-    setLoadingAi(true);
-    try {
-      const res = await base44.integrations.Core.InvokeLLM({
-        prompt: `Write a warm, supportive weekly pregnancy update for week ${profile.pregnancy_week} (${profile.trimester} trimester). Include: 1) What's happening with baby this week, 2) Common symptoms and why they happen, 3) One practical self-care tip, 4) One thing to celebrate. Keep it concise, warm, and non-medical. 3-4 short paragraphs.`,
-      });
-      setAiInsight(res);
-    } catch {}
-    setLoadingAi(false);
+    const prompt = `Write a warm, supportive weekly pregnancy update for week ${profile.pregnancy_week} (${profile.trimester} trimester). Include: 1) What's happening with baby this week, 2) Common symptoms and why they happen, 3) One practical self-care tip, 4) One thing to celebrate. Keep it concise, warm, and non-medical. 3-4 short paragraphs.`;
+    insight.run(check => careInsight(user.id, prompt, check), setAiInsight);
   };
 
-  const week = profile?.pregnancy_week || null;
+  const week = profile?.trimester === "postpartum" ? null : profile?.pregnancy_week || null;
   const babySize = week ? getBabySize(week) : null;
   const triInfo = TRIMESTER_INFO[profile?.trimester || "first"];
-  const dueDate = profile?.due_date ? parseISO(profile.due_date) : null;
+  const dueDate = profile?.trimester !== "postpartum" && profile?.due_date ? parseISO(profile.due_date) : null;
   const daysUntilDue = dueDate ? differenceInDays(dueDate, new Date()) : null;
   const nutritionTips = NUTRITION_BY_TRIMESTER[profile?.trimester || "first"];
 
@@ -206,19 +149,21 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
     { id: "setup", label: "Setup" },
   ];
 
+  const activeSection = SECTIONS.some(item => item.id === section) ? section : "overview";
   return (
     <div className="space-y-4">
       {/* Sprint C C3 — teen safety nudge for pregnancy surface. Sits at top
           so under-18 users see the trusted-adult prompt before any week-by-
           week pregnancy detail loads. */}
-      <TeenSafetyNudge profile={profile} surface="pregnancy" />
+      <TeenSafetyNudge profile={accountProfile} surface="pregnancy" />
+      <StageTools sections={SECTIONS} active={activeSection} onSelect={onSection} />
       {/* Hero stats */}
       <div className="grid gap-3 grid-cols-2 md:grid-cols-4">
         {[
           { label: "Week", value: week ? `Week ${week}` : "—", color: triInfo.color, bg: triInfo.bg },
           { label: "Trimester", value: profile?.trimester?.replace("_", " ") || "Set up", color: triInfo.color, bg: triInfo.bg },
-          { label: "Due in", value: daysUntilDue !== null ? (daysUntilDue > 0 ? `${daysUntilDue}d` : "Due now!") : "—", color: "#7A9E8E", bg: "#EBF2EF" },
-          { label: "Baby size", value: babySize ? babySize.emoji : "🤰", color: "var(--mauve)", bg: "var(--mauve-subtle)" },
+          { label: "Due in", value: daysUntilDue !== null ? (daysUntilDue > 0 ? `${daysUntilDue}d` : daysUntilDue === 0 ? "Today" : "—") : "—", color: "#7A9E8E", bg: "#EBF2EF" },
+          { label: "Baby size", value: babySize ? babySize.emoji : "—", color: "var(--mauve)", bg: "var(--mauve-subtle)" },
         ].map(s => (
           <div key={s.label} style={{ backgroundColor: s.bg, border: `1px solid ${s.color}30`, borderRadius: 16, padding: "14px", textAlign: "center" }}>
             <p style={{ fontSize: 22, fontWeight: 700, color: s.color, }}>{s.value}</p>
@@ -239,35 +184,24 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
         </div>
       )}
 
-      {/* Section tabs */}
-      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2, scrollbarWidth: "none" }}>
-        {SECTIONS.map(s => (
-          <button key={s.id} onClick={() => setActiveSection(s.id)}
-            style={{ flexShrink: 0, padding: "7px 14px", borderRadius: 9999, fontSize: 12, fontWeight: 600, cursor: "pointer", border: "none",
-              backgroundColor: activeSection === s.id ? "var(--rose-dust)" : "var(--ivory-dark)",
-              color: activeSection === s.id ? "white" : "var(--mauve)" }}>
-            {s.label}
-          </button>
-        ))}
-      </div>
-
       {/* Overview */}
       {activeSection === "overview" && (
         <div className="space-y-4">
-          <PregnancyWeekCard profile={profile} />
-          <SupportInsightCard mode="pregnancy" profile={profile} logs={logs} />
+          {week && <PregnancyWeekCard profile={profile} />}
+          <SupportInsightCard user={user} accountProfile={accountProfile} mode="pregnancy" profile={profile} logs={logs} />
 
           {/* Weekly AI update */}
           <div style={card}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Week {week} update</p>
-              <button onClick={getWeeklyAiUpdate} disabled={loadingAi || !week}
+              <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>{week ? `Week ${week} update` : "Weekly update"}</p>
+              <button onClick={getWeeklyAiUpdate} disabled={loadingAi || !week || !canGenerate}
                 style={{ fontSize: 11, fontWeight: 600, backgroundColor: "var(--rose-dust)", color: "white", border: "none", borderRadius: 9999, padding: "5px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 5, opacity: !week ? 0.4 : 1 }}>
                 {loadingAi ? <Loader2 style={{ width: 12, height: 12, animation: "spin 0.7s linear infinite" }} /> : null}
                 {loadingAi ? "Generating…" : "Get update"}
               </button>
             </div>
-            {aiInsight ? (
+            {insight.error && <p role="alert">{insight.error}</p>}
+            {!canGenerate ? <p>Enable AI insights in Settings to use this tool.</p> : aiInsight ? (
               <p style={{ fontSize: 13, color: "var(--plum)", lineHeight: 1.7, whiteSpace: "pre-line" }}>{aiInsight}</p>
             ) : (
               <p style={{ fontSize: 12, color: "var(--mauve)" }}>Tap "Get update" for a personalised week-by-week summary.</p>
@@ -297,7 +231,7 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
 
       {/* Daily log */}
       {activeSection === "checkin" && (
-        <div style={{ ...card, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={daily.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Today's support check-in</p>
           <SupportMetricSlider label="Energy" value={logForm.energy} onChange={v => setLogForm(c => ({ ...c, energy: v }))} />
           <SupportMetricSlider label="Mood" value={logForm.mood} onChange={v => setLogForm(c => ({ ...c, mood: v }))} />
@@ -307,8 +241,9 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
           <SupportMetricSlider label="Swelling" value={logForm.swelling} onChange={v => setLogForm(c => ({ ...c, swelling: v }))} />
           <textarea rows={2} placeholder="Movement, kicks, or body notes" value={logForm.movement_notes} onChange={e => setLogForm(c => ({ ...c, movement_notes: e.target.value }))} style={inp} />
           <textarea rows={2} placeholder="Anything else from today" value={logForm.notes} onChange={e => setLogForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
-          <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{savingLog ? "Saving..." : "Save today's log"}</button>
-        </div>
+          {daily.error && <p role="alert">{daily.error}</p>}
+          <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{daily.saving ? "Saving..." : "Save today's log"}</button>
+        </fieldset>
       )}
 
       {/* Nutrition */}
@@ -340,21 +275,21 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
       {activeSection === "contractions" && <ContractionTimerSection user={user} />}
 
       {/* Hospital bag */}
-      {activeSection === "bag" && <HospitalBagChecklist />}
+      {activeSection === "bag" && <HospitalBagChecklist ownerId={user.id} />}
 
       {/* Setup */}
       {activeSection === "setup" && (
-        <div style={{ ...card, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={setup.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Pregnancy setup</p>
           <div>
             <p style={{ fontSize: 11, color: "var(--mauve)", marginBottom: 4 }}>Due date</p>
-            <input type="date" value={profileForm.due_date} onChange={e => setProfileForm(c => ({ ...c, due_date: e.target.value }))} style={{ ...inp, resize: undefined }} />
+            <input type="date" aria-label="Due date" value={profileForm.due_date} onChange={e => setProfileForm(c => ({ ...c, due_date: e.target.value }))} style={{ ...inp, resize: undefined }} />
           </div>
           <div>
             <p style={{ fontSize: 11, color: "var(--mauve)", marginBottom: 4 }}>Current pregnancy week</p>
-            <input type="number" min="1" max="42" placeholder="e.g. 20" value={profileForm.pregnancy_week} onChange={e => setProfileForm(c => ({ ...c, pregnancy_week: e.target.value }))} style={{ ...inp, resize: undefined }} />
+            <input type="number" aria-label="Current pregnancy week" min="1" max="42" placeholder="e.g. 20" value={profileForm.pregnancy_week} onChange={e => setProfileForm(c => ({ ...c, pregnancy_week: e.target.value }))} style={{ ...inp, resize: undefined }} />
           </div>
-          <select value={profileForm.trimester} onChange={e => setProfileForm(c => ({ ...c, trimester: e.target.value }))} style={{ ...inp, resize: undefined }}>
+          <select aria-label="Trimester" value={profileForm.trimester} onChange={e => setProfileForm(c => ({ ...c, trimester: e.target.value }))} style={{ ...inp, resize: undefined }}>
             <option value="first">First trimester (Weeks 1–12)</option>
             <option value="second">Second trimester (Weeks 13–26)</option>
             <option value="third">Third trimester (Weeks 27–40)</option>
@@ -364,7 +299,7 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
             <p style={{ fontSize: 11, color: "var(--mauve)", marginBottom: 8 }}>Care focus areas</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {FOCUSES.map(f => (
-                <button key={f} onClick={() => toggleFocus(f)}
+                <button key={f} aria-pressed={profileForm.care_focus.includes(f)} onClick={() => toggleFocus(f)}
                   style={{ padding: "6px 14px", borderRadius: 9999, fontSize: 12, fontWeight: 600, cursor: "pointer", border: "none",
                     backgroundColor: profileForm.care_focus.includes(f) ? "var(--rose-dust)" : "var(--ivory-dark)",
                     color: profileForm.care_focus.includes(f) ? "white" : "var(--mauve)" }}>
@@ -375,8 +310,9 @@ export default function PregnancySupportTab({ user, profile, setProfile, logs, s
           </div>
           <textarea rows={2} placeholder="Birth preferences or support notes" value={profileForm.birth_preferences} onChange={e => setProfileForm(c => ({ ...c, birth_preferences: e.target.value }))} style={inp} />
           <textarea rows={2} placeholder="Important notes" value={profileForm.notes} onChange={e => setProfileForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
-          <button onClick={saveProfile} className="btn-primary w-full py-3 text-sm">{savingProfile ? "Saving..." : "Save setup"}</button>
-        </div>
+          {(setupError || setup.error) && <p role="alert">{setupError || setup.error}</p>}
+          <button onClick={saveSetup} className="btn-primary w-full py-3 text-sm">{setup.saving ? "Saving..." : "Save setup"}</button>
+        </fieldset>
       )}
     </div>
   );

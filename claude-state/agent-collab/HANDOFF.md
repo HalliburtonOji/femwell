@@ -162,6 +162,20 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
 | Codex | LC46 History | Jess storage and consent, retry receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
 | Codex | LC46 Integration | Direct routes, lifecycle and QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Care Bridge | DoctorExport and handoff presets | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Cycle | CycleSettings, cycle tools, shared logging | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Integration | App route aliases, shared guards and independent checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC44 Community | Classic route, CommunityHub and CommunityElite | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |
+| Codex | LC44 Journal | JournalHub and JournalClassic sharing gate, Echo, Witness, Sealed Letters | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |
+| Codex | LC44 consent | Peer consent, owner safety, gated deep links and direct return verification | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |
+| Codex | LC43 Calendar and Logger | Lazy tool mounting, calendar event and Logger state, owner checks | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Growth | GrowthLive intention and Day Off | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Skin | SkinHairLegacy routine and tracker | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 return | LifestylePlanSheet, Almanac and calendar returns | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Today | Today Clipboard action forms, owner proofs and responsive return | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
 | Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |

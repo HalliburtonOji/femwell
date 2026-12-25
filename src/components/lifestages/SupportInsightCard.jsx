@@ -1,26 +1,27 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Sparkles, RefreshCw } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { careInsight, useStageAction } from "./stageData";
+import { hasAiConsent } from "@/utils/consent";
 import { buildJessContext } from "@/utils/jessContext";
 import AiDisclaimer from "@/components/compliance/AiDisclaimer";
 
-export default function SupportInsightCard({ mode, profile, logs, user }) {
+export default function SupportInsightCard({ mode, profile, logs, user, accountProfile }) {
   const [summary, setSummary] = useState("");
-  const [loading, setLoading] = useState(false);
+  const { saving: loading, run, error } = useStageAction(user.id, "We couldn’t confirm your AI settings or load the summary. Please try again.");
+  const canGenerate = hasAiConsent(accountProfile);
 
   const generate = async () => {
-    setLoading(true);
-    const recentLogs = logs.slice(0, 10).map((log) => JSON.stringify(log)).join("\n") || "No logs yet.";
-    const profileText = profile ? JSON.stringify(profile) : "No profile yet.";
+    const withoutIds = ({ id, user_id, created_by, ...details }) => JSON.stringify(details);
+    const recentLogs = logs.slice(0, 10).map(withoutIds).join("\n") || "No logs yet.";
+    const profileText = profile ? withoutIds(profile) : "No profile yet.";
     const modeTitle = mode === "pregnancy" ? "pregnancy" : "menopause";
     // Sprint B B4: prepend today's real cycle/check-in/symptom context so
     // Jess's reflection lands on the user's actual state instead of guessing.
-    const ctx = await buildJessContext({ user, profile });
+    const ctx = await buildJessContext({ profile: accountProfile });
+    if (ctx.blocked) return;
     const prompt = `${ctx.prompt}You are a warm, careful women's health support coach. Based on the ${modeTitle} profile and recent logs below, write a short markdown support summary. Use exactly 3 short sections: Wins, Patterns, Gentle next step. Stay supportive, specific, and non-diagnostic. Avoid medical claims or urgent language.\n\nPROFILE\n${profileText}\n\nRECENT LOGS\n${recentLogs}`;
-    const result = await base44.integrations.Core.InvokeLLM({ prompt });
-    setSummary(typeof result === "string" ? result : result?.text || result?.content || "No summary generated.");
-    setLoading(false);
+    run(check => careInsight(user.id, prompt, check), setSummary);
   };
 
   return (
@@ -35,13 +36,15 @@ export default function SupportInsightCard({ mode, profile, logs, user }) {
             <p className="text-xs" style={{ color: "var(--mauve)" }}>Supportive reflection for your recent {mode} pattern.</p>
           </div>
         </div>
-        <button onClick={generate} disabled={loading} className="w-9 h-9 rounded-full flex items-center justify-center transition-colors"
+        <button onClick={generate} aria-label="Refresh support summary" disabled={loading || !canGenerate} className="w-9 h-9 rounded-full flex items-center justify-center transition-colors"
           style={{ backgroundColor: "var(--rose-dust-subtle)", border: "none", cursor: "pointer" }}>
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} style={{ color: "var(--rose-dust)" }} />
         </button>
       </div>
 
-      {!summary && !loading && (
+      {error && <p role="alert">{error}</p>}
+      {!canGenerate && <p>Enable AI insights in Settings to use this tool.</p>}
+      {canGenerate && !summary && !loading && (
         <button onClick={generate} className="w-full py-2.5 rounded-xl text-sm font-medium transition-all"
           style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", border: "none", cursor: "pointer" }}>
           Generate support summary

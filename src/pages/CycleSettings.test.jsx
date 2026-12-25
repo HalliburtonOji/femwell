@@ -1,14 +1,17 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import CycleSettings from "./CycleSettings";
+import { computeCycleDay } from "@/hooks/useCycleDay";
 
 const api = vi.hoisted(() => ({
+  owner: "owner",
   auth: { me: vi.fn() },
   entities: { UserProfile: { filter: vi.fn(), update: vi.fn() } },
 }));
 vi.mock("@/api/base44Client", () => ({ base44: api }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.owner } }) }));
 
 const { me } = api.auth;
 const { filter, update } = api.entities.UserProfile;
@@ -35,6 +38,7 @@ function open(entries = ["/CycleSettings"]) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.owner = "owner";
   me.mockResolvedValue({ id: "owner" });
   filter.mockResolvedValue([profile]);
 });
@@ -146,5 +150,67 @@ it("returns to the exact previous route, including its query and fragment", asyn
     await waitFor(() => expect(screen.getByText(source)).toBeInTheDocument());
   } finally {
     window.history.replaceState(previousState, "");
+  }
+});
+
+it("prevents a future anchor and saves the exact selected local date", async () => {
+  open();
+  await screen.findByRole("button", { name: "Save changes" });
+  const date = screen.getByLabelText("Last period start date");
+  fireEvent.change(date, { target: { value: "2099-04-05" } });
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("earlier date");
+  expect(update).not.toHaveBeenCalled();
+  const changed = { ...profile, last_period_start_date: "2025-03-31" };
+  update.mockImplementationOnce(async () => {
+    filter.mockResolvedValue([changed]);
+    return changed;
+  });
+  const event = vi.fn();
+  window.addEventListener("femwell:profile-updated", event);
+  try {
+    fireEvent.change(date, { target: { value: changed.last_period_start_date } });
+    fireEvent.click(save());
+    await screen.findByText("Saved");
+    expect(update).toHaveBeenCalledWith(profile.id, expect.objectContaining({
+      last_period_start_date: changed.last_period_start_date,
+    }));
+    expect(event).toHaveBeenCalledOnce();
+  } finally {
+    window.removeEventListener("femwell:profile-updated", event);
+  }
+});
+
+it("clears the private form and abandons an in-flight save on account switch", async () => {
+  const show = () => <MemoryRouter><CycleSettings /></MemoryRouter>;
+  const view = render(show());
+  await screen.findByRole("button", { name: "Save changes" });
+  fireEvent.change(cycle(), { target: { value: "32" } });
+  let finish;
+  update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(save());
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  api.owner = "other";
+  me.mockResolvedValue({ id: "other" });
+  view.rerender(show());
+  expect(screen.queryByRole("slider")).toBeNull();
+  await act(async () => finish({ ...profile, cycle_avg_length: 32 }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("Saved")).toBeNull();
+});
+
+it("uses local calendar days across daylight saving and never predicts from a future anchor", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 2, 30, 0, 15));
+    expect(computeCycleDay({ ...profile, last_period_start_date: "2026-03-28" })).toMatchObject({
+      cycleDay: 3, daysUntilPeriod: 28, phase: "menstrual",
+    });
+    expect(computeCycleDay({ ...profile, last_period_start_date: "2026-03-31" })).toMatchObject({
+      hasCycle: false, cycleDay: null, phase: null,
+    });
+    expect(computeCycleDay({ ...profile, last_period_start_date: "2026-02-30" }).hasCycle).toBe(false);
+  } finally {
+    vi.useRealTimers();
   }
 });

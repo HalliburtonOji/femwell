@@ -19,8 +19,9 @@
 // Anywhere this component shows a result, it carries the "Not medical
 // advice" microcopy.
 
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { useCallback, useRef, useState } from "react";
+import { legacyRows, saveStageRow, useStageAction, useStageRead } from "../lifestages/stageData";
+import StageStatus from "../lifestages/StageStatus";
 import { Activity, X, Check, ChevronRight } from "lucide-react";
 
 const C = {
@@ -72,77 +73,57 @@ function monthKey() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-async function persistMRS(payload) {
-  // Try in order: MenopauseRatingScale → UserHealthLogs → SymptomLogs.
-  // Whichever succeeds wins. The rich → minimal fallback is per-entity.
-  const tryCreate = async (entityName, body) => {
-    const entity = base44.entities?.[entityName];
-    if (!entity?.create) return null;
-    return entity.create(body).catch(() => null);
-  };
-
-  // MenopauseRatingScale primary
-  let row = await tryCreate("MenopauseRatingScale", payload);
-  if (row) return { entity: "MenopauseRatingScale", row };
-
-  // UserHealthLogs fallback
-  row = await tryCreate("UserHealthLogs", {
-    user_id: payload.user_id,
-    created_by: payload.user_id,
-    log_type: "mrs",
-    log_data: payload.scores,
-    score: payload.total_score,
-    severity: payload.severity_band,
-    completed_at: payload.completed_at,
-    month_key: payload.month_key,
-    notes: `MRS total ${payload.total_score} — ${payload.severity_band}`,
-  });
-  if (row) return { entity: "UserHealthLogs", row };
-
-  // SymptomLogs fallback — single row with the total in `severity` and
-  // notes carrying the per-question scores so we don't lose data.
-  row = await tryCreate("SymptomLogs", {
-    user_id: payload.user_id,
-    created_by: payload.user_id,
-    symptom_type: "mrs",
-    symptom_name: "Menopause Rating Scale",
-    severity: payload.severity_band,
-    date: (payload.completed_at || new Date().toISOString()).slice(0, 10),
-    logged_at: payload.completed_at,
-    notes: `MRS ${payload.total_score} (${payload.severity_band}) · ${Object.entries(payload.scores).map(([k, v]) => `${k}=${v}`).join(", ")}`,
-  });
-  if (row) return { entity: "SymptomLogs", row };
-
-  return { entity: null, row: null };
+async function persistMRS(payload, ownerId, pending, check) {
+  const { scores, total_score, severity_band, completed_at, month_key } = payload;
+  const choices = [
+    ["MenopauseRatingScale", payload],
+    ["UserHealthLogs", {
+      log_type: "mrs", log_data: scores, score: total_score, severity: severity_band,
+      completed_at, month_key, notes: `MRS total ${total_score} — ${severity_band}`,
+    }],
+    ["SymptomLogs", {
+      symptom_type: "mrs", date: completed_at.slice(0, 10),
+      notes: `MRS ${total_score} (${severity_band}) · ${Object.entries(scores).map(([key, value]) => `${key}=${value}`).join(", ")}`,
+    }],
+  ];
+  for (const [entity, fields] of choices) {
+    try {
+      await saveStageRow({ entity, ownerId, fields, pending, check });
+      return payload;
+    } catch (error) {
+      // Only a confirmed missing entity permits a fallback. Never repeat an
+      // uncertain write in another store.
+      if ((error?.response?.status || error?.status) !== 404 || pending.has(entity)) throw error;
+      check();
+    }
+  }
+  throw new Error("Check-in unavailable");
 }
 
 export default function MenopauseRatingScale({ user, profile }) {
   const [open, setOpen] = useState(false);
-  const [latest, setLatest] = useState(null); // last completed MRS row
-
-  // Load the most recent MRS row from any of the 3 entities (best effort).
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const [mrs, health, symptoms] = await Promise.all([
-          base44.entities?.MenopauseRatingScale?.filter?.({ user_id: user.id }, "-completed_at", 1).catch(() => []) || [],
-          base44.entities?.UserHealthLogs?.filter?.({ user_id: user.id, log_type: "mrs" }, "-completed_at", 1).catch(() => []) || [],
-          base44.entities?.SymptomLogs?.filter?.({ user_id: user.id, symptom_type: "mrs" }, "-logged_at", 1).catch(() => []) || [],
-        ]);
-        if (cancelled) return;
-        const candidates = [
-          ...(Array.isArray(mrs) ? mrs : []),
-          ...(Array.isArray(health) ? health.map(r => ({ ...r, total_score: r.score, severity_band: r.severity, scores: r.log_data })) : []),
-          ...(Array.isArray(symptoms) ? symptoms.map(r => ({ ...r, total_score: parseInt((r.notes || "MRS 0").match(/MRS (\d+)/)?.[1] || "0", 10), severity_band: r.severity })) : []),
-        ];
-        candidates.sort((a, b) => (b.completed_at || b.logged_at || "").localeCompare(a.completed_at || a.logged_at || ""));
-        setLatest(candidates[0] || null);
-      } catch { /* swallow */ }
-    })();
-    return () => { cancelled = true; };
-  }, [user?.id]);
+  const load = useCallback(async () => {
+    const [mrs, health, symptoms] = await Promise.all([
+      legacyRows("MenopauseRatingScale", user.id, {}, "-completed_at", 1),
+      legacyRows("UserHealthLogs", user.id, { log_type: "mrs" }, "-completed_at", 1),
+      legacyRows("SymptomLogs", user.id, { symptom_type: "mrs" }, "-date", 1),
+    ]);
+    const candidates = [
+      ...mrs,
+      ...health.map(row => ({ ...row, total_score: row.score, severity_band: row.severity, scores: row.log_data })),
+      ...symptoms.map(row => ({
+        ...row, total_score: Number(row.notes?.match(/MRS (\d+)/)?.[1]), severity_band: row.severity,
+      })),
+    ];
+    if (candidates.some(row => !Number.isInteger(row.total_score) || row.total_score < 0 || row.total_score > 44)) {
+      throw new Error("Check-in unavailable");
+    }
+    const dateOf = row => row.completed_at || row.logged_at || row.created_at || row.date || "";
+    candidates.sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+    return candidates[0] || null;
+  }, [user.id]);
+  const history = useStageRead(user.id, load);
+  const latest = history.data;
 
   return (
     <>
@@ -174,16 +155,18 @@ export default function MenopauseRatingScale({ user, profile }) {
           A monthly snapshot of how 11 menopause symptoms are affecting you. Used by clinicians worldwide — taps to bring to your GP if useful.
         </p>
 
-        {latest ? (
+        <StageStatus state={history} label="monthly check-ins" />
+        {!history.loading && !history.failed && (latest ? (
           <ResultStrip latest={latest} />
         ) : (
           <p style={{ margin: 0, fontSize: 12, color: C.muted, fontStyle: "italic" }}>
             No previous check-ins yet.
           </p>
-        )}
+        ))}
 
         <button
           type="button"
+          disabled={history.failed || history.loading}
           onClick={() => setOpen(true)}
           style={{
             background: C.espresso, color: C.cream,
@@ -206,7 +189,7 @@ export default function MenopauseRatingScale({ user, profile }) {
           user={user}
           profile={profile}
           onClose={() => setOpen(false)}
-          onComplete={(row) => { setLatest(row); setOpen(false); }}
+          onComplete={() => { history.retry(); setOpen(false); }}
         />
       )}
     </>
@@ -239,7 +222,9 @@ function ResultStrip({ latest }) {
 
 function MRSSheet({ user, profile, onClose, onComplete }) {
   const [scores, setScores] = useState({});
-  const [saving, setSaving] = useState(false);
+  const { saving, error, run } = useStageAction(user.id);
+  const pending = useRef(new Map());
+  const submittedAt = useRef(null);
   const [submitted, setSubmitted] = useState(null); // { total_score, severity_band }
 
   function setScore(key, value) {
@@ -257,21 +242,18 @@ function MRSSheet({ user, profile, onClose, onComplete }) {
 
   async function handleSubmit() {
     if (!user?.id || saving || !allAnswered) return;
-    setSaving(true);
     const payload = {
-      user_id: user.id,
-      created_by: user.id,
       scores,
       total_score: totalScore,
       severity_band: band.id,
-      completed_at: new Date().toISOString(),
+      completed_at: submittedAt.current || new Date().toISOString(),
       month_key: monthKey(),
     };
-    const { row } = await persistMRS(payload);
-    setSubmitted({ total_score: totalScore, severity_band: band.id, completed_at: payload.completed_at, scores });
-    setSaving(false);
-    // Tell the parent so the card refreshes its strip.
-    if (row && onComplete) onComplete(row.total_score != null ? row : payload);
+    submittedAt.current = payload.completed_at;
+    run(check => persistMRS(payload, user.id, pending.current, check), row => {
+      setSubmitted(row);
+      onComplete(row);
+    });
   }
 
   return (
@@ -298,6 +280,7 @@ function MRSSheet({ user, profile, onClose, onComplete }) {
         <button
           type="button"
           onClick={onClose}
+          disabled={saving}
           aria-label="Close"
           style={{
             width: 36, height: 36, borderRadius: 999,
@@ -320,7 +303,7 @@ function MRSSheet({ user, profile, onClose, onComplete }) {
             </p>
 
             {QUESTIONS.map((q, idx) => (
-              <fieldset key={q.key} style={{
+              <fieldset key={q.key} disabled={saving} style={{
                 border: `1px solid ${C.border}`, borderRadius: 14,
                 background: C.paperHi, padding: "12px 12px 10px",
                 margin: "0 0 10px",
@@ -342,6 +325,7 @@ function MRSSheet({ user, profile, onClose, onComplete }) {
                       <button
                         key={s.value}
                         type="button"
+                        aria-pressed={on}
                         onClick={() => setScore(q.key, s.value)}
                         style={{
                           flex: "1 1 auto",
@@ -376,6 +360,7 @@ function MRSSheet({ user, profile, onClose, onComplete }) {
           padding: "12px 18px var(--fw-sheet-safe)",
           background: C.cream, borderTop: `1px solid ${C.border}`,
         }}>
+          {error && <p role="alert">{error}</p>}
           <button
             type="button"
             onClick={handleSubmit}

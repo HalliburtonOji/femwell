@@ -9,8 +9,8 @@
 
 import { useState, useMemo, useEffect, useRef } from "react";
 import { Eye, ShieldAlert, Check, X, Phone, MessageSquareText, Clock, Undo2, Lock } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import { PAPER_BG, T, UI, Script, Hand, Eyebrow, Rule } from "../Editorial";
+import { usePeerRequest } from "../usePeerRequest";
+import { T, UI, Script, Hand, Eyebrow, Rule } from "../Editorial";
 import { crisisCheck } from "../echo/echoScrub";
 import { CRISIS_RESOURCES } from "../echo/echoConfig";
 import {
@@ -25,7 +25,6 @@ import {
   GATE_HOLDS, CANCEL_HOURS, OPEN_HOURS, EXPIRE_HOURS, SEND_PER_DAY,
   PHASE_COHORT, RESPONSE_LABEL, MAX_ENTRY_CHARS, WITNESS_ZK_ENABLED,
 } from "./witnessConfig";
-import { useScrollLock } from "@/utils/useScrollLock";
 
 // Whether this send should use the zero-knowledge (FWWT2) path. OFF by default
 // (flag in witnessConfig) until the server side is deployed; falls back to FWWT1.
@@ -38,12 +37,12 @@ function minsLeft(iso) {
 export default function AskForWitnessSheet({
   user, phase = null, profile = null, entry = null, onClose, onOpenInbox,
 }) {
-  useScrollLock(true);   // lock the background page while this full-screen overlay is open
+  const invoke = usePeerRequest(user?.id);
   const entryText = (entry?.text || "").trim();
   const cohort = PHASE_COHORT[phase] || PHASE_COHORT.unknown;
   const available = useMemo(() => witnessAvailable() && witnessCryptoAvailable(), []);
-  const heldLocal = useMemo(() => heldCountLocal(), []);
-  const existingSent = useMemo(() => mySentId(), []);
+  const heldLocal = useMemo(() => heldCountLocal(user.id), []);
+  const existingSent = useMemo(() => mySentId(user.id), []);
 
   const initial = existingSent ? "sent" : (heldLocal < GATE_HOLDS ? "gate" : "confirm");
   const [stage, setStage] = useState(initial);
@@ -51,6 +50,7 @@ export default function AskForWitnessSheet({
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(existingSent ? { id: existingSent } : null);
   const [status, setStatus] = useState(null);   // lifecycle from getWitnessStatus
+  const [cancelError, setCancelError] = useState("");
   const [maxPrivacy, setMaxPrivacy] = useState(false);   // ZK opt-in (off = instant default)
   const zkOffered = zkActive();                          // ZK available to offer at all?
   const pollRef = useRef(null);
@@ -61,14 +61,18 @@ export default function AskForWitnessSheet({
     if (stage !== "sent" || !sent?.id) return;
     let stop = false;
     const poll = async () => {
-      const r = await base44.functions.invoke("getWitnessStatus", {
+      const r = await invoke("getWitnessStatus", {
         user_id: user?.id, writer_hash: await witnessHash(user?.id), request_id: sent.id,
       }).catch(() => null);
       const d = r?.data ?? r;
-      if (stop || !d) return;
+      if (stop) return;
+      if (!d || (d.gone !== true && !["pending", "matched", "opened", "responded", "passed", "archived", "expired"].includes(d.status))) {
+        setStatus({ unavailable: true });
+        return;
+      }
       // H3: a gone handoff must clear the stale SENT_KEY, or the writer is trapped on
       // this screen next open (and locked out by the 1-send/day cap).
-      if (d.gone) { forgetSent(); setStatus({ gone: true }); clearInterval(pollRef.current); return; }
+      if (d.gone === true) { forgetSent(user.id); forgetDek(user.id, sent.id); setStatus({ gone: true }); clearInterval(pollRef.current); return; }
       setStatus(d);
       // ZK (FWWT2): once the receiver has claimed (their public key is published) and
       // we haven't delivered yet, wrap this entry's DEK to them and hand it over. The
@@ -77,36 +81,30 @@ export default function AskForWitnessSheet({
       if (zkActive() && d.env_version === 2 && d.receiver_pub && !d.key_delivered && !deliveredRef.current) {
         deliveredRef.current = true;
         try {
-          const dekB64 = getDek(sent.id);
+          const dekB64 = getDek(user.id, sent.id);
           if (dekB64) {
             const priv = await getDevicePrivateKey();
             const wrapKey = await deriveSharedWrapKey(priv, JSON.parse(d.receiver_pub));
             const wrapped = await wrapDek(dekB64, wrapKey);
-            const dr = await base44.functions.invoke("deliverWitnessKey", {
+            const dr = await invoke("deliverWitnessKey", {
               user_id: user?.id, writer_hash: await witnessHash(user?.id),
               request_id: sent.id, wrapped_key: wrapped,
               against_pub: d.receiver_pub,   // M6: reject if the receiver changed; retry re-wraps
             }).catch(() => null);
             const dd = dr?.data ?? dr;
-            if (dd?.ok) forgetDek(sent.id); else deliveredRef.current = false;   // retry next tick
+            if (dd?.ok) forgetDek(user.id, sent.id); else deliveredRef.current = false;   // retry next tick
           }
         } catch (e) { console.error("Witness key delivery failed:", e); deliveredRef.current = false; }
       }
       if (["responded", "passed", "archived", "expired"].includes(d.status)) {
         clearInterval(pollRef.current);
-        forgetSent();   // H3: handoff is finished — free the slot so next open isn't stuck here
+        forgetSent(user.id);   // H3: handoff is finished — free the slot so next open isn't stuck here
       }
     };
     poll();
     pollRef.current = setInterval(poll, 20000);
     return () => { stop = true; clearInterval(pollRef.current); };
-  }, [stage, sent, user]);
-
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [stage, sent, user, invoke]);
 
   const handleSend = async () => {
     if (!available || busy || !entryText) return;
@@ -133,7 +131,7 @@ export default function AskForWitnessSheet({
         ciphertext = await sealForWitness(text);
       }
 
-      const res = await base44.functions.invoke("postWitnessRequest", {
+      const res = await invoke("postWitnessRequest", {
         user_id: user?.id,
         writer_hash: wh,
         entry_ciphertext: ciphertext,
@@ -150,8 +148,8 @@ export default function AskForWitnessSheet({
       if (d?.error === "gate") { setReason("gate"); setStage("gate"); return; }
       if (d?.error === "rate") { setReason("rate"); setStage("blocked"); return; }
       if (!d?.ok || !d.request?.id) { setReason("network"); setStage("blocked"); return; }
-      if (zk && pendingDek) rememberDek(d.request.id, pendingDek);   // hold the DEK until delivery
-      rememberSent(d.request.id);
+      if (zk && pendingDek) rememberDek(user.id, d.request.id, pendingDek);   // hold the DEK until delivery
+      rememberSent(user.id, d.request.id);
       setSent(d.request);
       setStage("sent");
     } catch (err) {
@@ -166,13 +164,17 @@ export default function AskForWitnessSheet({
   const handleCancel = async () => {
     if (!sent?.id || busy) return;
     setBusy(true);
+    setCancelError("");
     try {
       const wh = await witnessHash(user?.id);
-      await base44.functions.invoke("cancelWitness", { user_id: user?.id, request_id: sent.id, writer_hash: wh });
-      forgetSent();
-      onClose?.();
-    } catch (err) {
-      console.error("Witness cancel failed:", err);
+      const result = await invoke("cancelWitness", { user_id: user?.id, request_id: sent.id, writer_hash: wh });
+      if (result.deleted !== true && result.alreadyGone !== true) throw new Error("Cancellation unconfirmed");
+      clearInterval(pollRef.current);
+      forgetSent(user.id);
+      forgetDek(user.id, sent.id);
+      setStage("cancelled");
+    } catch {
+      setCancelError("We couldn’t confirm that your request was taken back. It may still be readable. Try again.");
     } finally {
       setBusy(false);
     }
@@ -197,7 +199,7 @@ export default function AskForWitnessSheet({
   );
 
   return (
-    <div className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 60, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...PAPER_BG }}>
+    <div>
       <div style={{ maxWidth: 560, margin: "0 auto", padding: "40px 22px 60px", position: "relative" }}>
         {close}
 
@@ -302,27 +304,35 @@ export default function AskForWitnessSheet({
 
         {stage === "sent" && (
           <>
-            {head("Held by one sister")}
+            {head("Witness request")}
             <div style={{ marginTop: 14, marginBottom: 18, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "18px 18px 20px", textAlign: "center" }}>
               <Check size={26} style={{ color: T.sage, marginBottom: 8 }} />
               <Hand size={21} color={T.ink}>{sentLine(status)}</Hand>
             </div>
+            {cancelError && <p role="alert">{cancelError}</p>}
             {canCancel(sent, status) && (
               <button onClick={handleCancel} disabled={busy} style={secondaryBtn}>
                 <Undo2 size={15} style={{ color: T.ink }} /> Take it back
-                {sent?.cancel_until ? ` · ${minsLeft(sent.cancel_until)} min left` : ""}
+                {sent?.cancel_until || status?.cancel_until ? ` · ${minsLeft(sent.cancel_until || status.cancel_until)} min left` : ""}
               </button>
             )}
             <button onClick={onClose} style={{ ...primaryBtn, marginTop: 12 }}>Done</button>
-            {/* H3 escape hatch: never let a stale/failed status trap the writer here. */}
-            {(status?.gone || !status) && (
+            {status?.gone && (
               <button
-                onClick={() => { forgetSent(); setSent(null); setStatus(null); setStage(heldLocal < GATE_HOLDS ? "gate" : "confirm"); }}
+                onClick={() => { forgetSent(user.id); setSent(null); setStatus(null); setStage(heldLocal < GATE_HOLDS ? "gate" : "confirm"); }}
                 style={{ display: "block", margin: "14px auto 0", background: "transparent", border: "none", cursor: "pointer",
                   fontFamily: UI, fontSize: 12.5, fontWeight: 600, color: T.muted, textDecoration: "underline" }}>
                 This one{"’"}s finished — start a new one
               </button>
             )}
+          </>
+        )}
+
+        {stage === "cancelled" && (
+          <>
+            {head("Request closed")}
+            <p role="status">This request is no longer available to a witness.</p>
+            <button onClick={onClose} style={primaryBtn}>Done</button>
           </>
         )}
 
@@ -332,7 +342,7 @@ export default function AskForWitnessSheet({
             <Hand size={21} color={T.inkSoft} style={{ marginTop: 14, marginBottom: 20 }}>
               {reason === "rate"
                 ? `One witness a day — you've already handed one. Come back tomorrow.`
-                : `That didn't go through. Check your connection and try again.`}
+                : `We couldn’t confirm your request. Check your connection before trying again.`}
             </Hand>
             <button onClick={onClose} style={primaryBtn}>Close</button>
           </>
@@ -343,12 +353,14 @@ export default function AskForWitnessSheet({
 }
 
 function canCancel(sent, status) {
-  if (!sent?.cancel_until) return false;
+  const deadline = sent?.cancel_until || status?.cancel_until;
+  if (!deadline) return false;
   if (status && ["responded", "passed", "gone", "archived"].includes(status.status || (status.gone && "gone"))) return false;
-  return minsLeft(sent.cancel_until) > 0;
+  return Date.parse(deadline) > Date.now();
 }
 function sentLine(status) {
-  if (!status) return "Your entry is on its way to one matched sister.";
+  if (!status) return "Checking the status of your request…";
+  if (status.unavailable) return "We couldn’t confirm the status of your request. We’ll check again.";
   if (status.gone) return "This handoff has closed.";
   switch (status.status) {
     case "matched": return status.rerouted ? "Sent on to another sister after waiting. She has it now." : "A sister has been matched. Waiting for her to open it.";

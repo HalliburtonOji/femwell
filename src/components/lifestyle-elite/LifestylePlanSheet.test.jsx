@@ -6,7 +6,15 @@ vi.mock('@/api/base44Client',()=>({base44:{auth:{me:api.me},entities:{PlannerIte
 import LifestylePlanSheet,{plannedRows} from './LifestylePlanSheet';
 import {plannerItemToBlock} from '@/components/planner-v2/plannerItems';
 import {lifestyleReturnLink} from '@/lib/lifestyleReturns';
-beforeEach(()=>{vi.resetAllMocks();api.me.mockResolvedValue({id:'owner'});api.create.mockImplementation(async row=>({...row,id:'new-plan'}));api.filter.mockResolvedValue([]);});
+beforeEach(()=>{
+  vi.resetAllMocks();
+  api.me.mockResolvedValue({id:'owner'});
+  api.create.mockImplementation(async row=>({...row,id:'new-plan'}));
+  api.filter.mockImplementation(async query=>{
+    const saved = await api.create.mock.results.at(-1)?.value;
+    return saved?.id === query.id ? [saved] : [];
+  });
+});
 it('keeps provenance, actual minutes and chosen checkpoint spacing',()=>{
   const rows=plannedRows({source:'books',club:{title:'Book',pick_key:'edition',checkpoints:[{label:'First'},{label:'Second'}]}},'2026-10-06','18:30',15,7);
   expect(rows.map(r=>r.date)).toEqual(['2026-10-06','2026-10-13']);
@@ -48,7 +56,7 @@ it('suspends a cached Lifestyle plan on route exit and reopens the same draft on
   unmount();expect(document.body.style.overflow).toBe('');
 });
 it('keeps a failed chosen-time draft and never writes accepted checkpoint twice',async()=>{
-  api.create.mockImplementationOnce(async row=>({...row,id:'one'})).mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async row=>({...row,id:'two'}));
+  api.create.mockImplementationOnce(async row=>({...row,id:'one'})).mockRejectedValueOnce({status:422}).mockImplementationOnce(async row=>({...row,id:'two'}));
   render(<LifestylePlanSheet ownerId="owner" request={{source:'books',club:{title:'Book',pick_key:'edition',checkpoints:[{label:'First'},{label:'Second'}]}}} onFinish={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
   await screen.findByRole('alert');
@@ -63,6 +71,16 @@ it('refuses a late account switch rather than writing another owner’s plan',as
   fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
   await waitFor(()=>expect(screen.getByRole('alert')).toBeTruthy());
   expect(api.create).not.toHaveBeenCalled();
+  expect(screen.queryByText('Tea')).toBeNull();
+});
+it('starts a clean draft when the selected source changes on the same account', async()=>{
+  const sheet=ref=><LifestylePlanSheet ownerId="owner" request={{title:'Tea',ref}} onFinish={vi.fn()}/>;
+  const {rerender}=render(sheet('joy:first'));
+  fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
+  await screen.findByRole('link',{name:'Open planner'});
+  rerender(sheet('joy:second'));
+  expect(screen.queryByRole('link',{name:'Open planner'})).toBeNull();
+  expect(screen.getByRole('button',{name:'Save plan'})).toBeEnabled();
 });
 it.each([5,15,30,60])('shows the chosen %i minutes after the real plan row reaches routed Planner',minutes=>{
   const row=plannedRows({source:'lifestyle',title:'Tea',ref:'joy:try-tea'},'2026-10-07','18:45',minutes,7)[0];
@@ -90,7 +108,7 @@ it('rechecks an unconfirmed created id instead of creating a duplicate on Retry'
   await screen.findByRole('alert');expect(screen.getByLabelText('Time')).toBeDisabled();
   fireEvent.click(screen.getByRole('button',{name:'Retry remaining plans'}));
   expect(await screen.findByRole('heading',{name:'It’s in your planner'})).toBeVisible();
-  expect(api.create).toHaveBeenCalledTimes(1);expect(api.filter).toHaveBeenLastCalledWith({id:'uncertain',user_id:'owner'},undefined,1);
+  expect(api.create).toHaveBeenCalledTimes(1);expect(api.filter).toHaveBeenLastCalledWith({id:'uncertain',user_id:'owner'},undefined,2);
 });
 it('does not confirm a read-back record with the wrong created id',async()=>{
   let payload;api.create.mockImplementation(async row=>{payload=row;return {id:'created-id'};});
@@ -100,7 +118,7 @@ it('does not confirm a read-back record with the wrong created id',async()=>{
   expect(await screen.findByRole('alert')).toBeTruthy();expect(screen.queryByRole('heading',{name:'It’s in your planner'})).toBeNull();
 });
 it('stops a checkpoint batch when the authenticated account changes after the first accepted row',async()=>{
-  api.me.mockResolvedValueOnce({id:'owner'}).mockResolvedValueOnce({id:'owner'}).mockResolvedValue({id:'other'});
+  api.me.mockResolvedValueOnce({id:'owner'}).mockResolvedValue({id:'other'});
   render(<LifestylePlanSheet ownerId="owner" request={{source:'books',club:{title:'Book',pick_key:'edition',checkpoints:[{label:'First'},{label:'Second'}]}}} onFinish={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button',{name:'Save plan'}));await screen.findByRole('alert');
   expect(api.create).toHaveBeenCalledTimes(1);expect(screen.queryByRole('heading',{name:'It’s in your planner'})).toBeNull();
@@ -111,4 +129,36 @@ it('locks all chosen-time fields while the real create acknowledgement is pendin
   fireEvent.change(screen.getByLabelText('Time'),{target:{value:'18:45'}});fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
   await waitFor(()=>expect(finish).toBeTypeOf('function'));expect(screen.getByLabelText('Time')).toBeDisabled();expect(screen.getByRole('button',{name:'Close planning'})).toBeDisabled();
   await act(async()=>finish());expect(await screen.findByRole('heading',{name:'It’s in your planner'})).toBeVisible();
+});
+it('reconciles an uncertain write by its original timestamp and links to the verified item', async()=>{
+  let saved;
+  api.create.mockImplementation(async row=>{
+    saved = {...row, id:'saved+one'};
+    throw new Error('Connection lost');
+  });
+  api.filter.mockImplementation(async query=>query.created_at === saved.created_at ? [saved] : []);
+  render(<LifestylePlanSheet ownerId="owner" request={{title:'Tea',ref:'joy:tea'}} onFinish={vi.fn()}/>);
+  fireEvent.change(screen.getByLabelText('Day'),{target:{value:'2027-01-10'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByRole('button',{name:'Retry remaining plans'}));
+  expect(await screen.findByRole('link',{name:'Open planner'})).toHaveAttribute('href','/Planner?date=2027-01-10&item=saved%2Bone');
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(api.me).toHaveBeenLastCalledWith({fresh:true});
+});
+it('stops the batch when a cached page closes during a write and resumes from the original acknowledgement', async()=>{
+  let finish;
+  const request={source:'books',club:{title:'Book',pick_key:'edition',checkpoints:[{label:'First'},{label:'Second'}]}};
+  api.create.mockImplementationOnce(row=>new Promise(resolve=>{finish=()=>resolve({...row,id:'one'});}));
+  const sheet=active=><LifestylePlanSheet ownerId="owner" request={request} active={active} onFinish={vi.fn()}/>;
+  const {rerender}=render(sheet(true));
+  fireEvent.click(screen.getByRole('button',{name:'Save plan'}));
+  await waitFor(()=>expect(finish).toBeTypeOf('function'));
+  rerender(sheet(false));
+  await act(async()=>finish());
+  expect(api.filter).not.toHaveBeenCalled();
+  rerender(sheet(true));
+  fireEvent.click(screen.getByRole('button',{name:'Retry remaining plans'}));
+  expect(await screen.findByRole('link',{name:'Open planner'})).toHaveAttribute('href',expect.stringContaining('item=one'));
+  expect(api.create).toHaveBeenCalledTimes(2);
 });

@@ -43,12 +43,12 @@ export async function twinHash(userId) {
 }
 
 // ── the pairing I'm currently in (so a refresh re-shows it) ──────────────────
-export function rememberPair(pairId) {
-  try { window.localStorage.setItem(PAIR_KEY, pairId || ""); } catch { /* ignore */ }
+export function rememberPair(owner, pairId) {
+  try { window.localStorage.setItem(PAIR_KEY + "_" + owner, pairId || ""); } catch { /* ignore */ }
 }
-export function currentPair() {
-  try { return window.localStorage.getItem(PAIR_KEY) || null; } catch { return null; }
+export function currentPair(owner) {
+  try { return window.localStorage.getItem(PAIR_KEY + "_" + owner) || null; } catch { return null; }
 }
-export function forgetPair() {
-  try { window.localStorage.removeItem(PAIR_KEY); } catch { /* ignore */ }
+export function forgetPair(owner) {
+  try { window.localStorage.removeItem(PAIR_KEY + "_" + owner); } catch { /* ignore */ }
 }

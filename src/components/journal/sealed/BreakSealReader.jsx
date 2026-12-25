@@ -5,56 +5,23 @@
 // device and revealed. If the device no longer holds the key (cleared storage,
 // different browser), we say so honestly rather than show nothing.
 
-import { useState } from "react";
 import { X, Lock, Feather } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { T, UI, SERIF, HAND, PRESS, Eyebrow, Rule, Heart, Script, Hand } from "../Editorial";
 import JournalDialog from "../JournalDialog";
 import { C } from "@/components/brand/cleanTokens";
-import { withTimeout } from "@/utils/safeEntity";
-import { decryptText, isEncryptedEnvelope } from "@/utils/journalCrypto";
+import useLetterReader from "./useLetterReader";
 import { formatLetterDate } from "@/utils/sealedLetters";
 import { isAnniversaryLetter } from "./sealedThreads";
 
 
-export default function BreakSealReader({ letter, onClose, onSeen, onWriteBack }) {
-  const [stage, setStage] = useState("sealed"); // sealed | opening | revealed | error
-  const [text, setText] = useState("");
-  const [seenError, setSeenError] = useState(false);
-
+export default function BreakSealReader(props) {
+  const { letter } = props;
   if (!letter) return null;
+  return <Reader key={JSON.stringify([letter.user_id, letter.id, letter.unsealed_at])} {...props} />;
+}
 
-  const markSeen = async () => {
-    setSeenError(false);
-    try {
-      const account = await withTimeout(base44.auth.me(), 3500, "Account");
-      if (!letter.user_id || letter.user_id !== account?.id) throw new Error("Account changed");
-      const when = new Date().toISOString();
-      const updated = await withTimeout(base44.entities.SealedLetters.update(letter.id, { unseal_seen_at: when }), 6000, "Seen");
-      if (updated?.id !== letter.id || updated.user_id !== account.id || updated.unseal_seen_at !== when) {
-        throw new Error("Letter unavailable");
-      }
-      onSeen?.(updated);
-    } catch {
-      setSeenError(true);
-    }
-  };
-
-  const reveal = async () => {
-    setStage("opening");
-    try {
-      // Older plaintext letters (pre-Phase-2) decrypt to themselves.
-      const plain = isEncryptedEnvelope(letter.body)
-        ? await decryptText(letter.body)
-        : (letter.body || "");
-      setText(plain);
-      setStage("revealed");
-      if (!letter.unseal_seen_at) await markSeen();
-    } catch (err) {
-      console.error("Decrypt letter failed:", err);
-      setStage("error");
-    }
-  };
+function Reader({ letter, onClose, onSeen, onWriteBack, onInvalid }) {
+  const { stage, opened, reveal, seenError, retrySeen } = useLetterReader(letter, onSeen, onInvalid);
 
   return (
     <JournalDialog title="A letter from you" onClose={onClose}>
@@ -95,40 +62,42 @@ export default function BreakSealReader({ letter, onClose, onSeen, onWriteBack }
           </div>
         )}
 
-        {seenError && <p role="alert">We couldn’t mark this letter as read. <button onClick={markSeen}>Try again</button></p>}
+        {seenError && <p role="alert">We couldn’t mark this letter as read. <button onClick={retrySeen}>Try again</button></p>}
         {stage === "revealed" && (
           <div className="fw-seal-anim" style={{ animation: "fwSealReveal 360ms ease-out both" }}>
             {letter.title ? <Script size={30} style={{ marginBottom: 12 }}>{letter.title}</Script> : null}
             <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 22, color: C.ink, lineHeight: 1.64, whiteSpace: "pre-wrap", margin: "0 0 18px" }}>
-              {text || "(she left you no words)"}
+              {opened.text}
             </p>
             <div style={{ fontFamily: UI, fontSize: 12, color: C.slate, fontWeight: 600, letterSpacing: 0.4 }}>
-              Sealed {formatLetterDate(letter.created_at || letter.created_date)} · Opened {formatLetterDate(letter.unsealed_at || new Date().toISOString())}
+              Sealed {formatLetterDate(letter.created_at || letter.created_date)} · Opened {formatLetterDate(opened.current.unsealed_at)}
             </div>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 14, fontFamily: UI, fontSize: 12, color: C.slate, letterSpacing: 0.5, fontWeight: 600 }}>
-              <Lock size={11} /> Decrypted on this device. The server only ever held the cipher.
-            </div>
+            {opened.encrypted && <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 14, fontFamily: UI, fontSize: 12, color: C.slate, letterSpacing: 0.5, fontWeight: 600 }}>
+              <Lock size={11} /> Your letter was decrypted in this browser.
+            </div>}
 
             {/* v2: write back into the same thread (continue the correspondence / annual ritual) */}
             {onWriteBack && (
               <div style={{ marginTop: 20, paddingTop: 16, borderTop: `1px solid ${C.hair}` }}>
-                <button onClick={() => onWriteBack(letter)} style={{
+                <button onClick={() => onWriteBack(opened.current)} style={{
                   display: "inline-flex", alignItems: "center", gap: 7, background: "transparent",
                   border: `1px solid ${T.gold}`, padding: "10px 22px", cursor: "pointer",
                   fontFamily: HAND, fontWeight: 600, fontSize: 18, color: C.ink, textShadow: PRESS, borderRadius: 3,
                 }}>
-                  <Feather size={14} /> {isAnniversaryLetter(letter) ? "Seal one for next year" : "Write back to her"}
+                  <Feather size={14} /> {isAnniversaryLetter(letter) ? "Seal one for next year" : "Reply to your past self"}
                 </button>
               </div>
             )}
           </div>
         )}
 
+        {stage === "invalid" && <p role="alert">This letter isn’t ready or available.</p>}
         {stage === "error" && (
           <div style={{ textAlign: "center", padding: "8px 0 6px" }}>
             <Hand size={20} color={C.ink} style={{ marginBottom: 10 }}>
-              This letter was sealed on another device. The key never left that device, so it can{"’"}t be opened here.
+              Try the browser you used to seal this letter. You’ll need its original key to read it.
             </Hand>
+            <button onClick={reveal}>Try again</button>
             <button onClick={onClose} style={{
               marginTop: 6, background: "transparent", border: `1px solid ${T.gold}`, padding: "9px 22px", cursor: "pointer",
               fontFamily: HAND, fontWeight: 600, fontSize: 18, color: C.ink, textShadow: PRESS, borderRadius: 3,

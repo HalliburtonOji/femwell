@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!twin_hash) return Response.json({ error: 'twin_hash required' }, { status: 400 });
+  if (typeof twin_hash !== 'string' || !twin_hash.trim()) return Response.json({ error: 'twin_hash required' }, { status: 400 });
 
   const sb = base44.asServiceRole;
   const T = nowMs();
@@ -59,22 +59,36 @@ Deno.serve(async (req) => {
 
   // Already in a live (pending/active, not yet archived) pairing? Hand it back —
   // and lazily archive any of mine that have run their 12 days.
-  const asA = await withTimeout(sb.entities.TwinPair.filter({ a_hash: twin_hash }, '-created_date', 20), 2500, 'filter').catch(() => []);
-  const asB = await withTimeout(sb.entities.TwinPair.filter({ b_hash: twin_hash }, '-created_date', 20), 2500, 'filter').catch(() => []);
+  const unavailable = () => Response.json({ error: 'Pairing unconfirmed' }, { status: 503 });
+  const [waiting, asA, asB] = await Promise.all([
+    withTimeout(sb.entities.TwinPair.filter({ a_hash: twin_hash, status: 'pending' }, '-created_date', 20), 2500, 'filter').catch(() => null),
+    withTimeout(sb.entities.TwinPair.filter({ a_hash: twin_hash, status: 'active' }, '-created_date', 20), 2500, 'filter').catch(() => null),
+    withTimeout(sb.entities.TwinPair.filter({ b_hash: twin_hash, status: 'active' }, '-created_date', 20), 2500, 'filter').catch(() => null),
+  ]);
+  if (!Array.isArray(waiting) || !Array.isArray(asA) || !Array.isArray(asB) ||
+      waiting.some((r: any) => !r?.id || r.status !== 'pending' || r.a_hash !== twin_hash || r.b_hash) ||
+      asA.some((r: any) => r?.a_hash !== twin_hash) || asB.some((r: any) => r?.b_hash !== twin_hash)) return unavailable();
   const both = [...asA, ...asB];
+  if (both.some((r: any) => !r.id || r.status !== 'active' || !r.a_hash || !r.b_hash ||
+      r.a_hash === r.b_hash || !(dayFromStart(r.start_date) >= 1))) return unavailable();
   for (const r of both) {
     if (r.status === 'active' && dayFromStart(r.start_date) >= TWIN_DAYS && (r.archive_at || '') <= nowISO) {
-      await withTimeout(sb.entities.TwinPair.update(r.id, { status: 'archived' }), 6000, 'update').catch(() => {});
+      const archived = await withTimeout(sb.entities.TwinPair.update(r.id, { status: 'archived' }), 6000, 'update').catch(() => null);
+      if (archived?.id !== r.id || archived.status !== 'archived') return unavailable();
       r.status = 'archived';
     }
   }
-  const mine = both.find((r: any) => (r.status === 'pending' || r.status === 'active'));
-  if (mine) return Response.json({ ok: true, pair: shape(mine, twin_hash) });
+  const mine = [...waiting, ...both.filter((r: any) => r.status === 'active')];
+  if (mine.length > 1) return unavailable();
+  if (mine.length === 1) return Response.json({ ok: true, pair: shape(mine[0], twin_hash) });
+  if (asA.length >= 20 || asB.length >= 20) return unavailable();
 
   // Find a pending pair to join (same phase + language, not mine, not lapsed).
   const ph = PHASES.includes(phase) ? phase : 'unknown';
   const pendings = await withTimeout(sb.entities.TwinPair
-    .filter({ status: 'pending', match_phase: ph, match_language: language || 'en-GB' }, 'created_date', 50), 2500, 'filter').catch(() => []);
+    .filter({ status: 'pending', match_phase: ph, match_language: language || 'en-GB' }, 'created_date', 50), 2500, 'filter').catch(() => null);
+  if (!Array.isArray(pendings) || pendings.some((r: any) => !r?.id || !r.a_hash || r.b_hash || r.status !== 'pending' ||
+      r.match_phase !== ph || r.match_language !== (language || 'en-GB'))) return unavailable();
   const lapseBefore = iso(T - ABANDON_HOURS * 3600e3);
   const cand = pendings.find((r: any) =>
     r.a_hash !== twin_hash &&
@@ -83,28 +97,31 @@ Deno.serve(async (req) => {
 
   if (cand) {
     const live = await withTimeout(sb.entities.TwinPair.get(cand.id), 2500, 'get').catch(() => null);
-    if (live && live.status === 'pending' && live.a_hash !== twin_hash) {
-      const patch = {
-        b_hash: twin_hash, status: 'active', start_date: dateISO(T),
-        archive_at: iso(T + TWIN_DAYS * 86400e3), last_active_at: nowISO,
-      };
-      const updated = await withTimeout(sb.entities.TwinPair.update(live.id, patch), 6000, 'update').catch(() => null);
-      if (updated) {
-        // M5: confirm we actually won the pairing (concurrent joiner could have
-        // filled b_hash first). If someone else got it, fall through to open a new one.
-        const after = await withTimeout(sb.entities.TwinPair.get(live.id), 2500, 'get').catch(() => null);
-        if (!after || after.b_hash === twin_hash) {
-          return Response.json({ ok: true, pair: shape(after || { ...live, ...patch }, twin_hash) });
-        }
-      }
-      // lost the race — fall through to open a new one
-    }
+    if (live?.id !== cand.id || live.status !== 'pending' || live.a_hash !== cand.a_hash || live.b_hash ||
+        live.match_phase !== ph || live.match_language !== (language || 'en-GB') ||
+        (life_stage && live.match_life_stage && live.match_life_stage !== life_stage)) return unavailable();
+    const patch = {
+      b_hash: twin_hash, status: 'active', start_date: dateISO(T),
+      archive_at: iso(T + TWIN_DAYS * 86400e3), last_active_at: nowISO,
+    };
+    const updated = await withTimeout(sb.entities.TwinPair.update(live.id, patch), 6000, 'update').catch(() => null);
+    if (!updated || updated.error || updated.ok === false || updated.success === false) return unavailable();
+    const after = await withTimeout(sb.entities.TwinPair.get(live.id), 2500, 'get').catch(() => null);
+    if (after?.id !== live.id || after.a_hash !== live.a_hash || after.b_hash !== twin_hash ||
+        after.status !== 'active' || after.start_date !== patch.start_date) return unavailable();
+    return Response.json({ ok: true, pair: shape(after, twin_hash) });
   }
 
   const created = await withTimeout(sb.entities.TwinPair.create({
     a_hash: twin_hash, match_phase: ph, match_life_stage: life_stage || undefined,
     match_language: language || 'en-GB', status: 'pending', last_active_at: nowISO,
   }), 6000, 'create').catch((e: any) => { console.error('joinTwin create failed:', e?.message || e); return null; });
-  if (!created) return Response.json({ error: 'Write failed' }, { status: 500 });
-  return Response.json({ ok: true, pair: shape(created, twin_hash) });
+  if (!created?.id || created.error || created.ok === false || created.success === false) return unavailable();
+  const after = await withTimeout(sb.entities.TwinPair.get(created.id), 2500, 'get').catch(() => null);
+  if (after?.id !== created.id || after.a_hash !== twin_hash || !['pending', 'active'].includes(after.status) ||
+      (after.status === 'pending' && after.b_hash) ||
+      (after.status === 'active' && (!after.b_hash || after.b_hash === twin_hash || !(dayFromStart(after.start_date) >= 1)))) {
+    return unavailable();
+  }
+  return Response.json({ ok: true, pair: shape(after, twin_hash) });
 });

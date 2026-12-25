@@ -36,8 +36,16 @@ Deno.serve(async (req) => {
   }
 
   const sb = base44.asServiceRole;
-  const row = await withTimeout(sb.entities.WitnessRequest.get(request_id), 2500, 'get').catch(() => null);
-  if (!row) return Response.json({ ok: true, gone: true });
+  let row;
+  try {
+    row = await withTimeout(sb.entities.WitnessRequest.get(request_id), 2500, 'get');
+  } catch (error: any) {
+    if (error?.status === 404 || error?.response?.status === 404) return Response.json({ ok: true, gone: true });
+    return Response.json({ error: 'Read unconfirmed' }, { status: 503 });
+  }
+  if (!row?.id || row.id !== request_id || row.error || row.ok === false || row.success === false) {
+    return Response.json({ error: 'Read unconfirmed' }, { status: 503 });
+  }
   if (me.role !== 'admin' && row.writer_hash !== writer_hash) {
     return Response.json({ error: 'Not your request' }, { status: 403 });
   }

@@ -9,10 +9,11 @@
 //
 // Progress remains local-first/fire-and-forget so reading is never blocked.
 // A prediction is a sent message: confirm its bounded write before marking sent
-// or clearing the draft. Aggregate reads remain guarded and fail open.
+// or clearing the draft. Text reveals require an authenticated, screened response.
 
 import { base44 } from "@/api/base44Client";
-import { communityHash } from "@/components/community/communityAnon";
+import { communityHash, communitySecret } from "@/components/community/communityAnon";
+import { isAdultConfirmed } from "@/components/safety/ageAssurance";
 import { REVEAL_K_FLOOR } from "@/components/community/ritualsConfig";
 import { withTimeout } from "@/utils/safeEntity";
 
@@ -56,13 +57,19 @@ export function readingDaySet() {
   return s;
 }
 
-// ── per-device dedup flags (anonymous, like QOTD / games) ────────────────────────────────────
-const predictedKey = (bookId, chapterIndex) => `fw_read_pred_${bookId}_${chapterIndex}`;
-export function hasPredicted(bookId, chapterIndex) {
-  try { return localStorage.getItem(predictedKey(bookId, chapterIndex)) === "1"; } catch { return false; }
+// Keep older device-only flags untouched. Their reader is unknown.
+const predictedKey = (bookId, chapterIndex, userId) =>
+  JSON.stringify(["fw_read_pred_v2", userId, String(bookId), chapterIndex]);
+export function hasPredicted(bookId, chapterIndex, userId) {
+  if (!userId) return false;
+  try { return localStorage.getItem(predictedKey(bookId, chapterIndex, userId)) === "1"; } catch { return false; }
 }
-function markPredicted(bookId, chapterIndex) {
-  try { localStorage.setItem(predictedKey(bookId, chapterIndex), "1"); } catch { /* ignore */ }
+
+async function checkPredictionReader(userId) {
+  if (!userId) throw new Error("Sign in before sharing a hunch.");
+  const me = await withTimeout(base44.auth.me({ fresh: true }), 6000, "prediction-owner");
+  if (me?.id !== userId) throw new Error("Reading account changed.");
+  if (!isAdultConfirmed(userId)) throw new Error("Community access unavailable.");
 }
 
 // ── 2a. Progress row — anonymous "I reached chapter N" (feeds cohort milestones) ─────────────
@@ -95,23 +102,23 @@ export function recordProgress(bookId, chapterIndex, userId) {
 // Confirm the existing aggregate write before marking sent. Crisis-checking the
 // text is the caller's responsibility (reuse the existing crisisCheck) BEFORE calling this.
 export async function recordPrediction(bookId, chapterIndex, body, userId) {
-  if (!userId) throw new Error("Sign in before sharing a hunch.");
-  const me = await withTimeout(base44.auth.me(), 6000, "prediction-owner");
-  if (me?.id !== userId) throw new Error("Reading account changed.");
+  await checkPredictionReader(userId);
   const wh = await withTimeout(communityHash(userId), 6000, "prediction-session");
-  if (!wh) throw new Error("Couldn't identify this reading session.");
-  const sender = await withTimeout(base44.auth.me(), 6000, "prediction-owner");
-  if (sender?.id !== userId) throw new Error("Reading account changed.");
+  const proof = communitySecret();
+  if (!wh || !proof) throw new Error("Couldn't identify this reading session.");
+  await checkPredictionReader(userId);
   const result = await withTimeout(base44.functions.invoke("createCommunityPost", {
-        action: "readingActivity.record",
-        user_id: userId, author_hash: wh, book_id: String(bookId), chapter_index: chapterIndex,
-        kind: "prediction", body: String(body || "").slice(0, 600),
-      }), 8000, "prediction-send");
+    action: "readingActivity.record", user_id: userId, author_hash: wh, device_secret: proof,
+    book_id: String(bookId), chapter_index: chapterIndex, kind: "prediction", body,
+  }), 8000, "prediction-send");
   const data = result?.data ?? result;
-  if (data?.ok !== true || data?.error) throw new Error("Couldn't confirm the hunch.");
-  const current = await withTimeout(base44.auth.me(), 6000, "prediction-owner");
-  if (current?.id !== userId) throw new Error("Reading account changed.");
-  markPredicted(bookId, chapterIndex);
+  await checkPredictionReader(userId);
+  if (data?.intercept === true) return { intercept: true };
+  if (data?.ok !== true || data?.error || data.success === false || data.screened !== true ||
+      data.book_id !== String(bookId) || data.chapter_index !== chapterIndex || data.recorded !== true) {
+    throw new Error("Couldn't confirm the hunch.");
+  }
+  try { localStorage.setItem(predictedKey(bookId, chapterIndex, userId), "1"); } catch { /* server confirmed */ }
   return { ok: true };
 }
 
@@ -150,13 +157,18 @@ export async function cohortReachedCount(bookId, chapterIndex) {
 // Prediction aggregate for {bookId, chapterIndex}: the distinct anonymous guesses, returned ONLY
 // when there are at least REVEAL_K_FLOOR of them (warm whole, never whose-was-right). Dedups by
 // author_hash (one guess per reader counts once). Returns [] below the floor.
-export async function predictionAggregate(bookId, chapterIndex) {
-  try {
-    // Hardened: dispatcher returns only the warm, k-floored guess lines — never raw rows.
-    const res = await base44.functions
-      .invoke("createCommunityPost", { action: "readingActivity.prediction", book_id: String(bookId), chapter_index: chapterIndex })
-      .catch(() => null);
-    const data = res?.data ?? res ?? {};
-    return Array.isArray(data?.lines) ? data.lines : [];
-  } catch { return []; }
+export async function predictionAggregate(bookId, chapterIndex, userId) {
+  await checkPredictionReader(userId);
+  const result = await withTimeout(base44.functions.invoke("createCommunityPost", {
+    action: "readingActivity.prediction", user_id: userId, book_id: String(bookId), chapter_index: chapterIndex,
+  }), 8000, "prediction-reveal");
+  await checkPredictionReader(userId);
+  const data = result?.data ?? result;
+  if (data?.ok !== true || data.error || data.success === false || data.screened !== true ||
+      data.book_id !== String(bookId) || data.chapter_index !== chapterIndex ||
+      !Array.isArray(data.lines) || (data.lines.length && data.lines.length < REVEAL_K_FLOOR) ||
+      data.lines.some(line => typeof line !== "string" || !line.trim() || line.length > 600)) {
+    throw new Error("The room is unavailable.");
+  }
+  return data.lines;
 }

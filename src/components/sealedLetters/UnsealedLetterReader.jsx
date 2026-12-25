@@ -1,49 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect } from "react";
 import { X, MailOpen } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { formatLetterDate } from "@/utils/sealedLetters";
-import { decryptText, isEncryptedEnvelope } from "@/utils/journalCrypto";
+import useLetterReader from "@/components/journal/sealed/useLetterReader";
 
-export default function UnsealedLetterReader({ letter, onClose, onMarkSeen }) {
-  const timerRef = useRef(null);
-  const [bodyText, setBodyText] = useState(isEncryptedEnvelope(letter?.body) ? "" : (letter?.body || ""));
-  const [decryptErr, setDecryptErr] = useState(false);
+export default function UnsealedLetterReader(props) {
+  const { letter } = props;
+  if (!letter) return null;
+  return <Reader key={JSON.stringify([letter.user_id, letter.id, letter.unsealed_at])} {...props} />;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    if (isEncryptedEnvelope(letter?.body)) {
-      decryptText(letter.body)
-        .then((t) => { if (!cancelled) setBodyText(t); })
-        .catch(() => { if (!cancelled) setDecryptErr(true); });
-    } else {
-      setBodyText(letter?.body || "");
-      setDecryptErr(false);
-    }
-    return () => { cancelled = true; };
-  }, [letter?.id]);
-
-  useEffect(() => {
-    if (!letter?.unseal_seen_at) {
-      timerRef.current = setTimeout(async () => {
-        const updated = await base44.entities.SealedLetters.update(letter.id, {
-          unseal_seen_at: new Date().toISOString(),
-        });
-        onMarkSeen?.(updated);
-      }, 500);
-    }
-    return () => clearTimeout(timerRef.current);
-  }, [letter?.id]);
-
-  const handleClose = async () => {
-    if (!letter?.unseal_seen_at) {
-      clearTimeout(timerRef.current);
-      const updated = await base44.entities.SealedLetters.update(letter.id, {
-        unseal_seen_at: new Date().toISOString(),
-      });
-      onMarkSeen?.(updated);
-    }
-    onClose?.();
-  };
+function Reader({ letter, onClose, onMarkSeen }) {
+  const { stage, opened, reveal, seenError, retrySeen } = useLetterReader(letter, onMarkSeen);
+  useLayoutEffect(() => {
+    if (stage === "sealed") reveal();
+  }, [stage]);
 
   return (
     <>
@@ -72,7 +42,7 @@ export default function UnsealedLetterReader({ letter, onClose, onMarkSeen }) {
         }}
       >
         <button
-          onClick={handleClose}
+          onClick={onClose}
           style={{ position: "absolute", top: 14, right: 14, padding: 4, background: "none", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}
           aria-label="Close letter"
         >
@@ -82,17 +52,23 @@ export default function UnsealedLetterReader({ letter, onClose, onMarkSeen }) {
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 20 }}>
           <MailOpen size={14} color="var(--mauve)" />
           <span style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)" }}>
-            FROM YOU · {formatLetterDate(letter.created_at)}
+            FROM YOU {opened && formatLetterDate(letter.created_at)}
           </span>
         </div>
 
         <p style={{ fontSize: 18, fontStyle: "italic", lineHeight: 1.7, color: "var(--plum-deep)", whiteSpace: "pre-wrap", padding: "16px 0" }}>
-          {decryptErr ? "This letter was sealed on another device, so it can\u2019t be opened here." : bodyText}
+          {opened?.text}
         </p>
 
-        <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 20 }}>
-          Sealed {formatLetterDate(letter.created_at)} · Opened {formatLetterDate(letter.unsealed_at || new Date().toISOString())}
-        </p>
+        {stage === "invalid" && <p role="alert">This letter isn’t ready or available.</p>}
+        {stage === "error" && <p role="alert">
+          Try the browser you used to seal this letter. You’ll need its original key to read it.
+          <button onClick={reveal}>Try again</button>
+        </p>}
+        {seenError && <p role="alert">We couldn’t mark this letter as read. <button onClick={retrySeen}>Try again</button></p>}
+        {opened && <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 20 }}>
+          Sealed {formatLetterDate(letter.created_at)} · Opened {formatLetterDate(opened.current.unsealed_at)}
+        </p>}
       </div>
     </>
   );

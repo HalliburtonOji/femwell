@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { pickProfile } from "@/utils/userProfile";
+import JournalPeer, { useJournalPeer } from "@/components/journal/JournalPeer";
 import { format, parseISO } from "date-fns";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useExactJournalEntry } from "@/lib/lifestyleReturns";
@@ -19,10 +22,6 @@ import InsightTeaser from "../components/journal/InsightTeaser";
 import JournalSearch from "../components/journal/JournalSearch";
 import SealedLettersSection from "../components/journal/sealed/SealedLettersSection";
 import SealedLetterCompose from "../components/journal/sealed/SealedLetterCompose";
-import ShareAsEchoSheet from "../components/journal/echo/ShareAsEchoSheet";
-import AskForWitnessSheet from "../components/journal/witness/AskForWitnessSheet";
-import WitnessInbox from "../components/journal/witness/WitnessInbox";
-import PhaseTwin from "../components/journal/twin/PhaseTwin";
 import JournalHubSheet from "../components/journal/JournalHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
 import { collectThreads, entriesInThread } from "../components/journal/threads";
@@ -101,7 +100,7 @@ function StickyHeader({ phase, season, cycleDay, onWrite, onOpenHub }) {
   const phaseWord = phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : "Journal";
   const dateLine = format(new Date(), "d MMMM").toUpperCase();
   return (
-    <div style={{
+    <div data-journal-start style={{
       position: "sticky", top: 0, zIndex: 20,
       background: "rgba(244,239,227,0.97)", backdropFilter: "blur(8px)",
       WebkitBackdropFilter: "blur(8px)",
@@ -237,7 +236,8 @@ export default function Journal() {
   const [profile, setProfile] = useState(null);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const opener = useRef(null);
+  const restoreFocus = () => opener.current?.focus({ preventScroll: true });
 
   // UI state
   const [showInsights, setShowInsights] = useState(false);
@@ -252,48 +252,37 @@ export default function Journal() {
   const [seedType, setSeedType] = useState(null);
   const [seedThread, setSeedThread] = useState("");
   const [searching, setSearching] = useState(false);
-  const [showShareEcho, setShowShareEcho] = useState(false);
   const [showSealedLetters, setShowSealedLetters] = useState(false);
   const [deleteErr, setDeleteErr] = useState(false);   // brief notice if a delete fails
-  const [showWitnessInbox, setShowWitnessInbox] = useState(false);
-  const [showAskWitness, setShowAskWitness] = useState(false);
-  const [witnessEntry, setWitnessEntry] = useState(null);
-  const [showTwin, setShowTwin] = useState(false);   // Phase Twin (Q4, flag-gated)
   // "One entry, four lives" — the unified chooser + its echo/seal seeds.
   const sealedRef = useRef(null);   // M2: scroll the inline Sealed Letters section into view when hub-opened
   const [chooseEntry, setChooseEntry] = useState(null);   // entry whose fate is being chosen
-  const [echoSeed, setEchoSeed] = useState(null);         // { text, sourceId } seeded into the Echo sheet
+  const peerSession = useJournalPeer(user?.id, opener);
   const [sealSeed, setSealSeed] = useState(null);         // string seeded into the Sealed-letter composer
 
   useEffect(() => {
+    let active = true;
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [data, profiles] = await Promise.all([
-          base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 200).catch(() => []),
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
+        const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active || !user?.id) return;
+        const [records, profiles] = await Promise.allSettled([
+          withTimeout(base44.entities.JournalEntries.filter({ user_id: user.id }, "-created_date", 200)),
+          withTimeout(base44.entities.UserProfile.filter({ user_id: user.id })),
         ]);
-        setEntries(Array.isArray(data) ? data.filter(entry => entry?.user_id === u.id) : []);
-        setProfile(profiles[0] || null);
-      } catch (err) {
-        console.error("Journal page init failed:", err);
-        setError(true);
+        if (!active) return;
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active || verified?.id !== user.id) return;
+        setUser(user);
+        setEntries((records.value || []).filter(entry => entry?.id && entry.user_id === user.id));
+        setProfile(pickProfile((profiles.value || []).filter(row => row?.user_id === user.id)));
+      } catch {
+        if (active) setUser(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     })();
-  }, []);
-
-  // W4 — deep-link: open the Witness inbox or Phase Twin directly from another
-  // surface (e.g. Community) via /Journal?open=witness | ?open=twin. Reuses the
-  // existing overlays; the param is read once on mount.
-  useEffect(() => {
-    try {
-      const open = new URLSearchParams(window.location.search).get("open");
-      if (open === "witness") setShowWitnessInbox(true);
-      else if (open === "twin") setShowTwin(true);
-    } catch { /* ignore */ }
+    return () => { active = false; };
   }, []);
 
   const phase = getCurrentPhase(profile);
@@ -321,7 +310,7 @@ export default function Journal() {
     if (composeSeedDone.current) return;
     try {
       const sp = new URLSearchParams(window.location.search);
-      if (sp.get("compose") === "1") {
+      if (!sp.has("open") && sp.get("compose") === "1") {
         composeSeedDone.current = true;
         const seed = sp.get("seed") || "";
         const type = sp.get("type") || null;
@@ -364,12 +353,11 @@ export default function Journal() {
   const handleEditFromReader = (entry) => { setReadEntry(null); setEditEntry(entry); };
 
   // Hub selection handler
-  const handleHubSelect = (id) => {
+  const handleHubSelect = (id, origin) => {
     if (id === "insights")        { setShowInsights(true); return; }
     if (id === "doctor")          { navigate("/DoctorExport"); return; }
-    if (id === "echo")            { setShowShareEcho(true); return; }
-    if (id === "witness")         { setShowWitnessInbox(true); return; }
-    if (id === "twin")            { setShowTwin(true); return; }
+    if (id === "echo") return peerSession.openPeer("share", null, origin);
+    if (id === "witness" || id === "twin") return peerSession.openPeer(id, null, origin);
     if (id === "letters")         { setShowSealedLetters(true); setTimeout(() => sealedRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 60); return; }   // M2
     if (id === "threads")         { /* scroll into view below */ return; }
     if (id.startsWith("thread:")) { setThreadFilter(id.replace("thread:", "")); return; }
@@ -383,7 +371,7 @@ export default function Journal() {
     </div>
   );
 
-  if (error && !user) return (
+  if (!user) return (
     <div className="min-h-screen flex items-center justify-center px-6" style={{ ...PAPER_BG }}>
       <InkFilter />
       <div style={{ textAlign: "center", maxWidth: 360 }}>
@@ -402,7 +390,9 @@ export default function Journal() {
   );
 
   return (
-    <div className="min-h-screen pb-28" style={{ position: "relative", ...PAPER_BG }}>
+    <div className="min-h-screen pb-28" onClickCapture={event => {
+      if (!event.target.closest('[role="dialog"]')) opener.current = event.target.closest("button");
+    }} style={{ position: "relative", ...PAPER_BG }}>
       {["loading", "auth", "missing", "error"].includes(linkedEntry.status) && <div role={linkedEntry.status === "loading" ? "status" : "alert"} style={{ position: "relative", zIndex: 1, maxWidth: 430, margin: "18px auto", padding: "12px 18px", fontFamily: UI, fontSize: 13, lineHeight: 1.5 }}>
         {linkedEntry.status === "loading" ? "Opening your note…" : linkedEntry.status === "auth" ? "Your note couldn’t open. Sign in to your account and try again." : linkedEntry.status === "missing" ? "That note isn’t available in your journal. It may have been removed, or this link belongs to another account." : "Your note couldn’t load. Try again."}
         {linkedEntry.status === "error" && <button type="button" onClick={linkedEntry.retry} style={{ display: "block", minHeight: 44, color: T.ink, background: "transparent", border: 0, textDecoration: "underline" }}>Try again</button>}
@@ -436,7 +426,7 @@ export default function Journal() {
 
       {/* ── Hub sheet ── */}
       <JournalHubSheet
-        open={showHub}
+        open={showHub} restoreFocus={restoreFocus}
         onClose={() => setShowHub(false)}
         onSelect={handleHubSelect}
         threads={threads}
@@ -445,7 +435,7 @@ export default function Journal() {
       {/* ── Composer ── */}
       {(showNewEntry || editEntry) && user && (
         <NewEntrySheet
-          user={user} phase={phase} cycleDay={cycleDay}
+          user={user} phase={phase} cycleDay={cycleDay} restoreFocus={restoreFocus}
           editEntry={editEntry} seedText={seedText}
           seedCardType={seedType} seedThread={seedThread}
           threads={threads.map((t) => t.name)}
@@ -465,23 +455,15 @@ export default function Journal() {
       {/* ── One entry, four lives (the unified chooser) ── */}
       {chooseEntry && (
         <FourLivesChooser
-          entry={chooseEntry}
+          entry={chooseEntry} restoreFocus={restoreFocus}
           onClose={() => setChooseEntry(null)}
-          onEcho={() => { setEchoSeed({ text: chooseEntry.text || "", sourceId: chooseEntry.id || null }); setShowShareEcho(true); setChooseEntry(null); }}
+          onEcho={event => peerSession.openPeer("share", chooseEntry, event.currentTarget)}
           onSeal={() => { setSealSeed(chooseEntry.text || ""); setChooseEntry(null); }}
-          onWitness={() => { setWitnessEntry(chooseEntry); setShowAskWitness(true); setChooseEntry(null); }}
+          onWitness={event => peerSession.openPeer("ask", chooseEntry, event.currentTarget)}
         />
       )}
 
-      {/* ── Echo sheet (seeded when opened from the chooser) ── */}
-      {showShareEcho && user && (
-        <ShareAsEchoSheet
-          user={user} profile={profile} phase={phase}
-          cycleDay={cycleDay} lifeStage={profile?.life_stage || null}
-          seedText={echoSeed?.text || ""} sourceEntryId={echoSeed?.sourceId || null}
-          onClose={() => { setShowShareEcho(false); setEchoSeed(null); }}
-        />
-      )}
+      <JournalPeer session={peerSession} user={user} profile={profile} phase={phase} cycleDay={cycleDay} />
 
       {/* ── Sealed-letter composer (seeded when sealing from the chooser) ── */}
       {sealSeed !== null && user && (
@@ -489,27 +471,6 @@ export default function Journal() {
           profile={profile} seedBody={sealSeed}
           onClose={() => setSealSeed(null)}
           onSealed={() => setSealSeed(null)}
-        />
-      )}
-
-      {/* ── Witness Mode (Q3) ── */}
-      {showAskWitness && user && (
-        <AskForWitnessSheet
-          user={user} phase={phase} profile={profile} entry={witnessEntry}
-          onClose={() => { setShowAskWitness(false); setWitnessEntry(null); }}
-          onOpenInbox={() => { setShowAskWitness(false); setWitnessEntry(null); setShowWitnessInbox(true); }}
-        />
-      )}
-      {showTwin && user && (
-        <PhaseTwin
-          user={user} phase={phase} profile={profile}
-          onClose={() => setShowTwin(false)}
-        />
-      )}
-      {showWitnessInbox && user && (
-        <WitnessInbox
-          user={user} phase={phase} profile={profile}
-          onClose={() => setShowWitnessInbox(false)}
         />
       )}
 

@@ -61,18 +61,28 @@ Deno.serve(async (req) => {
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!twin_hash || !pair_id) return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
-  if (!body || !String(body).trim()) return Response.json({ error: 'body required' }, { status: 400 });
+  if (typeof twin_hash !== 'string' || !twin_hash.trim() || typeof pair_id !== 'string' || !pair_id.trim()) {
+    return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
+  }
+  if (typeof body !== 'string' || !body.trim()) return Response.json({ error: 'body required' }, { status: 400 });
 
   const sb = base44.asServiceRole;
-  const pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get').catch(() => null);
-  if (!pair) return Response.json({ error: 'Not found' }, { status: 404 });
+  const unavailable = () => Response.json({ error: 'Answer unconfirmed' }, { status: 503 });
+  let pair;
+  try {
+    pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get');
+  } catch (error: any) {
+    if (error?.status === 404 || error?.response?.status === 404) return Response.json({ error: 'Not found' }, { status: 404 });
+    return unavailable();
+  }
+  if (pair?.id !== pair_id || pair.error || pair.ok === false || pair.success === false) return unavailable();
   if (pair.a_hash !== twin_hash && pair.b_hash !== twin_hash) {
     return Response.json({ error: 'Not your pairing' }, { status: 403 });
   }
   if (pair.status !== 'active') return Response.json({ error: 'Pairing not active' }, { status: 409 });
 
   const currentDay = dayFromStart(pair.start_date);
+  if (!Number.isInteger(currentDay) || currentDay < 1 || !pair.a_hash || !pair.b_hash || pair.a_hash === pair.b_hash) return unavailable();
   const wantDay = Number(day) || currentDay;
   if (wantDay !== currentDay) {
     return Response.json({ error: 'Can only answer the current day', currentDay }, { status: 409 });
@@ -85,8 +95,17 @@ Deno.serve(async (req) => {
 
   const nowISO = new Date().toISOString();
 
-  const rows = await withTimeout(sb.entities.TwinEntry.filter({ pair_id }, undefined, 200), 2500, 'filter').catch(() => []);
-  const existing = rows.find((r: any) => r.author_hash === twin_hash && Number(r.day) === currentDay);
+  const read = async () => {
+    const rows = await withTimeout(sb.entities.TwinEntry.filter({ pair_id }, undefined, 200), 2500, 'filter').catch(() => null);
+    if (!Array.isArray(rows) || rows.length >= 200 || rows.some((row: any) =>
+      row?.pair_id !== pair_id || ![pair.a_hash, pair.b_hash].includes(row.author_hash) ||
+      !Number.isInteger(row.day) || row.day < 1 || row.day > TWIN_DAYS || typeof row.body !== 'string')) return undefined;
+    const matches = rows.filter((row: any) => row.author_hash === twin_hash && row.day === currentDay);
+    if (matches.length > 1 || (matches.length === 1 && !matches[0].id)) return undefined;
+    return matches[0] || null;
+  };
+  const existing = await read();
+  if (existing === undefined) return unavailable();
 
   let ok;
   if (existing) {
@@ -97,8 +116,10 @@ Deno.serve(async (req) => {
       pair_id, author_hash: twin_hash, day: currentDay, prompt_key: prompt_key || `d${currentDay}`, body: text,
     }), 6000, 'create').catch((e: any) => { console.error('postTwinEntry create failed:', e?.message || e); return null; });
   }
-  if (!ok) return Response.json({ error: 'Write failed' }, { status: 500 });
+  if (!ok || ok.error || ok.ok === false || ok.success === false) return unavailable();
+  const confirmed = await read();
+  if (!confirmed || confirmed.body !== text || (existing && confirmed.id !== existing.id)) return unavailable();
 
   await withTimeout(sb.entities.TwinPair.update(pair_id, { last_active_at: nowISO }), 6000, 'update').catch(() => {});
-  return Response.json({ ok: true });
+  return Response.json({ ok: true, pair_id, day: currentDay });
 });

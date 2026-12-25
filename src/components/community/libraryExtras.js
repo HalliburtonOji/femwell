@@ -5,6 +5,9 @@
 import { base44 } from "@/api/base44Client";
 import { crisisCheck } from "@/components/community/communityConfig";
 import { submitReport } from "./communityReport";
+import { checkCommunityOwner, communityAuthor } from "./communityRooms";
+import { readMembership, writeMembership } from "./membershipStorage";
+import { withTimeout } from "@/utils/safeEntity";
 
 // ── MOOD / THEME SHELVES — curated, whole-life. Each book: { title, author, tag }. ──
 export const MOOD_SHELVES = [
@@ -53,8 +56,16 @@ export const MOOD_SHELVES = [
 ];
 
 // ── reading progress — device-local, per book_key (0–100). Spoiler-safe: gates buddy notes. ──
-export const readProgress = (bookKey) => { try { return Number(localStorage.getItem("fw_read_pct_" + bookKey) || 0); } catch { return 0; } };
-export const setReadProgress = (bookKey, pct) => { try { localStorage.setItem("fw_read_pct_" + bookKey, String(Math.max(0, Math.min(100, Math.round(pct))))); } catch { /* ignore */ } };
+export function readProgress(bookKey, ownerId) {
+  const pct = Number(readMembership(ownerId, "reading", bookKey));
+  return Number.isInteger(pct) && pct >= 0 && pct <= 100 ? pct : 0;
+}
+export function setReadProgress(bookKey, pct, ownerId) {
+  if (!Number.isFinite(pct)) return false;
+  const value = String(Math.max(0, Math.min(100, Math.round(pct))));
+  writeMembership(ownerId, "reading", bookKey, value);
+  return readMembership(ownerId, "reading", bookKey) === value;
+}
 export const progressLabel = (pct) => pct <= 0 ? "Not started" : pct >= 100 ? "Finished" : pct < 34 ? "Just begun" : pct < 67 ? "Partway in" : "Nearly there";
 
 // ── buddy reads — on the BuddyRead entity (client create + read; hidden flag = admin moderation).
@@ -64,19 +75,36 @@ export const progressLabel = (pct) => pct <= 0 ? "Not started" : pct >= 100 ? "F
 // dispatcher, asServiceRole; the entity's create is admin-only so it can't be bypassed). The server
 // prepends the "[pct%]" spoiler-gate prefix. A crisis note routes her to support; an unkind/flagged
 // note is held — she still joins, just without the note.
-export async function joinBuddyRead(user, book_key, title, alias, note, pct) {
+export async function joinBuddyRead(user, book_key, title, alias, note, pct, receipt) {
   const clean = String(note || "").trim().slice(0, 240);
   if (clean && crisisCheck(clean).intercept) return { intercept: true };
   try {
-    const r = await base44.functions.invoke("createCommunityPost", {
-      action: "note.create", note_kind: "buddy", user_id: user?.id,
-      author_hash: alias?.hash || "", alias: alias?.name || "A reader",
-      book_key, title: String(title || "").slice(0, 200), note: clean, pct: Math.max(0, Math.min(100, Math.round(pct || 0))),
-    });
-    const d = r?.data ?? r ?? {};
-    if (d.intercept) return { intercept: true };
-    if (!d.ok) return { error: true };
-    return { ok: true, row: d.row, note_held: !!d.note_held, reason: d.reason || "" };
+    const author = await communityAuthor(user?.id);
+    if (author !== alias?.hash) throw new Error("Reading identity unavailable");
+    const value = Math.max(0, Math.min(100, Math.round(pct || 0)));
+    const matches = (row, held) => row?.id && row.book_key === book_key && row.author_hash === author &&
+      row.hidden === false && row.note === (clean && !held ? `[${value}%] ${clean}` : "");
+    let pending = receipt;
+    if (!pending) {
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", {
+        action: "note.create", note_kind: "buddy", user_id: user.id,
+        author_hash: author, alias: alias.name || "A reader",
+        book_key, title: String(title || "").slice(0, 200), note: clean, pct: value,
+      }), 15000, "Reading buddies");
+      const d = r?.data ?? r;
+      await checkCommunityOwner(user.id);
+      if (d?.intercept) return { intercept: true };
+      if (d?.ok !== true || d.error || !matches(d.row, d.note_held === true)) return { error: true };
+      pending = { id: d.row.id, held: d.note_held === true };
+    }
+    try {
+      const rows = await withTimeout(base44.entities.BuddyRead.filter({ id: pending.id }, "-created_date", 1), 7000, "Confirm reading buddy");
+      await checkCommunityOwner(user.id);
+      if (Array.isArray(rows) && rows.length === 1 && rows[0]?.id === pending.id && matches(rows[0], pending.held)) {
+        return { ok: true, row: rows[0], note_held: pending.held };
+      }
+    } catch { /* A retry can verify the same receipt without posting twice. */ }
+    return { error: true, receipt: pending };
   } catch { return { error: true }; }
 }
 // report a buddy note (server +1s report_count → auto-hides past the threshold).
@@ -88,11 +116,12 @@ export async function reportBuddy(user, row_id) {
     });
   } catch { return { error: true }; }
 }
-export async function buddiesFor(book_key) {
-  try {
-    const rows = await base44.entities.BuddyRead.filter({ book_key, hidden: false }, "-created_date", 60);
-    return Array.isArray(rows) ? rows : [];
-  } catch { return []; }
+export async function buddiesFor(book_key, ownerId) {
+  await checkCommunityOwner(ownerId);
+  const rows = await withTimeout(base44.entities.BuddyRead.filter({ book_key, hidden: false }, "-created_date", 60), 7000, "Reading buddies");
+  await checkCommunityOwner(ownerId);
+  if (!Array.isArray(rows)) throw new Error("Reading buddies unavailable");
+  return rows;
 }
 // parse "[40%] text" back into { pct, text } for spoiler-gating
 export function parseBuddyNote(note) {

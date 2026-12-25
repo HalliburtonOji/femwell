@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MonthRibbon — Planner Phase 2 A2-1 (MP-A2).
@@ -171,7 +172,8 @@ function buildActivityByDate(habitLogs) {
   return out;
 }
 
-export default function MonthRibbon({ profile, habitLogs = [], today = new Date(), initialMonth = today, onNavigateToToday }) {
+export default function MonthRibbon({ profile, habitLogs = [], today = new Date(), initialMonth = today, onNavigateToToday, onOpenCycle }) {
+  const routed = useInRouterContext();
   const [cursor, setCursor] = useState(() => new Date(initialMonth.getFullYear(), initialMonth.getMonth(), 1));
 
   const weeks = useMemo(() => buildMonthGrid(cursor.getFullYear(), cursor.getMonth()), [cursor]);
@@ -249,7 +251,10 @@ export default function MonthRibbon({ profile, habitLogs = [], today = new Date(
           <p style={emptyHintLineStyle}>
             <strong style={{ color: "var(--plum, #4A2A3A)" }}>Log your last period</strong> to see your cycle flow as a gradient across the month.
           </p>
-          <a href="/Track?focus=cycle" style={emptyHintCtaStyle}>Log a period →</a>
+          {routed && onOpenCycle ? (
+            <Link to="/Track?focus=cycle" onClick={event => onOpenCycle(event, cursor)}
+              style={emptyHintCtaStyle}>Log a period →</Link>
+          ) : <a href="/Track?focus=cycle" style={emptyHintCtaStyle}>Log a period →</a>}
         </div>
       )}
 
@@ -481,6 +486,7 @@ const emptyHintLineStyle = {
   minWidth: 180,
 };
 const emptyHintCtaStyle = {
+  minHeight: 44,
   display: "inline-flex",
   alignItems: "center",
   padding: "6px 12px",

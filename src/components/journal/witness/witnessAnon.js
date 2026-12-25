@@ -12,6 +12,7 @@ const CHARTER_KEY = "fw_witness_charter_v1";
 const HELD_KEY = "fw_witness_held_v1";     // request ids I've responded/passed to (gate progress)
 const CLAIM_KEY = "fw_witness_claim_v1";   // request id I currently hold (in flight)
 const SENT_KEY = "fw_witness_sent_v1";     // my own pending sent request id
+const REPORTED_KEY = "fw_witness_reported_v1";
 
 function available() {
   try { return typeof window !== "undefined" && !!window.localStorage && !!window.crypto?.subtle; }
@@ -49,12 +50,19 @@ export async function witnessHash(userId) {
   return sha256Hex(`witness::${userId}::${deviceSecret()}`);
 }
 
-// ── Witness Charter (shown once per device) ──────────────────────────────────
-export function charterAccepted() {
-  try { return window.localStorage.getItem(CHARTER_KEY) === "1"; } catch { return false; }
+// Private receipts and progress always belong to one signed-in owner.
+// Older device-only markers are left intact because their owner is unknown.
+function accountKey(key, owner) {
+  if (!owner) throw new Error("Witness account required");
+  return key + "_" + owner;
 }
-export function acceptCharter() {
-  try { window.localStorage.setItem(CHARTER_KEY, "1"); } catch { /* ignore */ }
+
+// ── Witness Charter (shown once per account on this device) ──────────────────────────────────
+export function charterAccepted(owner) {
+  try { return window.localStorage.getItem(accountKey(CHARTER_KEY, owner)) === "1"; } catch { return false; }
+}
+export function acceptCharter(owner) {
+  try { window.localStorage.setItem(accountKey(CHARTER_KEY, owner), "1"); } catch { /* ignore */ }
 }
 
 // ── gate progress (optimistic local mirror; server is authoritative) ─────────
@@ -64,22 +72,32 @@ function readSet(key) {
 function writeSet(key, set) {
   try { window.localStorage.setItem(key, JSON.stringify([...set])); } catch { /* ignore */ }
 }
-export function rememberHeld(requestId) {
+export function rememberHeld(owner, requestId) {
   if (!requestId) return;
-  const s = readSet(HELD_KEY); s.add(requestId); writeSet(HELD_KEY, s);
+  const s = readSet(accountKey(HELD_KEY, owner)); s.add(requestId); writeSet(accountKey(HELD_KEY, owner), s);
 }
-export function heldCountLocal() { return readSet(HELD_KEY).size; }
-export function hasHeldLocal(requestId) { return readSet(HELD_KEY).has(requestId); }
+export function heldCountLocal(owner) { return readSet(accountKey(HELD_KEY, owner)).size; }
+export function hasHeldLocal(owner, requestId) { return readSet(accountKey(HELD_KEY, owner)).has(requestId); }
+
+export function rememberReported(owner, requestId) {
+  const key = accountKey(REPORTED_KEY, owner);
+  const reported = readSet(key);
+  reported.add(requestId);
+  writeSet(key, reported);
+}
+export function wasReported(owner, requestId) {
+  return readSet(accountKey(REPORTED_KEY, owner)).has(requestId);
+}
 
 // ── the request I'm currently holding (so a refresh re-shows it) ─────────────
-export function rememberClaim(requestId) {
-  try { window.localStorage.setItem(CLAIM_KEY, requestId || ""); } catch { /* ignore */ }
+export function rememberClaim(owner, requestId) {
+  try { window.localStorage.setItem(accountKey(CLAIM_KEY, owner), requestId || ""); } catch { /* ignore */ }
 }
-export function currentClaim() {
-  try { return window.localStorage.getItem(CLAIM_KEY) || null; } catch { return null; }
+export function currentClaim(owner) {
+  try { return window.localStorage.getItem(accountKey(CLAIM_KEY, owner)) || null; } catch { return null; }
 }
-export function forgetClaim() {
-  try { window.localStorage.removeItem(CLAIM_KEY); } catch { /* ignore */ }
+export function forgetClaim(owner) {
+  try { window.localStorage.removeItem(accountKey(CLAIM_KEY, owner)); } catch { /* ignore */ }
 }
 
 // ── writer-held data-keys for zero-knowledge handoffs (FWWT2) ────────────────
@@ -93,26 +111,26 @@ function readMap(key) {
 function writeMap(key, map) {
   try { window.localStorage.setItem(key, JSON.stringify(map)); } catch { /* ignore */ }
 }
-export function rememberDek(requestId, dekB64) {
+export function rememberDek(owner, requestId, dekB64) {
   if (!requestId || !dekB64) return;
-  const m = readMap(DEK_KEY); m[requestId] = dekB64; writeMap(DEK_KEY, m);
+  const m = readMap(accountKey(DEK_KEY, owner)); m[requestId] = dekB64; writeMap(accountKey(DEK_KEY, owner), m);
 }
-export function getDek(requestId) {
+export function getDek(owner, requestId) {
   if (!requestId) return null;
-  return readMap(DEK_KEY)[requestId] || null;
+  return readMap(accountKey(DEK_KEY, owner))[requestId] || null;
 }
-export function forgetDek(requestId) {
+export function forgetDek(owner, requestId) {
   if (!requestId) return;
-  const m = readMap(DEK_KEY); delete m[requestId]; writeMap(DEK_KEY, m);
+  const m = readMap(accountKey(DEK_KEY, owner)); delete m[requestId]; writeMap(accountKey(DEK_KEY, owner), m);
 }
 
 // ── my own sent request (writer side) ────────────────────────────────────────
-export function rememberSent(requestId) {
-  try { window.localStorage.setItem(SENT_KEY, requestId || ""); } catch { /* ignore */ }
+export function rememberSent(owner, requestId) {
+  try { window.localStorage.setItem(accountKey(SENT_KEY, owner), requestId || ""); } catch { /* ignore */ }
 }
-export function mySentId() {
-  try { return window.localStorage.getItem(SENT_KEY) || null; } catch { return null; }
+export function mySentId(owner) {
+  try { return window.localStorage.getItem(accountKey(SENT_KEY, owner)) || null; } catch { return null; }
 }
-export function forgetSent() {
-  try { window.localStorage.removeItem(SENT_KEY); } catch { /* ignore */ }
+export function forgetSent(owner) {
+  try { window.localStorage.removeItem(accountKey(SENT_KEY, owner)); } catch { /* ignore */ }
 }

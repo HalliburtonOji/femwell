@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { format } from "date-fns";
+import { useStageWriter } from "./stageData";
 import { toast } from "sonner";
-
-const todayStr = new Date().toISOString().split("T")[0];
 
 function fmtSecs(s) {
   if (!s && s !== 0) return "—";
@@ -13,7 +12,7 @@ export default function ContractionTimerSection({ user }) {
   const [contractions, setContractions] = useState([]);
   const [currentStart, setCurrentStart] = useState(null);
   const [timing, setTiming] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const { saving, error, save } = useStageWriter(user.id);
 
   const startContraction = () => {
     setCurrentStart(Date.now());
@@ -38,9 +37,8 @@ export default function ContractionTimerSection({ user }) {
 
   const saveSession = async () => {
     if (!contractions.length || !user?.id) return;
-    setSaving(true);
-    await base44.entities.ContractionSession.create({
-      user_id: user.id, day_key: todayStr,
+    save("ContractionSession", {
+      day_key: format(new Date(contractions[0].start), "yyyy-MM-dd"),
       started_at: contractions[0].start,
       ended_at: contractions[contractions.length - 1].end,
       contractions: contractions.map(c => ({
@@ -49,10 +47,10 @@ export default function ContractionTimerSection({ user }) {
         duration_seconds: c.duration_seconds,
         intensity: 0,
       })),
-    }).catch(() => {});
-    toast.success("Contraction session saved");
-    setContractions([]);
-    setSaving(false);
+    }, () => {
+      toast.success("Contraction session saved");
+      setContractions([]);
+    });
   };
 
   const last5 = contractions.slice(-5);
@@ -68,7 +66,7 @@ export default function ContractionTimerSection({ user }) {
       <div style={card}>
         <p style={{ fontSize: "0.6rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--rose-dust)", marginBottom: 12, }}>Contraction timer</p>
         <div style={{ display: "flex", gap: 10, marginBottom: 14 }}>
-          <button onClick={startContraction} disabled={timing}
+          <button onClick={startContraction} disabled={timing || saving || !!error}
             style={{ flex: 1, padding: 12, borderRadius: 12, backgroundColor: timing ? "var(--border)" : "var(--rose-dust)", color: timing ? "var(--mauve)" : "white", border: "none", cursor: timing ? "default" : "pointer", fontSize: 13, fontWeight: 600, }}>
             {timing ? "Timing..." : "Start contraction"}
           </button>
@@ -99,8 +97,9 @@ export default function ContractionTimerSection({ user }) {
           </div>
         )}
 
+        {error && <p role="alert">{error}</p>}
         {contractions.length > 0 && (
-          <button onClick={saveSession} disabled={saving}
+          <button onClick={saveSession} disabled={saving || timing}
             style={{ width: "100%", marginTop: 12, padding: 11, borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", cursor: "pointer", fontSize: 13, fontWeight: 600, }}>
             {saving ? "Saving..." : "Save session"}
           </button>

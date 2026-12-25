@@ -1,7 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import SearchResultTarget from "@/components/SearchResultTarget";
-import { base44 } from "@/api/base44Client";
-import { format, parseISO } from "date-fns";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { habitNameOf, habitCompletedOf } from "@/components/planner/cycle/habitLogNormalise";
+import { changeTrackEntry, createTrackEntry, readHabitHistory, readTrackDay } from "./trackData";
+import { addDays, format, isValid, parseISO } from "date-fns";
 import { Plus, ChevronLeft, ChevronRight, Droplets, Activity, Heart, Pill, Play, Trash2, Sparkles } from "lucide-react";
 import HabitCard from "../components/habits/HabitCard";
 import StreakMilestoneToast from "../components/habits/StreakMilestoneToast";
@@ -48,17 +53,17 @@ const SESSION_TYPE_LABEL = {
 
 // Shared styles
 const card = {
-  backgroundColor: "var(--surface)",
-  border: "1px solid var(--border)",
-  boxShadow: "var(--shadow-sm)",
+  backgroundColor: C.surface,
+  border: `1px solid ${C.hair}`,
+  boxShadow: CLEAN_SHADOW,
 };
 const sLabel = {
-  fontSize: "0.6rem",
+  fontSize: "12px",
   fontWeight: 600,
   textTransform: "uppercase",
   letterSpacing: "0.12em",
   color: "var(--mauve)",
-  };
+};
 
 function EmptyState({ icon: Icon, heading, sub }) {
   return (
@@ -90,223 +95,254 @@ function AddButton({ label, onClick, icon: Icon = Plus }) {
   );
 }
 
-export default function Track() {
-  return <SearchResultTarget kind="symptoms"><TrackDay /></SearchResultTarget>;
+const focusAliases = {
+  cycle: "Cycle", period: "Cycle", symptom: "Symptoms", symptoms: "Symptoms",
+  habit: "Habits", habits: "Habits", med: "Meds", meds: "Meds", medication: "Meds",
+  medications: "Meds", session: "Sessions", sessions: "Sessions",
+};
+
+const dateKey = date => format(date, "yyyy-MM-dd");
+
+function validDate(value, today) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && isValid(parseISO(value)) && value <= today;
 }
 
-function TrackDay() {
-  const [activeTab, setActiveTab] = useState("Cycle");
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+export default function Track() {
+  return <SearchResultTarget kind="symptoms"><TrackRoute /></SearchResultTarget>;
+}
 
-  const todayStr = new Date().toISOString().split("T")[0];
-  const [selectedDate, setSelectedDate] = useState(todayStr);
+function TrackRoute() {
+  const { user } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
+  const focus = (params.get("focus") || params.get("tab") || "").trim().toLowerCase();
+  const tab = Object.hasOwn(focusAliases, focus) ? focusAliases[focus] : "Cycle";
+  const today = dateKey(new Date());
+  const day = params.get("date") || params.get("day");
+  const selected = validDate(day, today) ? day : today;
+  const direct = location.state?.trackDirect ?? location.key === "default";
 
-  const [cycleEvents, setCycleEvents] = useState([]);
-  const [addingCycleEvent, setAddingCycleEvent] = useState(false);
+  function select(nextTab, date) {
+    const query = new URLSearchParams({ focus: nextTab.toLowerCase(), date });
+    navigate({ pathname: location.pathname, search: "?" + query }, {
+      replace: true, state: { ...location.state, trackDirect: direct, selectedFromTrack: true },
+    });
+  }
+
+  function back() {
+    if (direct) navigate("/Today", { replace: true });
+    else navigate(-1);
+  }
+
+  if (!user?.id) return <p role="status">Sign in to open Track.</p>;
+  return <TrackDay key={JSON.stringify([user.id, tab, selected])} owner={user.id}
+    activeTab={tab} selectedDate={selected} todayStr={today} select={select} back={back}
+    openCycle={tab === "Cycle" && Object.hasOwn(focusAliases, focus) && !location.state?.selectedFromTrack} />;
+}
+
+function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, openCycle }) {
+  const [data, setData] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [loadError, setLoadError] = useState(false);
+  const [writeError, setWriteError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [removal, setRemoval] = useState(null);
+  const [addingCycleEvent, setAddingCycleEvent] = useState(openCycle);
   const [cycleEventType, setCycleEventType] = useState("PeriodStart");
   const [flowLevel, setFlowLevel] = useState("medium");
-
-  const [symptomLogs, setSymptomLogs] = useState([]);
   const [addingSymptom, setAddingSymptom] = useState(false);
   const [symptomType, setSymptomType] = useState("");
   const [customSymptom, setCustomSymptom] = useState("");
   const [severity, setSeverity] = useState(3);
   const [symptomNotes, setSymptomNotes] = useState("");
-
-  const [habitLogs, setHabitLogs] = useState([]);
-  const [allHabitLogs, setAllHabitLogs] = useState([]);
   const [addingHabit, setAddingHabit] = useState(false);
   const [newHabitName, setNewHabitName] = useState("");
-  const [savingHabit, setSavingHabit] = useState(false);
   const [milestone, setMilestone] = useState(null);
-  // Ritual Builder wizard — same entry point as the Planner Rituals row.
   const [ritualBuilderOpen, setRitualBuilderOpen] = useState(false);
+  const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const medRequest = useRef(null);
+  const pending = useRef(new Map());
+  const busy = useRef(false);
+  const mounted = useRef(false);
+  const active = () => mounted.current;
 
-  const [medLogs, setMedLogs] = useState([]);
-  const [sessionHistory, setSessionHistory] = useState([]);
-  const [sessionContent, setSessionContent] = useState({});
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        setUser(u);
-        await loadData(u.id, selectedDate);
-        const all = await base44.entities.HabitLogs.filter({ user_id: u.id }).catch(() => []);
-        setAllHabitLogs(all);
-      } catch (err) {
-        console.error("Track page init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
-  const loadData = async (userId, date) => {
-    const [events, symptoms, habits, meds, sessions] = await Promise.all([
-      base44.entities.CycleEvents.filter({ user_id: userId, date }),
-      base44.entities.SymptomLogs.filter({ user_id: userId, date }),
-      base44.entities.HabitLogs.filter({ user_id: userId, date }),
-      base44.entities.MedicationLogs.filter({ user_id: userId, date }),
-      base44.entities.ContentHistory.filter({ user_id: userId, session_date: date }),
-    ]);
-    setCycleEvents(events);
-    setSymptomLogs(symptoms);
-    setHabitLogs(habits);
-    setMedLogs(meds);
-    const activeSessions = sessions.filter((s) => !s.is_deleted);
-    setSessionHistory(activeSessions);
-    const ids = [...new Set(activeSessions.map((s) => s.content_id).filter(Boolean))];
-    if (ids.length > 0) {
-      const items = await base44.entities.ContentItems.list("-created_date", 120);
-      const map = {};
-      items.forEach((it) => { map[it.id] = it; });
-      setSessionContent(map);
-    }
-  };
+  useEffect(() => {
+    let alive = true;
+    setLoadError(false);
+    setData(null);
+    const load = async () => {
+      try {
+        const day = await readTrackDay(owner, selectedDate, activeTab);
+        if (!alive) return;
+        const history = activeTab === "Habits" ? await readHabitHistory(owner) : [];
+        if (!alive) return;
+        setData({ ...day, history });
+      } catch {
+        if (alive) setLoadError(true);
+      }
+    };
+    load();
+    return () => { alive = false; };
+  }, [owner, selectedDate, activeTab, attempt]);
 
-  const changeDate = async (offset) => {
-    const d = new Date(selectedDate);
-    d.setDate(d.getDate() + offset);
-    const newDate = d.toISOString().split("T")[0];
-    setSelectedDate(newDate);
-    if (user) await loadData(user.id, newDate);
-  };
+  useEffect(() => {
+    if (medRequest.current === null || logger.open) return;
+    if (logger.sequence === medRequest.current && logger.savedType === "med") setAttempt(value => value + 1);
+    medRequest.current = null;
+  }, [logger]);
 
-  const saveCycleEvent = async () => {
-    await base44.entities.CycleEvents.create({
-      user_id: user.id,
-      date: selectedDate,
-      type: cycleEventType,
-      flow_level: cycleEventType === "PeriodStart" || cycleEventType === "Spotting" ? flowLevel : undefined,
-    });
-    setAddingCycleEvent(false);
-    await loadData(user.id, selectedDate);
-  };
+  function logMedication() {
+    openLogger("med", { scope: "today-calendar", date: selectedDate });
+    medRequest.current = getLoggerState().sequence;
+  }
 
-  const deleteCycleEvent = async (id) => {
-    await base44.entities.CycleEvents.delete(id);
-    await loadData(user.id, selectedDate);
-  };
-
-  const saveSymptom = async () => {
-    const type = customSymptom.trim() || symptomType;
-    if (!type) return;
-    await base44.entities.SymptomLogs.create({ user_id: user.id, date: selectedDate, symptom_type: type, severity, notes: symptomNotes || undefined });
-    setAddingSymptom(false); setSymptomType(""); setCustomSymptom(""); setSeverity(3); setSymptomNotes("");
-    await loadData(user.id, selectedDate);
-  };
-
-  const allHabitNames = [...new Set(allHabitLogs.map((l) => l.habit_type || l.habit_name).filter(Boolean))];
-
-  const calcStreak = (habitName) => {
-    const ts = new Date().toISOString().split("T")[0];
-    let count = 0;
-    const check = new Date();
-    const todayDone = allHabitLogs.some((l) => (l.habit_type === habitName || l.habit_name === habitName) && l.completed && l.date === ts);
-    if (!todayDone) check.setDate(check.getDate() - 1);
-    while (true) {
-      const ds = check.toISOString().split("T")[0];
-      const found = allHabitLogs.find((l) => (l.habit_type === habitName || l.habit_name === habitName) && l.completed && l.date === ds);
-      if (!found) break;
-      count++;
-      check.setDate(check.getDate() - 1);
-    }
-    return count;
-  };
-
-  const handleHabitComplete = async (habitName) => {
-    const existing = habitLogs.find((l) => (l.habit_type === habitName || l.habit_name === habitName) && l.date === selectedDate);
-    if (existing) {
-      await base44.entities.HabitLogs.update(existing.id, { completed: true });
-    } else {
-      await base44.entities.HabitLogs.create({ user_id: user.id, date: selectedDate, habit_type: habitName, habit_name: habitName, completed: true });
-    }
-    const all = await base44.entities.HabitLogs.filter({ user_id: user.id });
-    setAllHabitLogs(all);
-    await loadData(user.id, selectedDate);
-    const newStreak = calcStreak(habitName) + 1;
-    if ([7, 14, 30, 60, 100].includes(newStreak)) setMilestone({ streak: newStreak, habitName });
-  };
-
-  const handleAddHabit = async () => {
-    if (!newHabitName.trim()) return;
-    setSavingHabit(true);
-    await base44.entities.HabitLogs.create({ user_id: user.id, date: selectedDate, habit_type: newHabitName.trim(), habit_name: newHabitName.trim(), completed: false });
-    const all = await base44.entities.HabitLogs.filter({ user_id: user.id });
-    setAllHabitLogs(all);
-    await loadData(user.id, selectedDate);
-    setNewHabitName(""); setAddingHabit(false); setSavingHabit(false);
-  };
-
-  const handleDeleteHabit = async (habitName) => {
-    const toDelete = allHabitLogs.filter((l) => l.habit_type === habitName || l.habit_name === habitName);
-    await Promise.all(toDelete.map((l) => base44.entities.HabitLogs.delete(l.id)));
-    const all = await base44.entities.HabitLogs.filter({ user_id: user.id });
-    setAllHabitLogs(all);
-    await loadData(user.id, selectedDate);
-  };
-
-  if (loading) return (
-    <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
-        style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
-    </div>
-  );
-
+  const cycleEvents = data?.Cycle || [];
+  const symptomLogs = data?.Symptoms || [];
+  const allHabitLogs = (data?.history || []).map(row => ({ ...row, completed: habitCompletedOf(row) }));
+  const habitLogs = activeTab === "Habits" ? allHabitLogs.filter(row => row.date === selectedDate) : data?.Habits || [];
+  const medLogs = data?.Meds || [];
+  const sessionHistory = (data?.Sessions || []).filter(row => !row.is_deleted);
+  const allHabitNames = [...new Set(allHabitLogs.map(habitNameOf).filter(Boolean))];
   const isToday = selectedDate === todayStr;
   const displayDate = isToday ? "Today" : format(parseISO(selectedDate), "EEE, d MMM");
 
+  const changeDate = offset => select(activeTab, dateKey(addDays(parseISO(selectedDate), offset)));
+
+  async function submit(task, onSuccess) {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setWriteError("");
+    try {
+      await task();
+      if (!active()) return;
+      onSuccess();
+      setAttempt(value => value + 1);
+    } catch {
+      if (active()) setWriteError("We couldn’t confirm this change. Check your entry and try again.");
+    } finally {
+      busy.current = false;
+      if (active()) setSaving(false);
+    }
+  }
+
+  function create(entity, details, onSuccess) {
+    const fields = { user_id: owner, date: selectedDate, ...details };
+    submit(() => createTrackEntry(entity, fields, pending.current, active), onSuccess);
+  }
+
+  function saveCycleEvent() {
+    const flow = cycleEventType === "PeriodEnd" ? {} : { flow_level: flowLevel };
+    create("CycleEvents", { type: cycleEventType, ...flow }, () => setAddingCycleEvent(false));
+  }
+
+  function saveSymptom() {
+    const type = customSymptom.trim() || symptomType;
+    if (!type) return;
+    create("SymptomLogs", { symptom_type: type, severity, notes: symptomNotes.trim() }, () => {
+      setAddingSymptom(false);
+      setSymptomType("");
+      setCustomSymptom("");
+      setSeverity(3);
+      setSymptomNotes("");
+    });
+  }
+
+  function handleAddHabit() {
+    const name = newHabitName.trim();
+    if (!name) return;
+    if (allHabitNames.includes(name)) {
+      setWriteError("This habit is already in your list.");
+      return;
+    }
+    create("HabitLogs", { habit_type: name, habit_name: name, completed: false }, () => {
+      setNewHabitName("");
+      setAddingHabit(false);
+    });
+  }
+
+  function handleHabitComplete(name) {
+    const existing = habitLogs.filter(row => habitNameOf(row) === name);
+    if (existing.length > 1) {
+      setWriteError("There are multiple entries for this habit. Check its history first.");
+      return;
+    }
+    const done = new Set(allHabitLogs.filter(row => habitNameOf(row) === name && row.completed).map(row => row.date));
+    let streak = 1;
+    while (done.has(dateKey(addDays(parseISO(selectedDate), -streak)))) streak += 1;
+    const acknowledge = () => {
+      if ([7, 14, 30, 60, 100].includes(streak)) setMilestone({ streak, habitName: name });
+    };
+    if (!existing.length) return create("HabitLogs", { habit_type: name, habit_name: name, completed: true }, acknowledge);
+    const original = data.history.find(row => row.id === existing[0].id);
+    submit(() => changeTrackEntry("HabitLogs", original, { completed: true }, pending.current, active), acknowledge);
+  }
+
+  function remove() {
+    const { entity, rows } = removal;
+    submit(async () => {
+      for (const row of rows) {
+        await changeTrackEntry(entity, row, entity === "ContentHistory" ? { is_deleted: true } : null, pending.current, active);
+      }
+    }, () => setRemoval(null));
+  }
+
+  const unavailable = loadError || (data && !data[activeTab]);
+  const canShow = data && !unavailable;
+  const savingHabit = saving;
   // Daily summary counts
-  const dailySummary = [
+  const completeCount = habitLogs.filter(habitCompletedOf).length;
+  const dailySummary = data ? [
     cycleEvents.length > 0 && `${cycleEvents.length} cycle ${cycleEvents.length === 1 ? "event" : "events"}`,
     symptomLogs.length > 0 && `${symptomLogs.length} ${symptomLogs.length === 1 ? "symptom" : "symptoms"}`,
-    habitLogs.filter(h => h.completed).length > 0 && `${habitLogs.filter(h => h.completed).length} habit${habitLogs.filter(h => h.completed).length === 1 ? "" : "s"} done`,
+    completeCount > 0 && `${completeCount} habit${completeCount === 1 ? "" : "s"} done`,
     sessionHistory.length > 0 && `${sessionHistory.length} ${sessionHistory.length === 1 ? "session" : "sessions"}`,
-  ].filter(Boolean);
+  ].filter(Boolean) : [];
 
   return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="max-w-lg lg:max-w-5xl mx-auto px-4">
-
-        {/* ── Header ──────────────────────────────────────────────────── */}
-        <div className="pt-10 pb-5">
-          <p style={sLabel} className="mb-1.5">Daily Log</p>
-          <h1 className="fw-display leading-tight">
-            Track
-          </h1>
-          <p className="text-sm mt-1" style={{ color: "var(--mauve)", }}>
-            Body signals, habits, and daily rhythm
-          </p>
-        </div>
-
-        {/* ── Date navigator ──────────────────────────────────────────── */}
-        <div className="flex items-center justify-between rounded-[20px] px-4 py-3.5 mb-3" style={card}>
-          <button onClick={() => changeDate(-1)}
-            className="w-8 h-8 rounded-xl flex items-center justify-center transition-colors"
-            style={{ color: "var(--mauve)" }}
-            onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--ivory-dark)"}
-            onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
-            <ChevronLeft className="w-4 h-4" />
+    <div className="fw-clean fw-sheet-safe fw-track min-h-screen pb-28" style={{ ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + `
+        .fw-track { --plum: ${C.ink}; --mauve: ${C.slate}; --ivory:${C.sunk}; --border:${C.hair};
+          --rose-dust:${C.crimson}; --rose-dust-light:${C.goldHair}; --rose-dust-subtle:#fbefed;
+          --mauve-subtle:${C.sunk}; --sage:#507a61; --sage-light:#dce9df; --sage-subtle:#eaf2ec;
+          --surface:white; --ivory-dark:${C.sunk}; --border-subtle:${C.hair}; --shadow-sm:${CLEAN_SHADOW};
+          overflow-wrap:anywhere; }
+        .fw-track :is(button,a) { min-height:44px; }
+        .fw-track :is(button,a,input,textarea):focus-visible { outline:3px solid ${C.crimson}; outline-offset:2px; }
+        .fw-track :is(input,textarea) { font-size:16px; }
+        .fw-track button:disabled { opacity:0.5; cursor:default; }
+        .fw-track .text-xs { font-size:14px; line-height:1.45; }
+        .fw-track .text-sm { font-size:16px; }
+        .fw-track [data-habits] button { min-width:44px; }
+      `}</style>
+      <div className="max-w-2xl mx-auto px-4 pt-12">
+        <div className="flex items-center gap-3 mb-5">
+          <button aria-label="Back" onClick={back} disabled={saving}
+            className="w-11 rounded-full grid place-items-center" style={card}>
+            <ChevronLeft size={21} aria-hidden />
           </button>
-          <div className="text-center">
-            <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>{displayDate}</p>
-            {!isToday && (
-              <p className="text-xs mt-0.5" style={{ color: "var(--mauve)", }}>
-                {format(parseISO(selectedDate), "MMMM d, yyyy")}
-              </p>
-            )}
+          <div>
+            <p style={sLabel}>Daily log</p>
+            <h1 className="fw-display leading-tight">Track</h1>
           </div>
-          <button onClick={() => changeDate(1)} disabled={isToday}
-            className="w-8 h-8 rounded-xl flex items-center justify-center transition-colors disabled:opacity-30"
-            style={{ color: "var(--mauve)" }}
-            onMouseEnter={e => !isToday && (e.currentTarget.style.backgroundColor = "var(--ivory-dark)")}
-            onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
-            <ChevronRight className="w-4 h-4" />
-          </button>
         </div>
 
+        <div className="flex items-center justify-between rounded-[20px] px-3 py-2 mb-3" style={card}>
+          <button aria-label="Previous day" onClick={() => changeDate(-1)} disabled={saving}
+            className="w-11 grid place-items-center"><ChevronLeft size={19} aria-hidden /></button>
+          <div className="text-center" aria-live="polite">
+            <p className="text-sm">{displayDate}</p>
+            <p className="text-xs" style={{ color: C.slate }}>{format(parseISO(selectedDate), "d MMMM yyyy")}</p>
+          </div>
+          <button aria-label="Next day" onClick={() => changeDate(1)} disabled={isToday || saving}
+            className="w-11 grid place-items-center"><ChevronRight size={19} aria-hidden /></button>
+        </div>
         {/* Daily summary strip */}
         {dailySummary.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mb-4">
@@ -319,22 +355,32 @@ function TrackDay() {
           </div>
         )}
 
-        {/* ── Tab bar ─────────────────────────────────────────────────── */}
-        <div className="flex gap-1 mb-5 p-1 rounded-2xl" style={card}>
-          {TABS.map((tab) => (
-            <button key={tab} onClick={() => setActiveTab(tab)}
-              className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all"
-              style={{
-                backgroundColor: activeTab === tab ? "var(--plum)" : "transparent",
-                color: activeTab === tab ? "white" : "var(--mauve)",
-                }}>
+        <div className="flex flex-wrap gap-2 mb-5" role="group" aria-label="Track section">
+          {TABS.map(tab => (
+            <button key={tab} onClick={() => select(tab, selectedDate)} aria-pressed={activeTab === tab}
+              disabled={saving} className="px-3 py-2 rounded-full text-xs font-semibold"
+              style={{ border: "1px solid " + C.hair, background: activeTab === tab ? C.ink : C.surface,
+                color: activeTab === tab ? C.surface : C.ink }}>
               {tab}
             </button>
           ))}
         </div>
-
+        {unavailable ? <div role="alert" className="p-4 rounded-2xl" style={card}>
+          This section couldn’t load. <button onClick={() => setAttempt(value => value + 1)}>Try again</button>
+        </div> : !data ? <p role="status">Opening your log…</p> : null}
+        {writeError && <p role="alert" className="mb-3" style={{ color: C.crimson }}>{writeError}</p>}
+        {removal && <div className="p-4 rounded-2xl mb-3" style={card} role="group" aria-label="Confirm removal">
+          <p>{removal.label}</p>
+          {removal.entity === "CycleEvents" && removal.rows[0].type === "PeriodStart" &&
+            <p className="text-xs" style={{ color: C.slate }}>Check the last period date in Cycle settings after removing this event.</p>}
+          <div className="flex gap-3 mt-2">
+            <button disabled={saving} onClick={() => setRemoval(null)}>Cancel</button>
+            <button disabled={saving} onClick={remove} style={{ color: C.crimson }}>Confirm removal</button>
+          </div>
+        </div>}
+        <fieldset disabled={saving || !!removal} className="min-w-0">
         {/* ── CYCLE TAB ───────────────────────────────────────────────── */}
-        {activeTab === "Cycle" && (
+        {canShow && activeTab === "Cycle" && (
           <div className="space-y-2.5">
             {cycleEvents.length > 0 ? cycleEvents.map((e) => (
               <div key={e.id} className="flex items-center justify-between rounded-[20px] overflow-hidden" style={card}>
@@ -343,7 +389,7 @@ function TrackDay() {
                     style={{ backgroundColor: CYCLE_TYPE_ACCENTS[e.type] || "var(--rose-dust)", minHeight: "40px" }} />
                   <div>
                     <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>
-                      {e.type === "PeriodStart" ? "Period Start" : e.type === "PeriodEnd" ? "Period End" : "Spotting"}
+                      {PERIOD_TYPES.find(item => item.value === e.type)?.label || e.event_type || "Cycle event"}
                     </p>
                     {e.flow_level && (
                       <p className="text-xs mt-0.5 capitalize" style={{ color: "var(--mauve)", }}>
@@ -352,7 +398,7 @@ function TrackDay() {
                     )}
                   </div>
                 </div>
-                <button onClick={() => deleteCycleEvent(e.id)}
+                <button onClick={() => setRemoval({ entity: "CycleEvents", rows: [e], label: "Remove this cycle event?" })}
                   className="px-4 text-xs font-medium h-full py-4 flex-shrink-0"
                   style={{ color: "var(--mauve)", }}>
                   Remove
@@ -362,15 +408,16 @@ function TrackDay() {
               <EmptyState icon={Droplets} heading="Nothing logged yet" sub="Tap below to record a cycle event for this day." />
             )}
 
+            <Link to="/CycleSettings" className="inline-flex items-center text-sm">Cycle settings</Link>
             {addingCycleEvent ? (
               <div className="rounded-[24px] p-5 space-y-4" style={card}>
-                <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>Log Cycle Event</p>
+                <p className="font-semibold text-sm" style={{ color: C.ink }}>Log cycle event</p>
 
                 <div>
                   <p style={sLabel} className="mb-2">Event type</p>
                   <div className="grid grid-cols-3 gap-2">
                     {PERIOD_TYPES.map((t) => (
-                      <button key={t.value} onClick={() => setCycleEventType(t.value)}
+                      <button key={t.value} onClick={() => setCycleEventType(t.value)} aria-pressed={cycleEventType === t.value}
                         className="py-2.5 rounded-xl text-xs font-semibold transition-all"
                         style={{
                           backgroundColor: cycleEventType === t.value ? "var(--plum)" : "var(--ivory)",
@@ -386,9 +433,9 @@ function TrackDay() {
                 {(cycleEventType === "PeriodStart" || cycleEventType === "Spotting") && (
                   <div>
                     <p style={sLabel} className="mb-2">Flow</p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       {FLOW_OPTIONS.map((f) => (
-                        <button key={f.value} onClick={() => setFlowLevel(f.value)}
+                        <button key={f.value} onClick={() => setFlowLevel(f.value)} aria-pressed={flowLevel === f.value}
                           className="flex-1 py-3 rounded-xl text-xs transition-all"
                           style={{
                             backgroundColor: flowLevel === f.value ? "var(--rose-dust-subtle)" : "var(--ivory)",
@@ -423,14 +470,14 @@ function TrackDay() {
         )}
 
         {/* ── SYMPTOMS TAB ────────────────────────────────────────────── */}
-        {activeTab === "Symptoms" && (
+        {canShow && activeTab === "Symptoms" && (
           <div className="space-y-2.5">
             {symptomLogs.length > 0 ? symptomLogs.map((s) => (
               <div key={s.id} className="flex items-start justify-between rounded-[20px] p-4" style={card}>
                 <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-sm capitalize" style={{ color: "var(--plum)", }}>{s.symptom_type}</p>
+                  <p className="font-semibold text-sm capitalize" style={{ color: C.ink }}>{s.symptom_type || s.symptom_name || "Symptom"}</p>
                   <p className="text-xs mt-0.5" style={{ color: "var(--mauve)", }}>
-                    {SEVERITY_LABELS[s.severity] || `Severity ${s.severity}`}
+                    {SEVERITY_LABELS[s.severity] || (s.severity != null ? `Severity ${s.severity}` : null)}
                   </p>
                   {s.notes && (
                     <p className="text-xs mt-1 leading-relaxed" style={{ color: "var(--mauve)", fontStyle: "italic", }}>
@@ -438,7 +485,7 @@ function TrackDay() {
                     </p>
                   )}
                 </div>
-                <button onClick={async () => { await base44.entities.SymptomLogs.delete(s.id); await loadData(user.id, selectedDate); }}
+                <button onClick={() => setRemoval({ entity: "SymptomLogs", rows: [s], label: "Remove this symptom entry?" })}
                   className="text-xs font-medium ml-3 flex-shrink-0"
                   style={{ color: "var(--mauve)", }}>
                   Remove
@@ -456,7 +503,7 @@ function TrackDay() {
                   <p style={sLabel} className="mb-2.5">Common symptoms</p>
                   <div className="flex flex-wrap gap-1.5">
                     {COMMON_SYMPTOMS.map((s) => (
-                      <button key={s} onClick={() => { setSymptomType(s); setCustomSymptom(""); }}
+                      <button key={s} onClick={() => { setSymptomType(s); setCustomSymptom(""); }} aria-pressed={symptomType === s}
                         className="px-3 py-1.5 rounded-full text-xs font-medium capitalize transition-all"
                         style={{
                           backgroundColor: symptomType === s ? "var(--plum)" : "var(--ivory)",
@@ -483,7 +530,7 @@ function TrackDay() {
                       {SEVERITY_LABELS[severity]}
                     </span>
                   </div>
-                  <input type="range" min="1" max="5" value={severity} onChange={(e) => setSeverity(Number(e.target.value))} />
+                  <input type="range" aria-label="Intensity" min="1" max="5" value={severity} onChange={(e) => setSeverity(Number(e.target.value))} />
                 </div>
 
                 <textarea placeholder="Notes (optional — how it felt, what you noticed)" value={symptomNotes}
@@ -493,7 +540,7 @@ function TrackDay() {
                   onFocus={e => e.target.style.borderColor = "var(--rose-dust-light)"}
                   onBlur={e => e.target.style.borderColor = "var(--border)"} />
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button onClick={() => setAddingSymptom(false)}
                     className="flex-1 py-2.5 rounded-xl text-sm font-semibold"
                     style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
@@ -513,7 +560,7 @@ function TrackDay() {
         )}
 
         {/* ── HABITS TAB ──────────────────────────────────────────────── */}
-        {activeTab === "Habits" && (
+        {canShow && activeTab === "Habits" && (
           <div className="space-y-2.5">
             {milestone && (
               <StreakMilestoneToast streak={milestone.streak} habitName={milestone.habitName} onDismiss={() => setMilestone(null)} />
@@ -539,15 +586,20 @@ function TrackDay() {
               Build a ritual
             </button>
 
+            <div data-habits className="space-y-2.5">
             {allHabitNames.length > 0 ? allHabitNames.map((habitName) => (
               <HabitCard key={habitName} habit={habitName}
                 habitLogs={habitLogs} allHabitLogs={allHabitLogs}
                 selectedDate={selectedDate} todayStr={todayStr}
-                onComplete={handleHabitComplete} onDelete={handleDeleteHabit} />
+                onComplete={handleHabitComplete} onDelete={name => setRemoval({
+                  entity: "HabitLogs", rows: data.history.filter(row => habitNameOf(row) === name),
+                  label: "Remove " + name + " and its entire history?",
+                })} />
             )) : (
               <EmptyState icon={Heart} heading="No habits yet" sub="Build gentle daily routines and track your consistency over time." />
             )}
 
+            </div>
             {addingHabit ? (
               <div className="rounded-[24px] p-5 space-y-3.5" style={card}>
                 <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>New Habit</p>
@@ -570,7 +622,7 @@ function TrackDay() {
                     </button>
                   ))}
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button onClick={() => { setAddingHabit(false); setNewHabitName(""); }}
                     className="flex-1 py-2.5 rounded-xl text-sm font-semibold"
                     style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
@@ -590,8 +642,9 @@ function TrackDay() {
         )}
 
         {/* ── MEDS TAB ────────────────────────────────────────────────── */}
-        {activeTab === "Meds" && (
+        {canShow && activeTab === "Meds" && (
           <div className="space-y-2.5">
+            <AddButton label="Log medication" onClick={logMedication} icon={Pill} />
             {medLogs.length > 0 ? medLogs.map((m) => (
               <div key={m.id} className="flex items-center gap-3.5 rounded-[20px] p-4" style={card}>
                 <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
@@ -602,6 +655,7 @@ function TrackDay() {
                   <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>
                     {m.item_name || m.medication_name || "Medication"}
                   </p>
+                  {typeof m.taken === "boolean" && <p className="text-xs">{m.taken ? "Taken" : "Not taken"}</p>}
                   {(m.dose || m.dosage) && (
                     <p className="text-xs mt-0.5" style={{ color: "var(--mauve)", }}>{m.dose || m.dosage}</p>
                   )}
@@ -617,7 +671,7 @@ function TrackDay() {
                   Medication log
                 </p>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--mauve)", }}>
-                  Log medications and supplements from the Today page using the Meds section there, or view your reminders in your daily check-in.
+                  Your logged medications and supplements will appear here.
                 </p>
               </div>
             )}
@@ -625,10 +679,10 @@ function TrackDay() {
         )}
 
         {/* ── SESSIONS TAB ────────────────────────────────────────────── */}
-        {activeTab === "Sessions" && (
+        {canShow && activeTab === "Sessions" && (
           <div className="space-y-2.5">
             {sessionHistory.length > 0 ? sessionHistory.map((s) => {
-              const content = sessionContent[s.content_id];
+              const content = data.content?.get(s.content_id);
               const durationMin = s.duration_seconds ? Math.round(s.duration_seconds / 60) : s.duration_done;
               const typeLabel = content?.content_type ? (SESSION_TYPE_LABEL[content.content_type] || content.content_type) : null;
               const isManual = s.completion_method === "MANUAL";
@@ -659,10 +713,8 @@ function TrackDay() {
                     </div>
                   </div>
                   <button
-                    onClick={async () => {
-                      await base44.entities.ContentHistory.update(s.id, { is_deleted: true });
-                      setSessionHistory((prev) => prev.filter((x) => x.id !== s.id));
-                    }}
+                    aria-label="Remove session"
+                    onClick={() => setRemoval({ entity: "ContentHistory", rows: [s], label: "Remove this session?" })}
                     className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-colors"
                     style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}
                     onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--rose-dust-subtle)"}
@@ -676,13 +728,14 @@ function TrackDay() {
             )}
           </div>
         )}
+        </fieldset>
       </div>
 
       {/* Ritual Builder wizard — opened from the Habits tab entry button. */}
       <RitualBuilder
         open={ritualBuilderOpen}
         onClose={() => setRitualBuilderOpen(false)}
-        userId={user?.id}
+        userId={owner}
       />
     </div>
   );

@@ -5,7 +5,7 @@ import { queryClientInstance } from '@/lib/query-client'
 import { pagesConfig } from './pages.config'
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 // Sprint 10 — public partner-view route, mounted OUTSIDE the auth gate.
-import { useEffect, useLayoutEffect, useRef, useState, memo, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, memo, lazy, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
@@ -14,9 +14,12 @@ import { scheduleNotifications } from '@/utils/notifications';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
+import AccountResume from './components/common/AccountResume';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
-import UnifiedTabLogger from './components/UnifiedTabLogger';
-import CalendarOverlay from './components/calendar/CalendarOverlay';
+import { getLoggerState, subscribeLoggerState, closeLogger } from './components/loggerState';
+import ErrorBoundary from './components/common/ErrorBoundary';
+const loadLogger = () => import('./components/UnifiedTabLogger');
+const loadCalendar = () => import('./components/calendar/CalendarOverlay');
 import MorningBriefSheet from './components/planner/MorningBriefSheet';
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
 import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
@@ -28,7 +31,6 @@ const AdminMigrations = lazy(() => import('./pages/AdminMigrations'));
 const AdminJessConversations = lazy(() => import('./pages/AdminJessConversations'));
 const PartnerSettings = lazy(() => import('./pages/PartnerSettings'));
 const PartnerView = lazy(() => import('./pages/PartnerView'));
-const CommunityMP8 = lazy(() => import('./pages/CommunityMP8'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Terms = lazy(() => import('./pages/Terms'));
 const Privacy = lazy(() => import('./pages/Privacy'));
@@ -50,8 +52,8 @@ const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 const KEEP_ALIVE = ["Today", "Lifestyle", "Profile"];
 // Cached pages may own first-open overlays and scroll locks. Give each its
 // exact visibility owner even while the page stays mounted for fast returns.
-const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive }) {
-  return <Comp routeActive={routeActive} />;
+const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive, accountId }) {
+  return <Comp routeActive={routeActive} accountId={accountId} />;
 });
 const PAGE_ALIASES = { CommunityMP8: "Community", terms: "Terms", privacy: "Privacy", SkinHairLegacy: "SkinHair" };
 const pageNameFromPath = (pathname) => {
@@ -168,7 +170,11 @@ const AuthenticatedApp = () => {
   const briefOwner = authUser?.id;
   const briefDay = new Date().toDateString();
   const onboarding = location.pathname === "/Onboarding";
-  const briefVisible = !onboarding && !["/LifestyleDetail", "/PartnerView"].includes(location.pathname);
+  // A browser-modal brief would intercept gestures on a peer consent dialog.
+  // Keep the day's brief available for the next eligible page.
+  const peerArrival = /^Community|^PenPal/.test(currentPageName) ||
+    (currentPageName.startsWith("Journal") && new URLSearchParams(location.search).has("open"));
+  const briefVisible = !onboarding && !peerArrival && !["/LifestyleDetail", "/PartnerView"].includes(location.pathname);
   useEffect(() => {
     if (isLoadingAuth || authError || onboarding ||
         briefRequest.current?.owner !== briefOwner || briefRequest.current?.day !== briefDay) {
@@ -325,7 +331,7 @@ const AuthenticatedApp = () => {
             style={{ display: active ? "block" : "none" }}
           >
             <Suspense fallback={<PageLoader />}>
-              <KeepAlivePage Comp={PageComp} routeActive={active} />
+              <KeepAlivePage Comp={PageComp} routeActive={active} accountId={authUser?.id} />
             </Suspense>
           </div>
         );
@@ -345,19 +351,20 @@ const AuthenticatedApp = () => {
             {Object.entries(Pages).filter(([path]) => !KEEP_ALIVE.includes(path)).map(([path, Page]) => (
               <Route key={path} path={`/${path}`} element={<Page />} />
             ))}
-            <Route path="/Track" element={<Navigate to="/Today" replace />} />
             <Route path="/Health" element={<Health />} />
             <Route path="/health" element={<Navigate to="/Health" replace />} />
             <Route path="/SkinHair" element={<Navigate to="/Health" replace />} />
             <Route path="/SkinHairLegacy" element={<SkinHair />} />
-            <Route path="/LifeStageCare" element={<Navigate to="/Health" replace />} />
             <Route path="/HealthDashboard" element={<Navigate to="/Health" replace />} />
-            <Route path="/CareBridge" element={<Navigate to="/DoctorExport" replace />} />
-            <Route path="/Care-Bridge" element={<Navigate to="/DoctorExport" replace />} />
+            {["/CareBridge", "/Care-Bridge"].map(path => (
+              <Route key={path} path={path} element={<Navigate replace
+                to={{ pathname: "/DoctorExport", search: location.search, hash: location.hash }}
+                state={{ ...location.state, careBridgeDirect: location.key === "default" }}
+              />} />
+            ))}
             <Route path="/PartnerSettings" element={<PartnerSettings />} />
-            {/* M1 route correction: /Community now serves the editorial hybrid (Community.jsx).
-                MP8 (the retired likes-forum) kept at /CommunityMP8 only for reference. */}
-            <Route path="/CommunityMP8" element={<CommunityMP8 />} />
+            {/* Old Community addresses must pass the same age and preference checks. */}
+            <Route path="/CommunityMP8" element={<Navigate to="/Community" replace />} />
             <Route path="/Settings" element={<Settings />} />
             <Route path="/terms" element={<Terms />} />
             <Route path="/privacy" element={<Privacy />} />
@@ -377,6 +384,80 @@ const AuthenticatedApp = () => {
 };
 
 
+function AppTools() {
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated ? user?.id : null;
+  return <ToolSession key={owner || "guest"} />;
+}
+
+function ToolLoading({ children }) {
+  return (
+    <div role="status" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
+      <span className="rounded-2xl px-5 py-3 bg-white text-[#191510] shadow-lg">
+        {children}
+      </span>
+    </div>
+  );
+}
+
+function LazyTool({ loader, name, close, launch }) {
+  const [Tool, setTool] = useState(() => lazy(loader));
+  const [attempt, setAttempt] = useState(0);
+  const origin = useRef(launch?.opener || document.activeElement);
+  const restoreFocus = () => {
+    if (origin.current?.isConnected) origin.current.focus({ preventScroll: true });
+  };
+  const retry = () => {
+    restoreFocus();
+    setTool(() => lazy(loader));
+    setAttempt(n => n + 1);
+  };
+  const failed = (
+    <div role="alert" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
+      <div className="rounded-2xl p-5 bg-white text-[#191510] shadow-lg pointer-events-auto">
+        <p>We couldn’t open the {name}.</p>
+        <button autoFocus type="button" className="min-h-11 px-3" onClick={retry}>Try again</button>
+        <button type="button" className="min-h-11 px-3" onClick={() => { close(); restoreFocus(); }}>Dismiss</button>
+      </div>
+    </div>
+  );
+  return (
+    <ErrorBoundary key={attempt} fallback={failed}>
+      <Suspense fallback={<ToolLoading>Opening {name}…</ToolLoading>}>
+        <Tool launch={launch} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function ToolSession() {
+  const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const [loggerLoaded, setLoggerLoaded] = useState(false);
+  const [calendarRequest, setCalendarRequest] = useState(null);
+  useLayoutEffect(() => {
+    if (request.open) setLoggerLoaded(true);
+  }, [request.open]);
+  useLayoutEffect(() => {
+    const openCalendar = event => setCalendarRequest({
+      logToday: event.detail?.logToday === true,
+      opener: document.activeElement,
+    });
+    window.addEventListener("fw_open_calendar", openCalendar);
+    return () => {
+      window.removeEventListener("fw_open_calendar", openCalendar);
+      if (getLoggerState().open) closeLogger();
+    };
+  }, []);
+  return (
+    <>
+      {(loggerLoaded || request.open) && <LazyTool loader={loadLogger} name="log"
+        close={() => { setLoggerLoaded(false); closeLogger(); }} />}
+      {calendarRequest && <LazyTool loader={loadCalendar} name="calendar"
+        launch={calendarRequest} close={() => setCalendarRequest(null)} />}
+    </>
+  );
+}
+
 function App() {
   // The offline banner follows connectivity even before authentication.
   const [online, setOnline] = useState(() => typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -393,6 +474,7 @@ function App() {
 
   return (
     <AuthProvider>
+      <AccountResume>
       <QueryClientProvider client={queryClientInstance}>
         <Router>
           {!online && (
@@ -431,11 +513,9 @@ function App() {
         {/* Universal Logger — the proven programmatic writer for all 50+ openLogger()
             call-sites. Its "+" FAB is now retired (SHOW_LEGACY_FAB=false); the persistent
             top-bar calendar icon (Layout) is the single logging entry. */}
-        <UnifiedTabLogger />
-        {/* GO-LIVE 2026-07: the universal calendar + rebuilt logger. Mounted once at
-            root; opened by the top-bar calendar icon ("fw_open_calendar"). Real writes. */}
-        <CalendarOverlay />
+        <AppTools />
       </QueryClientProvider>
+      </AccountResume>
     </AuthProvider>
   );
 }

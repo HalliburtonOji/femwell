@@ -7,7 +7,7 @@
 // label inside the encrypted envelope so the sealed list can describe the unlock
 // without decrypting anything.
 
-import { addDays, addMonths, addYears, format } from "date-fns";
+import { addDays, addMonths, addYears, differenceInCalendarDays, format, isValid, parseISO } from "date-fns";
 
 const PHASE_LABEL = {
   menstrual: "menstrual", follicular: "follicular", ovulatory: "ovulatory", luteal: "luteal",
@@ -31,12 +31,15 @@ function phaseStartDay(phase, periodLen, cycleLen) {
 // Always returns a strictly-future offset (>= 1), so a letter sealed "until next
 // follicular" never resolves to today.
 export function daysUntilNextPhase(profile, targetPhase) {
-  if (!profile?.last_period_start_date) return null;
-  const cycleLen = profile.cycle_avg_length || 28;
-  const periodLen = profile.period_length || 5;
-  const start = new Date(profile.last_period_start_date); start.setHours(0, 0, 0, 0);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const raw = Math.floor((today - start) / 86400000) + 1;
+  if (typeof profile?.last_period_start_date !== "string") return null;
+  const cycleLen = Number(profile.cycle_avg_length ?? 28);
+  const periodLen = Number(profile.period_length ?? 5);
+  const start = parseISO(profile.last_period_start_date);
+  const today = new Date();
+  if (!isValid(start) || start > today || !Number.isInteger(cycleLen) || cycleLen < 1 ||
+      !isValid(addDays(today, cycleLen)) ||
+      !Number.isInteger(periodLen) || periodLen < 1 || periodLen >= cycleLen) return null;
+  const raw = differenceInCalendarDays(today, start) + 1;
   const normDay = ((raw - 1) % cycleLen + cycleLen) % cycleLen + 1;
   const S = phaseStartDay(targetPhase, periodLen, cycleLen);
   let delta = ((S - normDay) % cycleLen + cycleLen) % cycleLen;
@@ -57,10 +60,10 @@ export function phaseTriggerOptions(profile) {
 
 // The 4 trigger TYPES, as a stable list for the composer.
 export const TRIGGER_TYPES = [
-  { id: "future",      title: "A date you choose",   blurb: "Future-me — open it whenever you decide." },
-  { id: "phase",       title: "Your next phase",     blurb: "Cross-phase — open it when your body comes back round." },
-  { id: "cycle",       title: "Next cycle",          blurb: "About one cycle from now." },
-  { id: "anniversary", title: "A year from today",   blurb: "An anniversary drop — a letter across a whole year." },
+  { id: "future",      title: "A date you choose",   blurb: "Pick a day to read your letter." },
+  { id: "phase",       title: "Your next phase",     blurb: "Choose a phase. We’ll set the opening date using your current cycle estimate." },
+  { id: "cycle",       title: "Next cycle",          blurb: "The opening date uses your average cycle length, starting today." },
+  { id: "anniversary", title: "A year from today",   blurb: "Write to yourself one year from now." },
 ];
 
 // Quick date chips for the future-me trigger.
@@ -89,7 +92,8 @@ export function resolveTrigger({ type, futureDate, phase, profile }) {
     return { sealDate: dateISO, trigger: { type, label: "An anniversary — opens a year on" } };
   }
   if (type === "cycle") {
-    const cycleLen = profile?.cycle_avg_length || 28;
+    const cycleLen = Number(profile?.cycle_avg_length ?? 28);
+    if (!Number.isInteger(cycleLen) || cycleLen < 1 || !isValid(addDays(today, cycleLen))) return null;
     const dateISO = fmt(addDays(today, cycleLen));
     return { sealDate: dateISO, trigger: { type, label: "Opens next cycle" } };
   }

@@ -50,6 +50,7 @@ import JessNudge from "@/components/jess/JessNudge";
 import CommunityHubSheet from "@/components/community/CommunityHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
 import EchoWall from "@/components/journal/echo/EchoWall";
+import { submitDailyAnswer } from "@/components/community/dailyAnswer";
 import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
 // Growth Phase-0 (Halli-approved, live): Tier 0 anonymous "someone like you" resonance
 // (read-only; no 1:1/DMs/UGC). Gated 1:1 + writable rooms HELD pending the safety dials.
@@ -294,7 +295,7 @@ const ghostBtn = {
 };
 
 // ── crisis sheet (UK resources) ──────────────────────────────────────────────
-function CrisisSheet({ onClose }) {
+export function CrisisSheet({ onClose }) {
   return (
     <CommunitySheet title="Support resources" onClose={onClose}>
         <div style={{ background: PLUM, borderRadius: 12, padding: "18px 18px 20px", marginBottom: 16 }}>
@@ -764,9 +765,19 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
 }
 
 // ── Question of the Day ──────────────────────────────────────────────────────
+function publicPeerLine(row, blocked, words) {
+  return row?.id && row.hidden === false && !row.circle && !row.club &&
+    !row.private && !row.is_private && (!row.visibility || row.visibility === "public") &&
+    !["removed", "held", "declined", "blocked", "private"].includes(row.status) &&
+    (!row.expires_at || Date.parse(row.expires_at) > Date.now()) &&
+    typeof row.author_hash === "string" && row.author_hash.trim() &&
+    !blocked.has(row.author_hash) && !isAuthorHidden(row.author_hash) &&
+    typeof row.body === "string" && row.body.trim() && !matchesMuted(row.body, words);
+}
+
 function QotdCard({ user, onCrisis }) {
   const qotd = useMemo(() => qotdForDay(), []);
-  const { blocked, ready } = useContext(CommunitySafetyContext);
+  const { blocked, ready, refresh } = useContext(CommunitySafetyContext);
   const [answered, setAnswered] = useState(() => answeredQotd(qotd.day, user?.id));
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
@@ -774,22 +785,34 @@ function QotdCard({ user, onCrisis }) {
   const [busy, setBusy] = useState(false);
   const [showThread, setShowThread] = useState(false);
   const [thread, setThread] = useState(null);   // null=unloaded, false=error, []=none
+  const sequence = useRef(0);
 
   const loadAnswers = useCallback(async () => {
+    const request = ++sequence.current;
     setAnswers(null);
+    if (!ready || !user?.id) return;
     try {
       const rows = await withTimeout(base44.entities.QotdResponse.filter(
         { prompt_day: qotd.day, hidden: false }, "-created_date", 30,
       ), 6000, "Answers");
       if (!Array.isArray(rows)) throw new Error("Answers unavailable");
-      setAnswers(rows.filter(row => row?.id && row.prompt_day === qotd.day && !row.hidden));
-    } catch { setAnswers(false); }
-  }, [qotd.day]);
+      try {
+        await checkCommunityOwner(user.id);
+      } catch {
+        if (request === sequence.current) refresh();
+        return;
+      }
+      if (request === sequence.current) setAnswers(rows);
+    } catch { if (request === sequence.current) setAnswers(false); }
+  }, [qotd.day, ready, refresh, user?.id]);
+  const words = mutedWords();
   const visibleAnswers = ready && Array.isArray(answers) ? answers.filter(row =>
-    !blocked.has(row.author_hash) && !isAuthorHidden(row.author_hash) &&
-    !matchesMuted(row.body, mutedWords())
+    row?.prompt_day === qotd.day && publicPeerLine(row, blocked, words)
   ) : [];
-  useEffect(() => { if (answered) loadAnswers(); }, [answered, loadAnswers]);
+  useEffect(() => {
+    if (answered) loadAnswers();
+    return () => { sequence.current++; };
+  }, [answered, loadAnswers]);
 
   // v2 — your own thread of days: your past answers, gently, with each day's question.
   // No streak, no count — just a thread of you. Read by your own anonymous author_hash.
@@ -813,12 +836,8 @@ function QotdCard({ user, onCrisis }) {
     setBusy(true);
     setError("");
     try {
-      const wh = await communityAuthor(user?.id);
-      const r = await withTimeout(base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text }), 8000, "Share answer");
-      const d = r?.data ?? r;
+      const d = await submitDailyAnswer(user?.id, qotd, text);
       if (d?.intercept) { onCrisis(); return; }
-      if (d?.ok !== true || (!d.response?.id && d.already !== true)) throw new Error("Answer unconfirmed");
-      await checkCommunityOwner(user.id);
       markQotd(qotd.day, user.id); setAnswered(true); setDraft("");
     } catch { setError("We couldn’t confirm your answer. Your words are still here."); }
     finally { setBusy(false); }
@@ -878,49 +897,96 @@ function QotdCard({ user, onCrisis }) {
 // ── Book Club (Phase 4, §P.2.2) — on the existing BookReader ──────────────────
 const CLUB_CLEAN = { ground: "#fbfaf8", surface: "#fff", tint: "#f6f8f5", line: "#dce4dc", ink: "#51444e", muted: "#665d63", plum: "#51444e" };
 function ClubCheckpointThread({ pickKey, cp, user, onCrisis }) {
+  const { ready, blocked } = useContext(CommunitySafetyContext);
   const [notes, setNotes] = useState(null);
   const [readError, setReadError] = useState("");
+  const [sendError, setSendError] = useState("");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const readSequence = useRef(0);
+  const pending = useRef(null);
   const load = useCallback(async () => {
     const request = ++readSequence.current;
+    setNotes(null);
     setReadError("");
+    if (!ready || !user?.id) return;
     try {
-      const rows = await base44.entities.ClubNote.filter({ pick_key: pickKey, checkpoint_index: cp.index, hidden: false }, "created_date", 100);
-      if (request === readSequence.current) setNotes(Array.isArray(rows) ? rows : []);
+      await checkCommunityOwner(user.id);
+      if (request !== readSequence.current) return;
+      const rows = await withTimeout(base44.entities.ClubNote.filter({
+        pick_key: pickKey, checkpoint_index: cp.index, hidden: false,
+      }, "created_date", 100), 7000, "Club notes");
+      if (!Array.isArray(rows)) throw new Error("Club notes unavailable");
+      await checkCommunityOwner(user.id);
+      if (request === readSequence.current) setNotes(rows);
     } catch {
       if (request === readSequence.current) setReadError("Couldn't open this part of the conversation.");
     }
-  }, [pickKey, cp.index]);
+  }, [pickKey, cp.index, ready, user?.id]);
   useEffect(() => { load(); return () => { readSequence.current++; }; }, [load]);
+  const words = mutedWords();
+  const visible = notes?.filter(note =>
+    note?.id && note.pick_key === pickKey && note.checkpoint_index === cp.index &&
+    note.hidden === false && typeof note.author_hash === "string" && note.author_hash.trim() &&
+    !blocked.has(note.author_hash) && !isAuthorHidden(note.author_hash) &&
+    !note.private && !note.is_private && (!note.visibility || note.visibility === "public") &&
+    (!note.expires_at || Date.parse(note.expires_at) > Date.now()) &&
+    (note.status === "removed" || (note.status === "visible" &&
+      typeof note.body === "string" && note.body.trim() && !matchesMuted(note.body, words)))
+  );
   const send = async () => {
-    const text = draft.trim(); if (!text || busy) return;
+    const text = draft.trim(); if (!text || busy || !ready || !user?.id) return;
     if (crisisCheck(text).intercept) { onCrisis(); return; }
     setBusy(true);
+    setSendError("");
     try {
-      const wh = await communityHash(user?.id);
-      const r = await base44.functions.invoke("postClubNote", { user_id: user?.id, author_hash: wh, pick_key: pickKey, checkpoint_index: cp.index, body: text });
-      const d = r?.data ?? r;
-      if (d?.intercept) { onCrisis(); return; }
-      // Optimistic: append the returned note immediately; reconcile via background load (not awaited).
-      if (d?.note?.id) setNotes((prev) => [...(Array.isArray(prev) ? prev : []), d.note]);
-      setDraft(""); load();
-    } catch (e) { console.error("club note failed:", e); }
+      const author = await communityAuthor(user.id);
+      let note = pending.current;
+      if (!note) {
+        const response = await withTimeout(base44.functions.invoke("postClubNote", {
+          user_id: user.id, author_hash: author, pick_key: pickKey, checkpoint_index: cp.index, body: text,
+        }), 8000, "Add club note");
+        const result = response?.data ?? response;
+        await checkCommunityOwner(user.id);
+        if (result?.intercept) { onCrisis(); return; }
+        note = result?.note;
+        if (result?.ok !== true || result.error || !note?.id || note.pick_key !== pickKey ||
+            note.checkpoint_index !== cp.index || !["visible", "removed"].includes(note.status) ||
+            note.body !== (note.status === "removed" ? "" : text)) {
+          throw new Error("Unconfirmed club note");
+        }
+        pending.current = note;
+      }
+      const rows = await withTimeout(base44.entities.ClubNote.filter({ id: note.id }, "created_date", 1), 7000, "Confirm club note");
+      await checkCommunityOwner(user.id);
+      const saved = rows?.[0];
+      if (!Array.isArray(rows) || rows.length !== 1 || saved?.id !== note.id || saved.author_hash !== author ||
+          saved.pick_key !== pickKey || saved.checkpoint_index !== cp.index || saved.hidden !== false ||
+          saved.status !== note.status || saved.body !== note.body) {
+        throw new Error("Unconfirmed club note");
+      }
+      pending.current = null;
+      setDraft("");
+      load();
+    } catch {
+      setSendError("We couldn’t confirm your note. Your words are still here. Try again.");
+    }
     finally { setBusy(false); }
   };
+  if (!ready || !user?.id) return null;
   return (
     <div style={{ marginTop: 10 }}>
       <Hand size={17} color={CLUB_CLEAN.ink} style={{ marginBottom: 10, fontStyle: "italic" }}>{cp.jess_prompt}</Hand>
       {notes === null && !readError && <div role="status"><Hand size={15} color={CLUB_CLEAN.muted}>Opening the thread…</Hand></div>}
       {readError && <div role="alert" style={{ color: CLUB_CLEAN.ink, fontFamily: UI, fontSize: 13, marginBottom: 10 }}><p>{readError}</p><button onClick={load} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44 }}>Try this part again</button></div>}
-      {!readError && notes && notes.length === 0 && <Hand size={15} color={CLUB_CLEAN.muted}>No one's spoken here yet. The thread waits — no one is late.</Hand>}
-      {notes && notes.map((n) => (
+      {!readError && visible?.length === 0 && <Hand size={15} color={CLUB_CLEAN.muted}>No visible notes here yet. The thread waits — no one is late.</Hand>}
+      {visible?.map((n) => (
         n.status === "removed"
           ? <div key={n.id} style={{ fontFamily: UI, fontSize: 12, color: CLUB_CLEAN.muted, fontStyle: "italic", padding: "6px 0" }}>{MOD_REMOVED}</div>
           : <div key={n.id} style={{ padding: "6px 0", borderTop: `1px solid ${CLUB_CLEAN.line}` }}><Hand size={16} color={CLUB_CLEAN.ink}>{n.body}</Hand></div>
       ))}
-      <textarea value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={600} placeholder="A few words — lurking counts too." style={{ ...inputStyle, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, color: CLUB_CLEAN.ink, minHeight: 52, fontSize: 16, marginTop: 8 }} />
+      {sendError && <p role="alert">{sendError}</p>}
+      <textarea value={draft} disabled={busy} onChange={(e) => { pending.current = null; setSendError(""); setDraft(e.target.value); }} maxLength={600} placeholder="A few words — lurking counts too." style={{ ...inputStyle, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, color: CLUB_CLEAN.ink, minHeight: 52, fontSize: 16, marginTop: 8 }} />
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
         <button onClick={send} disabled={!draft.trim() || busy} style={{ ...primaryBtn, background: CLUB_CLEAN.plum, color: CLUB_CLEAN.surface, borderRadius: 12, minHeight: 44, padding: "8px 14px", opacity: (!draft.trim() || busy) ? 0.5 : 1 }}><Send size={13} /> {busy ? "Adding…" : "Add a note"}</button>
       </div>
@@ -930,6 +996,7 @@ function ClubCheckpointThread({ pickKey, cp, user, onCrisis }) {
 
 export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [pick, setPick] = useState(null);
   const [checkpoints, setCheckpoints] = useState([]);
   const [reached, setReached] = useState(-1);
@@ -942,12 +1009,26 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
     setPick(null); setCheckpoints([]); setReached(-1); setLoadedRequest(undefined);
     try {
       const next = await loadBookClubPick(requestedPickKey);
-      if (request === sequence.current) { setPick(next); setCheckpoints(next?.checkpoints || []); setReached(next ? clubReached(next.pick_key) : -1); setLoadedRequest(requestedPickKey); }
+      if (user?.id) await checkCommunityOwner(user.id);
+      if (request === sequence.current) { setPick(next); setCheckpoints(next?.checkpoints || []); setReached(next ? clubReached(next.pick_key, user?.id) : -1); setLoadedRequest(requestedPickKey); }
     } catch { if (request === sequence.current) setError("Couldn't refresh this season’s read. Try again."); }
     finally { if (request === sequence.current) setLoading(false); }
-  }, [requestedPickKey]);
+  }, [requestedPickKey, user?.id]);
   useEffect(() => { load(); return () => { sequence.current++; }; }, [load]);
-  const attest = (idx) => { setClubReached(pick.pick_key, idx); setReached((r) => Math.max(r, idx)); };
+  const [progressError, setProgressError] = useState("");
+  const attest = async idx => {
+    const request = sequence.current;
+    try {
+      await checkCommunityOwner(user?.id);
+      if (request !== sequence.current) return;
+      const saved = setClubReached(pick.pick_key, idx, user.id);
+      if (saved < idx) throw new Error("Progress unavailable");
+      setReached(saved);
+      setProgressError("");
+    } catch {
+      if (request === sequence.current) setProgressError("We couldn’t keep your place. Try again.");
+    }
+  };
   return (
     <div style={{ padding: "26px 18px 60px", color: CLUB_CLEAN.ink }}>
       <button onClick={onBack} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
@@ -968,12 +1049,15 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
       )}
 
       {pick.gutenberg_id && (
-        <button onClick={() => navigate(createPageUrl(`BookReader?gutenberg_id=${encodeURIComponent(pick.gutenberg_id)}&appearance=calm&from=community-bookclub&club_pick=${encodeURIComponent(pick.pick_key)}`))} style={{ ...primaryBtn, background: CLUB_CLEAN.plum, color: CLUB_CLEAN.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
+        <button onClick={() => navigate(createPageUrl(`BookReader?gutenberg_id=${encodeURIComponent(pick.gutenberg_id)}&appearance=calm&from=community-bookclub&club_pick=${encodeURIComponent(pick.pick_key)}`), {
+          state: { communityReturn: { ownerId: user?.id, source: location.pathname === "/CommunityHub" ? "CommunityHub" : "Community" } },
+        })} style={{ ...primaryBtn, background: CLUB_CLEAN.plum, color: CLUB_CLEAN.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
           <MessageCircle size={14} /> Read it in the Library
         </button>
       )}
 
       <Eyebrow color={T.gold} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
+      {progressError && <p role="alert">{progressError}</p>}
       {checkpoints.length === 0 && <Hand size={17} color={T.muted}>This book’s checkpoints haven’t been published yet.</Hand>}
       {checkpoints.map((cp) => {
         const unlocked = reached >= cp.index;
@@ -984,7 +1068,7 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
               <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontWeight: 700, fontSize: 17, color: unlocked ? T.ink : T.muted }}>{cp.label}</div>
             </div>
             {unlocked
-              ? <ClubCheckpointThread pickKey={pick.pick_key} cp={cp} user={user} onCrisis={onCrisis} />
+              ? <ClubCheckpointThread key={user?.id} pickKey={pick.pick_key} cp={cp} user={user} onCrisis={onCrisis} />
               : <div style={{ marginTop: 8 }}>
                   <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginBottom: 8 }}>Spoiler-safe: the discussion opens once you've read this far.</div>
                   <button onClick={() => attest(cp.index)} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44 }}>I've read this far — open it</button>
@@ -1510,7 +1594,7 @@ const NAMED_GAMES = [
 // is NOT a member-hosting surface: it's a read-only signpost into the existing Book Club read +
 // its readers' corner, plus a count-free "where the room tends to be" line and the k-floored cohort
 // milestone. Anonymity-aware (cohort via the anonymous ReadingActivity helper, fail-open).
-export function BooksCircleSharedRead() {
+export function BooksCircleSharedRead({ userId } = {}) {
   const navigate = useNavigate();
   const [pick, setPick] = useState(null);
   const [cohort, setCohort] = useState(undefined);   // undefined = loading; number = k-floored; null = below floor
@@ -1522,10 +1606,11 @@ export function BooksCircleSharedRead() {
     const request = ++sequence.current; setLoading(true); setError("");
     try {
       const next = await loadBookClubPick();
-      if (request === sequence.current) { setPick(next); setReached(clubReached(next.pick_key)); }
+      if (userId) await checkCommunityOwner(userId);
+      if (request === sequence.current) { setPick(next); setReached(clubReached(next.pick_key, userId)); }
     } catch { if (request === sequence.current) setError("Couldn't refresh the circle’s read. Try again."); }
     finally { if (request === sequence.current) setLoading(false); }
-  }, []);
+  }, [userId]);
   useEffect(() => { load(); return () => { sequence.current++; }; }, [load]);
 
   // "Where the room tends to be" — k-floored cohort at the reader's own self-attested checkpoint,
@@ -1852,7 +1937,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
 
       {/* Books circle hosts the seasonal shared read (Phase 2) — a signpost into the Jess-hosted
           Book Club + readers' corner, not a member-hosting surface. Lurkable; no join required. */}
-      {circleKey === "books" && <BooksCircleSharedRead />}
+      {circleKey === "books" && <BooksCircleSharedRead key={user?.id} userId={user?.id} />}
 
       {/* CIRCLE RHYTHM — this circle gathers around a recurring moment; ties into Events/Together heartbeat */}
       {rhythm && (
@@ -2911,8 +2996,8 @@ const QUIETLY_SURFACES = [
     safe: "Anonymous and moderated — one gentle reply, never a back-and-forth you have to keep up with.",
     driver: "Hand over something you’re carrying, and let someone hold it.", cta: "Open Witness (in Journal)" },
   { key: "sealed", Icon: Mail, cw: "gold", name: "Sealed letter",
-    what: "A slow letter — to future-you or a stranger — opened later.",
-    safe: "Sealed until its open date, screened, no identities on either side.",
+    what: "Write a letter to your future self and choose when it opens.",
+    safe: "Encrypted on this device. Keep this browser to read it later.",
     driver: "Write to yourself three months from now.", cta: "Write a sealed letter" },
   { key: "share", Icon: Send, cw: "sage", name: "Share a thought",
     what: "Drop a thought into a space that’s simply yours.",
@@ -3283,7 +3368,7 @@ function RedesignHome({ presence, lifeStage, user, onEnter, onCrisis, onOpenHub 
   );
 }
 
-export function CommunityInner({ initialView = null, embedded = false, ownerId, homeVariant = "classic" } = {}) {
+export function CommunityInner({ initialView = null, embedded = false, onEmbeddedClose, onSafetyRefresh, ownerId, homeVariant = "classic" } = {}) {
   useEditorialFonts();
   const location = useLocation();
   const bookClubRequest = useMemo(() => {
@@ -3291,10 +3376,11 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     return { open: params.get("view") === "bookclub", key: params.has("pick") ? params.get("pick") : null };
   }, [location.search]);
   const [user, setUser] = useState(null);
+  const [libraryPick, setLibraryPick] = useState(null);
   const [view, setView] = useState(() => {
     const direct = new URLSearchParams(location.search).get("view");
     if (initialView) return initialView;
-    if (["qotd", "echo"].includes(direct)) return direct;
+    if (["qotd", "echo", "library"].includes(direct)) return direct;
     return bookClubRequest.open ? "bookclub" : "home";
   });
   const [posts, setPosts] = useState([]);
@@ -3357,6 +3443,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   // Observe requested edition changes, not history keys: Community's existing
   // same-URL Back trap must still return home instead of reopening this view.
   useEffect(() => {
+    setLibraryPick(null);
     if (bookClubRequest.open) setView("bookclub");
   }, [bookClubRequest.open, bookClubRequest.key]);
 
@@ -3387,8 +3474,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       }
       return;
     }
-    if (!fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
-  }, [view, fromToday]);
+    if (!embedded && !fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
+  }, [view, fromToday, embedded]);
   useEffect(() => {
     const onPop = () => { if (trapped.current) { trapped.current = false; setView("home"); } /* else: at home → let the browser leave */ };
     window.addEventListener("popstate", onPop);
@@ -3396,19 +3483,25 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   }, []);
   // in-app back buttons route through this so the trap entry is consumed cleanly.
   const goBack = useCallback(() => {
+    if (embedded && onEmbeddedClose && !hasHome.current) { onEmbeddedClose(); return; }
     if (fromToday) { navigate(-1); return; }
     if (trapped.current) { try { window.history.back(); return; } catch { /* fall through */ } }
     setView("home");
-  }, [fromToday, navigate]);
+  }, [fromToday, navigate, embedded, onEmbeddedClose]);
 
   const [access, setAccess] = useState("loading");
   const [blocked, setBlocked] = useState(() => new Set());
   const [accessAttempt, setAccessAttempt] = useState(0);
-  const refresh = useCallback(() => setAccessAttempt(n => n + 1), []);
+  const refresh = useCallback(() => {
+    setAccessAttempt(n => n + 1);
+    onSafetyRefresh?.();
+  }, [onSafetyRefresh]);
   const request = useRef(0);
   const ready = access === "ready";
   const [reportNotice, setReportNotice] = useState(null);
-  const safety = useMemo(() => ({ blocked, ready, refresh, onReportConfirmed: setReportNotice }), [blocked, ready, refresh]);
+  const safety = useMemo(() => ({
+    ownerId: user?.id, blocked, ready, refresh, onReportConfirmed: setReportNotice,
+  }), [user?.id, blocked, ready, refresh]);
   useEffect(() => { setReportNotice(null); }, [view]);
   useEffect(() => {
     let active = true;
@@ -3420,6 +3513,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
         if (!owner?.id || (ownerId && owner.id !== ownerId) || (user?.id && owner.id !== user.id)) throw new Error("Account changed");
         const preferences = await readConnectionPrefs(owner.id);
         const hashes = preferences?.blocked_hashes ?? [];
+        if (hashes.some(hash => typeof hash !== "string" || !hash.trim())) throw new Error("Settings unavailable");
+        await checkCommunityOwner(owner.id);
         if (!active) return;
         setUser(owner);
         setBlocked(new Set(hashes));
@@ -3439,15 +3534,6 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     return () => { active = false; request.current++; };
   }, [accessAttempt, ownerId]);
 
-  const visible = useCallback(post => {
-    if (!post?.id || !post.author_hash || !OPEN_ROOMS.includes(post.room) || post.circle || post.club || post.hidden !== false) return false;
-    if (post.private || post.is_private || (post.visibility && post.visibility !== "public")) return false;
-    if (["removed", "held", "declined", "blocked", "private"].includes(post.status)) return false;
-    if (post.expires_at && !(Date.parse(post.expires_at) > Date.now())) return false;
-    return !blocked.has(post.author_hash) && !isAuthorHidden(post.author_hash) &&
-      !hasReported(post.id, user?.id, "post") && !matchesMuted(post.body, mutedWords());
-  }, [blocked, user?.id]);
-
   const load = useCallback(async () => {
     if (!ready) return;
     const current = ++request.current;
@@ -3458,14 +3544,23 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       }, "-created_date", 200), 6500, "Community");
       if (!Array.isArray(rows)) throw new Error("Feed unavailable");
       if (request.current !== current) return;
-      setPosts(rows.filter(visible));
+      try {
+        await checkCommunityOwner(user.id);
+      } catch {
+        if (request.current === current) refresh();
+        return;
+      }
+      if (request.current !== current) return;
+      const words = mutedWords();
+      setPosts(rows.filter(post => publicPeerLine(post, blocked, words) &&
+        OPEN_ROOMS.includes(post.room) && !hasReported(post.id, user.id, "post")));
       setLoadErr(false);
     } catch {
       if (request.current === current) setLoadErr(true);
     } finally {
       if (request.current === current) setLoading(false);
     }
-  }, [ready, visible]);
+  }, [ready, blocked, user?.id, refresh]);
   useEffect(() => { load(); }, [load]);
 
   // k-anon ambient presence: distinct author_hashes active in the last window.
@@ -3544,7 +3639,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
           : view === "events"
           ? <EventsTogether user={user} onBack={goBack} />
           : view === "library"
-          ? <LibraryTogether user={user} onBack={goBack} onNav={setView}
+          ? <LibraryTogether user={user} onBack={goBack} onNav={(next, pickKey) => { setLibraryPick(pickKey); setView(next); }}
               onOpenCorner={(key, title) => { setInitialClub(key); setClubTitle(title || ""); setView("clubs"); }} />
           : view === "circles"
           ? <div style={{ padding: "26px 18px 50px" }}><CirclesView user={user} onCrisis={() => setCrisis(true)} initialActive={initialCircle} profile={profile} onHome={goBack} onNav={setView} /></div>
@@ -3553,7 +3648,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
           : view === "wisdom"
           ? <WisdomLibrary onBack={goBack} />
           : view === "bookclub"
-          ? <BookClubView user={user} onCrisis={() => setCrisis(true)} onBack={() => setView("library")} requestedPickKey={bookClubRequest.open ? bookClubRequest.key : null} />
+          ? <BookClubView user={user} onCrisis={() => setCrisis(true)} onBack={() => setView("library")} requestedPickKey={libraryPick ?? (bookClubRequest.open ? bookClubRequest.key : null)} />
           : view === "clubs"
           ? <div style={{ padding: "30px 18px 50px" }}><ClubsView user={user} onCrisis={() => setCrisis(true)} onBack={goBack} initialActive={initialClub} clubTitle={clubTitle} /></div>
           : view === "echo"
@@ -3617,7 +3712,7 @@ export default function Community() {
   // ONE-LINE REVERT: change homeVariant="redesign" back to homeVariant="classic" (or
   // drop the prop) — the classic Home component is kept verbatim below as the fallback.
   return (
-    <AgeGate clean surfaceName="the Community" onDecline={decline}>
+    <AgeGate ownerId={user?.id} clean surfaceName="the Community" onDecline={decline}>
       <CommunityInner key={user?.id} ownerId={user?.id} homeVariant="redesign" />
     </AgeGate>
   );

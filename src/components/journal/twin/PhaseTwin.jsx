@@ -8,77 +8,116 @@
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Users, Lock, Check, X, ArrowRight, ShieldAlert, Phone, MessageSquareText } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import { PAPER_BG, T, UI, Script, Hand, Eyebrow, Rule, useEscape } from "../Editorial";
+import { usePeerRequest } from "../usePeerRequest";
+import { T, UI, Script, Hand, Eyebrow, Rule } from "../Editorial";
 import { twinHash, twinAvailable, currentPair, rememberPair, forgetPair } from "./twinAnon";
 import { TWIN_DAYS, MAX_ANSWER_CHARS, promptForDay, PHASE_COHORT } from "./twinConfig";
 import { crisisCheck } from "../echo/echoScrub";
 import { CRISIS_RESOURCES } from "../echo/echoConfig";
-import { useScrollLock } from "@/utils/useScrollLock";
+
+function validDay(data, pairId, requestedDay) {
+  if (data.pair_id !== pairId) return false;
+  if (data.gone === true) return !data.status && !data.mine && !data.twin;
+  if (data.gone !== undefined) return false;
+  if (data.status === "pending") {
+    return data.paired === false && data.day === 0 && data.currentDay === 0 &&
+      data.mine === null && data.twin === null && data.twinAnswered === false;
+  }
+  if (!["active", "archived"].includes(data.status) || data.paired !== true ||
+      !Number.isInteger(data.currentDay) || data.currentDay < 1 || data.currentDay > TWIN_DAYS ||
+      data.day !== (requestedDay || data.currentDay) || data.day > data.currentDay) return false;
+  const answer = row => row === null || (row?.day === data.day && typeof row.body === "string");
+  return answer(data.mine) && answer(data.twin) && data.twinAnswered === Boolean(data.twin?.body.trim()) &&
+    (!data.twin || !!data.mine?.body.trim());
+}
 
 export default function PhaseTwin({ user, phase = null, profile = null, onClose }) {
-  useScrollLock(true);   // lock the background page while this full-screen overlay is open
+  const invoke = usePeerRequest(user?.id);
   const available = useMemo(() => twinAvailable(), []);
   const [view, setView] = useState("loading"); // loading|intro|pending|day|archived|error
   const [pair, setPair] = useState(null);
   const [dayData, setDayData] = useState(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [staleNote, setStaleNote] = useState(false);   // M11: an earlier pairing closed
   const pollRef = useRef(null);
+  const readNumber = useRef(0);
+  const [retry, setRetry] = useState(null);
   const cohort = PHASE_COHORT[phase] || PHASE_COHORT.unknown;
-  useEscape(onClose);
 
   const join = async () => {
     const wh = await twinHash(user?.id);
-    const r = await base44.functions.invoke("joinTwin", {
+    const r = await invoke("joinTwin", {
       user_id: user?.id, twin_hash: wh, phase: phase || "unknown",
       life_stage: profile?.life_stage || undefined, language: profile?.language || "en-GB",
     });
-    return (r?.data ?? r)?.pair || null;
+    return r.pair;
   };
 
-  const loadDay = async (pairId, day) => {
-    const wh = await twinHash(user?.id);
-    const r = await base44.functions.invoke("getTwinDay", {
-      user_id: user?.id, twin_hash: wh, pair_id: pairId, day,
-    }).catch(() => null);
-    const d = r?.data ?? r;
-    // M11: a remembered pairing that's gone/abandoned shouldn't silently dump the
-    // user at "intro" with no explanation — note it so we can say so.
-    if (!d || d.gone) { forgetPair(); setPair(null); setStaleNote(true); setView("intro"); return; }
-    setPair((prev) => ({ ...(prev || {}), id: pairId, status: d.status, day: d.day, currentDay: d.currentDay, paired: d.paired }));
-    if (d.status === "pending") { setView("pending"); startPoll(); return; }
-    setDayData({ day: d.day, mine: d.mine, twin: d.twin, twinAnswered: d.twinAnswered });
-    setDraft(d.mine?.body || "");
-    setView(d.status === "archived" ? "archived" : "day");
-  };
-
-  const startPoll = () => {
-    clearInterval(pollRef.current);
-    pollRef.current = setInterval(async () => {
-      const pr = await join().catch(() => null);
-      if (pr?.status === "active") { clearInterval(pollRef.current); loadDay(pr.id); }
-    }, 15000);
+  const loadDay = async (pairId, day, submitted, polling = false) => {
+    clearTimeout(pollRef.current);
+    const number = ++readNumber.current;
+    setRetry(null);
+    setError("");
+    if (!polling) setView("loading");
+    try {
+      const wh = await twinHash(user.id);
+      const data = await invoke("getTwinDay", { user_id: user.id, twin_hash: wh, pair_id: pairId, day });
+      if (number !== readNumber.current) return;
+      if (!validDay(data, pairId, day)) throw new Error("Pairing unconfirmed");
+      if (data.gone === true) {
+        if (currentPair(user.id) === pairId) forgetPair(user.id);
+        setPair(null);
+        setDayData(null);
+        setStaleNote(true);
+        setView("intro");
+        return;
+      }
+      setPair({ id: pairId, status: data.status, day: data.day, currentDay: data.currentDay });
+      if (data.status === "pending") {
+        setView("pending");
+        // Only the explicit join button can create a new pairing.
+        pollRef.current = setTimeout(() => loadDay(pairId, undefined, undefined, true), 15000);
+        return;
+      }
+      setDayData(data);
+      if (submitted && data.mine?.body !== submitted) {
+        setDraft(submitted);
+        setError("We couldn’t confirm your answer. Your words are still here.");
+      } else {
+        setDraft(data.mine?.body || "");
+      }
+      setView(data.status === "archived" ? "archived" : "day");
+    } catch {
+      if (number !== readNumber.current) return;
+      setRetry({ pairId, day, submitted });
+      setView("error");
+    }
   };
 
   useEffect(() => {
     if (!available) { setView("error"); return; }
-    const pid = currentPair();
+    const pid = currentPair(user.id);
     if (pid) loadDay(pid); else setView("intro");
-    return () => clearInterval(pollRef.current);
+    return () => {
+      readNumber.current += 1;
+      clearTimeout(pollRef.current);
+    };
   }, []);
 
   const handleJoin = async () => {
     if (busy) return; setBusy(true);
     try {
       const pr = await join();
-      if (!pr?.id) { setView("error"); return; }
-      rememberPair(pr.id);
-      setPair(pr);
-      if (pr.status === "active") loadDay(pr.id);
-      else { setView("pending"); startPoll(pr.id); }
-    } catch (e) { console.error("joinTwin failed:", e); setView("error"); }
+      if (typeof pr?.id !== "string" || !pr.id.trim() || !["active", "pending"].includes(pr.status) ||
+          !["a", "b"].includes(pr.role) || (pr.status === "pending" && pr.role !== "a") ||
+          pr.paired !== (pr.status === "active")) {
+        throw new Error("Pairing unconfirmed");
+      }
+      rememberPair(user.id, pr.id);
+      await loadDay(pr.id);
+    } catch { setView("error"); }
     finally { setBusy(false); }
   };
 
@@ -87,35 +126,46 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
     // Crisis interception (B1) — a heavy disclosure never goes to a stranger.
     if (crisisCheck(draft).intercept) { setView("crisis"); return; }
     setBusy(true);
+    setError("");
+    const submitted = draft.trim();
+    const day = pair.currentDay || pair.day;
     try {
       const wh = await twinHash(user?.id);
-      const day = pair.currentDay || pair.day;
       const prompt = promptForDay(day);
-      const res = await base44.functions.invoke("postTwinEntry", {
-        user_id: user?.id, twin_hash: wh, pair_id: pair.id, day, prompt_key: prompt.key, body: draft.trim(),
+      const data = await invoke("postTwinEntry", {
+        user_id: user?.id, twin_hash: wh, pair_id: pair.id, day, prompt_key: prompt.key, body: submitted,
       });
-      const d = res?.data ?? res;
-      if (d?.intercept) { setView("crisis"); return; }     // server belt-and-braces
-      // M4: don't ignore the result — on a server error (not active / wrong day) the
-      // reload below resyncs the UI to the true state rather than failing silently.
-      if (d?.error) console.warn("postTwinEntry rejected:", d.error);
-      await loadDay(pair.id, day);
-    } catch (e) { console.error("postTwinEntry failed:", e); }
+      if (data.intercept) { setView("crisis"); return; }
+      if (data.pair_id !== pair.id || data.day !== day) throw new Error("Answer unconfirmed");
+      await loadDay(pair.id, day, submitted);
+    } catch {
+      setRetry({ pairId: pair.id, day, submitted });
+      setView("error");
+    }
     finally { setBusy(false); }
   };
 
-  const handleLeave = () => {
-    // M11: tell the server to drop a pending search so it doesn't linger in the pool.
-    if (pair?.id) {
-      (async () => {
-        try {
-          const wh = await twinHash(user?.id);
-          base44.functions.invoke("cancelTwin", { user_id: user?.id, twin_hash: wh, pair_id: pair.id }).catch(() => {});
-        } catch { /* best effort */ }
-      })();
+  const handleLeave = async () => {
+    if (busy || !pair?.id) return;
+    clearTimeout(pollRef.current);
+    readNumber.current += 1;
+    setBusy(true);
+    setError("");
+    try {
+      const wh = await twinHash(user.id);
+      const result = await invoke("cancelTwin", { user_id: user.id, twin_hash: wh, pair_id: pair.id });
+      if (result.pair_id !== pair.id || (result.gone !== true && result.status !== "abandoned")) throw new Error("Pairing still active");
+      if (currentPair(user.id) === pair.id) forgetPair(user.id);
+      clearTimeout(pollRef.current);
+      setPair(null);
+      setDayData(null);
+      setDraft("");
+      setView("intro");
+    } catch {
+      setError("We couldn’t confirm your cancellation. Check your pairing or try again.");
+    } finally {
+      setBusy(false);
     }
-    forgetPair(); clearInterval(pollRef.current);
-    setPair(null); setDayData(null); setDraft(""); setView("intro");
   };
 
   const close = (
@@ -148,9 +198,10 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
   const prompt = promptForDay(day);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Phase Twin" className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 60, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...PAPER_BG }}>
+    <div>
       <div style={{ maxWidth: 560, margin: "0 auto", padding: "40px 22px 60px", position: "relative" }}>
         {close}
+        {error && <p role="alert">{error}</p>}
 
         {view === "loading" && (
           <div style={{ paddingTop: 90, textAlign: "center" }}>
@@ -183,7 +234,8 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
               We{"’"}re matching you with someone in your phase. This can take a little while — you can close this and we{"’"}ll have her waiting when you come back.
             </Hand>
             <button onClick={onClose} style={secondaryBtn}>Close for now</button>
-            <button onClick={handleLeave} style={{ ...ghostBtn, marginTop: 12 }}>Cancel the search</button>
+            <button onClick={handleLeave} disabled={busy} style={{ ...ghostBtn, marginTop: 12 }}>Cancel the search</button>
+            {error && <button disabled={busy} onClick={() => loadDay(pair.id)} style={secondaryBtn}>Check pairing</button>}
           </>
         )}
 
@@ -197,7 +249,7 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
             {/* your answer */}
             <Eyebrow mb={8}>Your answer</Eyebrow>
             <textarea
-              value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={MAX_ANSWER_CHARS}
+              value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} maxLength={MAX_ANSWER_CHARS}
               placeholder="Write yours…"
               style={{ width: "100%", minHeight: 120, background: T.paperHi, border: `1px solid ${T.paperDeep}`,
                 padding: "14px 16px", borderRadius: 3, resize: "none", fontFamily: "Cormorant Garamond,serif",
@@ -242,7 +294,7 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
               <Check size={26} style={{ color: T.sage, marginBottom: 8 }} />
               <Hand size={21} color={T.ink}>Your twelve days together are complete. You moved through a whole phase beside someone who was in it too — and never had to perform it.</Hand>
             </div>
-            <button onClick={handleLeave} style={primaryBtn}>
+            <button onClick={() => { forgetPair(user.id); setPair(null); setDayData(null); setDraft(""); setView("intro"); }} style={primaryBtn}>
               <Users size={16} style={{ color: T.paperHi }} /> Find a new twin
             </button>
             <button onClick={onClose} style={{ ...secondaryBtn, marginTop: 12 }}>Done</button>
@@ -276,9 +328,13 @@ export default function PhaseTwin({ user, phase = null, profile = null, onClose 
           <>
             {head("Not just now")}
             <Hand size={21} color={T.inkSoft} style={{ marginTop: 14, marginBottom: 20 }}>
-              {available ? "Phase Twin couldn’t load just now. Check your connection and try again." : "This browser can’t pair you safely. Try a recent browser over https."}
+              {!available ? "This browser can’t pair you safely. Try a recent browser over https."
+                : retry?.submitted ? "We couldn’t confirm your answer. Try again to check it without resending."
+                : retry ? "We couldn’t check your pairing. Try again to reopen it."
+                : "We couldn’t confirm your match. Check your connection before trying again."}
             </Hand>
-            <button onClick={onClose} style={primaryBtn}>Close</button>
+            {retry && <button onClick={() => loadDay(retry.pairId, retry.day, retry.submitted)} style={primaryBtn}>Try again</button>}
+            <button onClick={onClose} style={secondaryBtn}>Close</button>
           </>
         )}
 

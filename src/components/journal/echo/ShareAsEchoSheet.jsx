@@ -10,7 +10,7 @@
 
 import { useState, useMemo, useRef, useLayoutEffect } from "react";
 import { Waves, ShieldAlert, Lock, Check, X, Phone, MessageSquareText } from "lucide-react";
-import { checkCommunityOwner } from "@/components/community/communityRooms";
+import { useEchoAccess } from "./useEchoAccess";
 import { base44 } from "@/api/base44Client";
 import { T, UI, HAND, SERIF, PRESS, Script, Hand, Eyebrow, Rule } from "../Editorial";
 import { scrubToEcho, crisisCheck } from "./echoScrub";
@@ -37,13 +37,19 @@ function relTime(d) {
 export default function ShareAsEchoSheet(props) {
   const originalOwner = useRef(props.user?.id);
   const sameOwner = originalOwner.current === props.user?.id;
-  return <OwnerSheet key={props.user?.id} {...props}
+  return <EchoBoundary key={props.user?.id} {...props}
     seedText={sameOwner ? props.seedText : ""} sourceEntryId={sameOwner ? props.sourceEntryId : null} />;
+}
+
+function EchoBoundary(props) {
+  const { allowed, check } = useEchoAccess(props.user?.id);
+  if (!allowed) return null;
+  return <OwnerSheet {...props} check={check} />;
 }
 
 function OwnerSheet({
   user, phase = null, cycleDay = null, lifeStage = null,
-  seedText = "", sourceEntryId = null, onClose, onShared, restoreFocus,
+  seedText = "", sourceEntryId = null, onClose, onShared, restoreFocus, check,
 }) {
   const [draft, setDraft] = useState(seedText || "");
   const [stage, setStage] = useState("write");   // write | review | crisis | sending | done | blocked
@@ -91,7 +97,7 @@ function OwnerSheet({
       const c = computeCooling({ phase, cycleDay });
       // Write through the postEcho function — it creates the row under the service
       // identity so created_by never carries the author's user id (true anonymity).
-      await checkCommunityOwner(owner);
+      await check();
       if (!active.current) return;
       if (!ah || (sourceEntryId && !seh)) throw new Error("Identity unavailable");
       const payload = {
@@ -108,7 +114,7 @@ function OwnerSheet({
         visibility: "all",
       };
       const res = await withTimeout(base44.functions.invoke("postEcho", payload), 10000, "Share an echo");
-      await checkCommunityOwner(owner);
+      await check();
       if (!active.current) return;
       const data = res?.data ?? res;
       if (data?.intercept) { setStage("crisis"); return; }

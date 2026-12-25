@@ -2,7 +2,9 @@ import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import UnifiedTabLogger from "./UnifiedTabLogger";
-import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./UniversalLogger";
+import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./loggerState";
+import { openLogger as legacyOpen } from "./UniversalLogger";
+import CheckinModal from "./today/CheckinModal";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
@@ -15,6 +17,10 @@ vi.mock("@/api/base44Client", () => ({ base44: {
   entities: {
     PlannerItems: { create: api.create, filter: api.filter },
     UserProfile: { filter: api.filter },
+    PregnancyProfile: { filter: async () => [] },
+    MenopauseProfile: { filter: async () => [] },
+    PregnancyDailyLog: { filter: async () => [] },
+    MenopauseDailyLog: { filter: async () => [] },
     MealLog: { create: api.meal, filter: api.filter },
     DrinkLog: { create: api.drink, filter: api.filter },
     SymptomLogs: { create: api.symptom },
@@ -35,6 +41,7 @@ const context = { date: day, time: "14:00", scope: "today-calendar" };
 const open = (type, ctx = context) => act(() => openLogger(type, ctx));
 const click = name => fireEvent.click(screen.getByRole("button", { name }));
 const fillName = () => fireEvent.change(screen.getByLabelText("Event name"), { target: { value: "Meet Jo" } });
+let view;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -47,12 +54,55 @@ beforeEach(() => {
   for (const create of [api.create, api.meal, api.symptom, api.drink]) {
     create.mockImplementation(async row => ({ id: "new-row", ...row }));
   }
-  render(<UnifiedTabLogger />);
+  view = render(<UnifiedTabLogger />);
 });
 
 afterEach(() => {
   act(() => closeLogger());
   vi.restoreAllMocks();
+});
+
+it.each([["pregnancy", "pregnant-t1"], ["menopause", "menopause"]])(
+  "opens the precise %s setup from the daily log and check-in", async (stage, life_stage) => {
+    api.ownerId = "new-owner";
+    api.me.mockResolvedValue({ id: api.ownerId });
+    api.filter.mockResolvedValue([{ id: "profile", user_id: api.ownerId, life_stage }]);
+    view.rerender(<UnifiedTabLogger />);
+    act(() => openLogger());
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp("^" + stage + "$", "i") }));
+    const name = new RegExp("Set up " + stage + " support", "i");
+    const href = "/LifeStageCare?tab=" + stage + "&section=setup";
+    expect(await screen.findByRole("link", { name })).toHaveAttribute("href", href);
+    act(() => closeLogger());
+    view.rerender(<CheckinModal initialTab={stage} userId={api.ownerId} onClose={vi.fn()} />);
+    expect(await screen.findByRole("link", { name })).toHaveAttribute("href", href);
+  },
+);
+
+it("retains the latest request before the logger mounts and shares legacy callers", () => {
+  view.unmount();
+  api.me.mockClear();
+  const first = getLoggerState().sequence;
+  legacyOpen("symptom", context);
+  openLogger("event", { ...context, time: "16:30" });
+  expect(getLoggerState().sequence).toBe(first + 2);
+  expect(api.me).not.toHaveBeenCalled();
+  render(<UnifiedTabLogger />);
+  expect(screen.getByRole("dialog", { name: "Event" })).toBeVisible();
+  expect(screen.getByLabelText("Start time")).toHaveValue("16:30");
+  expect(screen.getByLabelText("Event name")).toHaveFocus();
+  click("Cancel");
+  expect(getLoggerState().open).toBe(false);
+  expect(api.create).not.toHaveBeenCalled();
+});
+
+it("respects an early cancellation before the logger mounts", () => {
+  view.unmount();
+  openLogger("event", context);
+  closeLogger();
+  render(<UnifiedTabLogger />);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(getLoggerState().ctx).toBeNull();
 });
 
 it.each([["event", "Event name"], ["meal", "What did you eat? Describe naturally…"], ["symptom", "Cramps"]])(

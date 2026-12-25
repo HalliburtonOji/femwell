@@ -1,4 +1,7 @@
-import { useState, useEffect, useMemo } from "react";
+import { useMemo } from "react";
+import { usePulseCardRows } from "@/components/pulse/usePulseCardRows";
+import { readTrendRows, validDate } from "@/components/trends/trendData";
+import { withTimeout } from "@/utils/safeEntity";
 import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { base44 } from "@/api/base44Client";
 import { differenceInDays, parseISO, subMonths, format } from "date-fns";
@@ -6,7 +9,6 @@ import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
   ReferenceLine,
 } from "recharts";
-import { getLatestPrediction } from "@/lib/adaptivePrediction";
 
 const card = {
   backgroundColor: C.surface, border: `1px solid ${C.hair}`,
@@ -17,7 +19,7 @@ const sLabel = {
   letterSpacing: "0.12em", color: "var(--mauve)", };
 
 // ── PCOS insights ─────────────────────────────────────────────────────────────
-function PCOSInsights({ userId, cycleEvents }) {
+function PCOSInsights({ cycleEvents }) {
   const periodStarts = periodStartDates(cycleEvents);
 
   const last3Months = subMonths(new Date(), 3).toISOString().split("T")[0];
@@ -75,7 +77,7 @@ function PMDDChart({ symptomLogs }) {
           <YAxis domain={[0, 10]} tick={{ fontSize: 9, fill: "var(--mauve)", }} />
           <Tooltip contentStyle={{ borderRadius: 10, fontSize: 11, border: "1px solid var(--border)" }} formatter={(v) => [v, "Severity"]} />
           <ReferenceLine y={7} stroke="var(--rose-dust)" strokeDasharray="4 2" label={{ value: "7", fontSize: 9, fill: "var(--rose-dust)" }} />
-          <Line type="monotone" dataKey="severity" stroke="var(--mauve)" strokeWidth={2} dot={{ r: 2, fill: "var(--mauve)" }} activeDot={{ r: 4 }} />
+          <Line isAnimationActive={false} type="monotone" dataKey="severity" stroke="var(--mauve)" strokeWidth={2} dot={{ r: 2, fill: "var(--mauve)" }} activeDot={{ r: 4 }} />
         </LineChart>
       </ResponsiveContainer>
       <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 8 }}>Dashed line at 7 — consider speaking with a specialist if scores regularly exceed this.</p>
@@ -105,16 +107,32 @@ function PerimenopauseScore({ symptomLogs }) {
 }
 
 // ── Endo pain insight ─────────────────────────────────────────────────────────
-function EndoPainInsight({ userId, cycleEvents }) {
-  const [insight, setInsight] = useState(null);
+function readRecent(owner, name) {
+  const today = new Date();
+  return readTrendRows(name, owner, format(subMonths(today, 3), "yyyy-MM-dd"), format(today, "yyyy-MM-dd"));
+}
 
-  useEffect(() => {
-    const cutoff = subMonths(new Date(), 3).toISOString().split("T")[0];
-    const periodStarts = periodStartDates(cycleEvents);
-    if (!userId || !periodStarts.length) return;
-    base44.entities.PainMap.filter({ user_id: userId }).then(logs => {
-      const recent = logs.filter(l => l.date >= cutoff);
-      if (recent.length < 5) return;
+const readPain = owner => readRecent(owner, "PainMap");
+const readFertility = owner => readRecent(owner, "FertileWindowLog");
+
+async function readPrediction(owner) {
+  const rows = await withTimeout(base44.entities.CyclePredictions.filter({ user_id: owner }, "-created_at", 1));
+  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !row?.id || row.user_id !== owner)) {
+    throw new Error("Invalid prediction");
+  }
+  return rows;
+}
+
+function Unavailable({ retry }) {
+  return <p role="status">These readings are unavailable. <button className="min-h-11 underline" onClick={retry}>Try again</button></p>;
+}
+
+function EndoPainInsight({ userId, cycleEvents }) {
+  const periodStarts = useMemo(() => periodStartDates(cycleEvents), [cycleEvents]);
+  const { rows, failed, retry } = usePulseCardRows(periodStarts.length ? userId : null, readPain);
+  const insight = useMemo(() => {
+      const recent = (rows || []).filter(row => Number.isFinite(row.severity));
+      if (recent.length < 5) return null;
       const byPhase = { menstrual: [], follicular: [], ovulatory: [], luteal: [] };
       for (const l of recent) {
         const past = periodStarts.filter(d => d <= l.date);
@@ -125,12 +143,12 @@ function EndoPainInsight({ userId, cycleEvents }) {
         byPhase[phase].push(l.severity || 0);
       }
       const avgs = Object.entries(byPhase).filter(([, v]) => v.length > 0).map(([k, v]) => ({ phase: k, avg: v.reduce((a, b) => a + b, 0) / v.length }));
-      if (!avgs.length) return;
+      if (!avgs.length) return null;
       avgs.sort((a, b) => b.avg - a.avg);
-      setInsight({ worst: avgs[0], count: recent.length, cycles: periodStarts.length });
-    }).catch(() => {});
-  }, [userId, cycleEvents]);
+      return { worst: avgs[0], count: recent.length, cycles: periodStarts.length };
+  }, [rows, periodStarts]);
 
+  if (failed) return <Unavailable retry={retry} />;
   if (!insight) return null;
 
   return (
@@ -146,23 +164,11 @@ function EndoPainInsight({ userId, cycleEvents }) {
 
 // ── Fertility chart ───────────────────────────────────────────────────────────
 function FertilityPulseChart({ userId, prediction }) {
-  const [bbtData, setBbtData] = useState([]);
-  useEffect(() => {
-    if (!userId) return;
-    let active = true;
-    const cutoff = subMonths(new Date(), 3).toISOString().split("T")[0];
-    base44.entities.FertileWindowLog.filter({ user_id: userId }).then(logs => {
-      if (!active) return;
-      const filtered = logs.filter(l => l.date >= cutoff && l.bbt_celsius).sort((a, b) => a.date.localeCompare(b.date));
-      setBbtData(filtered.map(l => ({
-        label: format(parseISO(l.date), "MMM d"),
-        bbt: l.bbt_celsius,
-        date: l.date,
-      })));
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [userId]);
-
+  const { rows, failed, retry } = usePulseCardRows(userId, readFertility);
+  const bbtData = useMemo(() => (rows || [])
+    .filter(row => Number.isFinite(row.bbt_celsius) && row.bbt_celsius > 0)
+    .map(row => ({ label: format(parseISO(row.date), "MMM d"), bbt: row.bbt_celsius, date: row.date })), [rows]);
+  if (failed) return <Unavailable retry={retry} />;
   if (bbtData.length < 3) return null;
 
   const ovulationDate = prediction?.ovulation_predicted_date;
@@ -179,7 +185,7 @@ function FertilityPulseChart({ userId, prediction }) {
           <XAxis dataKey="label" tick={{ fontSize: 9, fill: "var(--mauve)" }} interval="preserveStartEnd" />
           <YAxis domain={["auto", "auto"]} tick={{ fontSize: 9, fill: "var(--mauve)" }} />
           <Tooltip contentStyle={{ borderRadius: 10, fontSize: 11 }} formatter={(v) => [`${v}°C`, "BBT"]} />
-          {ovulationDate && (
+          {validDate(ovulationDate) && (
             <ReferenceLine
               x={format(parseISO(ovulationDate), "MMM d")}
               stroke="var(--rose-dust)"
@@ -187,10 +193,10 @@ function FertilityPulseChart({ userId, prediction }) {
               label={{ value: "Ov", fontSize: 9, fill: "var(--rose-dust)" }}
             />
           )}
-          <Line type="monotone" dataKey="bbt" stroke="var(--sage)" strokeWidth={2} dot={{ r: 2, fill: "var(--sage)" }} />
+          <Line isAnimationActive={false} type="monotone" dataKey="bbt" stroke="var(--sage)" strokeWidth={2} dot={{ r: 2, fill: "var(--sage)" }} />
         </LineChart>
       </ResponsiveContainer>
-      {fertileStart && fertileEnd && (
+      {validDate(fertileStart) && validDate(fertileEnd) && (
         <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 8 }}>
           Predicted fertile window: {format(parseISO(fertileStart), "MMM d")} – {format(parseISO(fertileEnd), "MMM d")}
         </p>
@@ -214,7 +220,7 @@ function CyclePatternsCard({ profile, cycleEvents, prediction }) {
   if (!prediction && !avgLen) return null;
 
   const confidenceLabel = prediction?.confidence === "high" ? "High confidence" : prediction?.confidence === "medium" ? "Estimated" : "Low data";
-  const nextDateStr = prediction?.period_start_predicted
+  const nextDateStr = validDate(prediction?.period_start_predicted)
     ? format(parseISO(prediction.period_start_predicted), "d MMM yyyy")
     : null;
 
@@ -259,8 +265,8 @@ export function periodStartDates(events) {
 }
 
 export default function ConditionPulseCards({ userId, profile, cycleEvents = [], symptomLogs = [] }) {
-  const [prediction, setPrediction] = useState(null);
-  const flags = profile?.condition_flags || profile?.conditions || [];
+  const conditions = profile?.condition_flags || profile?.conditions;
+  const flags = Array.isArray(conditions) ? conditions : [];
   const lifeStage = profile?.life_stage || "none";
   const hasPCOS = flags.includes("pcos");
   const hasEndo = flags.includes("endometriosis");
@@ -269,23 +275,18 @@ export default function ConditionPulseCards({ userId, profile, cycleEvents = [],
   const isTTC = lifeStage === "ttc";
 
   const visible = hasPCOS || hasEndo || hasPMDD || hasPeri || isTTC;
-  useEffect(() => {
-    if (!visible || !userId) return;
-    let active = true;
-    setPrediction(null);
-    // Reading a chart should never trigger a delete-and-recreate of predictions.
-    getLatestPrediction(userId).then(value => {
-      if (active && value?.user_id === userId) setPrediction(value);
-    });
-    return () => { active = false; };
-  }, [visible, userId]);
+  const sameOwner = (!profile?.user_id || profile.user_id === userId) &&
+    [cycleEvents, symptomLogs].every(records => records.every(row => !row.user_id || row.user_id === userId));
+  const { owner, rows, failed, retry } = usePulseCardRows(visible && sameOwner ? userId : null, readPrediction);
+  const prediction = rows?.[0];
 
-  if (!visible) return null;
+  if (!owner) return null;
 
   return (
     <div>
+      {failed && <Unavailable retry={retry} />}
       <CyclePatternsCard profile={profile} cycleEvents={cycleEvents} prediction={prediction} />
-      {hasPCOS && <PCOSInsights userId={userId} cycleEvents={cycleEvents} />}
+      {hasPCOS && <PCOSInsights cycleEvents={cycleEvents} />}
       {hasEndo && <EndoPainInsight userId={userId} cycleEvents={cycleEvents} />}
       {hasPMDD && <PMDDChart symptomLogs={symptomLogs} />}
       {hasPeri && <PerimenopauseScore symptomLogs={symptomLogs} />}

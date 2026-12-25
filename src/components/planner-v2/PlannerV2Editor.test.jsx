@@ -7,7 +7,7 @@ import { plannerItemToBlock, plannerBlockPatch } from "./plannerItems";
 
 const mock = vi.hoisted(() => ({ filter: vi.fn(), empty: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: new Proxy({}, { get: (_, name) => name === "PlannerItems" ? { filter: mock.filter, update: mock.update, delete: mock.remove } : { filter: mock.empty } }), auth: { me: async () => ({ id: "owner" }) } } }));
-vi.mock("@/components/UniversalLogger", () => ({ openLogger: vi.fn() }));
+vi.mock("@/components/loggerState", () => ({ openLogger: vi.fn() }));
 vi.mock("@/components/planner/cycle/MonthRibbon", () => ({ default: () => null }));
 vi.mock("@/components/planner/VoiceScheduler", () => ({ default: () => null, VoiceMicButton: () => null }));
 

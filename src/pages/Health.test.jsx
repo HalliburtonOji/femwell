@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import Health from "./Health";
+import { format } from "date-fns";
 
 const api = vi.hoisted(() => ({
   account: { id: "first" },
@@ -48,6 +49,19 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Health and GP drafts", () => {
+  it("shows each day once and a single today marker for a short cycle", async () => {
+    api.entities.UserProfile.filter.mockResolvedValue([{
+      ...profile("first"), cycle_avg_length: 21, period_length: 5,
+      last_period_start_date: format(new Date(), "yyyy-MM-dd"),
+    }]);
+    render(show());
+    await ready();
+    expect(screen.getByText(/21-day cycle/)).toBeVisible();
+    expect(screen.getAllByTitle(/^Day \d+ ·/)).toHaveLength(21);
+    expect(screen.getAllByTitle(/^Day 1 ·/)).toHaveLength(1);
+    expect(screen.getByTitle("Day 1 · menstrual")).toHaveClass("fw-pulse-wrapper");
+  });
+
   it("keeps old unowned values untouched and isolates both kinds of draft on account change", async () => {
     const legacy = JSON.stringify([{ ...note, text: "Old question" }]);
     sessionStorage.setItem("gp_questions", legacy);

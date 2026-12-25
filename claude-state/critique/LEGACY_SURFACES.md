@@ -1,5 +1,13 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC44
+
+[Community, Journal, private letters and book clubs](lifestyle-lc44-2026-12-25.md) records the latest changes. Community and Journal now verify age and ownership per account. Club notes, peer reports and cancellations check the actual result. Readers can retry a failed peer download without losing private drafts. Finish the cycle, Life Stage Care and Care Bridge returns, followed by the Jess consent and history checks.
+
+## 25 December · LC43
+
+[Today, Planner, Lifestyle and private tab returns](lifestyle-lc43-2026-12-25.md) records the latest changes. Today now reads the full schedule, distinguishes failed data and returns to the exact Planner item. Private tabs check account ownership on return and browser restore. Calendar and logger load on demand. Finish Community, Journal and the shared book club checks, then continue Track, Life Stage Care and Jess.
+
 ## 25 December · LC42
 
 [Care Bridge, onboarding, Nutrition, Pulse and Insights](lifestyle-lc42-2026-12-25.md) records the latest changes. Care Bridge uses one consented selection across the screen, PDF, print and clipboard. Pulse restores the selected range and focus. Onboarding and Nutrition verify saves. Complete Today, Planner returns, on-demand tools and Journal and Community checks.

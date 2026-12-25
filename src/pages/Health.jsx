@@ -2419,7 +2419,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, failedSources, rece
   // Build 27-day phase strip centred on today
   const dots = [];
   const startDay = Math.max(1, cycleDay - 13);
-  for (let i = 0; cycleDay && i < 27; i++) {
+  for (let i = 0; cycleDay && i < Math.min(27, cycleLen); i++) {
     const d = ((startDay + i - 1) % cycleLen) + 1;
     let p;
     if (d <= periodLen) p = "menstrual";

@@ -10,7 +10,9 @@ vi.mock("@/components/community/bookshelf",()=>({loadShelf:mocked.shelf,readLoca
 vi.mock("@/components/community/bookClubConfig",()=>({loadBookClubPick:mocked.club,clubReached:()=>-1}));
 vi.mock("@/components/lifestyle/dailyStory",()=>({readingPosition:()=>null,isChapterRead:()=>false}));
 vi.mock("../lifestyle-elite/ReadingRoomHeader",()=>({RestingBook:()=>null}));
-vi.mock("@/api/base44Client",()=>({base44:{entities:{},auth:{}}}));
+vi.mock("@/api/base44Client",()=>({base44:{entities:{ConnectionPref:{filter:vi.fn()}},auth:{me:vi.fn()}}}));
+import { base44 } from "@/api/base44Client";
+import { confirmAdult, revokeAdult } from "@/components/safety/ageAssurance";
 import ChapterEndCard from "./ChapterEndCard";
 import ChapterHeadsUp from "./ChapterHeadsUp";
 import CrisisSheetLite from "./CrisisSheetLite";
@@ -22,6 +24,9 @@ const note=()=>screen.getByPlaceholderText("A line is plenty — for yourself, o
 const keep=()=>screen.getByRole("button",{name:"Keep this for me"});
 beforeEach(()=>{
   vi.clearAllMocks(); localStorage.clear();
+  confirmAdult("owner");
+  base44.auth.me.mockResolvedValue({id:"owner"});
+  base44.entities.ConnectionPref.filter.mockResolvedValue([]);
   mocked.crisis.mockReturnValue({intercept:false}); mocked.cohort.mockResolvedValue(null); mocked.aggregate.mockResolvedValue([]);
   mocked.shelf.mockResolvedValue([]); mocked.club.mockResolvedValue({pick_key:"current",title:"Our book",checkpoints:[]});
   mocked.prediction.mockResolvedValue({ok:true});
@@ -56,6 +61,7 @@ it("keeps saved and unsent words private when the same chapter and inline Books 
   expect(localStorage.getItem(legacyKey)).toBe("Unassigned words");
 });
 it("leaves an accountless draft in the editor without reading or writing legacy keys", async () => {
+  revokeAdult("owner");
   localStorage.setItem("fw_read_reflect_514_2", "Old note");
   render(<MemoryRouter><BooksStoryFocus/><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   await screen.findByText("Our book");
@@ -100,7 +106,7 @@ it.each(["continue","defer","escape"])("clean warning preserves complete authore
   expect(localStorage.getItem("fw_read_warn_514_14")).toBe("1");expect(exit==="defer"?defer:continuation).toHaveBeenCalledOnce();
 });
 it("clean chapter-end keeps the hunch, full reveal, cohort and exact discussion route",async()=>{
-  mocked.cohort.mockResolvedValue(12);mocked.aggregate.mockResolvedValue(["A journey home.","She writes the letter."]);
+  mocked.cohort.mockResolvedValue(12);mocked.aggregate.mockResolvedValue(["A journey home.","She writes the letter.","The story turns."]);
   render(<MemoryRouter><ChapterEndCard cleanPreview bookId="514" chapterIndex={2} userId="owner" communityHref="/Community?view=bookclub&pick=exact" inClub/></MemoryRouter>);
   expect(await screen.findByText("A journey home.")).toBeVisible();expect(screen.getByText("She writes the letter.")).toBeVisible();expect(screen.getByText(/12 of you have reached chapter 3/)).toBeVisible();
   fireEvent.change(screen.getByRole("textbox",{name:"Your hunch"}),{target:{value:"They meet again."}});fireEvent.click(screen.getByRole("button",{name:"Add my hunch"}));
@@ -162,8 +168,9 @@ it("quick reflection performs no hidden aggregate requests; chapter-end still pr
   const mounted=render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   expect(mocked.cohort).not.toHaveBeenCalled(); expect(mocked.aggregate).not.toHaveBeenCalled();
   expect(screen.queryByRole("button",{name:"Add my hunch"})).not.toBeInTheDocument();
-  mounted.rerender(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2}/></MemoryRouter>);
-  await waitFor(()=>expect(mocked.cohort).toHaveBeenCalledWith("514",2)); expect(mocked.aggregate).toHaveBeenCalledWith("514",2);
+  mounted.unmount();
+  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} userId="owner"/></MemoryRouter>);
+  await waitFor(()=>expect(mocked.cohort).toHaveBeenCalledWith("514",2)); expect(mocked.aggregate).toHaveBeenCalledWith("514",2,"owner");
   expect(within(screen.getByRole("dialog")).getByRole("button",{name:"Add my hunch"})).toBeVisible();
 });
 it("the unmapped room action keeps its draft and discussion route without orphan write or false delivery",()=>{
@@ -179,7 +186,8 @@ it("the unmapped room action keeps its draft and discussion route without orphan
 it("a pending or failed hunch keeps its draft, prevents double taps and clears only after confirmed retry",async()=>{
   let finish; mocked.prediction.mockReturnValueOnce(new Promise((_,reject)=>{finish=reject;}));
   render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} userId="owner"/></MemoryRouter>);
-  const input=screen.getByPlaceholderText(/What do you think happens next/);
+  const input=await screen.findByPlaceholderText(/What do you think happens next/);
+  await waitFor(()=>expect(input).toBeEnabled());
   fireEvent.change(input,{target:{value:"I think she goes home."}}); fireEvent.click(screen.getByRole("button",{name:"Add my hunch"}));
   expect(screen.getByRole("button",{name:"Sending…"})).toBeDisabled(); expect(input).toHaveValue("I think she goes home.");
   fireEvent.click(screen.getByRole("button",{name:"Sending…"})); expect(mocked.prediction).toHaveBeenCalledOnce();
@@ -187,4 +195,33 @@ it("a pending or failed hunch keeps its draft, prevents double taps and clears o
   expect(input).toHaveValue("I think she goes home."); fireEvent.click(screen.getByRole("button",{name:"Add my hunch"}));
   expect(await screen.findByText(/Your hunch is in/)).toBeVisible(); expect(screen.queryByPlaceholderText(/What do you think happens next/)).not.toBeInTheDocument();
   expect(mocked.prediction).toHaveBeenCalledTimes(2);
+});
+it("declining the age check preserves the private note and makes no peer reads", async () => {
+  revokeAdult("owner");
+  confirmAdult("other");
+  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} userId="owner" cleanPreview /></MemoryRouter>);
+  fireEvent.change(note(), {target:{value:"My own words"}});
+  const opener = screen.getByRole("button", {name:"See the room’s hunches"});
+  opener.focus();
+  fireEvent.click(opener);
+  fireEvent.click(screen.getByRole("button", {name:"Not now"}));
+  await waitFor(() => expect(screen.getByRole("button", {name:"See the room’s hunches"})).toHaveFocus());
+  expect(note()).toHaveValue("My own words");
+  expect(mocked.aggregate).not.toHaveBeenCalled();
+  expect(mocked.cohort).not.toHaveBeenCalled();
+  expect(base44.entities.ConnectionPref.filter).not.toHaveBeenCalled();
+});
+it("holds the room when settings or the filtered feed fail and keeps private reading available", async () => {
+  base44.entities.ConnectionPref.filter.mockRejectedValueOnce(new Error("offline"));
+  mocked.aggregate.mockRejectedValueOnce(new Error("unverified"));
+  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} userId="owner" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name:"Try again"}));
+  expect(mocked.aggregate).not.toHaveBeenCalled();
+  expect(await screen.findByText(/We couldn’t check the room/)).toBeVisible();
+  expect(screen.getByRole("button", {name:"Add my hunch"})).toBeDisabled();
+  fireEvent.change(note(), {target:{value:"My private note"}});
+  fireEvent.click(keep());
+  expect(localStorage.getItem(key)).toBe("My private note");
+  fireEvent.click(screen.getByRole("button", {name:"Try again"}));
+  await waitFor(() => expect(screen.getByPlaceholderText(/What do you think happens next/)).toBeEnabled());
 });

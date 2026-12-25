@@ -10,7 +10,7 @@ const same = (row, expected, fields) => !!row && fields.every(field =>
   JSON.stringify(row[field]) === JSON.stringify(expected[field]));
 
 async function verifyOwner(userId) {
-  const account = await withTimeout(base44.auth.me(), 3500, "Account");
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
   if (!userId || account?.id !== userId) throw new Error("Account changed");
 }
 

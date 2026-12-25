@@ -87,6 +87,48 @@ it('plays the timed Listen lead, saves that exact episode and returns to the sam
   }
 });
 
+it('withholds the room if the owner changes during the first private read', async () => {
+  api.filter.mockImplementation(async entity => {
+    if (entity !== 'UserProfile') return [];
+    api.me.mockResolvedValue({ id: 'new-owner' });
+    return [{ id: 'private-profile', user_id: 'owner', display_name: 'Previous Reader' }];
+  });
+  const view = render(<MemoryRouter initialEntries={['/Lifestyle?section=books']}>
+    <Lifestyle accountId="owner" />
+  </MemoryRouter>);
+  await waitFor(() => expect(api.filter.mock.calls.some(([entity]) => entity === 'UserProfile')).toBe(true));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Your account has changed'));
+  expect(view.container.querySelector('#book-library')).toBeNull();
+  expect(screen.queryByText('Previous Reader')).toBeNull();
+});
+
+it('holds the cached room until the authenticated owner is confirmed on return', async () => {
+  const room = active => <MemoryRouter initialEntries={['/Lifestyle?section=books']}>
+    <Lifestyle routeActive={active} />
+  </MemoryRouter>;
+  const view = render(room(true));
+  await waitFor(() => expect(view.container.querySelector('#book-library')).not.toBeNull());
+  const shelf = view.container.querySelector('#book-library');
+  view.rerender(room(false));
+  let resolveAccount;
+  api.me.mockImplementationOnce(() => new Promise(resolve => { resolveAccount = resolve; }));
+  view.rerender(room(true));
+  await waitFor(() => expect(resolveAccount).toBeDefined());
+  expect(shelf.closest('[inert]')).toHaveAttribute('aria-hidden', 'true');
+  expect(shelf).not.toBeVisible();
+  resolveAccount({ id: 'owner' });
+  const board = shelf.closest('[inert]');
+  await waitFor(() => expect(board).not.toHaveAttribute('inert'));
+  expect(board).not.toHaveAttribute('aria-hidden');
+  expect(board.style.visibility).toBe('');
+  expect(view.container.querySelector('#book-library')).not.toBeNull();
+  view.rerender(room(false));
+  api.me.mockResolvedValue({ id: 'new-owner' });
+  view.rerender(room(true));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Your account has changed');
+  expect(view.container.querySelector('#book-library')).toBeNull();
+});
+
 async function openFictionDetails(){
  const fiction={id:'audit-fiction',title:'Actual fiction',summary:'Source opening.',body:'The entire actual fiction paragraph.',content_type:'FICTION',status:'PUBLISHED'};
  api.filter.mockImplementation(async(entity,query)=>entity==='UserProfile'? profileLookup() : entity==='LifestyleItems' && (!query.media_type || query.media_type==='FICTION') ? [fiction] : []);

@@ -1,5 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useNavigate, Link, useLocation, useNavigationType } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { daysSincePeriodStart } from "@/hooks/useCycleDay";
 import { base44 } from "@/api/base44Client";
 import { createPageUrl } from "@/utils";
 import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
@@ -7,7 +9,7 @@ import { format, subDays } from "date-fns";
 import { withTimeout } from "@/utils/safeEntity";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import ProfileSheet from "@/components/profile/ProfileSheet";
-import { confirmProfileEdit, ownedRows, recentCheckins } from "@/components/profile/profileData";
+import { confirmProfileEdit, ownedRows, recentCheckins, settingsAccount } from "@/components/profile/profileData";
 import {
   ChevronRight, Bell, Moon, Heart, Shield,
   Calendar, MapPin, Sparkles, Camera, Users,
@@ -67,10 +69,8 @@ const STAGE_LABEL = {
 
 function getCyclePhase(lastPeriodDate, cycleLen = 28, periodLen = 5) {
   if (!lastPeriodDate || !Number.isFinite(Number(cycleLen)) || Number(cycleLen) <= 0) return null;
-  const today = new Date();
-  const last = new Date(lastPeriodDate);
-  const diff = Math.floor((today - last) / (1000 * 60 * 60 * 24));
-  if (!Number.isFinite(diff) || diff < 0) return null;
+  const diff = daysSincePeriodStart(lastPeriodDate);
+  if (diff === null) return null;
   const cycleDay = (diff % cycleLen) + 1;
   let phase;
   if (cycleDay <= periodLen) phase = 'menstrual';
@@ -382,6 +382,14 @@ function ProfileEditPopup({ cfg, onClose, opener }) {
 }
 
 export default function ProfileClipboardDemo({ routeActive = true }) {
+  const { user } = useAuth();
+  const [attempt, setAttempt] = useState(0);
+  if (!user?.id) return <p role="status">Sign in to open your profile.</p>;
+  return <ProfileBoard key={JSON.stringify([user.id, attempt])} ownerId={user.id} routeActive={routeActive}
+    reset={() => setAttempt(value => value + 1)} />;
+}
+
+function ProfileBoard({ ownerId, routeActive, reset }) {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -408,7 +416,8 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
   const [showCond, setShowCond] = useState(false);
   const [failed, setFailed] = useState([]);
   const [retrying, setRetrying] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const verifiedActive = routeActive && !needsVerification;
   const writeLock = useRef(false);
   const location = useLocation();
   const navigation = useNavigationType();
@@ -437,11 +446,21 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
       return ownedRows(rows, account.id);
     }));
     if (current !== request.current) return;
+    try {
+      await settingsAccount(account.id);
+    } catch {
+      if (current === request.current) setUser(null);
+      return;
+    }
+    if (current !== request.current) return;
     const errors = [];
     results.forEach((result, index) => {
       const [key, , apply] = sources[index];
       if (result.status === "fulfilled") apply(result.value);
-      else errors.push(key);
+      else {
+        if (key === "profile") setProfile(null);
+        errors.push(key);
+      }
     });
     setFailed(previous => [...previous.filter(key => !sources.some(([name]) => name === key)), ...errors]);
     setRetrying(false);
@@ -453,7 +472,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
     setLoading(true);
     (async () => {
       try {
-        const account = await withTimeout(base44.auth.me(), 5000, "Account");
+        const account = await settingsAccount(ownerId);
         if (!active || !account?.id) return;
         setUser(account);
         await read(account);
@@ -464,29 +483,64 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
       }
     })();
     return () => { active = false; request.current++; };
-  }, [attempt, read]);
+  }, [ownerId, read]);
 
   const retry = () => {
-    if (!user) return setAttempt(value => value + 1);
     if (retrying) return;
     setRetrying(true);
     read(user, failed.length ? failed : ["profile"]);
   };
 
   const refreshOnReturn = useRef(false);
+  const restoreFocus = useRef(false);
   useEffect(() => {
-    if (!routeActive && /^(\/Settings|\/CycleSettings|\/Onboarding)/i.test(location.pathname)) {
+    const invalidate = () => { if (!routeActive) refreshOnReturn.current = true; };
+    window.addEventListener("femwell:profile-updated", invalidate);
+    return () => window.removeEventListener("femwell:profile-updated", invalidate);
+  }, [routeActive]);
+  useLayoutEffect(() => {
+    if (routeActive) return;
+    setNeedsVerification(true);
+    setShowDataExportModal(false);
+    setShowDataDeleteModal(false);
+    setShowStageModal(false);
+    setEditing(null);
+    setShowCond(false);
+    if (/^(\/Settings|\/CycleSettings|\/Onboarding)/i.test(location.pathname)) {
       refreshOnReturn.current = true;
-    } else if (routeActive && user && refreshOnReturn.current) {
-      refreshOnReturn.current = false;
-      read(user, ["profile", "preferences"]);
-      if (navigation === "POP" && lastLink.current?.key === location.key) {
-        const element = lastLink.current.element;
-        requestAnimationFrame(() => element?.focus({ preventScroll: true }));
-      }
-      lastLink.current = null;
     }
-  }, [routeActive, location.pathname, location.key, navigation, user, read]);
+  }, [routeActive, location.pathname]);
+
+  useEffect(() => {
+    if (!routeActive || !needsVerification || !user || loading) return;
+    let active = true;
+    settingsAccount(ownerId).then(async () => {
+      if (!active) return;
+      if (refreshOnReturn.current) {
+        await read(user, ["profile", "preferences"]);
+        if (!active) return;
+        refreshOnReturn.current = false;
+        restoreFocus.current = true;
+      }
+      setNeedsVerification(false);
+    }).catch(() => {
+      if (active) {
+        request.current++;
+        setUser(null);
+      }
+    });
+    return () => { active = false; };
+  }, [routeActive, needsVerification, ownerId, user, loading, read]);
+
+  useEffect(() => {
+    if (!verifiedActive || !user || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (navigation === "POP" && lastLink.current?.key === location.key) {
+      const element = lastLink.current.element;
+      requestAnimationFrame(() => element?.focus({ preventScroll: true }));
+    }
+    lastLink.current = null;
+  }, [verifiedActive, location.key, navigation, user]);
 
   const saveProfilePatch = async (patch, mirror = false) => {
     if (!profile || !user || writeLock.current || profile.user_id !== user.id) return false;
@@ -519,6 +573,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
     if (!file || !profile || uploadingPhoto) return;
     setUploadingPhoto(true);
     try {
+      await settingsAccount(ownerId);
       const { file_url } = await withTimeout(base44.integrations.Core.UploadFile({ file }), 20000, "Photo");
       if (!file_url || !await saveProfileField("avatar_url", file_url)) throw new Error("Photo not saved");
       flash(true, "Photo updated");
@@ -556,7 +611,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
   if (!loading && !user) return (
     <div className="fw-clean fw-profile" style={{ ...CLEAN_BG, padding: 24 }}>
       <p role="alert">Your profile couldn’t open.</p>
-      <button onClick={() => setAttempt(n => n + 1)}>Try again</button>
+      <button onClick={reset}>Try again</button>
     </div>
   );
 
@@ -583,14 +638,19 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
   const toggleAnon = () => saveProfileField("anonymous_mode", !profile?.anonymous_mode);
 
   return (
-    <div className="min-h-screen pb-28 fw-clean fw-profile" onClickCapture={event => {
+    <>
+    {routeActive && needsVerification && <p role="status" style={{ position: "fixed", inset: "40% 0 auto", textAlign: "center", color: C.ink }}>
+      Opening your profile…
+    </p>}
+    <div className="min-h-screen pb-28 fw-clean fw-profile" inert={verifiedActive ? undefined : ""}
+      aria-hidden={!verifiedActive || undefined} onClickCapture={event => {
       const link = event.target.closest("a");
       const button = event.target.closest("button");
       if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
       if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
         lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link };
       }
-    }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip" }}>
+    }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip", visibility: verifiedActive ? undefined : "hidden" }}>
       <style>{floraKeyframes}{CLEAN_CSS}{PROFILE_CSS}</style>
 
       {/* save toast */}
@@ -694,7 +754,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
 
       {/* ── preserved flows ── */}
 
-      {showStageModal && profile && (
+      {verifiedActive && showStageModal && profile && (
         <ProfileSheet opener={sheetOpener.current} title="Choose your Femwell stage" busy={saving} onClose={() => setShowStageModal(false)}>
           <FirstLaunchStagePicker profile={profile} editMode
             onApply={value => saveProfileField("life_stage", value)}
@@ -702,7 +762,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
             onSkip={() => setShowStageModal(false)} />
         </ProfileSheet>
       )}
-      {showCond && profile && (
+      {verifiedActive && showCond && profile && (
         <ProfileSheet opener={sheetOpener.current} title="Health & conditions" full busy={saving} onClose={() => setShowCond(false)}>
           <div id="profile-stage-picker">
             <ConditionHealthProfile profile={profile} onApply={saveProfilePatch} />
@@ -711,16 +771,17 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
       )}
 
       {/* quick-edit popup */}
-      {editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
+      {verifiedActive && editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
 
       {/* preserved data export / delete modals */}
       <ProfileDataModals
-        showExport={showDataExportModal}
-        showDelete={showDataDeleteModal}
+        showExport={verifiedActive && showDataExportModal}
+        showDelete={verifiedActive && showDataDeleteModal}
         onCloseExport={() => setShowDataExportModal(false)}
         onCloseDelete={() => setShowDataDeleteModal(false)}
       />
 
     </div>
+    </>
   );
 }
