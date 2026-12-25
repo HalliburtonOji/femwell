@@ -1,26 +1,51 @@
-import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { useNavigate, Link, useLocation, useNavigationType } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { createPageUrl } from "@/utils";
-import { pickProfile, displayFirstName } from "@/utils/userProfile";
+import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
+import { format, subDays } from "date-fns";
+import { withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import ProfileSheet from "@/components/profile/ProfileSheet";
+import { confirmProfileEdit, ownedRows, recentCheckins } from "@/components/profile/profileData";
 import {
   ChevronRight, Bell, Moon, Heart, Shield,
   Calendar, MapPin, Sparkles, Camera, Users,
-  Check, AlertCircle, X, ArrowLeft,
+  Check, AlertCircle,
   Activity, Bookmark, Ticket, CalendarDays, Stethoscope, Mail, Feather, Settings, LogOut, RefreshCw,
 } from "lucide-react";
 import ConditionHealthProfile from "../components/conditions/ConditionHealthProfile";
 import ProfileDataModals from "../components/profile/ProfileDataModals";
 import FirstLaunchStagePicker from "../components/planner/FirstLaunchStagePicker";
-import { writeDevStageOverride } from "../components/planner/DevStageSwitcher";
 // Brand v4 lush layer — §3 carved heart · §4 botanicals · §5.3 Profile char = blush/gold camellia ·
 // §6.8 signature top · §6.10 Clipboard Stack Slider · §6.7.6 quick-action popup.
-import { T, UI, SERIF, Script, Hand, Eyebrow, Heart as BrandHeart, useEscape } from "@/components/journal/Editorial";
-import { VineMotifV2, FlowerGlyph, CardFrame, floraKeyframes, cwOf, Butterfly, SwayBloom, SprigDivider, lighten, RichBloomV2 } from "@/components/brand/flora";
+import { T as editorial, UI, SERIF, Script, Hand, Eyebrow, Heart as BrandHeart } from "@/components/journal/Editorial";
+import { FlowerGlyph, CardFrame, floraKeyframes, cwOf, Butterfly, SwayBloom, SprigDivider, lighten, RichBloomV2 } from "@/components/brand/flora";
 import BloomprintCard from "@/components/nurture/BloomprintCard";
 import { bloomprintSignature } from "@/components/nurture/bloomprint";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { SpeciesBloom } from "@/components/brand/floraLibrary";
+
+const T = { ...editorial, paper: C.sunk, paperHi: C.surface, paperDeep: C.hair, ink: C.ink, muted: C.slate };
+const PROFILE_CSS = `
+.fw-profile button, .fw-profile a { min-height: 44px; }
+.fw-profile :is(button,a,input):focus-visible { outline: 2px solid ${C.ink}; outline-offset: 2px; }
+.fw-profile .fw-clipboard-track section, .fw-profile-bloom > div, .fw-profile-conditions {
+  background: ${C.surface} !important; border-color: ${C.hair} !important; box-shadow: ${CLEAN_SHADOW} !important;
+}
+.fw-profile .fw-clipboard-track section button { overflow-wrap: anywhere; }
+.fw-profile .fw-clipboard-track + div { gap: 4px !important; }
+.fw-profile button[aria-label*="board"], .fw-profile button[aria-label^="Board "] { min-width: 44px; }
+.fw-profile button[aria-label^="Board "] { background-clip: content-box !important; padding: 18px !important; }
+.fw-profile-sheet input { background: ${C.sunk} !important; font-size: 16px !important; }
+.fw-profile-sheet button[aria-pressed="true"] { color: #fff !important; background: ${C.ink} !important; }
+.fw-profile-sheet button[aria-pressed="true"] > div { color: #fff !important; }
+.fw-profile-sheet button[aria-pressed="false"] { color: ${C.ink} !important; border-color: ${C.hair} !important; }
+.fw-profile-bloom button { color: ${C.ink} !important; }
+@media (prefers-reduced-motion: reduce) {
+  .fw-profile *, .fw-profile *::before, .fw-profile *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+`;
 
 // Friendly labels for the 12 supported life_stage enum values — used by the
 // prominent "Your Femwell stage" tile to read the current stage.
@@ -41,10 +66,11 @@ const STAGE_LABEL = {
 };
 
 function getCyclePhase(lastPeriodDate, cycleLen = 28, periodLen = 5) {
-  if (!lastPeriodDate) return null;
+  if (!lastPeriodDate || !Number.isFinite(Number(cycleLen)) || Number(cycleLen) <= 0) return null;
   const today = new Date();
   const last = new Date(lastPeriodDate);
   const diff = Math.floor((today - last) / (1000 * 60 * 60 * 24));
+  if (!Number.isFinite(diff) || diff < 0) return null;
   const cycleDay = (diff % cycleLen) + 1;
   let phase;
   if (cycleDay <= periodLen) phase = 'menstrual';
@@ -54,10 +80,7 @@ function getCyclePhase(lastPeriodDate, cycleLen = 28, periodLen = 5) {
   return { phase, day: cycleDay };
 }
 const PHASE_LABELS_P = { menstrual: 'Menstrual', follicular: 'Follicular', ovulatory: 'Ovulatory', luteal: 'Luteal' };
-const PROFILE_BG = {
-  backgroundColor: "#FBFAF8",
-  backgroundImage: "radial-gradient(ellipse 90% 22% at 50% 0%, rgba(232,180,184,.16), transparent 80%), linear-gradient(#FBFAF8, #F8FAF7)",
-};
+const PROFILE_BG = CLEAN_BG;
 
 // ── §6.8 SIGNATURE TOP — the flora hero (Profile char = blush/gold camellia, §5.3) ──────────────────
 // Holds the page-creature crown + identity (photo upload / name / email) + the live phase chips, so
@@ -67,6 +90,7 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
   const hour = (() => { try { return new Date().getHours(); } catch { return 10; } })();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const firstName = displayFirstName(user, profile);
+  const photo = useRef(null);
   return (
     <section style={{
       position: "relative", overflow: "hidden", borderRadius: 26, padding: "26px 20px 20px", marginBottom: 16,
@@ -97,7 +121,7 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
         <Hand size={17} color={T.muted} style={{ marginTop: 8, maxWidth: 300, lineHeight: 1.4 }}>Your space. Make it feel like yours.</Hand>
         {/* identity — photo upload preserved, set in a soft framed sub-card */}
         <div style={{ display: "flex", alignItems: "center", gap: 13, marginTop: 16, background: "rgba(255,255,255,.9)", border: "1px solid rgba(168,137,63,.16)", borderRadius: 16, padding: "10px 14px 10px 10px" }}>
-          <label style={{ cursor: uploadingPhoto ? "wait" : "pointer", position: "relative", display: "inline-block" }}>
+          <button type="button" aria-label="Change profile photo" disabled={uploadingPhoto || !profile} onClick={() => photo.current?.click()} style={{ border: "none", background: "none", padding: 0, cursor: uploadingPhoto ? "wait" : "pointer", position: "relative", display: "inline-block" }}>
             <div style={{ width: 56, height: 56, borderRadius: "50%", overflow: "hidden", border: `2px solid ${cw.petal}`, background: T.paperHi, display: "grid", placeItems: "center" }}>
               {profile?.avatar_url
                 ? <img src={profile.avatar_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
@@ -108,8 +132,8 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
             <span style={{ position: "absolute", bottom: -1, right: -1, width: 21, height: 21, borderRadius: "50%", background: T.crimson, border: `2px solid ${T.paper}`, display: "grid", placeItems: "center" }}>
               <Camera style={{ width: 10, height: 10, color: "#fff" }} />
             </span>
-            <input type="file" accept="image/*" style={{ display: "none" }} onChange={onPhoto} disabled={uploadingPhoto} />
-          </label>
+          </button>
+          <input ref={photo} type="file" accept="image/*" style={{ display: "none" }} onChange={onPhoto} disabled={uploadingPhoto || !profile} />
           <div style={{ textAlign: "left", minWidth: 0 }}>
             <p style={{ fontFamily: SERIF, fontSize: 19, fontWeight: 700, color: T.ink, margin: 0, lineHeight: 1.2 }}>{profile?.display_name && !/\d/.test(profile.display_name) ? profile.display_name : firstName || "You"}</p>
             <p style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, margin: "2px 0 0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 180 }}>{user?.email}</p>
@@ -138,7 +162,7 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
 
 // ── ONE summary card (§6.8) — at-a-glance stats + this-week dots in a single board ──────────────────
 function ProfileSummary({ checkins, avgMood }) {
-  const last7 = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); return d.toISOString().split('T')[0]; });
+  const last7 = Array.from({ length: 7 }, (_, i) => format(subDays(new Date(), 6 - i), "yyyy-MM-dd"));
   const set = new Set(checkins.map(c => c.date));
   const loggedThisWeek = last7.filter(d => set.has(d)).length;
   const latestDate = checkins.map(c => c.date).filter(Boolean).sort().at(-1);
@@ -192,10 +216,10 @@ function ProfileSummary({ checkins, avgMood }) {
 }
 
 // ── a compact action tile (lives inside a clipboard board) ──────────────────────────────────────────
-function ProfileTile({ Icon, label, sub, value, accent = T.gold, onClick, danger, full }) {
+function ProfileTile({ Icon, label, sub, value, accent = T.gold, onClick, danger, full, disabled }) {
   const c = danger ? T.crimson : accent;
   return (
-    <button onClick={onClick} style={{
+    <button onClick={onClick} disabled={disabled} style={{
       gridColumn: full ? "1 / -1" : "auto",
       position: "relative", display: "flex", flexDirection: "column", gap: 5,
       textAlign: "left", width: "100%", minHeight: 78, padding: "12px 13px",
@@ -210,8 +234,8 @@ function ProfileTile({ Icon, label, sub, value, accent = T.gold, onClick, danger
         </span>
         <span style={{ fontFamily: UI, fontSize: 11, fontWeight: 800, letterSpacing: "0.04em", textTransform: "uppercase", color: c }}>{label}</span>
       </div>
-      {value != null && <span style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.25 }}>{value}</span>}
-      {sub && <span style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, lineHeight: 1.35 }}>{sub}</span>}
+      {value != null && <span style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.25, overflowWrap: "anywhere" }}>{value}</span>}
+      {sub && <span style={{ fontFamily: UI, fontSize: 13, color: T.muted, lineHeight: 1.35 }}>{sub}</span>}
     </button>
   );
 }
@@ -242,7 +266,7 @@ function ProfileStrip({ Icon, label, sub, accent = T.gold, href, onClick, value,
     background: `linear-gradient(165deg, #FFFFFF 0%, ${c}08 100%)`,
     border: "1px solid rgba(80,66,82,.14)", borderLeft: `3px solid ${c}`, boxShadow: "0 2px 8px rgba(72,57,68,.04)",
   };
-  if (href) return <a href={href} style={style}>{inner}</a>;
+  if (href) return <Link to={href} style={style}>{inner}</Link>;
   return <button onClick={onClick} style={style}>{inner}</button>;
 }
 
@@ -262,22 +286,16 @@ function SegmentHeader({ title, sub, accent = T.gold }) {
 }
 
 // ── §6.7.6 QUICK-ACTION POPUP — edit a single field in place without a full page ─────────────────────
-function ProfileEditPopup({ cfg, onClose }) {
+function ProfileEditPopup({ cfg, onClose, opener }) {
   const [val, setVal] = useState(cfg?.value ?? "");
   const [savingEdit, setSavingEdit] = useState(false);
+  const lock = useRef(false);
   const [saveError, setSaveError] = useState("");
-  const dialogRef = useRef(null);
-  const returnFocusRef = useRef(null);
-  useEscape(savingEdit ? null : onClose);
-  useEffect(() => {
-    returnFocusRef.current = document.activeElement;
-    dialogRef.current?.focus();
-    return () => returnFocusRef.current?.focus?.();
-  }, []);
   if (!cfg) return null;
   const arr = Array.isArray(val) ? val : [];
   const saveEdit = async (nextValue) => {
-    if (savingEdit) return;
+    if (lock.current) return;
+    lock.current = true;
     setSavingEdit(true);
     setSaveError("");
     try {
@@ -287,32 +305,17 @@ function ProfileEditPopup({ cfg, onClose }) {
     } catch {
       setSaveError("Couldn’t save. Your change is still here — try again.");
     } finally {
+      lock.current = false;
       setSavingEdit(false);
     }
   };
-  const keepFocusInside = (event) => {
-    if (event.key !== "Tab") return;
-    const focusable = [...dialogRef.current.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]')];
-    if (!focusable.length) return;
-    if (event.shiftKey && (document.activeElement === focusable[0] || document.activeElement === dialogRef.current)) { event.preventDefault(); focusable.at(-1).focus(); }
-    else if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus(); }
-  };
   return (
-    <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={cfg.title} onKeyDown={keepFocusInside} onClick={() => { if (!savingEdit) onClose(); }}
-      style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(11,8,5,0.42)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={e => e.stopPropagation()} className="fw-sheet-safe"
-        style={{ width: "100%", maxWidth: 440, maxHeight: "calc(100dvh - 16px)", overflowY: "auto", background: "#FBFAF8", borderRadius: "28px 28px 0 0", border: "1px solid rgba(168,137,63,.2)", borderBottom: "none", padding: "18px 18px calc(18px + env(safe-area-inset-bottom, 0px))", boxShadow: "0 -12px 38px rgba(43,34,44,.16)" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <Script size={26} color={T.ink}>{cfg.title}</Script>
-          <button onClick={onClose} disabled={savingEdit} aria-label="Close" style={{ width: 30, height: 30, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paper, display: "grid", placeItems: "center", cursor: "pointer" }}>
-            <X size={15} style={{ color: T.muted }} />
-          </button>
-        </div>
+    <ProfileSheet title={cfg.title} opener={opener} onClose={onClose} busy={savingEdit}>
         {cfg.hint && <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "0 0 12px" }}>{cfg.hint}</p>}
 
         {(cfg.kind === "text" || cfg.kind === "date") && (
           <div style={{ display: "flex", gap: 8 }}>
-            <input type={cfg.kind === "date" ? "date" : "text"} value={val} onChange={e => setVal(e.target.value)} placeholder={cfg.placeholder} aria-label={cfg.title}
+            <input autoFocus disabled={savingEdit} onKeyDown={event => { if (event.key === "Enter") saveEdit(val); }} type={cfg.kind === "date" ? "date" : "text"} value={val} onChange={e => setVal(e.target.value)} placeholder={cfg.placeholder} aria-label={cfg.title}
               style={{ flex: 1, minWidth: 0, border: "1px solid rgba(80,66,82,.22)", borderRadius: 14, padding: "11px 13px", fontFamily: UI, fontSize: 16, color: "#504252", background: "#FFFFFF", outline: "none" }} />
             <button onClick={() => saveEdit(val)} disabled={savingEdit}
               style={{ background: "#504252", color: "#FFFFFF", borderRadius: 999, padding: "0 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, border: "none", cursor: "pointer" }}>{savingEdit ? "Saving…" : "Save"}</button>
@@ -325,7 +328,7 @@ function ProfileEditPopup({ cfg, onClose }) {
               {cfg.options.map(o => {
                 const active = arr.includes(o.id);
                 return (
-                  <button key={o.id} onClick={() => setVal(active ? arr.filter(x => x !== o.id) : [...arr, o.id])}
+                  <button key={o.id} aria-pressed={active} disabled={savingEdit} onClick={() => setVal(active ? arr.filter(x => x !== o.id) : [...arr, o.id])}
                     style={{ borderRadius: 999, padding: "7px 14px", fontSize: 12.5, fontWeight: 600, cursor: "pointer", border: "1.5px solid", textTransform: "capitalize",
                       background: active ? T.ink : "transparent", borderColor: active ? T.ink : T.paperDeep, color: active ? T.paperHi : T.muted }}>
                     {o.label}
@@ -343,7 +346,7 @@ function ProfileEditPopup({ cfg, onClose }) {
             {cfg.options.map(o => {
               const active = val === o.id;
               return (
-                <button key={o.id} disabled={savingEdit} onClick={() => saveEdit(o.id)}
+                <button key={o.id} aria-pressed={active} disabled={savingEdit} onClick={() => { setVal(o.id); saveEdit(o.id); }}
                   style={{ textAlign: "left", borderRadius: 13, padding: "11px 12px", border: "1.5px solid", cursor: "pointer",
                     background: active ? T.ink : T.paper, borderColor: active ? T.ink : T.paperDeep, color: active ? T.paperHi : T.ink }}>
                   <span style={{ fontFamily: UI, fontSize: 13.5, fontWeight: 700, display: "block" }}>{o.label}</span>
@@ -354,28 +357,11 @@ function ProfileEditPopup({ cfg, onClose }) {
           </div>
         )}
         {saveError && <p role="alert" style={{ fontFamily: UI, fontSize: 13, color: "#8D303B", margin: "12px 0 0" }}>{saveError}</p>}
-      </div>
-    </div>
+    </ProfileSheet>
   );
 }
 
-// ── full-screen area overlay (Health & conditions / More areas) — back arrow, no nav loss ───────────
-function ProfileAreaOverlay({ title, onClose, children }) {
-  useEscape(onClose);
-  return (
-    <div role="dialog" aria-modal="true" className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 125, ...PROFILE_BG, overflowY: "auto" }}>
-      <div style={{ position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", background: T.paperHi, borderBottom: `1px solid ${T.paperDeep}` }}>
-        <button onClick={onClose} aria-label="Back" style={{ width: 34, height: 34, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paper, display: "grid", placeItems: "center", cursor: "pointer" }}>
-          <ArrowLeft size={17} style={{ color: T.ink }} />
-        </button>
-        <Script size={26} color={T.ink}>{title}</Script>
-      </div>
-      <div className="max-w-3xl mx-auto px-4 pb-28">{children}</div>
-    </div>
-  );
-}
-
-export default function ProfileClipboardDemo() {
+export default function ProfileClipboardDemo({ routeActive = true }) {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -384,15 +370,28 @@ export default function ProfileClipboardDemo() {
   const [saving, setSaving] = useState(false);
   const [checkins, setCheckins] = useState([]);
   const [saveToast, setSaveToast] = useState(null); // { ok, msg } — visible save confirmation / error
-  const flash = (ok, msg) => { setSaveToast({ ok, msg }); setTimeout(() => setSaveToast(null), 2200); };
+  const timer = useRef(null);
+  const flash = (ok, msg) => {
+    clearTimeout(timer.current);
+    setSaveToast({ ok, msg });
+    timer.current = setTimeout(() => setSaveToast(null), 2500);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [showDataExportModal, setShowDataExportModal] = useState(false);
   const [showDataDeleteModal, setShowDataDeleteModal] = useState(false);
   const [showStageModal, setShowStageModal] = useState(false);
-  const [stageToast, setStageToast] = useState(null);
   // Quick-edit popup config + the Health & conditions full-screen overlay.
   const [editing, setEditing] = useState(null);
   const [showCond, setShowCond] = useState(false);
+  const [failed, setFailed] = useState([]);
+  const [retrying, setRetrying] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const writeLock = useRef(false);
+  const location = useLocation();
+  const navigation = useNavigationType();
+  const lastLink = useRef(null);
+  const sheetOpener = useRef(null);
   const handleLogout = async () => {
     try {
       // The SDK navigates through the server endpoint that clears session cookies.
@@ -403,74 +402,108 @@ export default function ProfileClipboardDemo() {
     }
   };
 
-  const handlePhotoUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !profile) return;
-    setUploadingPhoto(true);
-    try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
-      await base44.entities.UserProfile.update(profile.id, { avatar_url: file_url });
-      setProfile(p => ({ ...p, avatar_url: file_url }));
-      flash(true, "Photo updated");
-    } catch (_) { flash(false, "Couldn’t update photo — try again."); }
-    setUploadingPhoto(false);
+  const request = useRef(0);
+  const read = useCallback(async (account, only) => {
+    const current = ++request.current;
+    const sources = [
+      ["profile", () => readProfileRows(account.id), rows => setProfile(pickProfile(rows))],
+      ["preferences", () => base44.entities.UserPreferences.filter({ user_id: account.id }), rows => setPreferences(rows[0] || null)],
+      ["check-ins", () => recentCheckins(account.id), setCheckins],
+    ].filter(([key]) => !only || only.includes(key));
+    const results = await Promise.allSettled(sources.map(async ([key, query]) => {
+      const rows = await withTimeout(query(), 8500, key);
+      return ownedRows(rows, account.id);
+    }));
+    if (current !== request.current) return;
+    const errors = [];
+    results.forEach((result, index) => {
+      const [key, , apply] = sources[index];
+      if (result.status === "fulfilled") apply(result.value);
+      else errors.push(key);
+    });
+    setFailed(previous => [...previous.filter(key => !sources.some(([name]) => name === key)), ...errors]);
+    setRetrying(false);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const account = await withTimeout(base44.auth.me(), 5000, "Account");
+        if (!active || !account?.id) return;
+        setUser(account);
+        await read(account);
+      } catch {
+        if (active) setUser(null);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; request.current++; };
+  }, [attempt, read]);
+
+  const retry = () => {
+    if (!user) return setAttempt(value => value + 1);
+    if (retrying) return;
+    setRetrying(true);
+    read(user, failed.length ? failed : ["profile"]);
   };
 
-  const saveProfileField = async (field, value) => {
-    if (!profile) return false;
+  const refreshOnReturn = useRef(false);
+  useEffect(() => {
+    if (!routeActive && /^(\/Settings|\/CycleSettings|\/Onboarding)/i.test(location.pathname)) {
+      refreshOnReturn.current = true;
+    } else if (routeActive && user && refreshOnReturn.current) {
+      refreshOnReturn.current = false;
+      read(user, ["profile", "preferences"]);
+      if (navigation === "POP" && lastLink.current?.key === location.key) {
+        const element = lastLink.current.element;
+        requestAnimationFrame(() => element.focus({ preventScroll: true }));
+      }
+      lastLink.current = null;
+    }
+  }, [routeActive, location.pathname, location.key, navigation, user, read]);
+
+  const saveProfilePatch = async (patch, mirror = false) => {
+    if (!profile || !user || writeLock.current || profile.user_id !== user.id) return false;
+    writeLock.current = true;
+    setSaving(true);
     try {
-      await base44.entities.UserProfile.update(profile.id, { [field]: value });
-      setProfile(p => ({ ...p, [field]: value }));
+      const saved = await confirmProfileEdit("UserProfile", profile, patch);
+      setProfile(saved);
+      if (patch.life_stage) window.dispatchEvent(new Event("femwell:profile-updated"));
+      if (mirror && preferences && ["gentle", "straight", "minimal"].includes(patch.tone_preference)) {
+        const confirmed = await confirmProfileEdit("UserPreferences", preferences, { coach_tone: patch.tone_preference });
+        setPreferences(confirmed);
+      }
       flash(true, "Saved");
       return true;
-    } catch (_) {
-      flash(false, "Couldn’t save — try again.");
+    } catch {
+      flash(false, "Couldn’t confirm your change. Please try again.");
       return false;
+    } finally {
+      writeLock.current = false;
+      setSaving(false);
     }
   };
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [profiles, prefs, allCheckins] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.UserPreferences.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id }).catch(() => []),
-        ]);
-        setProfile(pickProfile(profiles));
-        if (prefs[0]) setPreferences(prefs[0]);
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - 90);
-        const cutoffStr = cutoff.toISOString().split("T")[0];
-        setCheckins(allCheckins.filter(c => c.date >= cutoffStr));
-      } catch (err) {
-        console.error("Profile page init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  const updateTone = async (tone) => {
-    if (!profile) return false;
-    setSaving(true);
+  const saveProfileField = (field, value) => saveProfilePatch({ [field]: value });
+  const updateTone = tone => saveProfilePatch({ tone_preference: tone }, true);
+  const handlePhotoUpload = async event => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !profile || uploadingPhoto) return;
+    setUploadingPhoto(true);
     try {
-      await base44.entities.UserProfile.update(profile.id, { tone_preference: tone });
-      setProfile((p) => ({ ...p, tone_preference: tone }));
-      if (preferences) {
-        await base44.entities.UserPreferences.update(preferences.id, { coach_tone: tone });
-        setPreferences((current) => ({ ...current, coach_tone: tone }));
-      }
-      flash(true, "Saved");
-      return true;
-    } catch (err) {
-      console.error("Tone update failed:", err);
-      flash(false, "Couldn’t save the full tone change — try again.");
-      return false;
+      const { file_url } = await withTimeout(base44.integrations.Core.UploadFile({ file }), 20000, "Photo");
+      if (!file_url || !await saveProfileField("avatar_url", file_url)) throw new Error("Photo not saved");
+      flash(true, "Photo updated");
+    } catch {
+      flash(false, "Couldn’t update photo — try again.");
     } finally {
-      setSaving(false);
+      setUploadingPhoto(false);
     }
   };
 
@@ -485,28 +518,28 @@ export default function ProfileClipboardDemo() {
 
   const ALL_GOALS = ["calm", "sleep", "energy", "fitness", "nutrition", "hormone_support", "relationships", "confidence", "mindfulness", "cycle_awareness", "stress_reduction", "better_sleep"];
 
-  const currentTone = tones.find((t) => t.id === (preferences?.coach_tone || profile?.tone_preference)) || tones[0];
+  const currentTone = tones.find((t) => t.id === (profile?.tone_preference || preferences?.coach_tone)) || tones[0];
 
   const cycleInfo = profile?.last_period_start_date
     ? getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length || 28, profile.period_length || 5)
     : null;
 
   const avgMood = (() => {
-    const moodLogs = checkins.filter(c => c.mood);
+    const moodLogs = checkins.filter(c => Number.isFinite(c.mood) && c.mood > 0);
     if (!moodLogs.length) return null;
     return Math.round(moodLogs.reduce((s, c) => s + c.mood, 0) / moodLogs.length * 10) / 10;
   })();
 
-  const daysToNextPeriod = (() => {
-    if (!profile?.last_period_start_date || !profile?.cycle_avg_length) return null;
-    const lastPeriod = new Date(profile.last_period_start_date);
-    const today = new Date();
-    const daysSince = Math.floor((today - lastPeriod) / (1000 * 60 * 60 * 24));
-    return profile.cycle_avg_length - (daysSince % profile.cycle_avg_length);
-  })();
+  const daysToNextPeriod = cycleInfo && profile?.cycle_avg_length ? profile.cycle_avg_length - cycleInfo.day + 1 : null;
+  if (!loading && !user) return (
+    <div className="fw-clean fw-profile" style={{ ...CLEAN_BG, padding: 24 }}>
+      <p role="alert">Your profile couldn’t open.</p>
+      <button onClick={() => setAttempt(n => n + 1)}>Try again</button>
+    </div>
+  );
 
   if (loading) return (
-    <div className="min-h-screen flex items-center justify-center" style={PROFILE_BG}>
+    <div className="fw-profile min-h-screen flex items-center justify-center" style={PROFILE_BG}>
       <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
            style={{ borderColor: `${T.blush}66`, borderTopColor: T.blush }} />
     </div>
@@ -523,26 +556,20 @@ export default function ProfileClipboardDemo() {
   const openBirthday  = () => setEditing({ title: "Birthday", kind: "date", value: profile?.birthday || "", hint: "Used for cycle insights and personalisation.", onSave: (v) => saveProfileField("birthday", v) });
   const openCity      = () => setEditing({ title: "Your city", kind: "text", value: profile?.location_city || "", placeholder: "e.g. London, Manchester…", hint: "For local events and recommendations.", onSave: (v) => saveProfileField("location_city", v) });
   const openGoals     = () => setEditing({ title: "Your goals", kind: "chips", value: profile?.goals || [], options: ALL_GOALS.map(g => ({ id: g, label: g.replace(/_/g, " ") })), hint: "What you'd love Femwell to help you move toward.", onSave: (arr) => saveProfileField("goals", arr) });
-  const openTone      = () => setEditing({ title: "Guidance tone", kind: "grid", value: preferences?.coach_tone || profile?.tone_preference || "warm", options: tones, hint: "How Jess and your cards should speak to you.", onSave: (id) => updateTone(id) });
+  const openTone      = () => setEditing({ title: "Guidance tone", kind: "grid", value: profile?.tone_preference || preferences?.coach_tone || "warm", options: tones, hint: "How Jess and your cards should speak to you.", onSave: (id) => updateTone(id) });
 
-  const toggleAnon = async () => {
-    if (!profile) return;
-    const next = !profile.anonymous_mode;
-    try {
-      await base44.entities.UserProfile.update(profile.id, { anonymous_mode: next });
-      setProfile(p => ({ ...p, anonymous_mode: next }));
-      flash(true, next ? "Anonymous mode on" : "Anonymous mode off");
-    } catch (_) { flash(false, "Couldn’t save — try again."); }
-  };
+  const toggleAnon = () => saveProfileField("anonymous_mode", !profile?.anonymous_mode);
 
   return (
-    <div className="min-h-screen pb-28" style={{ ...PROFILE_BG, position: "relative", overflowX: "clip" }}>
-      {/* botanical page texture — blush/gold vines (§5.3 Profile char), hairline + low-opacity */}
-      <div aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
-        <style>{floraKeyframes}</style>
-        <div style={{ position: "absolute", top: 180, right: -26 }}><VineMotifV2 color={T.blush} color2={T.gold} opacity={0.12} w={146} /></div>
-        <div style={{ position: "absolute", top: 720, left: -28 }}><VineMotifV2 color={T.gold} color2={T.blush} opacity={0.09} w={138} flip /></div>
-      </div>
+    <div className="min-h-screen pb-28 fw-clean fw-profile" onClickCapture={event => {
+      const link = event.target.closest("a");
+      const button = event.target.closest("button");
+      if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
+      if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
+        lastLink.current = { key: location.key, element: link };
+      }
+    }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip" }}>
+      <style>{floraKeyframes}{CLEAN_CSS}{PROFILE_CSS}</style>
 
       {/* save toast */}
       {saveToast && (
@@ -562,10 +589,15 @@ export default function ProfileClipboardDemo() {
           user={user} profile={profile} onPhoto={handlePhotoUpload} uploadingPhoto={uploadingPhoto}
           cycleInfo={cycleInfo} daysToNextPeriod={daysToNextPeriod}
         />
-        <ProfileSummary checkins={checkins} avgMood={avgMood} />
+        {failed.length > 0 && <div role="alert" style={{ background: C.surface, padding: 16, borderRadius: 16 }}>
+          <p>Couldn’t load your {failed.join(", ")}.</p>
+          <button onClick={retry} disabled={retrying}>{retrying ? "Checking…" : "Try again"}</button>
+        </div>}
+        {profile === null && !failed.includes("profile") && <p>Your profile isn’t set up yet.</p>}
+        {!failed.includes("check-ins") && <ProfileSummary checkins={checkins} avgMood={avgMood} />}
 
         {/* Bloomprint — her personal flora identity (signature + earned shelf + disclosure tier) */}
-        <div style={{ margin: "0 0 14px" }}><BloomprintCard userId={user?.id} /></div>
+        <div className="fw-profile-bloom" style={{ margin: "0 0 14px" }}><BloomprintCard userId={user?.id} /></div>
 
         {/* PERSONALISE — BOX tiles in a §6.10 clipboard slider (You · Account); each opens a §6.7.6 quick-edit popup */}
         <Hand size={15} color={T.muted} style={{ display: "block", margin: "0 2px 8px" }}>Two cards to tune you — slide between them; tap anything to change it.</Hand>
@@ -573,12 +605,12 @@ export default function ProfileClipboardDemo() {
           {/* Board 1 — You */}
           <Clipboard title="You" sub="who you are · how Femwell speaks to you" accent={T.gold} flower="camellia" idx="cb-you">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              <ProfileTile full Icon={Moon} label="Your Femwell stage" value={stage.label} sub={stage.hint} accent={T.gold} onClick={() => setShowStageModal(true)} />
-              <ProfileTile Icon={Sparkles} label="Assistant" value={profile?.ai_assistant_name || "Guide"} accent={T.gold} onClick={openAssistant} />
-              <ProfileTile Icon={Heart} label="Tone" value={currentTone.label} accent={T.crimson} onClick={openTone} />
-              <ProfileTile Icon={Calendar} label="Birthday" value={fmtBirthday} accent={T.sage} onClick={openBirthday} />
-              <ProfileTile Icon={MapPin} label="City" value={profile?.location_city || "Not set"} accent={T.blush} onClick={openCity} />
-              <ProfileTile full Icon={Check} label="Goals" value={(profile?.goals || []).length ? `${(profile?.goals || []).length} set` : "None yet"} sub={(profile?.goals || []).slice(0, 3).map(g => g.replace(/_/g, " ")).join(" · ") || "Tap to choose what matters"} accent={T.gold} onClick={openGoals} />
+              <ProfileTile disabled={!profile || saving} full Icon={Moon} label="Your Femwell stage" value={stage.label} sub={stage.hint} accent={T.gold} onClick={() => setShowStageModal(true)} />
+              <ProfileTile disabled={!profile || saving} Icon={Sparkles} label="Assistant" value={profile?.ai_assistant_name || "Guide"} accent={T.gold} onClick={openAssistant} />
+              <ProfileTile disabled={!profile || saving} Icon={Heart} label="Tone" value={failed.includes("preferences") ? "Unavailable" : currentTone.label} accent={T.crimson} onClick={failed.includes("preferences") ? retry : openTone} />
+              <ProfileTile disabled={!profile || saving} Icon={Calendar} label="Birthday" value={fmtBirthday} accent={T.sage} onClick={openBirthday} />
+              <ProfileTile disabled={!profile || saving} Icon={MapPin} label="City" value={profile?.location_city || "Not set"} accent={T.blush} onClick={openCity} />
+              <ProfileTile disabled={!profile || saving} full Icon={Check} label="Goals" value={(profile?.goals || []).length ? `${(profile?.goals || []).length} set` : "None yet"} sub={(profile?.goals || []).slice(0, 3).map(g => g.replace(/_/g, " ")).join(" · ") || "Tap to choose what matters"} accent={T.gold} onClick={openGoals} />
             </div>
           </Clipboard>
 
@@ -586,7 +618,7 @@ export default function ProfileClipboardDemo() {
           <Clipboard title="Account" sub="your plan, your privacy, your data" accent={T.sage} flower="rose" idx="cb-acct">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile full Icon={Sparkles} label="Plan" value={profile?.plan ? `${profile.plan} Plan` : "Free Plan"} sub="Tap to see what's in the upgrade" accent={T.gold} onClick={() => navigate(createPageUrl("Upgrade"))} />
-              <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} />
+              <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} disabled={!profile || saving} />
               <ProfileTile Icon={ChevronRight} label="Data export" value="See options" sub="Choose what to download" accent={T.blush} onClick={() => setShowDataExportModal(true)} />
               <ProfileTile full danger Icon={Shield} label="Delete my data" value="See how to request it" accent={T.crimson} onClick={() => setShowDataDeleteModal(true)} />
             </div>
@@ -600,7 +632,7 @@ export default function ProfileClipboardDemo() {
         <ProfileStrip Icon={Settings} label="Settings" sub="All app settings & preferences" accent={T.gold} href={createPageUrl("Settings")} />
         <ProfileStrip Icon={Moon} label="Cycle settings" sub={profile?.cycle_avg_length ? `${profile.cycle_avg_length}-day cycle` : "Set up your cycle"} accent={T.crimson} href={createPageUrl("CycleSettings")} />
         <ProfileStrip Icon={Bell} label="Reminders & notifications" sub="Check-in & session alerts" accent={T.gold} href={`${createPageUrl("Settings")}?section=notifications`} />
-        <ProfileStrip Icon={Shield} label="Health & conditions" sub="Stage, conditions & flags" accent={T.sage} onClick={() => setShowCond(true)} />
+        <ProfileStrip Icon={Shield} label="Health & conditions" sub="Stage, conditions & flags" accent={T.sage} onClick={() => profile ? setShowCond(true) : retry()} />
         <ProfileStrip Icon={RefreshCw} label="Redo onboarding" sub="Run the setup again" accent={T.muted} href="/Onboarding?mode=redo" />
 
         <SegmentHeader title="Health &amp; cycle" sub="your body, in your words" accent={T.crimson} />
@@ -620,9 +652,9 @@ export default function ProfileClipboardDemo() {
         <SegmentHeader title="Account" sub="yours, always" accent={T.sage} />
         <ProfileStrip Icon={LogOut} label="Sign out" sub="See you soon" danger onClick={handleLogout} />
         <div style={{ display: "flex", gap: 14, justifyContent: "center", margin: "12px 0 4px", fontFamily: UI, fontSize: 12, fontWeight: 600 }}>
-          <a href="/terms" style={{ color: T.muted, textDecoration: "none" }}>Terms</a>
+          <Link to="/terms" style={{ color: T.muted, textDecoration: "none" }}>Terms</Link>
           <span style={{ color: T.paperDeep }}>·</span>
-          <a href="/privacy" style={{ color: T.muted, textDecoration: "none" }}>Privacy</a>
+          <Link to="/privacy" style={{ color: T.muted, textDecoration: "none" }}>Privacy</Link>
         </div>
 
         {/* soulful closing — editorial sign-off (one heart lives in the hero; here, just a sprig + a line) */}
@@ -637,44 +669,24 @@ export default function ProfileClipboardDemo() {
 
       {/* ── preserved flows ── */}
 
-      {/* Stage edit modal — the 11-stage picker (edit mode) */}
       {showStageModal && profile && (
-        <FirstLaunchStagePicker
-          profile={profile}
-          editMode
-          onSaved={(s) => {
-            setProfile((p) => p ? { ...p, life_stage: s } : p);
-            try { writeDevStageOverride(s); } catch { /* silent */ }
-            try { window.dispatchEvent(new Event("femwell:profile-updated")); } catch { /* silent */ }
-            setShowStageModal(false);
-            setStageToast("Stage updated — your planner will refresh");
-            window.setTimeout(() => setStageToast(null), 3500);
-          }}
-          onSkip={() => setShowStageModal(false)}
-        />
+        <ProfileSheet opener={sheetOpener.current} title="Choose your Femwell stage" busy={saving} onClose={() => setShowStageModal(false)}>
+          <FirstLaunchStagePicker profile={profile} editMode
+            onApply={value => saveProfileField("life_stage", value)}
+            onSaved={() => setShowStageModal(false)}
+            onSkip={() => setShowStageModal(false)} />
+        </ProfileSheet>
       )}
-      {stageToast && (
-        <div role="status" style={{
-          position: "fixed", left: "50%", bottom: 130, transform: "translateX(-50%)", zIndex: 140,
-          padding: "8px 14px", background: "rgba(143,175,143,0.95)", borderRadius: 9999,
-          fontSize: 12, fontWeight: 700, color: T.ink, boxShadow: "0 6px 20px rgba(58,44,26,0.22)",
-        }}>{stageToast}</div>
-      )}
-
-      {/* Health & conditions overlay (also the #profile-stage-picker anchor) */}
       {showCond && profile && (
-        <ProfileAreaOverlay title="Health & conditions" onClose={() => setShowCond(false)}>
-          <div id="profile-stage-picker" style={{ paddingTop: 14 }}>
-            <ConditionHealthProfile
-              profile={profile}
-              onProfileUpdate={(updates) => setProfile(p => ({ ...p, ...updates }))}
-            />
+        <ProfileSheet opener={sheetOpener.current} title="Health & conditions" full busy={saving} onClose={() => setShowCond(false)}>
+          <div id="profile-stage-picker">
+            <ConditionHealthProfile profile={profile} onApply={saveProfilePatch} />
           </div>
-        </ProfileAreaOverlay>
+        </ProfileSheet>
       )}
 
       {/* quick-edit popup */}
-      {editing && <ProfileEditPopup cfg={editing} onClose={() => setEditing(null)} />}
+      {editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
 
       {/* preserved data export / delete modals */}
       <ProfileDataModals
@@ -684,8 +696,6 @@ export default function ProfileClipboardDemo() {
         onCloseDelete={() => setShowDataDeleteModal(false)}
       />
 
-      {/* saving sentinel kept for tone round-trip (no UI; prevents double-submit) */}
-      {saving && <span style={{ display: "none" }} aria-hidden />}
     </div>
   );
 }
