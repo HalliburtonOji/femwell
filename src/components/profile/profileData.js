@@ -17,11 +17,12 @@ export async function recentCheckins(userId) {
   const found = new Map();
   for (let skip = 0; ; skip += size) {
     const rows = await withTimeout(base44.entities.DailyCheckins.filter(query, "-date", size, skip), 6000, "Check-ins");
+    const previousSize = found.size;
     for (const row of ownedRows(rows, userId)) {
       if (row.date >= from && row.date <= to) found.set(row.id, row);
     }
     if (rows.length < size) return [...found.values()];
-    if (skip >= 900 || !found.size) throw new Error("Incomplete check-ins");
+    if (skip >= 900 || found.size === previousSize) throw new Error("Incomplete check-ins");
   }
 }
 
@@ -44,8 +45,14 @@ export async function confirmProfileEdit(entity, original, patch) {
     if (current?.id !== original.id) throw new Error("Profile changed");
     return current;
   };
-  const matches = (row, target) => Object.keys(patch).every(key =>
-    JSON.stringify(row[key]) === JSON.stringify(target[key]));
+  const matches = (row, target) => Object.keys(patch).every(key => {
+    const expected = target[key];
+    if (expected && typeof expected === "object" && !Array.isArray(expected)) {
+      return Object.keys(expected).length === Object.keys(row[key] || {}).length &&
+        Object.keys(expected).every(name => row[key]?.[name] === expected[name]);
+    }
+    return JSON.stringify(row[key]) === JSON.stringify(expected);
+  });
   await assertAccount(userId);
   const before = await read();
   if (matches(before, patch)) return before;
