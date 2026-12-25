@@ -250,7 +250,7 @@ export async function callJessAgent({ system, user, guard }) {
     }), true);
     for (let attempt = 1; attempt <= 10; attempt++) {
       // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => window.setTimeout(r, 2000));
+      await new Promise((r) => globalThis.setTimeout(r, 2000));
       try {
         // eslint-disable-next-line no-await-in-loop
         const updated = await request(() => base44.agents.getConversation(convo.id));
@@ -294,9 +294,9 @@ const _memCache = new Map();
 
 export function safeLocalStorageGet(key) {
   if (!key) return null;
-  if (typeof window !== "undefined") {
+  if (typeof globalThis.window !== "undefined") {
     try {
-      const raw = window.localStorage?.getItem(key);
+      const raw = globalThis.localStorage?.getItem(key);
       if (raw != null) return raw;
     } catch { /* fall through to memory */ }
   }
@@ -309,8 +309,8 @@ export function safeLocalStorageSet(key, value) {
   // when localStorage works, so a subsequent get can fall back to it
   // if the storage layer goes sideways mid-session.
   _memCache.set(key, value);
-  if (typeof window !== "undefined") {
-    try { window.localStorage?.setItem(key, value); }
+  if (typeof globalThis.window !== "undefined") {
+    try { globalThis.localStorage?.setItem(key, value); }
     catch { /* swallow quota / private mode */ }
   }
 }
@@ -318,8 +318,8 @@ export function safeLocalStorageSet(key, value) {
 export function safeLocalStorageRemove(key) {
   if (!key) return;
   _memCache.delete(key);
-  if (typeof window !== "undefined") {
-    try { window.localStorage?.removeItem(key); }
+  if (typeof globalThis.window !== "undefined") {
+    try { globalThis.localStorage?.removeItem(key); }
     catch { /* swallow */ }
   }
 }

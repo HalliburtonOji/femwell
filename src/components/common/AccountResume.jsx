@@ -28,6 +28,9 @@ export default function AccountResume({ children }) {
       setState("pending");
       try {
         const account = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
+        if (account?.error || account?.ok === false || account?.success === false || !account?.id) {
+          throw new Error("Account unavailable");
+        }
         if (request === current) setState(account?.id === owner ? "ready" : "changed");
       } catch {
         if (request === current) setState("failed");

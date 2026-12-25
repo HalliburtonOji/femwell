@@ -50,7 +50,7 @@ export async function readJessSettings(userId) {
 }
 
 function notify(userId) {
-  window.dispatchEvent(new CustomEvent("jess-memory-change", { detail: { owner: userId } }));
+  globalThis.dispatchEvent(new globalThis.CustomEvent("jess-memory-change", { detail: { owner: userId } }));
 }
 
 function writeForOwner(userId, task) {
@@ -219,8 +219,8 @@ export async function deactivateAllMemories(userId) {
     if ((await readActive(userId)).length) throw new Error("Some memories remain");
     await settingsAccount(userId);
     const key = "jess_memory_" + userId;
-    window.localStorage.removeItem(key);
-    if (window.localStorage.getItem(key) !== null) throw new Error("Device memory remains");
+    globalThis.localStorage.removeItem(key);
+    if (globalThis.localStorage.getItem(key) !== null) throw new Error("Device memory remains");
     uncertainCreates.delete(userId);
     return records.length;
   });

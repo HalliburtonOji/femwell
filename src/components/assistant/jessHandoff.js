@@ -10,7 +10,7 @@ export async function resolveJessHandoff(ownerId, detail = {}) {
     throw new Error("Jess account unavailable");
   }
   const account = await withTimeout(base44.auth.me({ fresh: true }), 5000, "Jess account");
-  if (account?.id !== ownerId) throw new Error("Jess account changed");
+  if (account?.id !== ownerId || account.error || account.success === false || account.ok === false) throw new Error("Jess account changed");
 
   const initialView = ["voice", "history", "settings"].includes(detail?.initialView) ? detail.initialView : null;
   const initialPrompt = initialView ? null : text(detail?.prompt) || text(detail?.initialPrompt) || null;

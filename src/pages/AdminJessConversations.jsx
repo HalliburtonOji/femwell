@@ -36,7 +36,8 @@ function pill(status) {
 
 async function verifyAdmin(expectedId) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (account?.role !== "admin" || typeof account.id !== "string" || !account.id.trim() ||
+  if (account?.error || account?.success === false || account?.ok === false ||
+      account?.role !== "admin" || typeof account.id !== "string" || !account.id.trim() ||
       (expectedId && account.id !== expectedId)) {
     throw new Error("Admin access required");
   }

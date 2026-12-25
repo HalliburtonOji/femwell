@@ -780,7 +780,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initial
     const load = async () => {
       const account = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
       const id = account?.id;
-      if (!id || (expectedOwnerId && id !== expectedOwnerId)) throw new Error("Account changed");
+      if (!id || account.error || account.success === false || account.ok === false ||
+          (expectedOwnerId && id !== expectedOwnerId)) throw new Error("Account changed");
       const current = await readJessSettings(id);
       if (cancelled) return;
       const consented = hasAiConsent(current);
@@ -1120,7 +1121,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initial
       stopThread();
       setDrawerOpen(false);
       setActiveConvRecord(result.record);
-      setReadOnly(result.readOnly);
+      const displayOnly = result.readOnly || !allowsJessMemory(profile);
+      setReadOnly(displayOnly);
       setFollowUpFired(true);
       setChatError("");
       seenAgentIdsRef.current = result.seenIds;
@@ -1129,7 +1131,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initial
         const { text, chips } = splitChipsFromText(stripToolConfirmations(message.text));
         return { ...message, text, chips };
       }));
-      if (!result.readOnly) {
+      if (!displayOnly) {
         const id = result.record.agent_conv_id;
         setConversationId(id);
         contextInjectedRef.current.delete(id);
@@ -1138,7 +1140,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initial
     } catch {
       if (active()) setHistoryError("We couldn’t open that conversation. Try again.");
     }
-  }, [user?.id, subscribeToConversation, stopThread]);
+  }, [user?.id, subscribeToConversation, stopThread, profile]);
 
   // Send a free-text message — extracted so chip taps can reuse it.
   const sendUserText = useCallback(async (text) => {
@@ -1754,7 +1756,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initial
         Enable AI insights in Settings to use chat and voice. Your draft stays here.
       </p>}
       {readOnly && <p role="status" style={{ padding: "8px 16px", fontSize: 14 }}>
-        Voice transcript. Choose New to start a conversation.
+        {activeConvRecord?.agent_conv_id ? "Archived conversation." : "Voice transcript."} Choose New to start a conversation.
       </p>}
       {/* Tabs */}
       <div role="tablist" style={{
