@@ -13,13 +13,14 @@
 import { Link } from "react-router-dom";
 import { Feather, Users, Sparkles, HeartHandshake } from "lucide-react";
 import { createPageUrl } from "@/utils";
+import { C } from "@/components/brand/cleanTokens";
 
 const pill = {
   display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer",
-  padding: "8px 13px", borderRadius: 9999, border: "1px solid var(--border)",
-  background: "var(--surface)", color: "var(--plum)", fontSize: 12.5, fontWeight: 600,
+  padding: "8px 13px", minHeight: 44, minWidth: 44, borderRadius: 9999, border: "1px solid " + C.hair,
+  background: C.surface, color: C.ink, fontSize: 14, fontWeight: 600,
   fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)", textDecoration: "none",
-  whiteSpace: "nowrap",
+  maxWidth: "100%", overflowWrap: "anywhere", textAlign: "left",
 };
 
 // `belong` is the PRIVACY-SAFE Community link for analytics/insight surfaces: a
@@ -28,10 +29,10 @@ const pill = {
 // override the copy, or `true` for the default.
 export default function ContentActionBar({ reflect, discuss, belong, jess, label = "Take it further" }) {
   const reflectHref = reflect
-    ? createPageUrl(`Journal?compose=1&seed=${encodeURIComponent(reflect.seed || "")}${reflect.type ? `&type=${reflect.type}` : ""}`)
+    ? createPageUrl(`Journal?compose=1&seed=${encodeURIComponent(reflect.seed || "")}${reflect.type ? `&type=${encodeURIComponent(reflect.type)}` : ""}`)
     : null;
   const discussHref = discuss
-    ? createPageUrl(`Community?room=${discuss.room || "lounge"}&seed=${encodeURIComponent(discuss.seed || "")}`)
+    ? createPageUrl(`Community?room=${encodeURIComponent(discuss.room || "lounge")}&seed=${encodeURIComponent(discuss.seed || "")}`)
     : null;
 
   if (!reflect && !discuss && !belong && !jess) return null;
@@ -39,7 +40,7 @@ export default function ContentActionBar({ reflect, discuss, belong, jess, label
   return (
     <div style={{ margin: "16px 0" }}>
       {label && (
-        <p style={{ fontSize: "0.6rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", marginBottom: 8, fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)" }}>{label}</p>
+        <p style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: C.slate, marginBottom: 8, fontFamily: "var(--font-sans, ui-sans-serif, system-ui, sans-serif)" }}>{label}</p>
       )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {reflect && (
@@ -59,8 +60,9 @@ export default function ContentActionBar({ reflect, discuss, belong, jess, label
         )}
         {jess && (
           <button
+            type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { context: typeof jess === "string" ? jess : undefined } }))}
-            style={{ ...pill, border: "1px solid var(--border)" }}
+            style={pill}
           >
             <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--gold, #A6862B)" }} /> Ask Jess
           </button>

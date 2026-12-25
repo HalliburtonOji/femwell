@@ -121,8 +121,10 @@ describe("Plus waitlist", () => {
     expect(api.create).not.toHaveBeenCalled();
   });
 
-  it("returns to the exact programme route", () => {
-    const target = "/ProgramDetail?key=rest&from=hub#day";
+  it.each([
+    "/ProgramDetail?key=rest&from=hub#day",
+    "/ProgramsHubClassic?program_key=rest",
+  ])("returns to the exact programme route %s", target => {
     renderPage("/Upgrade?return_to=" + encodeURIComponent(target));
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText(target)).toBeInTheDocument();

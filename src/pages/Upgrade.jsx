@@ -150,7 +150,7 @@ export default function Upgrade() {
   const { search } = useLocation();
   const returnTo = new URLSearchParams(search).get("return_to");
   const back = () => {
-    if (/^\/(ProgramsHub|ProgramDetail|ProgramDay)(?:[?#]|$)/.test(returnTo)) {
+    if (/^\/(ProgramsHub|ProgramsHubClassic|ProgramDetail|ProgramDay)(?:[?#]|$)/.test(returnTo)) {
       navigate(returnTo, { replace: true });
     } else {
       window.history.back();
