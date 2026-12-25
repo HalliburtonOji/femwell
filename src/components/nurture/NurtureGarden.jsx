@@ -28,6 +28,7 @@ import {
   localChapters, loadGardenChapters, archiveChapter, pendingChapters,
 } from "@/components/nurture/garden";
 import { CIRCLE_KEYS, circlePostedEver, isJoined } from "@/components/community/circlesConfig";
+import { hasAnsweredAnyQuestion } from "@/components/community/communityAnon";
 import { readingDaySet } from "@/components/community/readingActivity";
 import { pickProfile } from "@/utils/userProfile";
 import {
@@ -52,10 +53,11 @@ function daysBack(n) { const o = new Set(); for (let i = 0; i < n; i++) o.add(fo
 // device-local community acts (anonymous — never linked to user_id, so counted locally)
 function communityActs(userId) {
   let n = CIRCLE_KEYS.filter(key => isJoined(key, userId) || circlePostedEver(key, userId)).length;
+  if (hasAnsweredAnyQuestion(userId)) n++;
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (/^fw_echo_mine_|^fw_game_|^fw_qotd/.test(k)) n += 1;
+      if (/^fw_echo_mine_|^fw_game_/.test(k)) n += 1;
     }
   } catch { /* ignore */ }
   return n;

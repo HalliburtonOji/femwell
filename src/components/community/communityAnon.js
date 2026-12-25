@@ -58,6 +58,10 @@ export function unmarkReacted(targetId, kind) { const s = readSet(REACTED_KEY); 
 export function hasReported(targetId) { return readSet(REPORTED_KEY).has(targetId); }
 export function markReported(targetId) { const s = readSet(REPORTED_KEY); s.add(targetId); writeSet(REPORTED_KEY, s); }
 
+export function hasAnsweredAnyQuestion(userId) {
+  return Boolean(userId) && readSet(QOTD_KEY + "_" + userId).size > 0;
+}
+
 export function answeredQotd(day, userId) {
   return Boolean(userId) && readSet(QOTD_KEY + "_" + userId).has(day);
 }
