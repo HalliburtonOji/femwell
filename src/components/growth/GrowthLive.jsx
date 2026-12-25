@@ -14,7 +14,11 @@
 // location): any 1:1 connection (sealed-letter pen-pal, matching, DMs). Only Tier 0
 // ANONYMOUS connection (resonance + async prompt rooms, no contact) is in scope.
 // ─────────────────────────────────────────────────────────────────────────────
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import GardenSheet from "@/components/garden-elite/GardenSheet";
+import { checkGardenOwner, readGardenRecords, saveGardenRecord } from "@/components/garden-elite/gardenRecords";
+import { withTimeout } from "@/utils/safeEntity";
+import { C } from "@/components/brand/cleanTokens";
 import { Sprout, Flower2, TreePine, Heart, Sun, Plus, Check, MapPin, Compass } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
@@ -141,7 +145,7 @@ export function LineOfDayLive() {
 
 // ═══════════════════════════ TINY MISSION (live) ════════════════════════════
 // Rides the existing HabitLogs dispatcher: completing logs habit_type=mission:<id>.
-export function TinyMissionLive({ userId }) {
+export function TinyMissionLive({ userId, garden = false }) {
   const m = pickDaily(TINY_MISSIONS, "mission");
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState(false);
@@ -149,21 +153,45 @@ export function TinyMissionLive({ userId }) {
   const [busy, setBusy] = useState(false);
   const dk = dayKey();
 
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const missionKey = `mission:${m.id}`;
+  const opener = useRef(null);
   useEffect(() => {
     if (!userId) return;
     let alive = true;
-    base44.entities.HabitLogs.filter({ user_id: userId, date: dk, habit_type: `mission:${m.id}` }, "-created_date", 1)
-      .then((r) => { if (alive && r?.length) setDone(true); }).catch(() => {});
+    setLoading(true);
+    readGardenRecords("HabitLogs", userId, { date: dk, habit_type: missionKey }, 1)
+      .then(rows => {
+        if (alive) {
+          setDone(rows.some(row => row.completed || row.is_completed));
+          setError("");
+        }
+      }).catch(() => { if (alive) setError("Couldn’t check today’s mission."); })
+      .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [userId, dk, m.id]);
+  }, [userId, dk, missionKey, attempt]);
 
   const complete = async () => {
-    if (busy) return; setBusy(true);
-    try { await base44.entities.HabitLogs.create({ user_id: userId, date: dk, habit_type: `mission:${m.id}`, habit_category: "mindfulness", completed: true, amount: 1, unit: "mission" }); }
-    catch { /* fail-open: still show the bloom */ }
-    finally { setBusy(false); setDone(true); setOpen(false); }
+    if (busy || !userId) return;
+    setBusy(true);
+    const identity = { date: dk, habit_type: missionKey, completed: true };
+    try {
+      await saveGardenRecord("HabitLogs", { user_id: userId, ...identity, habit_category: "mindfulness", amount: 1, unit: "mission" }, identity);
+      setError("");
+      setDone(true);
+      setOpen(false);
+    } catch {
+      setError("We couldn’t confirm your mission. Try again.");
+    } finally {
+      setBusy(false);
+    }
   };
-
+  const missionText = <>
+    <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.55, margin: "0 0 10px" }}>Do it now, or tick it once you have. When you do, {m.reward} — the garden notices.</p>
+    {error && <p role="alert">{error}</p>}
+  </>;
   return (
     <FwCard accent={m.accent} Icon={m.icon} eyebrow={`Today's tiny mission · ${m.domain}`} flower={m.flower} snap={false} width="100%" minHeight={0} idx={`tm-live-${m.id}`}
       title={done ? null : m.text}
@@ -175,16 +203,23 @@ export function TinyMissionLive({ userId }) {
         </div>
       )}
       {skipped && !done && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 16, color: T.muted }}>No mission today, then. That's soil resting, not a streak broken — it'll keep.</p>}
-      {!done && !skipped && (
+      {!open && error && <p role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>Try again</button></p>}
+      {loading && <p role="status">Checking today’s mission…</p>}
+      {!done && !skipped && !loading && !error && (
         <div style={{ marginTop: "auto", paddingTop: 6, display: "flex", gap: 8 }}>
-          <FwCardCTA accent={m.accent} onClick={() => setOpen(true)} icon={Check}>Do it</FwCardCTA>
+          <FwCardCTA accent={garden ? "#51444e" : m.accent} onClick={event => { opener.current = event.currentTarget; setOpen(true); }} icon={Check}>Do it</FwCardCTA>
           <button onClick={() => setSkipped(true)} style={{ background: "transparent", border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "0 14px", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, cursor: "pointer", whiteSpace: "nowrap" }}>Not today</button>
         </div>
       )}
-      <QuickActionSheet open={open} onClose={() => setOpen(false)} eyebrow={`Tiny mission · ${m.domain}`} title={m.text} accent={m.accent} doneLabel={busy ? "Saving…" : "I did it"} onDone={complete}>
-        <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.55, margin: "0 0 10px" }}>Do it now, or tick it once you have. When you do, {m.reward} — the garden notices.</p>
-        <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5 }}>They say kindness is the only crop that grows back toward the giver. Rides existing HabitLogs — no new function.</p>
-      </QuickActionSheet>
+      {garden ? open && <GardenSheet title={m.text} eyebrow={`Tiny mission · ${m.domain}`} busy={busy}
+        onClose={() => setOpen(false)} opener={opener}>
+        {missionText}
+        <button onClick={complete} disabled={busy} style={{ width: "100%", background: "#51444e", color: C.surface, borderRadius: 14, padding: 12 }}>
+          {busy ? "Saving…" : error ? "Try again" : "I did it"}
+        </button>
+      </GardenSheet> : <QuickActionSheet open={open} onClose={() => setOpen(false)} eyebrow={`Tiny mission · ${m.domain}`} title={m.text} accent={m.accent} doneLabel={busy ? "Saving…" : "I did it"} onDone={complete}>
+        {missionText}
+      </QuickActionSheet>}
     </FwCard>
   );
 }
@@ -192,35 +227,57 @@ export function TinyMissionLive({ userId }) {
 // ═══════════════════════════ GOALS (live) ═══════════════════════════════════
 function AddGoalPopup({ open, onClose, userId, onCreated }) {
   const [title, setTitle] = useState(""); const [type, setType] = useState("short"); const [domain, setDomain] = useState(""); const [busy, setBusy] = useState(false);
-  const accent = T.gold;
+  const accent = "#51444e";
+  const [error, setError] = useState("");
   const save = async () => {
     if (!title.trim() || busy) return; setBusy(true);
     try {
-      const g = await base44.entities.Goal.create({ user_id: userId, title: title.trim(), type, domain, stage: type === "long" ? "sapling" : "seed", status: "active", flower: type === "long" ? "magnolia" : "sunflower", accent: type === "long" ? "#8E6E8E" : T.gold, next_action: "" });
+      const g = await saveGardenRecord("Goal", { user_id: userId, title: title.trim(), type, domain, stage: type === "long" ? "sapling" : "seed", status: "active", flower: type === "long" ? "magnolia" : "sunflower", accent: type === "long" ? "#8E6E8E" : T.gold, next_action: "" }, { title: title.trim(), domain, type });
       onCreated(g); setTitle(""); setDomain(""); onClose();
-    } catch { onClose(); } finally { setBusy(false); }
+    } catch { setError("We couldn’t confirm your goal. Your draft is still here."); } finally { setBusy(false); }
   };
   return (
-    <QuickActionSheet open={open} onClose={onClose} eyebrow="A new goal" title="Plant a goal" accent={accent}>
+    open && <GardenSheet busy={busy} onClose={onClose} eyebrow="A new goal" title="Plant a goal">
       <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>Framed as identity, not output: “I'm becoming someone who makes things,” not “write 50,000 words.”</p>
-      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="I'm becoming someone who…" style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 12 }} />
+      <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Goal" autoFocus placeholder="I'm becoming someone who…" style={{ width: "100%", boxSizing: "border-box", background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 12 }} />
       <div style={{ display: "flex", gap: 7, marginBottom: 12 }}>
         {[["short", "This season (annual)"], ["long", "Life-direction (perennial)"]].map(([v, l]) => (
-          <button key={v} onClick={() => setType(v)} style={{ flex: 1, fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "9px 10px", borderRadius: 10, background: type === v ? `${accent}1F` : T.paper, border: `1px solid ${type === v ? accent : T.paperDeep}`, color: type === v ? accent : T.inkSoft, cursor: "pointer" }}>{l}</button>
+          <button key={v} aria-pressed={type === v} onClick={() => setType(v)} style={{ flex: 1, fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "9px 10px", borderRadius: 10, background: type === v ? `${accent}1F` : C.sunk, border: `1px solid ${type === v ? accent : T.paperDeep}`, color: type === v ? accent : T.inkSoft, cursor: "pointer" }}>{l}</button>
         ))}
       </div>
       <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: accent, marginBottom: 8 }}>Which part of life?</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 14 }}>
-        {DOMAINS.map((d) => <button key={d} onClick={() => setDomain(d)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "6px 11px", borderRadius: 999, background: domain === d ? `${accent}1F` : T.paper, border: `1px solid ${domain === d ? accent : T.paperDeep}`, color: domain === d ? accent : T.inkSoft, cursor: "pointer" }}>{d}</button>)}
+        {DOMAINS.map((d) => <button key={d} aria-pressed={domain === d} onClick={() => setDomain(d)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "6px 11px", borderRadius: 999, background: domain === d ? `${accent}1F` : C.sunk, border: `1px solid ${domain === d ? accent : T.paperDeep}`, color: domain === d ? accent : T.inkSoft, cursor: "pointer" }}>{d}</button>)}
       </div>
+      {error && <p role="alert">{error}</p>}
       <button onClick={save} disabled={!title.trim() || busy} style={{ width: "100%", background: title.trim() ? accent : T.paperDeep, color: "#fff", border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: title.trim() ? "pointer" : "default" }}>{busy ? "Planting…" : "Plant it"}</button>
-    </QuickActionSheet>
+    </GardenSheet>
   );
 }
 
 export function GoalsLive({ userId, goals, setGoals }) {
   const [addOpen, setAddOpen] = useState(false);
-  const tend = async (g) => { try { await base44.entities.Goal.update(g.id, { progress_note: "tended just now" }); setGoals((gs) => gs.map((x) => x.id === g.id ? { ...x, progress_note: "tended just now" } : x)); } catch {} };
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const tend = async g => {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await checkGardenOwner(userId);
+      const update = { progress_note: "tended just now" };
+      const saved = await withTimeout(base44.entities.Goal.update(g.id, update), 6000, "Goal");
+      const confirmed = saved?.id === g.id && saved.user_id === userId && saved.progress_note === update.progress_note
+        ? saved : (await readGardenRecords("Goal", userId, { id: g.id }, 1))[0];
+      if (confirmed?.progress_note !== update.progress_note) throw new Error("Unconfirmed");
+      await checkGardenOwner(userId);
+      setGoals(gs => gs.map(x => x.id === g.id ? { ...x, ...confirmed } : x));
+    } catch {
+      setError(g.id);
+    } finally {
+      setSaving(false);
+    }
+  };
   const items = [...(goals || []), { _add: true }];
   return (
     <>
@@ -237,10 +294,11 @@ export function GoalsLive({ userId, goals, setGoals }) {
                 <div>
                   <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: g.accent || T.gold }}>{STAGE_LABEL[g.stage] || "Seed"}</div>
                   <div style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft }}>{g.progress_note || "newly planted"}</div>
+                  {error === g.id && <p role="alert">Couldn’t confirm. Try again.</p>}
                 </div>
               </div>
             </FwCard>} />
-      <AddGoalPopup open={addOpen} onClose={() => setAddOpen(false)} userId={userId} onCreated={(g) => setGoals((gs) => [g, ...(gs || [])])} />
+      <AddGoalPopup open={addOpen} onClose={() => setAddOpen(false)} userId={userId} onCreated={(g) => setGoals(gs => [g, ...gs.filter(item => item.id !== g.id)])} />
     </>
   );
 }
@@ -248,22 +306,24 @@ export function GoalsLive({ userId, goals, setGoals }) {
 // ═══════════════════════════ BUCKET LIST (live) ═════════════════════════════
 function AddBucketPopup({ open, onClose, userId, onCreated }) {
   const [title, setTitle] = useState(""); const [why, setWhy] = useState(""); const [domain, setDomain] = useState(""); const [busy, setBusy] = useState(false);
-  const accent = "#E08A6A";
+  const accent = "#51444e";
+  const [error, setError] = useState("");
   const save = async () => {
     if (!title.trim() || busy) return; setBusy(true);
-    try { const b = await base44.entities.BucketItem.create({ user_id: userId, title: title.trim(), why: why.trim(), domain, stage: "seed", status: "dreaming", steps: [], flower: "marigold", accent }); onCreated(b); setTitle(""); setWhy(""); setDomain(""); onClose(); }
-    catch { onClose(); } finally { setBusy(false); }
+    try { const b = await saveGardenRecord("BucketItem", { user_id: userId, title: title.trim(), why: why.trim(), domain, stage: "seed", status: "dreaming", steps: [], flower: "marigold", accent: "#E08A6A" }, { title: title.trim(), domain, why: why.trim() }); onCreated(b); setTitle(""); setWhy(""); setDomain(""); onClose(); }
+    catch { setError("We couldn’t confirm your quest. Your draft is still here."); } finally { setBusy(false); }
   };
   return (
-    <QuickActionSheet open={open} onClose={onClose} eyebrow="A new quest" title="Add a big-life mission" accent={accent}>
+    open && <GardenSheet busy={busy} onClose={onClose} eyebrow="A new quest" title="Add a big-life mission">
       <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>Dream big and specific — “Go to Spain.” A tree, not a to-do: it grows across seasons, no deadline, no guilt.</p>
-      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="One day, I want to…" style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 10 }} />
-      <input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="why it matters (optional)" style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 12 }} />
+      <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Quest" autoFocus placeholder="One day, I want to…" style={{ width: "100%", boxSizing: "border-box", background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 10 }} />
+      <input value={why} onChange={(e) => setWhy(e.target.value)} aria-label="Why it matters" placeholder="why it matters (optional)" style={{ width: "100%", boxSizing: "border-box", background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none", marginBottom: 12 }} />
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 14 }}>
-        {DOMAINS.map((d) => <button key={d} onClick={() => setDomain(d)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "6px 11px", borderRadius: 999, background: domain === d ? `${accent}1F` : T.paper, border: `1px solid ${domain === d ? accent : T.paperDeep}`, color: domain === d ? accent : T.inkSoft, cursor: "pointer" }}>{d}</button>)}
+        {DOMAINS.map((d) => <button key={d} aria-pressed={domain === d} onClick={() => setDomain(d)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "6px 11px", borderRadius: 999, background: domain === d ? `${accent}1F` : C.sunk, border: `1px solid ${domain === d ? accent : T.paperDeep}`, color: domain === d ? accent : T.inkSoft, cursor: "pointer" }}>{d}</button>)}
       </div>
+      {error && <p role="alert">{error}</p>}
       <button onClick={save} disabled={!title.trim() || busy} style={{ width: "100%", background: title.trim() ? accent : T.paperDeep, color: "#fff", border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: title.trim() ? "pointer" : "default" }}>{busy ? "Planting…" : "Plant the tree"}</button>
-    </QuickActionSheet>
+    </GardenSheet>
   );
 }
 
@@ -284,15 +344,16 @@ export function BucketLive({ userId, items, setItems }) {
                 <GrowGlyph stage={b.stage || "seed"} size={58} flower={b.flower || "marigold"} accent={b.accent || "#E08A6A"} color="#8FAF8F" />
                 <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: b.accent || "#E08A6A" }}>{STAGE_LABEL[b.stage] || "Seed"}</div>
               </div>
-              <QuickActionSheet open={openId === b.id} onClose={() => setOpenId(null)} eyebrow={`Bucket list${b.domain ? " · " + b.domain : ""}`} title={b.title} accent={b.accent || "#E08A6A"} doneLabel="Keep tending" onDone={() => setOpenId(null)}>
+              {openId === b.id && <GardenSheet onClose={() => setOpenId(null)} eyebrow={`Bucket list${b.domain ? " · " + b.domain : ""}`} title={b.title}>
                 <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.55, margin: "0 0 12px" }}>{b.why || "A big mission is a tree, not a to-do — it grows across seasons, and each small step is a bud on the way up."}</p>
                 {(b.steps && b.steps.length > 0) && <>
                   <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: b.accent || "#E08A6A", marginBottom: 8 }}>The little steps</div>
-                  {b.steps.map((s, i) => <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "10px 12px", marginBottom: 7 }}><span style={{ width: 22, height: 22, borderRadius: 999, background: `${b.accent || "#E08A6A"}22`, color: b.accent || "#E08A6A", display: "grid", placeItems: "center", fontFamily: UI, fontSize: 12, fontWeight: 700, flexShrink: 0 }}>{i + 1}</span><span style={{ fontFamily: SERIF, fontSize: 16, color: T.ink }}>{s.text || s}</span></div>)}
+                  {b.steps.map((s, i) => <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "10px 12px", marginBottom: 7 }}><span style={{ width: 22, height: 22, borderRadius: 999, background: `${b.accent || "#E08A6A"}22`, color: b.accent || "#E08A6A", display: "grid", placeItems: "center", fontFamily: UI, fontSize: 12, fontWeight: 700, flexShrink: 0 }}>{i + 1}</span><span style={{ fontFamily: SERIF, fontSize: 16, color: T.ink }}>{s.text || s}</span></div>)}
                 </>}
-              </QuickActionSheet>
+                <button style={{ width: "100%", background: "#51444e", color: C.surface, borderRadius: 14 }} onClick={() => setOpenId(null)}>Keep tending</button>
+              </GardenSheet>}
             </FwCard>} />
-      <AddBucketPopup open={addOpen} onClose={() => setAddOpen(false)} userId={userId} onCreated={(b) => setItems((it) => [b, ...(it || [])])} />
+      <AddBucketPopup open={addOpen} onClose={() => setAddOpen(false)} userId={userId} onCreated={(b) => setItems(items => [b, ...items.filter(item => item.id !== b.id)])} />
     </>
   );
 }
@@ -305,15 +366,25 @@ export function GardenGrowth() {
   const { id, ready } = useMe();
   const [goals, setGoals] = useState([]);
   const [bucket, setBucket] = useState([]);
+  const [failed, setFailed] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    Promise.all([
-      base44.entities.Goal.filter({ user_id: id }, "-created_date", 60).catch(() => []),
-      base44.entities.BucketItem.filter({ user_id: id }, "-created_date", 60).catch(() => []),
-    ]).then(([g, b]) => { if (alive) { setGoals(g || []); setBucket(b || []); } });
+    setLoading(true);
+    Promise.allSettled([
+      readGardenRecords("Goal", id),
+      readGardenRecords("BucketItem", id),
+    ]).then(([goalsResult, bucketResult]) => {
+      if (!alive) return;
+      if (goalsResult.status === "fulfilled") setGoals(goalsResult.value);
+      if (bucketResult.status === "fulfilled") setBucket(bucketResult.value);
+      setFailed([goalsResult.status === "rejected" && "goals", bucketResult.status === "rejected" && "quests"].filter(Boolean));
+      setLoading(false);
+    });
     return () => { alive = false; };
-  }, [id]);
+  }, [id, attempt]);
 
   return (
     <div style={{ marginTop: 30 }}>
@@ -323,10 +394,12 @@ export function GardenGrowth() {
         <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 16, color: T.muted, margin: "6px auto 0", maxWidth: 360, lineHeight: 1.5 }}>Intentions are seeds, short goals bloom, long goals and big-life quests grow into trees. The stage is the meaning — and rest is a season, never a failure.</p>
       </div>
       <StageLegend />
-      <GoalsLive userId={id} goals={goals} setGoals={setGoals} />
-      <BucketLive userId={id} items={bucket} setItems={setBucket} />
+      {loading && <p role="status">Opening your goals and quests…</p>}
+      {failed.length > 0 && <div role="alert">Couldn’t load your {failed.join(" and ")}. <button disabled={loading} onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
+      {!loading && !failed.includes("goals") && <GoalsLive userId={id} goals={goals} setGoals={setGoals} />}
+      {!loading && !failed.includes("quests") && <BucketLive userId={id} items={bucket} setItems={setBucket} />}
       <div style={{ maxWidth: 600, margin: "8px auto 0", padding: "0 16px" }}>
-        <TinyMissionLive userId={id} />
+        <TinyMissionLive userId={id} garden />
         <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5, marginTop: 10, textAlign: "center" }}>Each kept intention, goal step and finished mission feeds this garden — the companion above grows from all of it. {ready && !id ? "Sign in to grow your own." : ""}</p>
       </div>
     </div>

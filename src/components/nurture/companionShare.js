@@ -115,17 +115,17 @@ export function optOutOfSharedGarden(userId) {
 // Returns a calm list of NON-personal snapshots (presence). We exclude my own row (by
 // author_hash) so she sees OTHERS, and only return opted_in rows. No counts-as-score, no
 // likes, no ranking — the caller renders a wandering meadow of blooms. Capped read.
-export async function loadSharedGarden(userId, limit = 60) {
+export async function loadSharedGarden(userId, limit = 60, { strict = false } = {}) {
   try {
-    const myHash = userId ? await communityHash(userId).catch(() => null) : null;
-    const rows = await base44.entities.CompanionShare
-      .filter({ opted_in: true }, "-created_date", 200)
-      .catch(() => []);
+    const myHash = userId ? await communityHash(userId) : null;
+    const rows = await withTimeout(base44.entities.CompanionShare
+      .filter({ opted_in: true }, "-created_date", 200), 6000, "Garden meadow");
+    if (!Array.isArray(rows)) throw new Error("Meadow unavailable");
     const out = [];
     const seen = new Set();
     for (const r of (Array.isArray(rows) ? rows : [])) {
       if (!r || !r.author_hash) continue;
-      if (r.opted_in === false) continue;
+      if (r.opted_in !== true) continue;
       if (myHash && r.author_hash === myHash) continue; // others, not me
       if (seen.has(r.author_hash)) continue;            // one bloom per anonymous gardener
       seen.add(r.author_hash);
@@ -140,5 +140,8 @@ export async function loadSharedGarden(userId, limit = 60) {
       if (out.length >= limit) break;
     }
     return out;
-  } catch { return []; }
+  } catch (error) {
+    if (strict) throw error;
+    return [];
+  }
 }
