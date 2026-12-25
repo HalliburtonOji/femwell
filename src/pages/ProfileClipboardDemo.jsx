@@ -270,13 +270,33 @@ function ProfileStrip({ Icon, label, sub, accent = T.gold, href, onClick, value,
   return <button onClick={onClick} style={style}>{inner}</button>;
 }
 
+// The controls stay mounted and measurable. Only the decorative SVGs wait
+// until their section approaches the viewport, then stay mounted on return.
+function useProfileArtwork(active = true) {
+  const ref = useRef(null);
+  const [ready, setReady] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (!active || ready || !ref.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect();
+        setReady(true);
+      }
+    }, { rootMargin: "200px 0px" });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [active, ready]);
+  return [ref, ready];
+}
+
 // ── a clearly-labelled SEGMENT header (script title + small caption) so the page reads as distinct
 //    sections, not one undifferentiated list. ─────────────────────────────────────────────────────────
 function SegmentHeader({ title, sub, accent = T.gold }) {
+  const [ref, ready] = useProfileArtwork();
   return (
     <>
-      <SprigDivider color={accent} my={18} />
-      <div style={{ display: "flex", alignItems: "baseline", gap: 9, margin: "0 2px 11px" }}>
+      {ready ? <SprigDivider color={accent} my={18} /> : <div aria-hidden style={{ height: 26, margin: "18px 0" }} />}
+      <div ref={ref} style={{ display: "flex", alignItems: "baseline", gap: 9, margin: "0 2px 11px" }}>
         <span style={{ width: 7, height: 7, borderRadius: 999, background: accent, flexShrink: 0, transform: "translateY(-3px)" }} aria-hidden />
         <Script size={27} color={T.ink}>{title}</Script>
         {sub && <span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted }}>{sub}</span>}
@@ -367,6 +387,8 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
   const [profile, setProfile] = useState(null);
   const [preferences, setPreferences] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [boardsRef, showBoardsArt] = useProfileArtwork(!loading && !!user);
+  const [closingRef, showClosingArt] = useProfileArtwork(!loading && !!user);
   const [saving, setSaving] = useState(false);
   const [checkins, setCheckins] = useState([]);
   const [saveToast, setSaveToast] = useState(null); // { ok, msg } — visible save confirmation / error
@@ -601,9 +623,10 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
 
         {/* PERSONALISE — BOX tiles in a §6.10 clipboard slider (You · Account); each opens a §6.7.6 quick-edit popup */}
         <Hand size={15} color={T.muted} style={{ display: "block", margin: "0 2px 8px" }}>Two cards to tune you — slide between them; tap anything to change it.</Hand>
+        <div ref={boardsRef} aria-hidden style={{ height: 0 }} />
         <ClipboardSlider hint="You · Account" accent={T.gold}>
           {/* Board 1 — You */}
-          <Clipboard title="You" sub="who you are · how Femwell speaks to you" accent={T.gold} flower="camellia" idx="cb-you">
+          <Clipboard showArt={showBoardsArt} title="You" sub="who you are · how Femwell speaks to you" accent={T.gold} flower="camellia" idx="cb-you">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile disabled={!profile || saving} full Icon={Moon} label="Your Femwell stage" value={stage.label} sub={stage.hint} accent={T.gold} onClick={() => setShowStageModal(true)} />
               <ProfileTile disabled={!profile || saving} Icon={Sparkles} label="Assistant" value={profile?.ai_assistant_name || "Guide"} accent={T.gold} onClick={openAssistant} />
@@ -615,7 +638,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
           </Clipboard>
 
           {/* Board 2 — Account & data */}
-          <Clipboard title="Account" sub="your plan, your privacy, your data" accent={T.sage} flower="rose" idx="cb-acct">
+          <Clipboard showArt={showBoardsArt} title="Account" sub="your plan, your privacy, your data" accent={T.sage} flower="rose" idx="cb-acct">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile full Icon={Sparkles} label="Plan" value={profile?.plan ? `${profile.plan} Plan` : "Free Plan"} sub="Tap to see what's in the upgrade" accent={T.gold} onClick={() => navigate(createPageUrl("Upgrade"))} />
               <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} disabled={!profile || saving} />
@@ -659,9 +682,11 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
 
         {/* soulful closing — editorial sign-off (one heart lives in the hero; here, just a sprig + a line) */}
         <div style={{ position: "relative", overflow: "hidden", marginTop: 22, padding: "20px 18px 18px", borderRadius: 20, textAlign: "center", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${cwOf("blush").petal}14 100%)`, border: `1px solid ${T.paperDeep}`, boxShadow: "0 4px 18px rgba(58,44,26,0.08)" }}>
-          <CardFrame variant="sprig" color={cwOf("blush").petal} size={44} opacity={0.5} />
-          <div style={{ position: "relative" }}>
-            <div style={{ display: "flex", justifyContent: "center", marginBottom: 6 }}><FlowerGlyph variant="camellia" size={28} color={cwOf("blush").petal} color2={cwOf("blush").tip} idx="pf-close" /></div>
+          {showClosingArt && <CardFrame variant="sprig" color={cwOf("blush").petal} size={44} opacity={0.5} />}
+          <div ref={closingRef} style={{ position: "relative" }}>
+            <div style={{ display: "flex", justifyContent: "center", marginBottom: 6, height: 28 }}>
+              {showClosingArt && <FlowerGlyph variant="camellia" size={28} color={cwOf("blush").petal} color2={cwOf("blush").tip} idx="pf-close" />}
+            </div>
             <Hand size={15} color={T.muted} style={{ display: "block", maxWidth: 300, margin: "0 auto", lineHeight: 1.5 }}>This is your corner of Femwell — kept private, shaped by you, here whenever you need it.</Hand>
           </div>
         </div>

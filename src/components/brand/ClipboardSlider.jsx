@@ -48,7 +48,7 @@ function ClipDetail({ light = false }) {
 // `light` (opt-in, default off so every existing caller is byte-unchanged) = the lighter-frame
 // pass: trimmed padding, a 3px spine (was 4), quieter corner sprigs + clip, and a softer shadow —
 // so the CONTENT dominates, not the frame (BRAND §6.7 "cream-on-cream, hairline + a tiny shadow").
-export function Clipboard({ title, sub, accent = T.gold, flower = "lavender", idx = "cb", titleColor = T.ink, light = false, children }) {
+export function Clipboard({ title, sub, accent = T.gold, flower = "lavender", idx = "cb", titleColor = T.ink, light = false, showArt = true, children }) {
   return (
     <section
       aria-label={title}
@@ -60,12 +60,13 @@ export function Clipboard({ title, sub, accent = T.gold, flower = "lavender", id
         boxShadow: light ? "0 3px 14px rgba(58,44,26,0.09), 0 1px 3px rgba(58,44,26,0.05)" : "0 4px 20px rgba(58,44,26,0.12), 0 1px 4px rgba(58,44,26,0.08)",
       }}
     >
-      <Frame4 color={accent} opacity={light ? 0.4 : 0.55} size={light ? 34 : 44} />
+      {showArt && <Frame4 color={accent} opacity={light ? 0.4 : 0.55} size={light ? 34 : 44} />}
       <ClipDetail light={light} />
       <div style={{ position: "relative", zIndex: 1 }}>
         <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
           <Script size={30} color={titleColor}>{title}</Script>
-          {flower && <FlowerGlyph variant={flower} size={28} color={accent} idx={idx} />}
+          {flower && (showArt ? <FlowerGlyph variant={flower} size={28} color={accent} idx={idx} />
+            : <span aria-hidden style={{ width: 28, height: 28 }} />)}
         </div>
         {sub && <p style={{ fontFamily: UI, fontSize: 12.5, color: T.muted, margin: "1px 0 14px", fontWeight: 600, letterSpacing: 0.2 }}>{sub}</p>}
         {!sub && <div style={{ height: 12 }} />}
