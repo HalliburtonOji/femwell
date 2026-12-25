@@ -15,14 +15,14 @@
 import React, { useState } from "react";
 import {
   Activity, Heart, AlertCircle, Sparkles, Droplets, Pill,
-  Thermometer, Bone, Flame, Snowflake, BookOpen, MessageCircle,
+  Flame, BookOpen, MessageCircle,
   ChevronRight, Plus, Check, TrendingUp, Sun, MoonStar, Apple,
   Phone, Brain, Battery, Coffee, Clock, ListChecks, Stethoscope,
-  Frown, Meh, Smile, ShieldAlert,
+  ShieldAlert,
 } from "lucide-react";
 import Row from "./Row";
 import { C, card, kicker, cardTitle, cardSub } from "./tokens";
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 
 // Phase B follow-up: shared nav helper for "Talk to Jess" CTAs across condition cards.
 function goToJess() { try { window.location.href = "/Jess"; } catch {} }

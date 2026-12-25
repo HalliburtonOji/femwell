@@ -17,7 +17,8 @@ import { memo, useState, useMemo, useEffect, useRef, useCallback, useSyncExterna
 import * as Dialog from "@radix-ui/react-dialog";
 import SearchResultTarget from "@/components/SearchResultTarget";
 import { differenceInCalendarDays, parseISO } from "date-fns";
-import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
+import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
+import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/loggerState";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle } from "./plannerDay";
 import { readTools, saveTool } from "./plannerTools";
@@ -190,14 +191,29 @@ const sortBlocks = blocks => blocks.sort((a, b) => (a.hour ?? 24) - (b.hour ?? 2
 
 // ════════════════════════════════════════════════════════════════════════════
 export default function PlannerEliteShell() {
-  return <SearchResultTarget kind="tasks"><PlannerDay /></SearchResultTarget>;
+  const routed = useInRouterContext();
+  return <SearchResultTarget kind="tasks">{routed ? <RoutedPlanner /> : <PlannerDay />}</SearchResultTarget>;
 }
 
-function PlannerDay() {
+function RoutedPlanner() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const params = new URLSearchParams(location.search);
+  const date = params.get("date");
+  const item = params.get("item");
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parseISO(date).getTime());
+  const target = useMemo(() => valid && item ? { date, item } : null, [valid, date, item]);
+  const back = location.state?.lifestylePlan ? () => navigate(-1) : null;
+  return <PlannerDay key={location.key} target={target} back={back} />;
+}
+
+function PlannerDay({ target, back }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(() => target ? differenceInCalendarDays(parseISO(target.date), new Date()) : 0);
+  const [pendingTarget, setPendingTarget] = useState(target);
+  const [missingTarget, setMissingTarget] = useState(false);
   const [blocks, setBlocks] = useState([]);
   const [anchors, setAnchors] = useState([]);
   const [anchorStatus, setAnchorStatus] = useState("loading");
@@ -294,7 +310,17 @@ function PlannerDay() {
     const intentLoad = off === 0 && ++intentRequest.current;
     if (intentLoad) setIntentionStatus("loading");
     try {
-      const rows = await readPlannerDay(uid, dkOf(off));
+      const day = dkOf(off);
+      const rows = await readPlannerDay(uid, day);
+      if (request !== blockLoadRef.current && !intentLoad) return;
+      // A full day can omit the selected block from its first page.
+      if (request === blockLoadRef.current && target?.date === day && !rows.some(row => row.id === target.item)) {
+        const [selected] = await readPlannerDay(uid, day, target.item);
+        if (selected) rows.push(selected);
+      }
+      if (target && (await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account"))?.id !== uid) {
+        throw new Error("Account changed");
+      }
 
       if (intentLoad && intentLoad === intentRequest.current) {
         setIntentions(rows.filter(row => isIntent(row.notes)).map(toIntention));
@@ -311,7 +337,7 @@ function PlannerDay() {
       }
     }
     finally { if (request === blockLoadRef.current) setBlockLoading(false); }
-  }, []);
+  }, [target]);
   const loadIntentions = async () => {
     if (offset === 0) return loadBlocks(user.id, 0);
     const request = ++intentRequest.current;
@@ -406,7 +432,7 @@ function PlannerDay() {
     let alive = true;
     (async () => {
       try {
-        const u = await withTimeout(base44.auth.me(), 3500, "Account"); if (!alive) return;
+        const u = await withTimeout(target ? base44.auth.me({ fresh: true }) : base44.auth.me(), 3500, "Account"); if (!alive) return;
         if (!u?.id) throw new Error("Account unavailable");
         setUser(u);
         loadProfile(u.id);
@@ -423,7 +449,7 @@ function PlannerDay() {
       intentRequest.current++;
       listRequests.current = {};
     };
-  }, [loadProfile, loadAnchors, loadList]);
+  }, [loadProfile, loadAnchors, loadList, target]);
 
   useEffect(() => {
     if (user) loadRecovery(user.id, date);
@@ -433,6 +459,24 @@ function PlannerDay() {
     if (user) loadBlocks(user.id, offset);
     return () => { blockLoadRef.current++; };
   }, [offset, user, loadBlocks]);
+
+  useEffect(() => {
+    if (!pendingTarget || blockLoading || blockError || !user) return;
+    if (date !== pendingTarget.date) {
+      setPendingTarget(null);
+      return;
+    }
+    const matching = blocks.filter(row => row.id === pendingTarget.item && row.user_id === user.id && row.date === date);
+    const control = matching.length === 1 && Array.from(sliderRef.current?.querySelectorAll("[data-planner-block]") || [])
+      .find(button => button.dataset.plannerBlock === pendingTarget.item);
+    if (control) {
+      control.focus({ preventScroll: true });
+      control.scrollIntoView?.({ block: "center", inline: "nearest" });
+    } else {
+      setMissingTarget(true);
+    }
+    setPendingTarget(null);
+  }, [pendingTarget, blockLoading, blockError, user, date, blocks]);
 
   const openHour = (hour, targetDate = date) => {
     loggerOpener.current = { hour, date: targetDate, fromCalendar: !!scheduleDate };
@@ -683,6 +727,7 @@ function PlannerDay() {
 
   if (!loading && !user) return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 20 }}>
     <p role="alert">Your plan couldn’t load.</p>
+    {back && <button onClick={back}>Back to Lifestyle</button>}
     <button onClick={() => window.location.reload()}>Try again</button>
   </div>;
 
@@ -734,7 +779,11 @@ function PlannerDay() {
 
             <Clipboard title="The day" sub="BUILD IT · TEND IT TO YOUR ENERGY" accent={gold} flower={ph.bloom === "sunflower" ? "sunflower" : "rose"} idx="cb-day" titleColor={C.ink}>
               <BoardBody>
+                {back && <button type="button" onClick={back} style={{ ...inputBase, minHeight: 44, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                  <ChevronLeft size={16} aria-hidden="true" /> Back to Lifestyle
+                </button>}
                 <DateStepper offset={offset} onStep={step => setOffset(previous => previous + step)} phase={ph} pct={pct} over={over} />
+                {missingTarget && target.date === date && <p role="alert">We couldn’t find that plan on this day.</p>}
                 <AddInline onAdd={addToDay} busy={creating} dayName={dayLabel(offset).split(" · ").pop()} />
                 {planMessage && !voiceOpen && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
@@ -974,7 +1023,7 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
                 <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(tcw), padding: "7px 10px", background: T.paperHi }}>
                   <button onClick={() => onToggle(b.id)} aria-label={b.done ? "Mark not done" : "Mark done"} className="fw-elite-press" style={{ width: 22, height: 22, borderRadius: 7, flexShrink: 0, cursor: "pointer", border: `1.5px solid ${b.done ? cwOf("sage").petal : T.paperDeep}`, background: b.done ? cwOf("sage").petal : "transparent", display: "grid", placeItems: "center" }}>{b.done && <Check size={12} color="#fff" />}</button>
                   <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.muted, width: 46, flexShrink: 0 }}>{fmtBlockTime(b)}</span>
-                  <button onClick={event => onEdit(b, event.currentTarget)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
+                  <button data-planner-block={b.id} onClick={event => onEdit(b, event.currentTarget)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
                     <div style={{ fontFamily: SERIF, fontSize: 15, fontWeight: 600, color: b.done ? T.muted : T.ink, textDecoration: b.done ? "line-through" : "none", lineHeight: 1.2 }}>{b.title}</div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 1, flexWrap: "wrap" }}>
                       <tm.Icon size={11} color={tcw} /><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted }}>{tm.label}</span>

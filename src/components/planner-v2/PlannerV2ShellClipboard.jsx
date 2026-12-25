@@ -50,7 +50,7 @@ import MonthRibbon from "@/components/planner/cycle/MonthRibbon";
 // Universal logger — replaces the demo's inline FAB + Quick Add. The FAB
 // is now mounted at the app root, so the demo just calls openLogger() from
 // every "+ Add" affordance instead of rendering its own.
-import { openLogger, getLoggerState, subscribeLoggerState } from "@/components/UniversalLogger";
+import { openLogger, getLoggerState, subscribeLoggerState } from "@/components/loggerState";
 import { C as Clean, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { changePlannerRow, checkPlannerOwner, createPlannerRow, readPlannerDay, plannerCycle } from "../planner-elite/plannerDay";
 import { withTimeout } from "@/utils/safeEntity";

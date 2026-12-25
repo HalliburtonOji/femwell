@@ -4,7 +4,7 @@ import { PlannerDayView, DayActionsSheet } from "./PlannerDayView";
 
 const api = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), update: vi.fn(), delete: vi.fn(), open: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: { PlannerItems: api } } }));
-vi.mock("@/components/UniversalLogger", () => ({ openLogger: api.open }));
+vi.mock("@/components/loggerState", () => ({ openLogger: api.open }));
 
 const date = "2026-03-15";
 const stored = {
