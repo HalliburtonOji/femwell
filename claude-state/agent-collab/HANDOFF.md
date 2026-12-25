@@ -157,6 +157,12 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Care Bridge | DoctorExport and handoff presets | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Cycle | CycleSettings, cycle tools, shared logging | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Integration | App route aliases, shared guards and independent checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
 | Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
