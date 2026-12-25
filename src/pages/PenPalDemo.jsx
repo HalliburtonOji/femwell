@@ -23,6 +23,7 @@
 // Does NOT touch flora.jsx / BRAND_IDENTITY.md. Live Community/Journal untouched.
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
 import { Mail, Lock, ShieldCheck, MessageCircle, Feather, Check, Clock, MapPinOff, EyeOff } from "lucide-react";
 import { createPageUrl } from "@/utils";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
@@ -251,8 +252,9 @@ function GatedConnection() {
 
 export default function PenPalDemo() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   return (
-    <AgeGate surfaceName="Letters between women" onDecline={() => navigate(createPageUrl("Ideas"))}>
+    <AgeGate ownerId={user?.id} surfaceName="Letters between women" onDecline={() => navigate(createPageUrl("Ideas"))}>
       <GatedConnection />
     </AgeGate>
   );

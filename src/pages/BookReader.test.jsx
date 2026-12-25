@@ -95,6 +95,24 @@ describe("daily marks at British summer-time midnight", () => {
 });
 
 describe("Ideas-only reader margin preview", () => {
+  it.each([
+    ["reader","CommunityHub","/CommunityHub?surface=library&appearance=calm"],
+    ["reader","Community","/Community?view=library&appearance=calm"],
+    ["different","CommunityHub","/Community"],
+  ])("verifies the owner before returning a library reader to %s from %s", async (id,source,destination) => {
+    api.me.mockResolvedValue({id});
+    const search = "?gutenberg_id=105&appearance=calm&from=community-library";
+    const state = {communityReturn:{source,ownerId:"reader"}};
+    function Destination() { const location = useLocation(); return <p>{location.pathname + location.search}</p>; }
+    render(<MemoryRouter initialEntries={[{pathname:"/BookReader",search,state}]}><Routes>
+      <Route path="/BookReader" element={<BookReader/>}/>
+      <Route path="*" element={<Destination/>}/>
+    </Routes></MemoryRouter>);
+    await screen.findByRole("article", { name:"Controlled book reader" });
+    fireEvent.click(screen.getByRole("button", {name:"Back"}));
+    expect(await screen.findByText(destination)).toBeVisible();
+    expect(api.me).toHaveBeenCalledWith({fresh:true});
+  });
   it("opens an archived club edition in the clean reader and returns to its exact discussion", async () => {
     api.picks.mockImplementation(async (query) => query.pick_key === "archived-a"
       ? [{ ...active, pick_key: "archived-a", active: false }]

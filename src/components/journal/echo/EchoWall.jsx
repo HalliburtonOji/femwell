@@ -12,7 +12,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Waves, HeartHandshake, Users, Ear, Bookmark, Flag, Undo2, Clock } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { checkCommunityOwner } from "@/components/community/communityRooms";
+import { useEchoAccess } from "./useEchoAccess";
 import { submitReport } from "@/components/community/communityReport";
 import { withTimeout } from "@/utils/safeEntity";
 import { computeCycleDay } from "@/hooks/useCycleDay";
@@ -43,21 +43,27 @@ function fadeLabel(echo) {
 }
 
 export default function EchoWall(props) {
-  return <OwnerWall key={props.user?.id} {...props} />;
+  return <EchoBoundary key={props.user?.id} {...props} />;
 }
 
-async function changeEcho(owner, echoId, action, details) {
-  await checkCommunityOwner(owner);
+function EchoBoundary(props) {
+  const { allowed, blocked, check } = useEchoAccess(props.user?.id);
+  if (!allowed) return <p role="status">Check your Community access to open the Echo Wall.</p>;
+  return <OwnerWall {...props} blockedAuthors={new Set([...blocked, ...(props.blockedAuthors || [])])} check={check} />;
+}
+
+async function changeEcho(owner, echoId, action, details, check) {
+  await check();
   const response = await withTimeout(base44.functions.invoke("postEcho", {
     user_id: owner, echo_id: echoId, action, ...details,
   }), 10000, "Update echo");
   const data = response?.data ?? response;
   if (data?.ok !== true || data.error || data.success === false) throw new Error("Update unconfirmed");
-  await checkCommunityOwner(owner);
+  await check();
   return data;
 }
 
-function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = null, blockedAuthors }) {
+function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = null, blockedAuthors, check }) {
   const owner = user?.id;
   const request = useRef(0);
   const pending = useRef(new Set());
@@ -82,13 +88,15 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
     setRaw([]);
     setMyHash(null);
     try {
-      await checkCommunityOwner(owner);
+      await check();
       const hash = await authorHash(owner).catch(() => null);
+      if (current !== request.current) return;
+      await check();
       const rows = await withTimeout(base44.entities.Echo.filter(
         { hidden: false }, "-created_date", 200,
       ), 8000, "Echo Wall");
       if (!Array.isArray(rows)) throw new Error("Echo Wall unavailable");
-      await checkCommunityOwner(owner);
+      await check();
       if (current !== request.current) return;
       const list = rows.filter(row => row?.hidden === false && row.visibility === "all" &&
         typeof row.id === "string" && row.id.trim() && typeof row.author_hash === "string" &&
@@ -98,7 +106,7 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
       setRaw(list);
       for (const row of list) {
         if (hash && row.author_hash === hash && isExpired(row)) {
-          changeEcho(owner, row.id, "retract", { author_hash: hash })
+          changeEcho(owner, row.id, "retract", { author_hash: hash }, check)
             .then(() => forgetMine(row.id, owner)).catch(() => {});
         }
       }
@@ -107,7 +115,7 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
     } finally {
       if (current === request.current) setLoading(false);
     }
-  }, [owner]);
+  }, [owner, check]);
 
   useEffect(() => {
     load();
@@ -137,20 +145,25 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
   };
 
   const handleReact = (echo, kind, field) => runAction(echo, async () => {
-    const result = await changeEcho(owner, echo.id, "react", { field });
+    const result = await changeEcho(owner, echo.id, "react", { field }, check);
     if (result.field !== field || !Number.isSafeInteger(result.count) || result.count < 1) {
       throw new Error("Reaction unconfirmed");
     }
   }, () => markReacted(echo.id, kind, owner));
 
-  const handleReport = echo => runAction(echo, () => submitReport(user, "echo", echo.id, async () => {
-    const response = await base44.functions.invoke("postEcho", {
-      action: "report", user_id: owner, echo_id: echo.id,
+  const handleReport = echo => runAction(echo, async () => {
+    await submitReport(user, "echo", echo.id, async () => {
+      await check();
+      const response = await base44.functions.invoke("postEcho", {
+        action: "report", user_id: owner, echo_id: echo.id,
+      });
+      const data = response?.data ?? response;
+      await check();
+      if (typeof data?.hidden !== "boolean") throw new Error("Report unconfirmed");
+      return data;
     });
-    const data = response?.data ?? response;
-    if (typeof data?.hidden !== "boolean") throw new Error("Report unconfirmed");
-    return data;
-  }), () => {
+    await check();
+  }, () => {
     markReported(echo.id, owner);
     setReportConfirmed(true);
     setRaw(rows => rows.filter(row => row.id !== echo.id));
@@ -158,7 +171,7 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
 
   const handleRetract = echo => {
     if (!myHash || echo.author_hash !== myHash) return;
-    runAction(echo, () => changeEcho(owner, echo.id, "retract", { author_hash: myHash }), () => {
+    runAction(echo, () => changeEcho(owner, echo.id, "retract", { author_hash: myHash }, check), () => {
       forgetMine(echo.id, owner);
       setRaw(rows => rows.filter(row => row.id !== echo.id));
     });

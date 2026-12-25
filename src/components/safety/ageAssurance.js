@@ -7,20 +7,41 @@
 // check) and ALL legal copy — the ToS line, the consent wording, the records kept —
 // are Halli's sign-off as the named accountable person, NOT decided here.
 
-const KEY = "fw_age_18_v1";   // { ok: true, at: ISO }
-
-export function isAdultConfirmed() {
-  try { return !!JSON.parse(window.localStorage.getItem(KEY) || "null")?.ok; }
-  catch { return false; }
+// The older device-wide declaration has no owner. Leave it untouched.
+export function ageKey(ownerId) {
+  return typeof ownerId === "string" && ownerId.trim() ? `fw_age_18_v2:${ownerId}` : null;
 }
-export function adultConfirmedAt() {
-  try { return JSON.parse(window.localStorage.getItem(KEY) || "null")?.at || null; }
+
+export function isAdultConfirmed(ownerId) {
+  return adultConfirmedAt(ownerId) !== null;
+}
+export function adultConfirmedAt(ownerId) {
+  const key = ageKey(ownerId);
+  if (!key) return null;
+  try {
+    const receipt = JSON.parse(window.localStorage.getItem(key));
+    if (receipt?.ok !== true || receipt.ownerId !== ownerId || typeof receipt.at !== "string") return null;
+    return new Date(receipt.at).toISOString() === receipt.at ? receipt.at : null;
+  }
   catch { return null; }
 }
-export function confirmAdult() {
-  try { window.localStorage.setItem(KEY, JSON.stringify({ ok: true, at: new Date().toISOString() })); }
-  catch { /* ignore */ }
+export function confirmAdult(ownerId) {
+  const key = ageKey(ownerId);
+  if (!key) return false;
+  try {
+    const at = new Date().toISOString();
+    window.localStorage.setItem(key, JSON.stringify({ ownerId, ok: true, at }));
+    if (adultConfirmedAt(ownerId) === at) return true;
+  } catch { /* The gate stays closed if storage is unavailable. */ }
+  revokeAdult(ownerId);
+  return false;
 }
-export function revokeAdult() {
-  try { window.localStorage.removeItem(KEY); } catch { /* ignore */ }
+export function revokeAdult(ownerId) {
+  const key = ageKey(ownerId);
+  if (!key) return false;
+  try {
+    window.localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    return window.localStorage.getItem(key) === null;
+  } catch { return false; }
 }

@@ -1,13 +1,14 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Community, { CommunityInner } from "./Community";
 import { qotdForDay } from "@/components/community/communityConfig";
+import { readConnectionPrefs } from "@/components/community/communityRooms";
 import { answeredQotd, markQotd, hasReported, markReported } from "@/components/community/communityAnon";
 
 const api = vi.hoisted(() => ({
-  me: vi.fn(), posts: vi.fn(), preferences: vi.fn(), other: vi.fn(), invoke: vi.fn(),
+  me: vi.fn(), posts: vi.fn(), preferences: vi.fn(), other: vi.fn(), invoke: vi.fn(), answers: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
 vi.mock("@/components/community/communityAnon", async original => ({
@@ -19,7 +20,8 @@ vi.mock("@/api/base44Client", () => ({
     auth: { me: api.me },
     functions: { invoke: api.invoke },
     entities: new Proxy({}, { get: (_, key) => ({
-      filter: key === "CommunityPost" ? api.posts : key === "ConnectionPref" ? api.preferences : api.other,
+      filter: key === "CommunityPost" ? api.posts : key === "ConnectionPref" ? api.preferences :
+        key === "QotdResponse" ? api.answers : api.other,
     }) }),
   },
 }));
@@ -32,6 +34,7 @@ beforeEach(() => {
   api.preferences.mockResolvedValue([{ id: "prefs", user_id: "owner", blocked_hashes: ["blocked"] }]);
   api.other.mockResolvedValue([]);
   api.posts.mockResolvedValue([]);
+  api.answers.mockResolvedValue([]);
   api.invoke.mockResolvedValue({ data: {} });
   window.history.replaceState({}, "", "/Community");
 });
@@ -40,6 +43,53 @@ it("does not share the daily answer marker across accounts", () => {
   markQotd("today", "owner");
   expect(answeredQotd("today", "owner")).toBe(true);
   expect(answeredQotd("today", "another")).toBe(false);
+});
+
+it("accepts only a verified empty settings response and rejects flagged or invalid data", async () => {
+  const valid = {id:"prefs",user_id:"owner",blocked_hashes:[]};
+  for (const bad of [
+    Object.assign([], {failed:true}), Object.assign([], {error:"offline"}),
+    Object.assign([], {ok:false}), Object.assign([], {partial:true}),
+    [{...valid,success:false}], [{...valid,blocked_hashes:[" "]}],
+  ]) {
+    api.preferences.mockResolvedValueOnce(bad);
+    await expect(readConnectionPrefs("owner")).rejects.toThrow("Preferences unavailable");
+  }
+  api.preferences.mockResolvedValue([]);
+  await expect(readConnectionPrefs("owner")).resolves.toBeNull();
+  api.me.mockResolvedValueOnce({id:"owner"}).mockResolvedValueOnce({id:"other"});
+  await expect(readConnectionPrefs("owner")).rejects.toThrow("Account changed");
+});
+
+it.each(["feed","answers"])("withdraws the %s after an account change during a read", async surface => {
+  const row = { id:"public", hidden:false, author_hash:"member", body:"Old account line",
+    room:"lounge", prompt_day:qotdForDay().day };
+  let finish;
+  if (surface === "answers") markQotd(row.prompt_day, "owner");
+  const read = surface === "feed" ? api.posts : api.answers;
+  read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<MemoryRouter><CommunityInner ownerId="owner" initialView={surface === "feed" ? "lounge" : "qotd"} /></MemoryRouter>);
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  api.me.mockResolvedValue({ id:"different" });
+  await act(async () => { finish([row]); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("settings couldn’t load");
+  expect(screen.queryByText(row.body)).toBeNull();
+});
+
+it("shows only public, current-day answers by visible authors", async () => {
+  const row = { id:"public", hidden:false, author_hash:"member", body:"A public answer", prompt_day:qotdForDay().day };
+  markQotd(row.prompt_day,"owner");
+  localStorage.setItem("fw_cm_hidden_authors",JSON.stringify(["hidden"]));
+  localStorage.setItem("fw_cm_muted_words",JSON.stringify(["muted"]));
+  const extras = [
+    { author_hash:"blocked" }, { author_hash:"hidden" }, { author_hash:null }, { hidden:true },
+    { status:"held" }, { club:"private" }, { visibility:"private" }, { prompt_day:"old" },
+    { expires_at:"2001-01-01" }, { body:"MUTED line" },
+  ].map((change,i) => ({ ...row, id:String(i), body:"Other answer " + i, ...change }));
+  api.answers.mockResolvedValue([row,...extras]);
+  render(<MemoryRouter><CommunityInner ownerId="owner" initialView="qotd" /></MemoryRouter>);
+  expect(await screen.findByText(row.body)).toBeVisible();
+  for (const other of extras) expect(screen.queryByText(other.body)).toBeNull();
 });
 
 it.each([
@@ -106,7 +156,10 @@ it("retains the answer after rejection and only opens the room after confirmatio
   fireEvent.click(share);
   expect(await screen.findByRole("alert")).toHaveTextContent("Your words are still here");
   expect(draft).toHaveValue("A neighbour’s kindness");
-  api.invoke.mockResolvedValueOnce({ data: { ok: true, response: { id: "answer" } } });
+  api.invoke.mockImplementationOnce(async (_, payload) => {
+    api.answers.mockResolvedValueOnce([{ ...payload, id: "answer", hidden: false }]);
+    return { data: { ok: true, response: { id: "answer" } } };
+  });
   fireEvent.click(share);
   expect(await screen.findByText(/You answered/)).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
@@ -170,7 +223,7 @@ it("keeps the daily answer visible despite a report on a post with the same ID",
   const { day } = qotdForDay();
   markQotd(day, "owner");
   markReported("same", "owner", "post");
-  api.other.mockResolvedValue([{ id: "same", prompt_day: day, author_hash: "another", body: "Daily answer" }]);
+  api.answers.mockResolvedValue([{ id: "same", prompt_day: day, author_hash: "another", body: "Daily answer", hidden: false }]);
   render(<MemoryRouter><CommunityInner initialView="qotd" ownerId="owner" /></MemoryRouter>);
   expect(await screen.findByText("Daily answer")).toBeVisible();
 });

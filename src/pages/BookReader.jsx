@@ -5,6 +5,7 @@ import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { createPageUrl } from "@/utils";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { loadBookClubPick } from "@/components/community/bookClubConfig";
+import { checkCommunityOwner } from "@/components/community/communityRooms";
 import { base44 } from "@/api/base44Client";
 import DailyStoryReader from "@/components/lifestyle/DailyStoryReader";
 import ChapterEndCard from "@/components/community/ChapterEndCard";
@@ -176,15 +177,37 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   const { state } = useLocation();
   const route = new URLSearchParams(routeSearch);
   const clubOrigin = route.get("from") === "community-bookclub";
+  const libraryOrigin = route.get("from") === "community-library";
   const requestedClubPick = clubOrigin ? (route.get("club_pick") || "") : null;
   // The folio is the one current visual ground, including older direct links.
   // Keep the older chapter-reached progress contract on those unflagged links:
   // presentation must not silently change when a chapter counts as read.
   const ideasLifestyleOrigin = route.get("from") === "lifestyle-ideas";
-  const cleanPreview = ideasPreview || (route.get("appearance") === "calm" && (route.get("from") === "lifestyle-main" || ideasLifestyleOrigin || clubOrigin));
+  const cleanPreview = ideasPreview || (route.get("appearance") === "calm" && (route.get("from") === "lifestyle-main" || ideasLifestyleOrigin || clubOrigin || libraryOrigin));
   const cleanAppearance = true;
+  const returning = useRef(false);
+  useEffect(() => () => { returning.current = false; }, []);
+  const returnToCommunity = async () => {
+    if (returning.current) return;
+    returning.current = true;
+    const origin = state?.communityReturn;
+    if (origin) {
+      try {
+        await checkCommunityOwner(origin.ownerId);
+      } catch {
+        if (returning.current) navigate("/Community", { replace: true });
+        return;
+      }
+    }
+    if (!returning.current) return;
+    const hub = origin?.source === "CommunityHub";
+    const path = hub ? "/CommunityHub?surface=library" : "/Community?view=library";
+    const club = clubOrigin ? `view=bookclub${requestedClubPick ? `&pick=${encodeURIComponent(requestedClubPick)}` : ""}` : "";
+    const target = clubOrigin ? (hub ? `${path}&${club}` : `/Community?${club}`) : path;
+    navigate(`${target}&appearance=calm`, { replace: true });
+  };
   const returnToLifestyle = () => {
-    if (clubOrigin) navigate(createPageUrl(`Community?view=bookclub${requestedClubPick ? `&pick=${encodeURIComponent(requestedClubPick)}` : ""}&appearance=calm`));
+    if (clubOrigin || libraryOrigin) returnToCommunity();
     else if (route.get("via") === "saved") {
       const tab = ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(route.get("saved_tab")) ? route.get("saved_tab") : "LIFESTYLE";
       const origin = ideasLifestyleOrigin ? "lifestyle-ideas" : route.get("from") === "lifestyle-main" ? "lifestyle-main" : "saved";

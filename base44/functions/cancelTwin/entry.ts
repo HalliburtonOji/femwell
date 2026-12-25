@@ -28,18 +28,30 @@ Deno.serve(async (req) => {
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!twin_hash || !pair_id) return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
+  if (typeof twin_hash !== 'string' || !twin_hash.trim() || typeof pair_id !== 'string' || !pair_id.trim()) {
+    return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
+  }
 
   const sb = base44.asServiceRole;
-  const pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get').catch(() => null);
-  if (!pair) return Response.json({ ok: true, gone: true });
+  const unavailable = () => Response.json({ error: 'Cancellation unconfirmed' }, { status: 503 });
+  let pair;
+  try {
+    pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get');
+  } catch (error: any) {
+    if (error?.status === 404 || error?.response?.status === 404) return Response.json({ ok: true, pair_id, gone: true });
+    return unavailable();
+  }
+  if (pair?.id !== pair_id || pair.error || pair.ok === false || pair.success === false) return unavailable();
   if (pair.a_hash !== twin_hash && pair.b_hash !== twin_hash) {
     return Response.json({ error: 'Not your pairing' }, { status: 403 });
   }
   // Only a still-pending search can be cancelled here.
-  if (pair.status !== 'pending') return Response.json({ ok: true, status: pair.status });
+  if (pair.status !== 'pending') return Response.json({ ok: true, pair_id, status: pair.status });
+  if (pair.a_hash !== twin_hash || pair.b_hash) return unavailable();
 
-  const okAbandon = await withTimeout(sb.entities.TwinPair.update(pair_id, { status: 'abandoned' }), 6000, 'update').then(() => true).catch(() => false);
-  if (!okAbandon) return Response.json({ error: 'Write failed' }, { status: 500 });
-  return Response.json({ ok: true, status: 'abandoned' });
+  const updated = await withTimeout(sb.entities.TwinPair.update(pair_id, { status: 'abandoned' }), 6000, 'update').catch(() => null);
+  if (!updated || updated.error || updated.ok === false || updated.success === false) return unavailable();
+  const after = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get').catch(() => null);
+  if (after?.id !== pair_id || after.a_hash !== twin_hash || after.b_hash || after.status !== 'abandoned') return unavailable();
+  return Response.json({ ok: true, pair_id, status: 'abandoned' });
 });

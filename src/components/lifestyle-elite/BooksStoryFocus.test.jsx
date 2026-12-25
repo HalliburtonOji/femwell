@@ -1,6 +1,9 @@
 import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+const checkOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/components/community/communityRooms", () => ({ checkCommunityOwner: checkOwner }));
+vi.mock("@/api/base44Client", () => ({ base44: { entities: {}, auth: {}, functions: {} } }));
 const state = vi.hoisted(() => ({ load: vi.fn(), local: vi.fn(), add: vi.fn(), status: vi.fn(), club: vi.fn(), reached: vi.fn(), pos: null, monthSet: null }));
 vi.mock("@/lib/app-params", () => ({ appParams: { appId: null, token: null, fromUrl: "" } }));
 vi.mock("@/components/community/bookshelf", () => ({ loadShelf: state.load, readLocal: state.local, addBook: state.add, setStatus: state.status }));
@@ -51,7 +54,25 @@ it("uses the actual club edition in scheduling and withholds unreached prompts",
   fireEvent.click(screen.getByRole("button",{name:/Plan the club’s checkpoints/})); expect(schedule).toHaveBeenCalledWith({club:pick});
 });
 it("shows the actual checkpoint prompt only once the reader reached it", async () => {
-  state.reached.mockReturnValue(0); render(<BooksStoryFocus/>); expect(await screen.findByText("SECRET QUESTION")).toBeVisible();
+  state.reached.mockReturnValue(0); render(<BooksStoryFocus userId="alice"/>); expect(await screen.findByText("SECRET QUESTION")).toBeVisible();
+  expect(state.reached).toHaveBeenCalledWith("actual", "alice");
+});
+it("hides the previous reader’s prompt immediately and rechecks the owner on return", async () => {
+  state.reached.mockImplementation((key, userId) => userId === "alice" ? 0 : -1);
+  const { rerender } = render(<BooksStoryFocus userId="alice"/>);
+  expect(await screen.findByText("SECRET QUESTION")).toBeVisible();
+  rerender(<BooksStoryFocus userId="bob"/>);
+  expect(screen.queryByText("SECRET QUESTION")).toBeNull();
+  await waitFor(() => expect(state.reached).toHaveBeenCalledWith("actual", "bob"));
+  expect(screen.queryByText("SECRET QUESTION")).toBeNull();
+  state.reached.mockReturnValue(0);
+  await act(async () => window.dispatchEvent(new CustomEvent("fw_club_checkpoint_changed", {
+    detail: { userId: "bob", pickKey: "actual" },
+  })));
+  expect(screen.getByText("SECRET QUESTION")).toBeVisible();
+  checkOwner.mockRejectedValueOnce(new Error("Account changed"));
+  await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  expect(screen.queryByText("SECRET QUESTION")).toBeNull();
 });
 it("keeps the previous selected shelf status during a pending write and retains it on error before retry", async () => {
   const gate=deferred(); state.status.mockReturnValueOnce(gate.promise);

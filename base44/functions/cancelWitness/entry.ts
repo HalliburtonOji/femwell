@@ -6,7 +6,7 @@
 // already responded, or once the 2h window has closed.
 //
 // Body: { user_id, request_id, writer_hash }
-// Returns: { ok } | { error }
+// Returns: { ok, deleted } | { ok, alreadyGone } | { error }
 
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
 
@@ -31,12 +31,22 @@ Deno.serve(async (req) => {
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!request_id || !writer_hash) {
+  if (typeof request_id !== 'string' || !request_id.trim() || typeof writer_hash !== 'string' || !writer_hash.trim()) {
     return Response.json({ error: 'request_id + writer_hash required' }, { status: 400 });
   }
 
   const sb = base44.asServiceRole;
-  const row = await withTimeout(sb.entities.WitnessRequest.get(request_id), 2500, 'get').catch(() => null);
+  const read = async () => {
+    try {
+      const record = await withTimeout(sb.entities.WitnessRequest.get(request_id), 2500, 'get');
+      if (record?.id === request_id && !record.error && record.ok !== false && record.success !== false) return record;
+    } catch (error: any) {
+      if (error?.status === 404 || error?.response?.status === 404) return null;
+    }
+    return undefined;
+  };
+  const row = await read();
+  if (row === undefined) return Response.json({ error: 'Read unconfirmed' }, { status: 503 });
   if (!row) return Response.json({ ok: true, alreadyGone: true });
   if (me.role !== 'admin' && row.writer_hash !== writer_hash) {
     return Response.json({ error: 'Not your request' }, { status: 403 });
@@ -49,6 +59,14 @@ Deno.serve(async (req) => {
     return Response.json({ error: 'window-closed' }, { status: 409 });
   }
 
-  await withTimeout(sb.entities.WitnessRequest.delete(request_id), 6000, 'delete').catch(() => {});
-  return Response.json({ ok: true });
+  try {
+    const receipt = await withTimeout(sb.entities.WitnessRequest.delete(request_id), 6000, 'delete');
+    if (receipt === false || receipt?.error || receipt?.ok === false || receipt?.success === false) {
+      return Response.json({ error: 'Delete unconfirmed' }, { status: 503 });
+    }
+  } catch {
+    return Response.json({ error: 'Delete unconfirmed' }, { status: 503 });
+  }
+  if (await read() !== null) return Response.json({ error: 'Delete unconfirmed' }, { status: 503 });
+  return Response.json({ ok: true, deleted: true });
 });

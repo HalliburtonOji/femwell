@@ -38,31 +38,54 @@ Deno.serve(async (req) => {
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
-  if (!twin_hash || !pair_id) return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
+  if (typeof twin_hash !== 'string' || !twin_hash.trim() || typeof pair_id !== 'string' || !pair_id.trim()) {
+    return Response.json({ error: 'twin_hash + pair_id required' }, { status: 400 });
+  }
 
   const sb = base44.asServiceRole;
-  const pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get').catch(() => null);
-  if (!pair) return Response.json({ ok: true, gone: true });
+  const unavailable = () => Response.json({ error: 'Pairing unavailable' }, { status: 503 });
+  let pair;
+  try {
+    pair = await withTimeout(sb.entities.TwinPair.get(pair_id), 2500, 'get');
+  } catch (error: any) {
+    if (error?.status === 404 || error?.response?.status === 404) return Response.json({ ok: true, pair_id, gone: true });
+    return unavailable();
+  }
+  if (pair?.id !== pair_id || pair.error || pair.ok === false || pair.success === false) return unavailable();
   if (pair.a_hash !== twin_hash && pair.b_hash !== twin_hash) {
     return Response.json({ error: 'Not your pairing' }, { status: 403 });
   }
 
-  const nowISO = new Date().toISOString();
   let status = pair.status;
-  const currentDay = dayFromStart(pair.start_date);
-  if (status === 'active' && currentDay >= TWIN_DAYS && (pair.archive_at || '') <= nowISO) {
-    await withTimeout(sb.entities.TwinPair.update(pair.id, { status: 'archived' }), 6000, 'update').catch(() => {});
-    status = 'archived';
-  }
+  if (status === 'abandoned') return Response.json({ ok: true, pair_id, gone: true });
   if (status === 'pending') {
-    return Response.json({ ok: true, status, day: 0, currentDay: 0, paired: false, mine: null, twin: null, twinAnswered: false });
+    if (pair.a_hash !== twin_hash || pair.b_hash) return unavailable();
+    return Response.json({ ok: true, pair_id, status, day: 0, currentDay: 0, paired: false, mine: null, twin: null, twinAnswered: false });
+  }
+  if (!['active', 'archived'].includes(status) || !pair.a_hash || !pair.b_hash || pair.a_hash === pair.b_hash) {
+    return unavailable();
+  }
+  const nowISO = new Date().toISOString();
+  const currentDay = dayFromStart(pair.start_date);
+  if (!Number.isInteger(currentDay) || currentDay < 1) return unavailable();
+  if (status === 'active' && currentDay >= TWIN_DAYS && (pair.archive_at || '') <= nowISO) {
+    const updated = await withTimeout(sb.entities.TwinPair.update(pair.id, { status: 'archived' }), 6000, 'update').catch(() => null);
+    if (updated?.id !== pair_id || updated.status !== 'archived') return unavailable();
+    status = 'archived';
   }
 
   const otherHash = pair.a_hash === twin_hash ? pair.b_hash : pair.a_hash;
   // Which day to read — never a future day.
   const wantDay = Math.max(1, Math.min(currentDay, Number(day) || currentDay));
 
-  const rows = await withTimeout(sb.entities.TwinEntry.filter({ pair_id }, undefined, 200), 2500, 'filter').catch(() => []);
+  const rows = await withTimeout(sb.entities.TwinEntry.filter({ pair_id }, undefined, 200), 2500, 'filter').catch(() => null);
+  if (!Array.isArray(rows) || rows.length >= 200 || rows.some((row: any) =>
+    row?.pair_id !== pair_id || ![twin_hash, otherHash].includes(row.author_hash) ||
+    !Number.isInteger(row.day) || row.day < 1 || row.day > TWIN_DAYS || typeof row.body !== 'string')) {
+    return unavailable();
+  }
+  const todayRows = rows.filter((row: any) => row.day === wantDay);
+  if (new Set(todayRows.map((row: any) => row.author_hash)).size !== todayRows.length) return unavailable();
   const mineRow = rows.find((r: any) => r.author_hash === twin_hash && Number(r.day) === wantDay) || null;
   const twinRow = rows.find((r: any) => r.author_hash === otherHash && Number(r.day) === wantDay) || null;
 
@@ -73,7 +96,7 @@ Deno.serve(async (req) => {
   const twinAnswered = mineWritten && !!(twinRow && (twinRow.body || '').trim());
 
   return Response.json({
-    ok: true, status, day: wantDay, currentDay, paired: true,
+    ok: true, pair_id, status, day: wantDay, currentDay, paired: true,
     mine: mineRow ? { day: wantDay, body: mineRow.body || '', prompt_key: mineRow.prompt_key || null } : null,
     twin: (mineWritten && twinAnswered) ? { day: wantDay, body: twinRow.body || '', prompt_key: twinRow.prompt_key || null } : null,
     twinAnswered,

@@ -60,9 +60,12 @@ Deno.serve(async (req) => {
   if (active >= STRIKE_LIMIT) return Response.json({ ok: true, removed: true });
 
   // If they already hold one in flight (matched/opened), hand that back — no hoarding.
-  const mine = await withTimeout(sb.entities.WitnessRequest.filter({ receiver_hash }, '-matched_at', 50), 2500, 'filter').catch(() => []);
-  const inFlight = mine.find((r: any) => (r.status === 'matched' || r.status === 'opened') && !r.hidden && (r.expires_at || '') > nowISO);
+  const mine = await withTimeout(sb.entities.WitnessRequest.filter({ receiver_hash }, '-matched_at', 50), 2500, 'filter').catch(() => null);
+  if (!Array.isArray(mine)) return Response.json({ error: 'Read unconfirmed' }, { status: 503 });
+  const inFlight = mine.find((r: any) => r.receiver_hash === receiver_hash && (r.status === 'matched' || r.status === 'opened') && !r.hidden && (r.expires_at || '') > nowISO);
   if (inFlight) {
+    // The reporting receiver must never reopen this handoff while moderation is pending.
+    if (inFlight.report_count > 0) return Response.json({ ok: true, reported: true });
     return Response.json({ ok: true, request: shape(inFlight), rerouted: !!inFlight.rerouted_from_hash });
   }
 
@@ -120,10 +123,10 @@ Deno.serve(async (req) => {
   // If a concurrent claimer won (last-write-wins left a different receiver_hash),
   // don't hand this receiver an entry that's now someone else's — return empty.
   const after = await withTimeout(sb.entities.WitnessRequest.get(live.id), 2500, 'get').catch(() => null);
-  if (after && after.receiver_hash !== receiver_hash) {
+  if (!after || after.receiver_hash !== receiver_hash || after.hidden || after.report_count > 0) {
     return Response.json({ ok: true, empty: true });
   }
-  return Response.json({ ok: true, request: shape(after || { ...live, ...patch }), rerouted: pick.reroute });
+  return Response.json({ ok: true, request: shape(after), rerouted: pick.reroute });
 });
 
 // Only the fields a receiver needs to read + respond. entry_ciphertext IS included

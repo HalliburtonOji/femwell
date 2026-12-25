@@ -27,6 +27,7 @@
 // untouched.
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
 import { MessageCircle, Mail, Lock, ShieldCheck, Users, Heart, Feather, Check, Clock, MapPinOff,
   Ban, Flag, SlidersHorizontal, BookOpen, Sparkles, Waves, Coffee, Gamepad2, Star, HandHeart, Library } from "lucide-react";
 import { createPageUrl } from "@/utils";
@@ -299,8 +300,9 @@ function CommunityRedesign() {
 
 export default function CommunityV4Demo() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   return (
-    <AgeGate surfaceName="the Community" onDecline={() => navigate(createPageUrl("Ideas"))}>
+    <AgeGate ownerId={user?.id} surfaceName="the Community" onDecline={() => navigate(createPageUrl("Ideas"))}>
       <CommunityRedesign />
     </AgeGate>
   );

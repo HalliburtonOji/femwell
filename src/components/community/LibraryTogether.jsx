@@ -14,19 +14,22 @@
 // Safety = calm on the surface: discussion rides the moderated CommunityPost path
 // (report/block in the "…" menu, background screening); every text input is crisis-checked.
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useContext } from "react";
 import {
   ChevronLeft, BookOpen, Plus, MessageCircle, X, BookMarked, Heart, Search, Loader, Users, ShieldCheck, EyeOff,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { T, SERIF, UI, Eyebrow, Script, Hand, PAPER_BG, useEditorialFonts } from "@/components/journal/Editorial";
 import { CornerSprig, FlowerGlyph, cwOf } from "@/components/brand/flora";
-import { loadBookClubPick, clubReached } from "@/components/community/bookClubConfig";
+import { loadBookClubPick } from "@/components/community/bookClubConfig";
+import { useClubCheckpoint } from "./useClubCheckpoint";
+import { checkCommunityOwner } from "./communityRooms";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { cohortReachedCount } from "@/components/community/readingActivity";
 import { loadShelf, readLocal, bookKey, addBook, setStatus as setShelfStatusRemote, removeBook } from "@/components/community/bookshelf";
-import { communityHash, botanicalAlias } from "@/components/community/communityAnon";
+import { communityHash, botanicalAlias, hasReported, markReported } from "@/components/community/communityAnon";
+import { CommunitySafetyContext } from "./CommunitySafetyContext";
 import { MOOD_SHELVES, readProgress, setReadProgress, progressLabel, joinBuddyRead, buddiesFor, reportBuddy, parseBuddyNote } from "@/components/community/libraryExtras";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { confirmedReport } from "./communityReport";
@@ -159,8 +162,8 @@ export function AddBookSheet({ onClose, onAdded, userId }) {
   );
 }
 
-function ShelfBook({ book, onStatus, onTalk, onRead, onRemove, onBuddy, busy }) {
-  const pct = book.status === "reading" ? readProgress(book.key) : 0;
+function ShelfBook({ book, ownerId, onStatus, onTalk, onRead, onRemove, onBuddy, busy }) {
+  const pct = book.status === "reading" ? readProgress(book.key, ownerId) : 0;
   return (
     <div style={{ display: "flex", gap: 12, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "12px 13px", marginBottom: 10 }}>
       <BookCover title={book.title} />
@@ -198,11 +201,15 @@ const bookKeyOf = bookKey;
 // Deeper talk routes to the fully-moderated readers' corner. ──
 function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
   useScrollLock();
+  const { ready, blocked, ownerId } = useContext(CommunitySafetyContext);
+  const allowed = ready && ownerId && user?.id === ownerId;
   const bk = bookKeyOf(book);
-  const [buddies, setBuddies] = useState(null);
+  const [rows, setRows] = useState(null);
+  const sequence = useRef(0);
+  const pending = useRef(null);
   const [joined, setJoined] = useState(false);
   const [note, setNote] = useState("");
-  const [pct, setPct] = useState(() => readProgress(bk));
+  const [pct, setPct] = useState(() => readProgress(bk, ownerId));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [reveal, setReveal] = useState({});   // note id -> revealed despite spoiler gate
@@ -211,33 +218,64 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
   const [reportError, setReportError] = useState(null);
   const [notice, setNotice] = useState("");
 
-  const load = useCallback(async () => { setBuddies(await buddiesFor(bk)); }, [bk]);
-  useEffect(() => { load(); }, [load]);
+  const load = useCallback(async () => {
+    const request = ++sequence.current;
+    setRows(null);
+    if (!allowed) return;
+    try {
+      const result = await buddiesFor(bk, ownerId);
+      if (request === sequence.current) setRows(result);
+    } catch {
+      if (request === sequence.current) setRows(false);
+    }
+  }, [bk, ownerId, allowed]);
+  useEffect(() => { load(); return () => { sequence.current++; }; }, [load]);
+  const readFilter = key => {
+    try {
+      const list = JSON.parse(localStorage.getItem(key));
+      return Array.isArray(list) ? list.filter(item => typeof item === "string" && item.trim()) : [];
+    } catch { return []; }
+  };
+  const hidden = new Set(readFilter("fw_cm_hidden_authors"));
+  const muted = readFilter("fw_cm_muted_words").map(word => word.toLowerCase());
+  const buddies = rows && rows.filter(row => row?.id && row.book_key === bk && row.hidden === false &&
+    typeof row.author_hash === "string" && row.author_hash.trim() &&
+    !blocked.has(row.author_hash) && !hidden.has(row.author_hash) &&
+    !hasReported(row.id, ownerId, "buddy") && !reported.has(row.id) &&
+    !row.private && !row.is_private && (!row.visibility || row.visibility === "public") &&
+    (!row.status || row.status === "visible") && (!row.expires_at || Date.parse(row.expires_at) > Date.now()) &&
+    typeof row.note === "string" && !muted.some(word => row.note.toLowerCase().includes(word)));
 
   const activeN = Array.isArray(buddies)
     ? new Set(buddies.filter((b) => Date.now() - new Date(b.created_date || b.created_at || 0).getTime() <= 30 * 864e5).map((b) => b.author_hash)).size
     : 0;
 
   const join = async () => {
-    if (busy) return;
+    if (busy || !allowed || !myHash) return;
     setBusy(true); setErr("");
-    setReadProgress(bk, pct);
-    const r = await joinBuddyRead(user, bk, book.title, { hash: myHash, name: myHash ? botanicalAlias(myHash) : "A reader" }, note, pct);
+    const r = await joinBuddyRead(user, bk, book.title, { hash: myHash, name: botanicalAlias(myHash) }, note, pct, pending.current);
     setBusy(false);
     if (r?.intercept) { onClose?.(); return; }
-    if (r?.error) { setErr("Couldn't join just now — try again in a moment."); return; }
+    if (!r?.ok) {
+      pending.current = r?.receipt || pending.current;
+      setErr("We couldn’t confirm your place. Your words are still here. Try again.");
+      return;
+    }
+    pending.current = null;
+    setReadProgress(bk, pct, ownerId);
     if (r?.note_held) setNotice("You're in — your note couldn't be added, so we've left it off. Let's keep it kind.");
     setJoined(true); setNote(""); load();
   };
   const report = async (row) => {
-    if (reporting || reported.has(row.id)) return;
+    if (!allowed || reporting || reported.has(row.id)) return;
     setReporting(row.id);
     setReportError(null);
     try {
       const result = await reportBuddy(user, row.id);
       if (!confirmedReport(result, row.id)) throw new Error();
+      markReported(row.id, ownerId, "buddy");
       setReported((s) => new Set(s).add(row.id));
-      load();
+      setNotice("Your report was saved. This note is hidden for you.");
     } catch {
       setReportError(row.id);
     } finally {
@@ -245,6 +283,7 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
     }
   };
 
+  if (!allowed) return null;
   return (
     <>
       <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(20,14,8,0.42)" }} />
@@ -254,7 +293,7 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
           <div style={{ minWidth: 0 }}>
             <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontWeight: 700, fontSize: 18, color: T.ink, lineHeight: 1.15 }}>{book.title}</div>
             <div style={{ display: "inline-flex", alignItems: "center", gap: 5, fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted, marginTop: 2 }}>
-              <Users size={12} color={cwOf("sage").petal} /> {activeN <= 0 ? "Be the first buddy here" : activeN < 4 ? "a few women are reading this too" : "several women are reading this too"}
+              <Users size={12} color={cwOf("sage").petal} /> {buddies && (activeN <= 0 ? "Be the first buddy here" : activeN < 4 ? "a few women are reading this too" : "several women are reading this too")}
             </div>
           </div>
         </div>
@@ -265,12 +304,18 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
             <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.ink }}>Where you are</span>
             <span style={{ fontFamily: UI, fontSize: 11.5, color: cwOf("sage").petal, fontWeight: 700 }}>{progressLabel(pct)}{pct > 0 && pct < 100 ? ` · ${pct}%` : ""}</span>
           </div>
-          <input type="range" min={0} max={100} step={5} value={pct} onChange={(e) => { const v = Number(e.target.value); setPct(v); setReadProgress(bk, v); }} style={{ width: "100%", accentColor: cwOf("sage").petal }} />
+          <input aria-label="Reading progress" type="range" min={0} max={100} step={5} value={pct} disabled={busy} onChange={(e) => {
+            const value = Number(e.target.value);
+            pending.current = null;
+            setPct(value);
+            setReadProgress(bk, value, ownerId);
+          }} style={{ width: "100%", accentColor: cwOf("sage").petal }} />
           <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 4 }}>Just for you, on this phone — it keeps others' notes spoiler-safe.</div>
         </div>
 
         {/* buddy notes — veiled if from someone further in than you (spoiler-safe) */}
         {buddies === null && <Hand size={14} color={T.muted}>Finding your buddies…</Hand>}
+        {buddies === false && <p role="alert">We couldn’t load reading buddies. <button onClick={load}>Try again</button></p>}
         {buddies && buddies.filter((b) => (b.note || "").trim()).length === 0 && (
           <Hand size={14} color={T.muted}>No buddy notes yet. Leave the first — a line about where you are or what you're feeling.</Hand>
         )}
@@ -304,20 +349,20 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
         {notice && (
           <div style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${cwOf("sage").petal}12`, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "9px 11px", margin: "6px 0 10px" }}>
             <ShieldCheck size={14} color={cwOf("sage").petal} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.4 }}>{notice}</span>
+            <span role="status" style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.4 }}>{notice}</span>
           </div>
         )}
 
         {/* join / leave a note */}
         {!joined ? (
           <>
-            <textarea value={note} onChange={(e) => { setNote(e.target.value); if (err) setErr(""); }} maxLength={240} placeholder="Optional — a line about where you are, no spoilers past your point…" style={{ width: "100%", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "10px 12px", fontFamily: SERIF, fontSize: 16, minHeight: 60, resize: "none", boxSizing: "border-box", marginTop: 6 }} />
-            {err && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>{err}</div>}
+            <textarea disabled={busy} value={note} onChange={(e) => { pending.current = null; setNote(e.target.value); if (err) setErr(""); }} maxLength={240} placeholder="Optional — a line about where you are, no spoilers past your point…" style={{ width: "100%", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "10px 12px", fontFamily: SERIF, fontSize: 16, minHeight: 60, resize: "none", boxSizing: "border-box", marginTop: 6 }} />
+            {err && <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>{err}</div>}
             <div style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${cwOf("sage").petal}12`, border: `1px solid ${T.paperDeep}`, borderRadius: 9, padding: "8px 10px", margin: "10px 0" }}>
               <ShieldCheck size={14} color={cwOf("sage").petal} style={{ flexShrink: 0, marginTop: 1 }} />
               <span style={{ fontFamily: UI, fontSize: 11.5, color: T.inkSoft, lineHeight: 1.4 }}>You're anonymous here too. Your note is tagged with your progress so no one's spoiled. Deeper chat lives in the moderated readers' corner.</span>
             </div>
-            <button disabled={busy} onClick={join} style={{ width: "100%", background: cwOf("sage").petal, color: "#fff", border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>{busy ? "Joining…" : "I'm reading this too"}</button>
+            <button disabled={busy || !myHash} onClick={join} style={{ width: "100%", background: cwOf("sage").petal, color: "#fff", border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>{busy ? "Joining…" : "I'm reading this too"}</button>
           </>
         ) : (
           <div style={{ textAlign: "center", padding: "6px 0 2px" }}>
@@ -335,10 +380,11 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
 export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   useEditorialFonts();
   const navigate = useNavigate();
+  const location = useLocation();
   const [shelf, setShelf] = useState([]);            // {key,title,author,gutenberg_id,status,cover_hint,_row}
   const [addOpen, setAddOpen] = useState(false);
   const [filter, setFilter] = useState("all");
-  const [cohort, setCohort] = useState(undefined);   // season's-read cohort (k-floored)
+  const [cohortResult, setCohort] = useState(null);
   const [myHash, setMyHash] = useState(null);
   const [buddyBook, setBuddyBook] = useState(null);  // book whose buddy-read sheet is open
   const [mood, setMood] = useState(MOOD_SHELVES[0].key);
@@ -347,6 +393,9 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   const owner = useRef({ id: uid, generation: 0 });
   if (owner.current.id !== uid) owner.current = { id: uid, generation: owner.current.generation + 1 };
   const [pick, setPick] = useState(null);
+  const reached = useClubCheckpoint(pick?.pick_key, uid);
+  const cohort = cohortResult?.uid === uid && cohortResult?.pick === pick && cohortResult?.reached === reached
+    ? cohortResult.count : reached === null || !pick?.gutenberg_id ? null : undefined;
   const [clubError, setClubError] = useState("");
   const [clubLoading, setClubLoading] = useState(true);
   const [shelfLoading, setShelfLoading] = useState(true);
@@ -358,12 +407,21 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   const clubSequence = useRef(0);
   const refreshClub = useCallback(async () => {
     const sequence = ++clubSequence.current; setClubLoading(true); setClubError("");
-    try { const next = await loadBookClubPick(); if (sequence === clubSequence.current) setPick(next); }
+    try {
+      const next = await loadBookClubPick();
+      await checkCommunityOwner(uid);
+      if (sequence === clubSequence.current) setPick(next);
+    }
     catch { if (sequence === clubSequence.current) setClubError("Couldn't refresh the club. Try again."); }
     finally { if (sequence === clubSequence.current) setClubLoading(false); }
-  }, []);
+  }, [uid]);
   useEffect(() => { refreshClub(); return () => { clubSequence.current++; }; }, [refreshClub]);
-  useEffect(() => { let a = true; communityHash(uid).then((h) => { if (a) setMyHash(h); }).catch(() => {}); return () => { a = false; }; }, [uid]);
+  useEffect(() => {
+    let active = true;
+    setMyHash(null);
+    communityHash(uid).then(hash => { if (active) setMyHash(hash); }).catch(() => {});
+    return () => { active = false; };
+  }, [uid]);
 
   // load the shelf: UserBook (synced) + local fallback + migrate local-only up (bookshelf.js)
   const refreshShelf = useCallback(async () => {
@@ -384,18 +442,32 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   }, [uid, refreshShelf]);
   useEffect(() => {
     let alive = true;
-    setCohort(undefined);
-    if (!pick?.gutenberg_id) return () => { alive = false; };
-    const at = Math.max(0, clubReached(pick.pick_key));
-    cohortReachedCount(String(pick.gutenberg_id), at).then((n) => { if (alive) setCohort(typeof n === "number" ? n : null); }).catch(() => { if (alive) setCohort(null); });
+    setCohort(null);
+    if (!pick?.gutenberg_id || reached === null) return () => { alive = false; };
+    const refresh = async () => {
+      try {
+        const count = await cohortReachedCount(String(pick.gutenberg_id), Math.max(0, reached));
+        await checkCommunityOwner(uid);
+        if (alive) setCohort({ uid, pick, reached, count: typeof count === "number" ? count : null });
+      } catch {
+        if (alive) setCohort({ uid, pick, reached, count: null });
+      }
+    };
+    refresh();
     return () => { alive = false; };
-  }, [pick?.pick_key, pick?.gutenberg_id]);
+  }, [pick, reached, uid]);
 
   const talk = useCallback((book) => {
     const id = book.gutenberg_id || slug(book.title);
     onOpenCorner?.(dailyReadClubKey(id), book.title);   // the moderated readers' corner
   }, [onOpenCorner]);
-  const read = useCallback((book) => { if (book.gutenberg_id) navigate(createPageUrl(`BookReader?gutenberg_id=${book.gutenberg_id}`)); }, [navigate]);
+  const read = useCallback(book => {
+    if (!book.gutenberg_id) return;
+    const source = location.pathname === "/CommunityHub" ? "CommunityHub" : "Community";
+    navigate(createPageUrl(`BookReader?gutenberg_id=${encodeURIComponent(book.gutenberg_id)}&appearance=calm&from=community-library`), {
+      state: { communityReturn: { ownerId: uid, source } },
+    });
+  }, [navigate, location.pathname, uid]);
   const changeShelf = async (key, action) => {
     if (pending.current.has(key)) return false;
     const generation = owner.current.generation;
@@ -447,8 +519,8 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-            <button onClick={() => navigate(createPageUrl("Lifestyle?tab=books"))} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "8px 12px", border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.inkSoft, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><BookOpen size={13} /> Your reading corner</button>
-            <button onClick={() => onNav?.("bookclub")} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "10px 15px", border: "none", background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" }}><BookMarked size={14} /> The book club</button>
+            <button onClick={() => navigate(createPageUrl("Lifestyle?section=books"))} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "8px 12px", border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.inkSoft, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><BookOpen size={13} /> Your reading corner</button>
+            <button onClick={() => onNav?.("bookclub", pick.pick_key)} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "10px 15px", border: "none", background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" }}><BookMarked size={14} /> The book club</button>
             <button disabled={pendingKeys.has(bookKey(pick))} aria-busy={pendingKeys.has(bookKey(pick))} onClick={readingPick} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "10px 15px", border: `1px solid ${cwOf("sage").petal}`, background: `${cwOf("sage").petal}1C`, color: cwOf("sage").petal, fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><Heart size={14} /> {pendingKeys.has(bookKey(pick)) ? "Adding…" : "I'm reading this too"}</button>
             <button onClick={() => talk(pick)} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "10px 15px", border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" }}><MessageCircle size={14} /> Readers' corner</button>
             <button onClick={() => setBuddyBook({ title: pick.title, author: pick.author, gutenberg_id: pick.gutenberg_id })} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "10px 15px", border: `1px solid ${cwOf("sage").petal}`, background: T.paperHi, color: cwOf("sage").petal, fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer" }}><Users size={14} /> Find a buddy</button>
@@ -477,7 +549,7 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
           </div>
         ) : (
           <div style={{ marginBottom: 20 }}>
-            {shown.map((b) => <ShelfBook key={b.key} book={b} busy={pendingKeys.has(b.key)} onStatus={onStatus} onTalk={talk} onRead={read} onRemove={onRemove} onBuddy={setBuddyBook} />)}
+            {shown.map((b) => <ShelfBook key={b.key} book={b} ownerId={uid} busy={pendingKeys.has(b.key)} onStatus={onStatus} onTalk={talk} onRead={read} onRemove={onRemove} onBuddy={setBuddyBook} />)}
             {shown.length === 0 && !shelfLoading && !shelfError && <Hand size={15} color={T.muted}>Nothing under that shelf yet.</Hand>}
           </div>
         )}
@@ -536,7 +608,7 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
       </div>
 
       {shelfScope === uid && addOpen && <AddBookSheet onClose={() => setAddOpen(false)} onAdded={onAdded} userId={uid} />}
-      {shelfScope === uid && buddyBook && <BuddyReadSheet book={buddyBook} user={user} myHash={myHash} onClose={() => setBuddyBook(null)} onTalk={talk} />}
+      {shelfScope === uid && buddyBook && <BuddyReadSheet key={JSON.stringify([uid, bookKeyOf(buddyBook)])} book={buddyBook} user={user} myHash={myHash} onClose={() => setBuddyBook(null)} onTalk={talk} />}
     </div>
   );
 }

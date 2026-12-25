@@ -11,14 +11,16 @@
 // Live /Community is UNTOUCHED (still the classic home) until Halli approves promotion.
 
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
 import AgeGate from "@/components/safety/AgeGate";
 import { CommunityInner } from "@/pages/Community";
 
 export default function CommunityRedesignDemo() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   return (
-    <AgeGate surfaceName="the Community" onDecline={() => navigate("/Today")}>
-      <CommunityInner homeVariant="redesign" />
+    <AgeGate ownerId={user?.id} surfaceName="the Community" onDecline={() => navigate("/Today")}>
+      <CommunityInner ownerId={user?.id} homeVariant="redesign" />
     </AgeGate>
   );
 }

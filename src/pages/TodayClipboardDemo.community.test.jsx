@@ -17,7 +17,7 @@ vi.mock("@/api/base44Client", () => ({
     auth: { me: vi.fn() },
     functions: { invoke: vi.fn() },
     entities: new Proxy({}, { get: (_, name) => ({
-      filter: name === "Echo" ? echoRead : vi.fn().mockResolvedValue([]),
+      filter: name === "Echo" ? echoRead : name === "QotdResponse" ? readAnswers : vi.fn().mockResolvedValue([]),
       list: vi.fn().mockResolvedValue([]),
     }) }),
   },
@@ -28,6 +28,7 @@ vi.mock("@/components/growth/GrowthLive", () => ({
 }));
 
 const echoRead = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+const readAnswers = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 
 beforeEach(() => {
   localStorage.clear();
@@ -140,7 +141,10 @@ it("keeps the draft after a failed answer and returns to the card only after con
   fireEvent.click(submit);
   expect(await screen.findByRole("alert")).toHaveTextContent(/still here/);
   expect(draft).toHaveValue("A kind word");
-  base44.functions.invoke.mockResolvedValueOnce({ data: { ok: true, response: { id: "answer" } } });
+  base44.functions.invoke.mockImplementationOnce(async (_, payload) => {
+    readAnswers.mockResolvedValueOnce([{ ...payload, id: "answer", hidden: false }]);
+    return { data: { ok: true, response: { id: "answer" } } };
+  });
   fireEvent.click(submit);
   expect(await screen.findByText(/You answered/)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Back to Today" }));

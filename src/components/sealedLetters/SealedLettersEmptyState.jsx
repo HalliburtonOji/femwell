@@ -8,7 +8,7 @@ export default function SealedLettersEmptyState({ onCompose }) {
         No letters yet.
       </h2>
       <p style={{ fontSize: 14, color: "var(--mauve)", lineHeight: 1.55, maxWidth: 320, marginBottom: 28 }}>
-        Write something to a future you. We'll hold it until the date you pick.
+        Write to your future self and choose when to read it.
       </p>
       <button
         onClick={onCompose}
