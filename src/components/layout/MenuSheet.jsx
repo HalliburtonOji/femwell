@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Sun, Utensils, BookOpen, Book, Sparkles, Activity, HeartPulse,
@@ -8,6 +8,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { toast } from "sonner";
 import { useScrollLock } from "@/utils/useScrollLock";
+import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 
 // Routes that exist in App.jsx — anything else warns and routes to "/"
 const KNOWN_ROUTES = new Set([
@@ -34,7 +35,7 @@ const QUICK_TILES = [
   { label: "Nutrition", sub: "Log a meal",   icon: Utensils, route: "/Nutrition" },
   { label: "Journal",   sub: "Write a note", icon: BookOpen, route: "/Journal" },
   { label: "Lifestyle", sub: "Your feed",    icon: Book,     route: "/Lifestyle" },
-  { label: "Assistant", sub: "Ask Jess",     icon: Sparkles, action: "open_jess" },
+  { label: "Assistant", sub: "Ask Jess",     icon: Sparkles, event: "fw_open_assistant" },
 ];
 
 const PILLARS = [
@@ -66,18 +67,18 @@ const ACCOUNT_ROWS = [
 const SECTION_HDR = {
   fontWeight: 600,
   fontSize: 12,
-  letterSpacing: "0.25em",
+  letterSpacing: "0.12em",
   textTransform: "uppercase",
-  color: "var(--plum-mute)",
+  color: C.slate,
   marginTop: 28,
   marginBottom: 8,
 };
 
 const TILE_BASE = {
-  background: "var(--cream-2)",
+  background: C.surface,
   borderRadius: 16,
   padding: 14,
-  border: "none",
+  border: `1px solid ${C.hair}`,
   cursor: "pointer",
   textAlign: "left",
   display: "flex",
@@ -103,6 +104,11 @@ const ROW_BASE = {
 export default function MenuSheet({ open, onClose, returnFocusRef }) {
   const navigate = useNavigate();
   const sheetRef = useRef(null);
+  const logRef = useRef(null);
+  const signOutRef = useRef(null);
+  const cancelRef = useRef(null);
+  const wasOpen = useRef(false);
+  const previousConfirmation = useRef(false);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   const [dragOffset, setDragOffset] = useState(0);
   const dragStartRef = useRef(null);
@@ -112,52 +118,57 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   // overlays and survives nested sheets).
   useScrollLock(open);
 
-  // Focus management + ESC + focus trap
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      logRef.current?.focus({ preventScroll: true });
+    } else if (!open && wasOpen.current && document.activeElement === document.body) {
+      returnFocusRef?.current?.focus({ preventScroll: true });
+    }
+    wasOpen.current = open;
+  }, [open, returnFocusRef]);
+
+  useLayoutEffect(() => {
+    if (open && confirmingSignOut !== previousConfirmation.current) {
+      const target = confirmingSignOut ? cancelRef : signOutRef;
+      target.current?.focus();
+    }
+    previousConfirmation.current = confirmingSignOut;
+  }, [open, confirmingSignOut]);
+
   useEffect(() => {
     if (!open) return;
-    const sheet = sheetRef.current;
-    if (!sheet) return;
-
-    const focusables = () => Array.from(
-      sheet.querySelectorAll('button, [href], [tabindex]:not([tabindex="-1"])')
-    ).filter((el) => !el.disabled);
-
-    const first = focusables()[0];
-    if (first) first.focus();
 
     const handleKey = (e) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (e.repeat) return;
+        if (confirmingSignOut) setConfirmingSignOut(false);
+        else onClose();
         return;
       }
       if (e.key !== "Tab") return;
-      const els = focusables();
-      if (!els.length) return;
-      const firstEl = els[0];
-      const lastEl = els[els.length - 1];
-      if (e.shiftKey && document.activeElement === firstEl) {
-        e.preventDefault(); lastEl.focus();
-      } else if (!e.shiftKey && document.activeElement === lastEl) {
-        e.preventDefault(); firstEl.focus();
+      const sheet = sheetRef.current;
+      if (!sheet) return;
+      const buttons = sheet.querySelectorAll("button:not(:disabled)");
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      const active = document.activeElement;
+      if (!sheet.contains(active) || active === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [open, onClose]);
-
-  // Return focus on close
-  useEffect(() => {
-    if (!open && returnFocusRef?.current) {
-      returnFocusRef.current.focus();
-    }
-  }, [open, returnFocusRef]);
+  }, [open, onClose, confirmingSignOut]);
 
   // Reset state on close
   useEffect(() => {
     if (!open) {
       setConfirmingSignOut(false);
       setDragOffset(0);
+      dragStartRef.current = null;
     }
   }, [open]);
 
@@ -168,14 +179,11 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
     onClose();
   };
 
-  const handleAction = (action) => {
-    if (action === "open_jess") {
-      onClose();
-      // Defer so close animation can settle, then trigger existing assistant
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("fw_open_assistant"));
-      }, 80);
-    }
+  const openOverlay = (eventName) => {
+    // The next overlay records its opener synchronously.
+    returnFocusRef?.current?.focus({ preventScroll: true });
+    onClose();
+    window.dispatchEvent(new CustomEvent(eventName));
   };
 
   const handleSignOut = async () => {
@@ -222,7 +230,7 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
           // End the dim ABOVE the floating nav so the bottom nav stays visible
           // (and tappable) while the Menu is open — never cover it.
           position: "fixed", inset: "0 0 var(--fw-nav-h) 0", zIndex: 80,
-          backgroundColor: "rgba(43,30,22,0.55)",
+          backgroundColor: "rgba(25,21,16,0.48)",
         }}
       />
 
@@ -231,35 +239,45 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
           itself already ends above the nav. */}
       <div
         ref={sheetRef}
+        className="fw-clean fw-menu-sheet"
         role="dialog"
         aria-modal="true"
         aria-label="Menu"
         style={{
           position: "fixed", left: 0, right: 0, bottom: "var(--fw-nav-h)", zIndex: 81,
-          backgroundColor: "var(--cream)",
+          backgroundColor: C.ground,
+          color: C.ink,
           borderRadius: "24px 24px 0 0",
-          maxHeight: "min(72vh, calc(100dvh - 48px))",
+          maxHeight: "min(72dvh, calc(100dvh - var(--fw-nav-h) - 16px))",
           padding: "24px 24px 28px",
           overflowY: "auto",
           overscrollBehavior: "contain",
           WebkitOverflowScrolling: "touch",
-          boxShadow: "0 -10px 30px rgba(43,30,22,0.18)",
+          boxShadow: CLEAN_SHADOW,
           transform: `translateY(${dragOffset}px)`,
           transition: dragOffset === 0 ? "transform 200ms cubic-bezier(.2,.8,.2,1)" : "none",
         }}
       >
+        <style>{CLEAN_CSS + `
+          .fw-menu-sheet button:focus-visible { outline: 2px solid ${C.ink}; outline-offset: 2px; }
+          @media (prefers-reduced-motion: reduce) { .fw-menu-sheet { transition: none !important; } }
+        `}</style>
         {/* Drag handle */}
         <div
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
+          onTouchCancel={() => {
+            dragStartRef.current = null;
+            setDragOffset(0);
+          }}
           style={{ display: "flex", justifyContent: "center", paddingBottom: 8, cursor: "grab" }}
         >
-          <div style={{ width: 40, height: 4, borderRadius: 9999, backgroundColor: "var(--ink-line)" }} />
+          <div style={{ width: 40, height: 4, borderRadius: 9999, backgroundColor: C.faint }} />
         </div>
 
         <h2 style={{
-          fontWeight: 300, fontSize: 28, color: "var(--plum-deep)",
+          fontWeight: 600, fontSize: 28, color: C.ink,
           margin: "16px 0 12px",
         }}>
           Menu
@@ -269,10 +287,11 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
         <p style={SECTION_HDR}>QUICK ACTIONS</p>
 
         <button
-          onClick={() => go("/Today")}
+          ref={logRef}
+          onClick={() => openOverlay("fw_open_calendar")}
           style={{
-            width: "100%", height: 64,
-            background: "var(--plum-deep)", color: "var(--cream)",
+            width: "100%", minHeight: 64,
+            background: C.ink, color: C.surface,
             border: "none", borderRadius: 16, padding: "0 18px",
             display: "flex", alignItems: "center", gap: 12, cursor: "pointer", textAlign: "left",
           }}
@@ -282,9 +301,9 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ fontWeight: 500, fontSize: 18 }}>Log today</span>
-                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 9999, backgroundColor: "var(--rose-primary)" }} />
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 9999, backgroundColor: C.goldHair }} />
               </div>
-              <div style={{ fontWeight: 400, fontSize: 12, color: "var(--rose-soft)" }}>
+              <div style={{ fontWeight: 400, fontSize: 12, color: C.surface }}>
                 Check in, meals, symptoms
               </div>
             </div>
@@ -297,14 +316,14 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
             return (
               <button
                 key={t.label}
-                onClick={() => t.action ? handleAction(t.action) : go(t.route)}
+                onClick={() => t.event ? openOverlay(t.event) : go(t.route)}
                 style={TILE_BASE}
               >
-                <Icon size={22} aria-hidden="true" style={{ color: "var(--plum-deep)" }} />
-                <div style={{ fontWeight: 500, fontSize: 14, color: "var(--plum-deep)" }}>
+                <Icon size={22} aria-hidden="true" style={{ color: C.ink }} />
+                <div style={{ fontWeight: 500, fontSize: 14, color: C.ink }}>
                   {t.label}
                 </div>
-                <div style={{ fontWeight: 400, fontSize: 12, color: "var(--plum-mute)" }}>
+                <div style={{ fontWeight: 400, fontSize: 12, color: C.slate }}>
                   {t.sub}
                 </div>
               </button>
@@ -319,8 +338,8 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
             const Icon = p.icon;
             return (
               <button key={p.label} onClick={() => go(p.route)} style={{ ...TILE_BASE, minHeight: 76, justifyContent: "center" }}>
-                <Icon size={22} aria-hidden="true" style={{ color: "var(--plum-deep)" }} />
-                <div style={{ fontWeight: 500, fontSize: 14, color: "var(--plum-deep)" }}>
+                <Icon size={22} aria-hidden="true" style={{ color: C.ink }} />
+                <div style={{ fontWeight: 500, fontSize: 14, color: C.ink }}>
                   {p.label}
                 </div>
               </button>
@@ -330,10 +349,10 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
 
         {/* COMMUNITY & CONTENT */}
         <p style={SECTION_HDR}>A WORLD TO TRY</p>
-        <button onClick={() => go("/HouseWorldDemo")} style={{ ...ROW_BASE, background: "#eee5e8", borderRadius: 18, border: "1px solid #d7c6cf" }}>
-          <Flower2 size={23} aria-hidden="true" style={{ color: "#76536d" }} />
-          <span style={{ flex: 1 }}><strong style={{ display: "block", color: "#533b4c", fontSize: 16 }}>Your house · preview</strong><small style={{ color: "#776975", fontSize: 12 }}>Jess, a pet and the garden</small></span>
-          <ChevronRight size={17} aria-hidden="true" style={{ color: "#76536d" }} />
+        <button onClick={() => go("/HouseWorldDemo")} style={{ ...ROW_BASE, background: C.surface, borderRadius: 18, border: `1px solid ${C.hair}` }}>
+          <Flower2 size={23} aria-hidden="true" style={{ color: C.ink }} />
+          <span style={{ flex: 1 }}><strong style={{ display: "block", color: C.ink, fontSize: 16 }}>Your house · preview</strong><small style={{ color: C.slate, fontSize: 12 }}>Jess, a pet and the garden</small></span>
+          <ChevronRight size={17} aria-hidden="true" style={{ color: C.slate }} />
         </button>
 
         {/* COMMUNITY & CONTENT */}
@@ -348,14 +367,14 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
                 onClick={() => go(r.route)}
                 style={{
                   ...ROW_BASE,
-                  borderBottom: isLast ? "none" : "1px solid var(--ink-line)",
+                  borderBottom: isLast ? "none" : `1px solid ${C.hair}`,
                 }}
               >
-                <Icon size={22} aria-hidden="true" style={{ color: "var(--plum-deep)" }} />
-                <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: "var(--plum-deep)" }}>
+                <Icon size={22} aria-hidden="true" style={{ color: C.ink }} />
+                <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: C.ink }}>
                   {r.label}
                 </span>
-                <ChevronRight size={16} aria-hidden="true" style={{ color: "var(--plum-mute)" }} />
+                <ChevronRight size={16} aria-hidden="true" style={{ color: C.slate }} />
               </button>
             );
           })}
@@ -372,14 +391,14 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
                 onClick={() => go(r.route)}
                 style={{
                   ...ROW_BASE,
-                  borderBottom: "1px solid var(--ink-line)",
+                  borderBottom: `1px solid ${C.hair}`,
                 }}
               >
-                <Icon size={22} aria-hidden="true" style={{ color: "var(--plum-deep)" }} />
-                <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: "var(--plum-deep)" }}>
+                <Icon size={22} aria-hidden="true" style={{ color: C.ink }} />
+                <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: C.ink }}>
                   {r.label}
                 </span>
-                <ChevronRight size={16} aria-hidden="true" style={{ color: "var(--plum-mute)" }} />
+                <ChevronRight size={16} aria-hidden="true" style={{ color: C.slate }} />
               </button>
             );
           })}
@@ -387,24 +406,25 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
           {/* Sign out (destructive) */}
           {!confirmingSignOut ? (
             <button
+              ref={signOutRef}
               onClick={() => setConfirmingSignOut(true)}
               style={ROW_BASE}
             >
-              <LogOut size={22} aria-hidden="true" style={{ color: "var(--rose-primary)" }} />
-              <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: "var(--rose-primary)" }}>
+              <LogOut size={22} aria-hidden="true" style={{ color: C.crimson }} />
+              <span style={{ flex: 1, fontWeight: 400, fontSize: 16, color: C.crimson }}>
                 Sign out
               </span>
             </button>
           ) : (
             <div style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 14, color: "var(--plum-deep)" }}>
+              <div role="status" style={{ fontSize: 14, color: C.ink }}>
                 Are you sure?
               </div>
               <div style={{ display: "flex", gap: 8 }}>
                 <button
                   onClick={handleSignOut}
                   style={{
-                    background: "var(--rose-primary)", color: "white",
+                    background: C.crimson, color: C.surface,
                     border: "none", borderRadius: 9999,
                     padding: "10px 18px", minHeight: 44,
                     fontWeight: 600, fontSize: 14,
@@ -414,9 +434,10 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
                   Yes, sign out
                 </button>
                 <button
+                  ref={cancelRef}
                   onClick={() => setConfirmingSignOut(false)}
                   style={{
-                    background: "transparent", color: "var(--plum-mute)",
+                    background: "transparent", color: C.ink,
                     border: "none", borderRadius: 9999,
                     padding: "10px 18px", minHeight: 44,
                     fontWeight: 500, fontSize: 14,

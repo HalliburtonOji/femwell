@@ -85,6 +85,14 @@ function markMorningBriefSeen(uid) {
   try { window.localStorage.setItem(k, "seen"); } catch { /* swallow */ }
 }
 
+async function loadMorningBrief(authUser) {
+  const user = authUser || await base44.auth.me().catch(() => null);
+  if (!user?.id || hasSeenMorningBrief(user.id)) return null;
+  // A newer, empty profile row can sit above the user's completed one.
+  const profiles = await readProfileRows(user.id).catch(() => []);
+  return { user, profile: pickProfile(profiles) };
+}
+
 const AuthenticatedApp = () => {
   const { user: authUser, isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
   const location = useLocation();
@@ -148,38 +156,35 @@ const AuthenticatedApp = () => {
   useEffect(() => {
     setWarm((w) => (w.has(currentPageName) ? w : new Set(w).add(currentPageName)));
   }, [currentPageName]);
-  // Sprint 8 — once-per-day Morning Brief auto-launch.
-  // We resolve user + profile in a tiny background effect so the brief
-  // is data-aware (cycle phase, display name) without blocking router
-  // render. `showBrief` starts false; flips true only when (a) auth is
-  // settled, (b) we're not in onboarding, (c) the user hasn't seen
-  // today's brief yet.
-  const [briefUser,    setBriefUser]    = useState(null);
-  const [briefProfile, setBriefProfile] = useState(null);
-  const [showBrief,    setShowBrief]    = useState(false);
+  // Keep the same sheet and in-flight read across eligible routes. A return
+  // from onboarding needs fresh profile data, including any answers just saved.
+  const [brief, setBrief] = useState(null);
+  const briefRequest = useRef(null);
+  const briefOwner = authUser?.id;
+  const briefDay = new Date().toDateString();
+  const onboarding = location.pathname === "/Onboarding";
+  const briefVisible = !onboarding && location.pathname !== "/LifestyleDetail";
   useEffect(() => {
-    setShowBrief(false);
-    if (isLoadingAuth || authError) return;
-    if (location.pathname === "/Onboarding" || location.pathname === "/LifestyleDetail") return;
+    if (isLoadingAuth || authError || onboarding ||
+        briefRequest.current?.owner !== briefOwner || briefRequest.current?.day !== briefDay) {
+      briefRequest.current = null;
+      setBrief(null);
+    }
+    if (isLoadingAuth || authError || !briefVisible) return;
+    if (!briefRequest.current) {
+      briefRequest.current = {
+        owner: briefOwner,
+        day: briefDay,
+        result: loadMorningBrief(authUser).catch(() => null),
+      };
+    }
     let cancelled = false;
-    (async () => {
-      try {
-        const u = authUser || await base44.auth.me().catch(() => null);
-        if (!u?.id || cancelled) return;
-        if (hasSeenMorningBrief(u.id)) return;
-        // NO limit-1, and NOT [0]: limit-1 returns only the newest row, which for a user
-        // with several profile rows is usually an empty one. That's why the morning brief
-        // greeted her with a faked "Follicular · Day 1" and her raw account handle.
-        const profiles = await readProfileRows(u.id)
-          .catch(() => []);
-        if (cancelled) return;
-        setBriefUser(u);
-        setBriefProfile(pickProfile(profiles));
-        setShowBrief(true);
-      } catch { /* silent */ }
-    })();
+    briefRequest.current.result.then((result) => {
+      if (cancelled) return;
+      setBrief(result && !hasSeenMorningBrief(result.user.id) ? { ...result, owner: briefOwner } : null);
+    });
     return () => { cancelled = true; };
-  }, [isLoadingAuth, authError, location.pathname, authUser]);
+  }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
   // One-time onboarding check after auth resolves (sessionStorage survives refreshes within session)
   useEffect(() => {
     if (isLoadingAuth || authError) return;
@@ -246,17 +251,18 @@ const AuthenticatedApp = () => {
       {/* Sprint 8 — Morning Brief sits above the routed app on first
           open per day. Dismissal sets a localStorage flag so it stays
           gone until tomorrow. */}
-      {showBrief && briefUser && !isLoadingAuth && !authError && location.pathname !== "/Onboarding" && location.pathname !== "/LifestyleDetail" && (
+      {brief && brief.owner === briefOwner && !authError && briefVisible && (
         // Sprint 3 S3-3 — variant="hidden" so a crash silently skips
         // the overlay rather than blocking the rest of the app.
         <JessErrorBoundary variant="hidden" label="MorningBriefSheet">
           <MorningBriefSheet
-            key={briefUser.id}
-            user={briefUser}
-            profile={briefProfile}
+            key={brief.user.id}
+            user={brief.user}
+            profile={brief.profile}
             onDismiss={() => {
-              markMorningBriefSeen(briefUser.id);
-              setShowBrief(false);
+              markMorningBriefSeen(brief.user.id);
+              briefRequest.current = null;
+              setBrief(null);
             }}
           />
         </JessErrorBoundary>
