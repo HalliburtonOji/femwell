@@ -7,6 +7,7 @@ import EventsTogether from "./EventsTogether";
 import MentorshipView from "./MentorshipView";
 import MultiplayerArcade from "./MultiplayerArcade";
 import LibraryTogether from "./LibraryTogether";
+import { CommunitySafetyContext } from "./CommunitySafetyContext";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), invoke: vi.fn(), events: vi.fn(), pod: vi.fn(), buddies: vi.fn(), shelf: vi.fn(),
@@ -50,7 +51,7 @@ beforeEach(() => {
   api.me.mockResolvedValue(user);
   api.events.mockResolvedValue([{ id: "event", title: "A local gathering" }]);
   api.pod.mockResolvedValue([{ ...note, event_id: "event" }]);
-  api.buddies.mockResolvedValue([note]);
+  api.buddies.mockResolvedValue([{ ...note, book_key: "book" }]);
   api.shelf.mockResolvedValue([{ key: "book", title: "A book", status: "reading" }]);
   api.invoke.mockImplementation(async (_, { action }) => {
     const responses = {
@@ -191,7 +192,13 @@ it.each(["pod", "buddy"])("retains the original %s note and reports only after c
     render(<EventsTogether user={user} />);
     fireEvent.click(await screen.findByRole("button", { name: "Go together" }));
   } else {
-    render(<MemoryRouter><LibraryTogether user={user} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <CommunitySafetyContext.Provider value={{ ownerId: user.id, ready: true, blocked: new Set() }}>
+          <LibraryTogether user={user} />
+        </CommunitySafetyContext.Provider>
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Buddy read" }));
   }
   fireEvent.click(await screen.findByRole("button", { name: "Report" }));
@@ -199,7 +206,12 @@ it.each(["pod", "buddy"])("retains the original %s note and reports only after c
   expect(screen.getByText("Original note")).toBeVisible();
   api.invoke.mockResolvedValueOnce({ data: receipt });
   click(/^(Retry report|Report)$/);
-  expect(await screen.findByRole("button", { name: "Reported" })).toBeDisabled();
+  if (kind === "buddy") {
+    expect(await screen.findByText(/Your report was saved/)).toBeVisible();
+    expect(screen.queryByText("Original note")).toBeNull();
+  } else {
+    expect(await screen.findByRole("button", { name: "Reported" })).toBeDisabled();
+  }
   expect(api.invoke).toHaveBeenCalledWith("createCommunityPost", {
     user_id: "owner", action: "note.report", note_kind: kind, row_id: "target",
   });

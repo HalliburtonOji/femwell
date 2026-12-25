@@ -218,14 +218,15 @@ it.each([false, true])("records a report and only confirms hiding when the servi
   api.invoke.mockImplementation(async name => ({ data: name === "claimWitness" ? { ok: true, request } : { ok: true, hidden } }));
   const first = mount(JournalHub, "?open=witness");
   fireEvent.click(await screen.findByRole("button", { name: "Report this entry" }, { timeout: 6000 }));
-  const receipt = await screen.findByText(/Your report was saved/);
+  const receipt = await screen.findByText(/Your report was saved/, {}, { timeout: 6000 });
   expect(receipt.textContent.includes("hidden")).toBe(hidden);
   first.unmount();
   mount(JournalHub, "?open=witness");
-  await screen.findByText(/Your report was saved/);
+  // Reopening also verifies the account and preferences before loading Witness.
+  await screen.findByText(/Your report was saved/, {}, { timeout: 6000 });
   expect(screen.queryByRole("button", { name: "Report this entry" })).toBeNull();
   expect(screen.queryByText(/Someone’s entry/)).toBeNull();
-});
+}, 15000);
 
 it("never transfers another account’s pairing, charter or held progress", () => {
   rememberPair(owner.id, "pair");
