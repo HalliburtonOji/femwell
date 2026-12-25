@@ -157,12 +157,12 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
-| Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
-| Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
-| Codex | LC45 Care Bridge | DoctorExport and handoff presets | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
-| Codex | LC45 Cycle | CycleSettings, cycle tools, shared logging | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
-| Codex | LC45 Integration | App route aliases, shared guards and independent checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc45. |
+| Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
+| Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
+| Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
+| Codex | LC45 Care Bridge | DoctorExport and handoff presets | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
+| Codex | LC45 Cycle | CycleSettings, cycle tools, shared logging | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
+| Codex | LC45 Integration | App route aliases, shared guards and independent checks | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
 | Codex | LC44 Community | Classic route, CommunityHub and CommunityElite | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |
 | Codex | LC44 Journal | JournalHub and JournalClassic sharing gate, Echo, Witness, Sealed Letters | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |
 | Codex | LC44 consent | Peer consent, owner safety, gated deep links and direct return verification | 2026-12-25 | RELEASED. codex/lifestyle-lc44 integrated in 726b1a8. Live on both origins. |

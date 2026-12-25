@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC45
+
+[Track, Life Stage Care, Cycle Settings and Care Bridge](lifestyle-lc45-2026-12-25.md) records the latest changes. Today restores the exact calendar after Track. Cycle changes refresh Today and Profile. Care Bridge keeps the date and question. Life Stage Care checks owner and save receipts. Finish the Jess consent and conversation checks, then reader progress, playback and mobile loading.
+
 ## 25 December · LC44
 
 [Community, Journal, private letters and book clubs](lifestyle-lc44-2026-12-25.md) records the latest changes. Community and Journal now verify age and ownership per account. Club notes, peer reports and cancellations check the actual result. Readers can retry a failed peer download without losing private drafts. Finish the cycle, Life Stage Care and Care Bridge returns, followed by the Jess consent and history checks.
