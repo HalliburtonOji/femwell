@@ -102,12 +102,16 @@ it('holds the cached room until the authenticated owner is confirmed on return',
   expect(shelf.closest('[inert]')).toHaveAttribute('aria-hidden', 'true');
   expect(shelf).not.toBeVisible();
   resolveAccount({ id: 'owner' });
-  await waitFor(() => expect(shelf).toBeVisible());
+  const board = shelf.closest('[inert]');
+  await waitFor(() => expect(board).not.toHaveAttribute('inert'));
+  expect(board).not.toHaveAttribute('aria-hidden');
+  expect(board.style.visibility).toBe('');
+  expect(view.container.querySelector('#book-library')).not.toBeNull();
   view.rerender(room(false));
   api.me.mockResolvedValue({ id: 'new-owner' });
   view.rerender(room(true));
   expect(await screen.findByRole('alert')).toHaveTextContent('Your account has changed');
-  expect(shelf).not.toBeInTheDocument();
+  expect(view.container.querySelector('#book-library')).toBeNull();
 });
 
 async function openFictionDetails(){
