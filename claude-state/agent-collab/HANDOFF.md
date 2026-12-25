@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC63 Rooms | Specific chosen topics and relevant next actions | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
+| Codex | LC63 Content | Room collection reads and source context | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
+| Codex | LC63 Reliability | Active return paths and approved choices | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
+| Codex | LC63 Review | Integrated mobile and owner verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
 | Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
 | Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
 | Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
