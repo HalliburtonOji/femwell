@@ -10,7 +10,7 @@ import { pickProfile } from "@/utils/userProfile";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { Heart as BrandHeart } from "@/components/journal/Editorial";
 import { FlowerGlyph, cwOf } from "@/components/brand/flora";
-import { programMembership, readProgramRows, requireProgramOwner } from "@/components/programs/programAccess";
+import { failedProgramRecord, programMembership, readProgramRows, requireProgramOwner } from "@/components/programs/programAccess";
 import ProgramProgressBar from "../components/programs/ProgramProgressBar";
 
 const NEEDS = [
@@ -220,8 +220,16 @@ function Catalogue({ owner }) {
     try {
       await requireProgramOwner(owner);
       const result = await withTimeout(base44.functions.invoke("generateProgramRecommendations", {}), 18000);
-      if (result.data?.success !== true || !Array.isArray(result.data.recommendations)) throw new Error("Refresh failed");
-      const ids = result.data.recommendations.map(item => item.program_id);
+      const data = result?.data;
+      if (failedProgramRecord(result) || failedProgramRecord(data) || data?.success !== true ||
+          !Array.isArray(data.recommendations) || failedProgramRecord(data.recommendations) ||
+          data.recommendations.length > 3 || (data.count != null && data.count !== data.recommendations.length) ||
+          data.recommendations.some(item => failedProgramRecord(item) || !item?.program_id ||
+            (item.user_id != null && item.user_id !== owner) ||
+            !catalogue.items.some(({ program, entry }) => program.id === item.program_id && entry?.status !== "active"))) {
+        throw new Error("Refresh failed");
+      }
+      const ids = data.recommendations.map(item => item.program_id);
       const saved = await readProgramRows("ProgramRecommendations", { user_id: owner });
       if (saved.length !== ids.length || new Set(ids).size !== ids.length ||
           ids.some(id => !id || !saved.some(row => row.program_id === id))) {

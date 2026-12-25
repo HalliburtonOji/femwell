@@ -136,6 +136,19 @@ describe("Classic programmes", () => {
     expect(screen.queryByText("Continue your journey")).toBeNull();
   });
 
+  it.each([
+    { partial: true, recommendations: [{ program_id: done.id }] },
+    { recommendations: [{ program_id: "missing" }] },
+    { recommendations: [{ program_id: sleep.id }] },
+    { recommendations: [{ program_id: done.id, user_id: "another" }] },
+  ])("rejects unconfirmed or unavailable picks %j", async data => {
+    base44.functions.invoke.mockResolvedValue({ data: { success: true, ...data } });
+    renderHub();
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh recommendations" }));
+    await screen.findByRole("alert");
+    expect(entities.ProgramRecommendations.filter).not.toHaveBeenCalled();
+  });
+
   it("only shows refreshed picks on confirmed readback", async () => {
     base44.functions.invoke.mockResolvedValue({ data: { success: true, recommendations: [{ program_id: done.id }] } });
     renderHub();

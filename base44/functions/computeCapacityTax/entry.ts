@@ -31,6 +31,25 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
 const PHASE_MULTIPLIERS = { menstrual: 0.55, follicular: 1.10, ovulatory: 1.20, luteal: 0.85 };
 const BASELINE_CAPACITY = 10;
 
+function valid(row) {
+  return row && !row.error && !row.failed && !row.partial && !row.truncated && !row.partialFailure &&
+    row.ok !== false && row.success !== false && row.confirmed !== false && row.saved !== false &&
+    !['error', 'failed', 'partial'].includes(row.status);
+}
+
+const validId = value => typeof value === 'string' && value.trim() === value && !!value;
+
+async function readRows(entity, query, limit, order = '-created_date') {
+  const rows = await entity.filter(query, order, limit);
+  if (!Array.isArray(rows) || !valid(rows) || rows.length >= limit || rows.has_more || rows.hasMore ||
+      rows.total > rows.length || rows.some(row => !valid(row) || !validId(row.id) || !validId(row.user_id) ||
+        Object.entries(query).some(([key, value]) => row[key] !== value)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error('Incomplete snapshot');
+  }
+  return rows;
+}
+
 function toDateStr(d) { return d.toISOString().split('T')[0]; }
 function isoMonday(now = new Date()) {
   const d = new Date(now); d.setHours(0, 0, 0, 0);
@@ -41,6 +60,7 @@ function isoMonday(now = new Date()) {
 }
 
 function phaseForToday(profile) {
+  if (profile.consent_cycle_data !== true || profile.cycle_tracking_enabled === false) return null;
   const last = profile?.last_period_start_date;
   if (!last) return null;
   const cycleLength = Number(profile.cycle_avg_length) || 28;
@@ -85,15 +105,16 @@ function uniqueRitualNames(habitLogs, fromStr, toStr) {
   return set.size;
 }
 
-async function snapshotForUser(sb, profile, weekStartStr, dryRun) {
-  const userId = profile?.user_id;
-  if (!userId) return { skipped: true };
+async function snapshotForUser(sb, profile, weekStartStr, dryRun, verifyAdmin) {
+  const userId = profile.user_id;
+  const scope = { user_id: userId };
+  await verifyAdmin();
 
   // 1. Today's snapshot inputs — same shape Planner.jsx uses live.
   const [personalTasks, programmes, habitLogs] = await Promise.all([
-    sb.entities.PersonalTasks.filter({ user_id: userId }, '-created_date', 200).catch(() => []),
-    sb.entities.UserPrograms.filter({ user_id: userId, status: 'active' }, '-created_date', 5).catch(() => []),
-    sb.entities.HabitLogs.filter({ user_id: userId }, '-created_date', 60).catch(() => []),
+    readRows(sb.entities.PersonalTasks, scope, 1000),
+    readRows(sb.entities.UserPrograms, { ...scope, status: 'active' }, 100),
+    readRows(sb.entities.HabitLogs, scope, 1000),
   ]);
 
   // Ritual count = distinct habit names logged in the last 7 days (proxy for
@@ -116,9 +137,8 @@ async function snapshotForUser(sb, profile, weekStartStr, dryRun) {
   // Upsert this week's row by (user_id, week_start). Filter first; update if
   // present, create otherwise. CapacityTaxLog has no unique constraint at the
   // SDK level so we enforce idempotency by checking first.
-  const existing = await sb.entities.CapacityTaxLog
-    .filter({ user_id: userId, week_start: weekStartStr }, '-computed_at', 1)
-    .catch(() => []);
+  const query = { ...scope, week_start: weekStartStr };
+  const existing = await readRows(sb.entities.CapacityTaxLog, query, 2, '-computed_at');
   const payload = {
     user_id: userId,
     week_start: weekStartStr,
@@ -127,55 +147,72 @@ async function snapshotForUser(sb, profile, weekStartStr, dryRun) {
     pct_of_capacity: pct,
     computed_at: new Date().toISOString(),
   };
-  if (existing && existing.length > 0) {
-    await sb.entities.CapacityTaxLog.update(existing[0].id, payload);
-    return { updated: true, pct };
+  const current = await readRows(sb.entities.UserProfile, scope, 2);
+  if (current[0]?.id !== profile.id || phaseForToday(current[0]) !== phase) throw new Error('Profile changed');
+  await verifyAdmin();
+  const receipt = existing.length
+    ? await sb.entities.CapacityTaxLog.update(existing[0].id, payload)
+    : await sb.entities.CapacityTaxLog.create({ ...payload, created_at: new Date().toISOString() });
+  if (!valid(receipt) || !validId(receipt.id) || (existing.length && receipt.id !== existing[0].id) ||
+      receipt.user_id !== userId || receipt.week_start !== weekStartStr) throw new Error('Unconfirmed snapshot');
+  const saved = await readRows(sb.entities.CapacityTaxLog, query, 2, '-computed_at');
+  if (saved[0]?.id !== receipt.id || Object.entries(payload).some(([key, value]) => saved[0][key] !== value)) {
+    throw new Error('Unconfirmed snapshot');
   }
-  await sb.entities.CapacityTaxLog.create({ ...payload, created_at: new Date().toISOString() });
-  return { created: true, pct };
+  return { written: true, pct };
 }
 
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
     const me = await base44.auth.me().catch(() => null);
-    if (me && me.role !== 'admin') {
+    if (!valid(me) || !validId(me.id) || me.role !== 'admin') {
       return Response.json({ error: 'Admin only' }, { status: 403 });
     }
 
-    const body = await req.json().catch(() => ({}));
-    const dryRun = !!body?.dry_run;
-    const targetUserId = body?.user_id ? String(body.user_id) : null;
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        ('user_id' in body && !validId(body.user_id)) ||
+        ('dry_run' in body && typeof body.dry_run !== 'boolean')) {
+      return Response.json({ error: 'Invalid request' }, { status: 400 });
+    }
+    const dryRun = body.dry_run === true;
+    const targetUserId = body.user_id;
+    const verifyAdmin = async () => {
+      const actor = await base44.auth.me();
+      if (!valid(actor) || actor.id !== me.id || actor.role !== 'admin') throw new Error('Account changed');
+    };
 
     const sb = base44.asServiceRole;
     const weekStart = toDateStr(isoMonday());
 
-    const profiles = await sb.entities.UserProfile
-      .filter(targetUserId ? { user_id: targetUserId } : {}, null, 500)
-      .catch(() => []);
+    const profiles = await readRows(sb.entities.UserProfile, targetUserId ? { user_id: targetUserId } : {}, 1000);
+    if (new Set(profiles.map(profile => profile.user_id)).size !== profiles.length ||
+        (targetUserId && profiles.length !== 1)) throw new Error('Unconfirmed profiles');
 
     let scanned = 0;
     let written = 0;
     const errors = [];
-    for (const p of profiles || []) {
+    for (const p of profiles) {
       scanned += 1;
       try {
-        const r = await snapshotForUser(sb, p, weekStart, dryRun);
-        if (r?.created || r?.updated) written += 1;
-      } catch (err) {
-        errors.push({ user_id: p?.user_id, error: String(err?.message || err) });
+        const r = await snapshotForUser(sb, p, weekStart, dryRun, verifyAdmin);
+        if (r.written) written += 1;
+      } catch {
+        errors.push({ error: 'Unconfirmed snapshot' });
       }
     }
 
+    await verifyAdmin();
     return Response.json({
-      ok: true,
+      ok: errors.length === 0,
       dry_run: dryRun,
       week_start: weekStart,
       scanned,
       written,
       errors: errors.slice(0, 20),
-    });
-  } catch (err) {
-    return Response.json({ error: err?.message || String(err) }, { status: 500 });
+    }, { status: errors.length ? 503 : 200 });
+  } catch {
+    return Response.json({ error: 'Could not confirm capacity snapshots' }, { status: 503 });
   }
 });

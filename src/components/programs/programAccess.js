@@ -5,7 +5,8 @@ const pageSize = 100;
 const publicEntities = new Set(["Programs", "ProgramDays", "ProgramTasks", "ContentItems"]);
 const writes = new Map();
 export const failedProgramRecord = row => row?.error || row?.partial || row?.failed ||
-  row?.truncated || row?.ok === false || row?.success === false;
+  row?.partialFailure || row?.truncated || row?.ok === false || row?.success === false ||
+  row?.confirmed === false || row?.saved === false || ["partial", "error", "failed"].includes(row?.status);
 const writable = new Set([
   "started_at", "current_day", "status", "completed_at", "is_saved", "reminder_time",
   "last_activity_date", "streak_count", "last_milestone_shown", "milestones_reached",

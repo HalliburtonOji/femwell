@@ -1,6 +1,31 @@
 /* global Deno */
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
 
+const valid = value => value && !value.error && !value.failed && !value.partial &&
+  !value.truncated && !value.partialFailure && value.ok !== false && value.success !== false &&
+  value.confirmed !== false && value.saved !== false && !['partial', 'failed', 'error'].includes(value.status);
+const hasId = row => valid(row) && typeof row.id === 'string' && row.id.trim() && row.id === row.id.trim();
+const day = date => date.toISOString().slice(0, 10);
+const validDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(value)) && day(new Date(value)) === value;
+
+async function readRows(entity, query, limit = 1000) {
+  const rows = await entity.filter(query, '-created_date', limit);
+  if (!valid(rows) || !Array.isArray(rows) || rows.length >= limit ||
+      rows.has_more || rows.hasMore || rows.total > rows.length ||
+      !rows.every(row => hasId(row) && Object.entries(query).every(([key, value]) => row[key] === value)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error('Unconfirmed records');
+  }
+  return rows;
+}
+
+function matches(row, expected) {
+  return hasId(row) && Object.entries(expected).every(([key, value]) => row[key] === value);
+}
+
+const denied = () => Response.json({ error: 'Account or consent unavailable' }, { status: 403 });
+
 // Metric pairs: [metricA, metricB, dayOffset (0 = same day, 1 = next day)]
 const METRIC_PAIRS = [
   ['sleep_hours', 'mood', 1],
@@ -43,26 +68,15 @@ function pearsonCorrelation(pairs) {
   return den === 0 ? 0 : num / den;
 }
 
-function buildPairs(checkins, metricA, metricB, dayOffset) {
-  const sorted = [...checkins].sort((a, b) => a.date.localeCompare(b.date));
-  const byDate = Object.fromEntries(sorted.map(c => [c.date, c]));
+function buildPairs(byDate, metricA, metricB, dayOffset) {
   const pairs = [];
-  for (const checkin of sorted) {
-    let valA = checkin[metricA];
-    if (metricA === 'exercise_done') valA = checkin.exercise_done ? 1 : 0;
-    if (valA == null) continue;
-
-    let valB;
-    if (dayOffset === 0) {
-      valB = checkin[metricB];
-    } else {
-      const nextDate = new Date(checkin.date);
-      nextDate.setDate(nextDate.getDate() + dayOffset);
-      const nextKey = nextDate.toISOString().split('T')[0];
-      valB = byDate[nextKey]?.[metricB];
-    }
-    if (valB == null) continue;
-    pairs.push([Number(valA), Number(valB)]);
+  for (const [date, checkin] of byDate) {
+    const raw = checkin[metricA];
+    const valA = metricA === 'exercise_done' && typeof raw === 'boolean' ? Number(raw) : raw;
+    if (!Number.isFinite(valA) || (metricA === 'exercise_done' && typeof raw !== 'boolean')) continue;
+    const nextKey = day(new Date(Date.parse(date) + dayOffset * 86400000));
+    const valB = byDate.get(nextKey)?.[metricB];
+    if (Number.isFinite(valB)) pairs.push([valA, valB]);
   }
   return pairs;
 }
@@ -74,45 +88,68 @@ function buildExplanation(metricA, metricB, direction, dayOffset) {
   return `${direction === 'positive' ? 'Higher' : 'Lower'} ${metricA} is linked to ${direction === 'positive' ? 'higher' : 'lower'} ${metricB}${offsetNote} for you`;
 }
 
-async function computeUserCorrelations(base44, userId) {
-  const sixtyDaysAgo = new Date();
-  sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60);
-  const sixtyDaysAgoStr = sixtyDaysAgo.toISOString().split('T')[0];
-  const today = new Date().toISOString().split('T')[0];
+const MOOD_METRICS = new Set(['mood', 'energy', 'stress']);
 
-  const allCheckins = await base44.asServiceRole.entities.DailyCheckins.filter({ user_id: userId });
-  const checkins = allCheckins.filter(c => c.date >= sixtyDaysAgoStr);
-  if (checkins.length < 7) return 0;
+async function computeUserCorrelations(entities, userId, authorize, sweep) {
+  const scope = { user_id: userId };
+  const permissions = async () => {
+    if (!await authorize()) throw new Error('Account changed');
+    const profiles = await readRows(entities.UserProfile, scope, 100);
+    if (!profiles.length || !profiles.every(row => row.consent_health_data === true)) return null;
+    return { mood: profiles.every(row => row.consent_mood_data === true) };
+  };
+  const consent = await permissions();
+  if (!consent) return sweep ? 0 : null;
+
+  const today = day(new Date());
+  const start = day(new Date(Date.parse(today) - 60 * 86400000));
+  const rows = await readRows(entities.DailyCheckins, scope);
+  const byDate = new Map();
+  for (const row of rows) {
+    if (!validDay(row.date)) throw new Error('Unconfirmed date');
+    if (row.date < start || row.date > today) continue;
+    // A disputed day cannot supply either side of a pair.
+    byDate.set(row.date, byDate.has(row.date) ? null : row);
+  }
+  for (const [date, row] of byDate) if (!row) byDate.delete(date);
+  if (byDate.size < 7) return 0;
 
   let written = 0;
   for (const [metricA, metricB, dayOffset] of METRIC_PAIRS) {
-    const pairs = buildPairs(checkins, metricA, metricB, dayOffset);
+    const needsMood = MOOD_METRICS.has(metricA) || MOOD_METRICS.has(metricB);
+    if (needsMood && !consent.mood) continue;
+    const pairs = buildPairs(byDate, metricA, metricB, dayOffset);
     if (pairs.length < 5) continue;
 
     const r = pearsonCorrelation(pairs);
-    if (Math.abs(r) < 0.25) continue;
+    if (!Number.isFinite(r) || Math.abs(r) < 0.25) continue;
 
     const direction = r > 0 ? 'positive' : 'negative';
-    const strength = Math.abs(r);
-    const confidence = pairs.length >= 14 ? 'high' : pairs.length >= 7 ? 'medium' : 'low';
-    const explanation = buildExplanation(metricA, metricB, direction, dayOffset);
+    const query = { ...scope, metric_a: metricA, metric_b: metricB };
+    const existing = await readRows(entities.Correlations, query, 2);
+    const current = await permissions();
+    if (!current || (needsMood && !current.mood)) throw new Error('Consent changed');
 
-    // Upsert: delete existing then create
-    const existing = await base44.asServiceRole.entities.Correlations.filter({ user_id: userId, metric_a: metricA, metric_b: metricB });
-    for (const e of existing) await base44.asServiceRole.entities.Correlations.delete(e.id).catch(() => {});
-
-    await base44.asServiceRole.entities.Correlations.create({
-      user_id: userId,
-      metric_a: metricA,
-      metric_b: metricB,
+    const data = {
+      ...query,
       direction,
-      strength: parseFloat(strength.toFixed(3)),
-      confidence,
+      strength: Number(Math.abs(r).toFixed(3)),
+      confidence: pairs.length >= 14 ? 'high' : pairs.length >= 7 ? 'medium' : 'low',
       sample_size: pairs.length,
-      explanation_text: explanation,
+      explanation_text: buildExplanation(metricA, metricB, direction, dayOffset),
       computed_at: new Date().toISOString(),
-      date_range: `${sixtyDaysAgoStr} to ${today}`,
-    });
+      date_range: `${start} to ${today}`,
+    };
+    const receipt = existing.length
+      ? await entities.Correlations.update(existing[0].id, data)
+      : await entities.Correlations.create(data);
+    if (!matches(receipt, data) || (existing.length && receipt.id !== existing[0].id)) {
+      throw new Error('Unconfirmed correlation');
+    }
+    const saved = await readRows(entities.Correlations, query, 2);
+    if (saved.length !== 1 || saved[0].id !== receipt.id || !matches(saved[0], data)) {
+      throw new Error('Unconfirmed correlation');
+    }
     written++;
   }
   return written;
@@ -121,29 +158,45 @@ async function computeUserCorrelations(base44, userId) {
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
-
-    const body = await req.json().catch(() => ({}));
-    // Support on-demand single user or full sweep
-    if (body.user_id) {
-      const user = await base44.auth.me();
-      if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-      const written = await computeUserCorrelations(base44, body.user_id);
+    const user = await base44.auth.me().catch(error => {
+      if (error.status === 401) return null;
+      throw error;
+    });
+    if (!hasId(user)) return Response.json({ error: 'Sign in required' }, { status: 401 });
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return Response.json({ error: 'Invalid request' }, { status: 400 });
+    }
+    if ('user_id' in body && body.user_id !== user.id) return denied();
+    const sweep = !('user_id' in body);
+    if (sweep && user.role !== 'admin') return denied();
+    if (await base44.auth.isAuthenticated() !== true) return denied();
+    const entities = base44.asServiceRole.entities;
+    const authorize = async () => {
+      const actor = await base44.auth.me();
+      return hasId(actor) && actor.id === user.id && (!sweep || actor.role === 'admin');
+    };
+    if (!sweep) {
+      const written = await computeUserCorrelations(entities, user.id, authorize, false);
+      if (written === null || !await authorize()) return denied();
       return Response.json({ success: true, correlations_written: written });
     }
 
-    // Scheduled sweep — admin only
-    const user = await base44.auth.me();
-    if (user?.role !== 'admin') return Response.json({ error: 'Forbidden' }, { status: 403 });
-
-    const profiles = await base44.asServiceRole.entities.UserProfile.list();
-    let total = 0;
-    for (const profile of profiles) {
-      if (!profile.user_id) continue;
-      const written = await computeUserCorrelations(base44, profile.user_id);
-      total += written;
+    const profiles = await entities.UserProfile.list('-created_date', 1000);
+    if (!valid(profiles) || !Array.isArray(profiles) || profiles.length >= 1000 ||
+        profiles.has_more || profiles.hasMore || profiles.total > profiles.length ||
+        !profiles.every(row => hasId(row) && hasId({ id: row.user_id })) ||
+        new Set(profiles.map(row => row.id)).size !== profiles.length) {
+      throw new Error('Unconfirmed profiles');
     }
-    return Response.json({ success: true, users_processed: profiles.length, correlations_written: total });
-  } catch (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+    const owners = new Set(profiles.map(row => row.user_id));
+    let total = 0;
+    for (const owner of owners) {
+      total += await computeUserCorrelations(entities, owner, authorize, true);
+    }
+    if (!await authorize()) return denied();
+    return Response.json({ success: true, users_processed: owners.size, correlations_written: total });
+  } catch {
+    return Response.json({ error: 'Could not confirm correlations' }, { status: 503 });
   }
 });

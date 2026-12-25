@@ -9,24 +9,103 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
-Deno.serve(async (req) => {
+function usable(value) {
+  return !!value && typeof value === "object" && !value.error && !value.failed && !value.partial &&
+    !value.truncated && value.ok !== false && value.success !== false && value.confirmed !== false &&
+    value.saved !== false && !["failed", "error", "partial"].includes(value.status) && !(Number(value.status) >= 400);
+}
+
+function validId(value) {
+  return typeof value === "string" && value.trim() === value && !!value;
+}
+
+function checkedRows(rows, limit, owner = null) {
+  if (!Array.isArray(rows) || !usable(rows) || rows.length > limit ||
+      rows.some(row => !usable(row) || !validId(row.id) || (owner && row.user_id !== owner)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) {
+    throw new Error("Unverified records");
+  }
+  return rows;
+}
+
+function completePage(rows, limit, owner = null) {
+  checkedRows(rows, limit, owner);
+  if (rows.length === limit || rows.has_more || rows.hasMore || rows.total > rows.length) {
+    throw new Error("Incomplete records");
+  }
+  return rows;
+}
+
+function matches(row, pick) {
+  return row.program_id === pick.program_id && row.reason === pick.reason && row.priority === pick.score;
+}
+
+const refreshing = new Set();
+Deno.serve(async req => {
+  let activeOwner;
   try {
     const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const body = await req.json().catch(() => ({}));
-    const userId = body.user_id || user.id;
-
-    const [profiles, checkins, phases, userPrograms, allPrograms] = await Promise.all([
-      withTimeout(base44.asServiceRole.entities.UserProfile.filter({ user_id: userId }), 2500, 'read').catch(() => []),
-      withTimeout(base44.asServiceRole.entities.DailyCheckins.filter({ user_id: userId }), 2500, 'read').catch(() => []),
-      withTimeout(base44.asServiceRole.entities.PhaseHistory.filter({ user_id: userId }), 2500, 'read').catch(() => []),
-      withTimeout(base44.asServiceRole.entities.UserPrograms.filter({ user_id: userId }), 2500, 'read').catch(() => []),
-      withTimeout(base44.asServiceRole.entities.Programs.list('-is_featured', 100), 2500, 'read').catch(() => []),
+    const account = () => withTimeout(base44.auth.me(), 3000, "account");
+    const user = await account();
+    if (!usable(user) || !validId(user.id)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json({ error: "Invalid request" }, { status: 400 });
+    }
+    const userId = user.id;
+    if (Object.hasOwn(body, "user_id") && body.user_id !== userId) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
+    if (refreshing.has(userId)) return Response.json({ error: "Refresh in progress" }, { status: 409 });
+    refreshing.add(userId);
+    activeOwner = userId;
+    const verifyOwner = async () => {
+      const current = await account();
+      if (!usable(current) || current.id !== userId) throw new Error("Account changed");
+    };
+    const entities = base44.entities;
+    const scope = { user_id: userId };
+    const read = (promise) => withTimeout(promise, 3000, "read");
+    const readRecommendations = async () => {
+      const rows = await read(entities.ProgramRecommendations.filter(scope, "-created_date", 100));
+      completePage(rows, 100, userId);
+      if (rows.some(row => !validId(row.program_id))) throw new Error("Invalid recommendation");
+      return rows;
+    };
+    const readProfile = async () => {
+      const rows = await read(entities.UserProfile.filter(scope, "-updated_date", 2));
+      return completePage(rows, 2, userId)[0] || {};
+    };
+    const profile = await readProfile();
+    await verifyOwner();
+    const mood = profile.consent_mood_data === true;
+    const cycle = profile.consent_cycle_data === true && profile.cycle_tracking_enabled !== false;
+    const health = profile.consent_health_data === true;
+    const verifyPermissions = async () => {
+      const current = await readProfile();
+      await verifyOwner();
+      if (current.id !== profile.id || (mood && current.consent_mood_data !== true) ||
+          (cycle && (current.consent_cycle_data !== true || current.cycle_tracking_enabled === false)) ||
+          (health && current.consent_health_data !== true)) throw new Error("Permissions changed");
+    };
+    const [checkins, phases, userPrograms, allPrograms, previous] = await Promise.all([
+      mood ? read(entities.DailyCheckins.filter(scope, "-date", 2)).then(rows => checkedRows(rows, 2, userId)) : [],
+      cycle ? read(entities.PhaseHistory.filter(scope, "-date", 2)).then(rows => checkedRows(rows, 2, userId)) : [],
+      read(entities.UserPrograms.filter(scope, "-created_date", 100)).then(rows => completePage(rows, 100, userId)),
+      read(entities.Programs.list("-is_featured", 100)).then(rows => completePage(rows, 100)),
+      readRecommendations(),
     ]);
+    await verifyPermissions();
+    if (userPrograms.some(row => !validId(row.program_id)) ||
+        [...checkins, ...phases].some(row => typeof row.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date))) {
+      throw new Error("Invalid programme inputs");
+    }
 
-    const profile = profiles[0] || {};
+    const goals = (profile.goals || []).filter(goal =>
+      ["relationships", "confidence"].includes(goal) ||
+      (mood && ["calm", "energy", "mood", "stress"].includes(goal)) ||
+      (health && ["sleep", "fitness", "nutrition", "hormone_support"].includes(goal)));
+    const conditions = health ? profile.condition_flags || [] : [];
     const latestCheckin = checkins.sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
     const latestPhase = phases.sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
 
@@ -37,17 +116,17 @@ Deno.serve(async (req) => {
     const currentStress = latestCheckin?.stress || 3;
 
     const scored = allPrograms
-      .filter(p => !activeIds.has(p.id))
+      .filter(p => !activeIds.has(p.id) && p.is_active !== false && !p.archived && !p.deleted && !p.hidden)
       .map(prog => {
         let score = 0;
         let reason = '';
 
         if (prog.trigger_phase === currentPhase || prog.trigger_phase === 'any' || !prog.trigger_phase) {
           score += 30;
-          reason = `Matched to your ${currentPhase} phase`;
+          if (currentPhase !== "any") reason = `Matched to your ${currentPhase} phase`;
         }
 
-        const goalMatch = (profile.goals || []).some(g => (prog.goal_tags || []).includes(g));
+        const goalMatch = goals.some(g => (prog.goal_tags || []).includes(g));
         if (goalMatch) { score += 25; reason = reason || 'Aligned with your goals'; }
 
         if (currentStress >= 4 && (prog.category === 'stress' || (prog.goal_tags || []).includes('stress'))) {
@@ -57,7 +136,7 @@ Deno.serve(async (req) => {
           score += 20; reason = reason || 'May help lift your mood';
         }
 
-        const condMatch = (profile.condition_flags || []).some(c => (prog.trigger_condition || '').includes(c));
+        const condMatch = conditions.some(c => (prog.trigger_condition || '').includes(c));
         if (condMatch) { score += 20; reason = reason || 'Suited to your health profile'; }
 
         if (!completedIds.has(prog.id)) score += 10;
@@ -68,22 +147,57 @@ Deno.serve(async (req) => {
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
 
-    // Delete old recs for user and write fresh ones
-    const oldRecs = await withTimeout(base44.asServiceRole.entities.ProgramRecommendations.filter({ user_id: userId }), 2500, 'read').catch(() => []);
-    await Promise.all(oldRecs.map(r => withTimeout(base44.asServiceRole.entities.ProgramRecommendations.delete(r.id), 6000, 'write').catch(() => {})));
+    if (!scored.length && previous.length) {
+      return Response.json({ error: "No new recommendations available" }, { status: 409 });
+    }
+    const kept = new Map();
+    const replacements = scored.filter(pick => {
+      const existing = previous.find(row => matches(row, pick));
+      if (!existing) return true;
+      kept.set(existing.id, pick);
+      return false;
+    });
+    const stamp = new Date().toISOString();
+    const writes = await Promise.allSettled(replacements.map(async pick => {
+      const row = await withTimeout(entities.ProgramRecommendations.create({
+        ...scope, program_id: pick.program_id, priority: pick.score, reason: pick.reason, created_at: stamp,
+      }), 5000, "save");
+      if (!usable(row) || !validId(row.id) || row.user_id !== userId || !matches(row, pick) ||
+          kept.has(row.id) || previous.some(old => old.id === row.id)) throw new Error("Unconfirmed recommendation");
+      kept.set(row.id, pick);
+    }));
+    if (writes.some(result => result.status === "rejected")) throw new Error("Unconfirmed recommendations");
 
-    const created = await Promise.all(scored.map(rec =>
-      withTimeout(base44.asServiceRole.entities.ProgramRecommendations.create({
-        user_id: userId,
-        program_id: rec.program_id,
-        reason: rec.reason,
-        priority: rec.score,
-        created_at: new Date().toISOString(),
-      }), 6000, 'write')
-    ));
-
-    return Response.json({ success: true, count: created.length, recommendations: scored });
+    // Verify every replacement in storage before retiring any earlier row.
+    const stored = await readRecommendations();
+    await verifyPermissions();
+    const confirmed = rows => [...kept].every(([id, pick]) => rows.some(row => row.id === id && matches(row, pick)));
+    const stale = previous.filter(row => !kept.has(row.id));
+    if (kept.size !== scored.length || !confirmed(stored) ||
+        stored.length !== kept.size + stale.length ||
+        stale.some(old => !stored.some(row => row.id === old.id && row.program_id === old.program_id &&
+          row.priority === old.priority && row.reason === old.reason && row.updated_date === old.updated_date))) {
+      throw new Error("Recommendations changed");
+    }
+    if (stale.length) {
+      const removed = await Promise.allSettled(stale.map(async old => {
+        const receipt = await withTimeout(entities.ProgramRecommendations.delete(old.id), 5000, "remove");
+        if (receipt === false || (receipt && !usable(receipt)) ||
+            (receipt?.id != null && receipt.id !== old.id) ||
+            (receipt?.user_id != null && receipt.user_id !== userId)) throw new Error("Unconfirmed removal");
+      }));
+      if (removed.some(result => result.status === "rejected")) throw new Error("Unconfirmed removal");
+      const final = await readRecommendations();
+      await verifyPermissions();
+      if (final.length !== scored.length || !confirmed(final)) throw new Error("Unconfirmed recommendations");
+    }
+    return Response.json({ success: true, count: scored.length, recommendations: scored });
   } catch (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+    if (error?.status === 401 || error?.response?.status === 401) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    return Response.json({ error: "Recommendations unavailable. Try again." }, { status: 503 });
+  } finally {
+    if (activeOwner) refreshing.delete(activeOwner);
   }
 });

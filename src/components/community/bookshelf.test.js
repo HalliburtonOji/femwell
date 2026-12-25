@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: { UserBook: api, Book: { filter: vi.fn().mockResolvedValue([{ id: "metadata" }]), create: vi.fn() } } } }));
 import { addBook, loadShelf, readLocal, removeBook, setStatus } from "./bookshelf";
+import { base44 } from "@/api/base44Client";
 const book = { title: "Persuasion", author: "Jane Austen", gutenberg_id: "105", status: "want", source: "curated" };
 const row = { ...book, id: "owned", user_id: "alice", book_key: "g:105" };
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
@@ -9,6 +10,26 @@ const storage = () => { const entries = new Map(); return { get length() { retur
 beforeEach(() => { vi.stubGlobal("localStorage", storage()); vi.clearAllMocks(); api.me.mockResolvedValue({ id: "alice" }); api.filter.mockResolvedValue([]); api.create.mockImplementation(async payload => ({ id: "created", ...payload })); api.update.mockImplementation(async (id, patch) => ({ ...row, id, ...patch })); api.delete.mockResolvedValue({}); });
 afterEach(() => vi.unstubAllGlobals());
 describe("one acknowledged Books shelf", () => {
+  it("keeps a manual title and author off the public catalogue", async () => {
+    const manual = { title: "Private title", author: "Private author", source: "manual" };
+    await addBook("alice", manual);
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ ...manual, user_id: "alice" }));
+    expect(base44.entities.Book.filter).not.toHaveBeenCalled();
+    expect(base44.entities.Book.create).not.toHaveBeenCalled();
+  });
+  it("rejects a flagged private write and keeps the shelf available for retry", async () => {
+    api.create.mockResolvedValueOnce({ ...row, confirmed: false });
+    await expect(addBook("alice", book)).rejects.toThrow();
+    expect(readLocal("alice")).toEqual([]);
+    expect(base44.entities.Book.filter).not.toHaveBeenCalled();
+    await addBook("alice", book);
+    expect(readLocal("alice")[0]._sync).toBe("confirmed");
+  });
+  it("does not use a partial shelf as proof that a book is missing", async () => {
+    api.filter.mockResolvedValueOnce(Object.assign([], { partial: true }));
+    await expect(addBook("alice", book)).rejects.toThrow();
+    expect(api.create).not.toHaveBeenCalled();
+  });
   it("updates an existing want book to reading without creating a second record", async () => {
     api.filter.mockResolvedValue([row]);
     const rows = await addBook("alice", { ...book, status: "reading" });
@@ -133,9 +154,9 @@ describe("one acknowledged Books shelf", () => {
     api.create.mockImplementation(async payload => { physical = { id: "created", ...payload }; return physical; });
     api.update.mockImplementation(async (_id, patch) => { physical = { ...physical, ...patch }; return physical; });
     const gate = deferred(); let ownerChecks = 0;
-    api.me.mockImplementation(() => ++ownerChecks === 3 ? gate.promise : Promise.resolve({ id: "alice" }));
+    api.me.mockImplementation(() => ++ownerChecks === 4 ? gate.promise : Promise.resolve({ id: "alice" }));
     const oldLoad = loadShelf("alice");
-    await vi.waitFor(() => expect(ownerChecks).toBe(3));
+    await vi.waitFor(() => expect(ownerChecks).toBe(4));
     await setStatus("alice", "g:105", "finished");
     expect(readLocal("alice")[0].status).toBe("finished");
     gate.resolve({ id: "alice" });
