@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC58 live. Reconcile the remaining Lifestyle, media, account and hydration journeys and recheck warm returns.",
-    "status": "Main dad2bf7 deployed as index-DeMNKyOX.js on both origins. 2,928 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc58-2026-12-25.md"
+    "atom": "LC63 live. Verify day rollover, playback and account changes, then complete the account-boundary repairs.",
+    "status": "Main a18bbf4 deployed as index-_BAhQ9QE.js on both origins. 3,035 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc63-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

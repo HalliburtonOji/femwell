@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC63 PRIVATE RETURNS, READING AND LISTENING LIVE
+>
+> - **Done:** Base44 deployed a18bbf4 as index-_BAhQ9QE.js on both domains. [LC63 checks](critique/lifestyle-lc63-2026-12-25.md) cover 3,035 distinct tests, Director and review agents, and three-width fixtures. LC59–63 protect profile and shelf reads, keep private drafts and restore the originating reader, Planner and Listen views. Today and Sky report confirmed activity.
+> - **Next:** Verify day rollover, playback and account changes, then complete the account-boundary repairs. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC58 DAILY RECORDS, MOBILE PERFORMANCE AND PROTECTED READING LIVE
 >
 > - **Done:** Base44 deployed dad2bf7 as index-DeMNKyOX.js on both domains. [LC58 checks](critique/lifestyle-lc58-2026-12-25.md) cover 2,928 distinct tests, Director and review agents, and three-width fixtures. LC56–58 verify daily and offline records, correct medication entries, keep private drafts in memory and protect Good life profiles, direct readers and Tonight.
