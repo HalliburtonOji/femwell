@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { format, parseISO, differenceInDays } from "date-fns";
+import { format, parseISO, differenceInCalendarDays } from "date-fns";
 import { careInsight, useStageAction } from "./stageData";
 import useCareForms from "./useCareForms";
+import { DailyPermissions } from "./DailyCareForm";
 import StageTools from "./StageTools";
 import { hasAiConsent } from "@/utils/consent";
 import SupportMetricSlider from "./SupportMetricSlider";
@@ -107,7 +108,7 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
   const { profile, profileForm, setProfileForm, logForm, setLogForm, logs, setup, daily,
     toggleFocus, saveProfile, saveTodayLog } = useCareForms(user, initial, "Pregnancy",
     { due_date: "", pregnancy_week: "", trimester: "first", care_focus: [], birth_preferences: "", notes: "" },
-    { energy: 3, mood: 3, sleep_quality: 3, nausea: 1, pelvic_pain: 1, swelling: 1, movement_notes: "", notes: "" });
+    { energy: 3, mood: 3, sleep_quality: 3, nausea: 1, pelvic_pain: 1, swelling: 1, movement_notes: "", notes: "" }, accountProfile);
   const [aiInsight, setAiInsight] = useState(null);
   const insight = useStageAction(user.id, "We couldn’t confirm your AI settings or load this update. Please try again.");
   const loadingAi = insight.saving;
@@ -136,7 +137,7 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
   const babySize = week ? getBabySize(week) : null;
   const triInfo = TRIMESTER_INFO[profile?.trimester || "first"];
   const dueDate = profile?.trimester !== "postpartum" && profile?.due_date ? parseISO(profile.due_date) : null;
-  const daysUntilDue = dueDate ? differenceInDays(dueDate, new Date()) : null;
+  const daysUntilDue = dueDate ? differenceInCalendarDays(dueDate, new Date()) : null;
   const nutritionTips = NUTRITION_BY_TRIMESTER[profile?.trimester || "first"];
 
   const SECTIONS = [
@@ -217,9 +218,9 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
                   <div key={item.id} style={{ backgroundColor: "var(--ivory)", borderRadius: 10, padding: "10px 14px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
                       <p style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)" }}>{format(parseISO(item.date), "EEE MMM d")}</p>
-                      <p style={{ fontSize: 11, color: "var(--rose-dust)" }}>Nausea {item.nausea}/5</p>
+                      <p style={{ fontSize: 11, color: "var(--rose-dust)" }}>Nausea {item.nausea == null ? "—" : item.nausea + "/5"}</p>
                     </div>
-                    <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 2 }}>Energy {item.energy}/5 · Mood {item.mood}/5 · Sleep {item.sleep_quality}/5</p>
+                    <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: 2 }}>Energy {item.energy == null ? "—" : item.energy + "/5"} · Mood {item.mood == null ? "—" : item.mood + "/5"} · Sleep {item.sleep_quality == null ? "—" : item.sleep_quality + "/5"}</p>
                     {item.movement_notes && <p style={{ fontSize: 11, color: "var(--plum)", marginTop: 4, fontStyle: "italic" }}>"{item.movement_notes}"</p>}
                   </div>
                 ))}
@@ -231,17 +232,19 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
 
       {/* Daily log */}
       {activeSection === "checkin" && (
-        <fieldset disabled={daily.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={daily.saving || !daily.allowed.health} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Today's support check-in</p>
-          <SupportMetricSlider label="Energy" value={logForm.energy} onChange={v => setLogForm(c => ({ ...c, energy: v }))} />
-          <SupportMetricSlider label="Mood" value={logForm.mood} onChange={v => setLogForm(c => ({ ...c, mood: v }))} />
+          <SupportMetricSlider disabled={!daily.allowed.mood} label="Energy" value={logForm.energy} onChange={v => setLogForm(c => ({ ...c, energy: v }))} />
+          <SupportMetricSlider disabled={!daily.allowed.mood} label="Mood" value={logForm.mood} onChange={v => setLogForm(c => ({ ...c, mood: v }))} />
           <SupportMetricSlider label="Sleep quality" value={logForm.sleep_quality} onChange={v => setLogForm(c => ({ ...c, sleep_quality: v }))} />
           <SupportMetricSlider label="Nausea (1=none, 5=severe)" value={logForm.nausea} onChange={v => setLogForm(c => ({ ...c, nausea: v }))} />
           <SupportMetricSlider label="Pelvic discomfort" value={logForm.pelvic_pain} onChange={v => setLogForm(c => ({ ...c, pelvic_pain: v }))} />
           <SupportMetricSlider label="Swelling" value={logForm.swelling} onChange={v => setLogForm(c => ({ ...c, swelling: v }))} />
           <textarea rows={2} placeholder="Movement, kicks, or body notes" value={logForm.movement_notes} onChange={e => setLogForm(c => ({ ...c, movement_notes: e.target.value }))} style={inp} />
           <textarea rows={2} placeholder="Anything else from today" value={logForm.notes} onChange={e => setLogForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
+          <DailyPermissions permissions={daily.allowed} />
           {daily.error && <p role="alert">{daily.error}</p>}
+          {daily.saved && <p role="status">Today’s log saved</p>}
           <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{daily.saving ? "Saving..." : "Save today's log"}</button>
         </fieldset>
       )}

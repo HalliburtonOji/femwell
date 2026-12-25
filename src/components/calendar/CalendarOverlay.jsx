@@ -291,6 +291,7 @@ export default function CalendarOverlay({ launch = null }) {
     // release this visit and invalidate its in-flight reads.
     const leave = () => {
       openGeneration.current++;
+      pendingSave.current = null;
       opener.current = null;
       setCalOpen(false);
       setSheet(null);
@@ -308,7 +309,8 @@ export default function CalendarOverlay({ launch = null }) {
   const [readStatus, setReadStatus] = useState("");
   const [userId, setUserId] = useState(null);
   const commitBusy = useRef(false);
-  const blockedSignature = useRef(null);
+  const pendingSave = useRef(null);
+  const [saving, setSaving] = useState(false);
   const opener = useRef(null);
   const [returnDate, setReturnDate] = useState(null);
   const openGeneration = useRef(0);
@@ -319,6 +321,7 @@ export default function CalendarOverlay({ launch = null }) {
   useLayoutEffect(() => {
     if (authOwner.current === owner) return;
     authOwner.current = owner;
+    pendingSave.current = null;
     openGeneration.current++;
     setCalOpen(false);
     setSheet(null);
@@ -361,13 +364,19 @@ export default function CalendarOverlay({ launch = null }) {
       setPhaseTick(t => t + 1);
     }
     setReadStatus(partial || results.some(r => r.status === "rejected") ? "partial" : "");
+    return true;
   };
 
   // Load only when opened; this root component otherwise made ten 300-row reads
   // on every route, before anyone tapped Calendar.
   const freshOwner = async (generation = openGeneration.current, read) => {
     let id = null;
-    try { id = (await withTimeout(base44.auth.me({ fresh: true }), CALENDAR_READ_TIMEOUT_MS))?.id || null; } catch { /* anonymous or unavailable */ }
+    try {
+      const account = await withTimeout(base44.auth.me({ fresh: true }), CALENDAR_READ_TIMEOUT_MS);
+      if (!account?.error && !account?.failed && !account?.partial && account?.ok !== false && account?.success !== false) {
+        id = account?.id || null;
+      }
+    } catch { /* anonymous or unavailable */ }
     if (generation !== openGeneration.current || (read != null && read !== readGeneration.current)) return null;
     if (id && id !== authOwner.current) id = null;
     if (id !== userId) {
@@ -381,27 +390,58 @@ export default function CalendarOverlay({ launch = null }) {
 
   // log a period / cycle event → writes CycleEvents (+ bumps the profile anchor) so the
   // gradient + phase legend reflect real cycle data everywhere.
-  const commitPeriod = async ({ date, type, flow }) => {
-    if (commitBusy.current) { setSaveError("A previous save is still finishing. Wait a moment before trying again."); return; }
-    if (blockedSignature.current) { setSaveError("A save was not confirmed. Check this day before trying again."); return; }
-    commitBusy.current = true;
+  const commitPeriod = period => saveCalendar({ period });
+  const commitAndReload = (list, label) => saveCalendar({ list, label });
+
+  const saveCalendar = async ({ list, label, period }) => {
+    if (commitBusy.current) return;
     const generation = openGeneration.current;
+    const active = () => generation === openGeneration.current && authOwner.current === owner &&
+      localTodayKey() === TODAY_STR;
+    const attempt = pendingSave.current || {};
+    commitBusy.current = true;
+    setSaving(true);
     setSaveError("");
     try {
-      if (localTodayKey() !== TODAY_STR) { setSaveError("A new day has begun. Reopen the calendar before saving."); return; }
+      if (!active()) { setSaveError("A new day has begun. Reopen the calendar before saving."); return; }
       const id = await freshOwner(generation);
-      if (generation !== openGeneration.current) return;
-      if (!id) { setSaveError(authOwner.current ? "Your account changed or session is not ready. Reopen the calendar before saving." : "Sign in to save this period. Your choice is still here."); return; }
-      if (userId && id !== userId) { setSaveError("Your account changed. Reopen the calendar before saving."); return; }
-      const savedPeriod = await writePeriod(id, date, { type, flow }, () => authOwner.current === id);
-      if (generation !== openGeneration.current) return;
-      if (authOwner.current !== id) throw new Error("Account changed during save");
-      await reload(id, generation, true);
-      if (generation !== openGeneration.current) return;
-      flash(type === "PeriodStart" ? (savedPeriod.anchorUpdated ? "Period logged — cycle updated" : "Earlier period logged — current cycle kept") : type === "PeriodEnd" ? "Period end logged" : "Spotting logged");
+      if (!active() || id !== owner || !id || (userId && userId !== id)) {
+        if (generation === openGeneration.current) setSaveError("Check your account and the selected day, then try again.");
+        return;
+      }
+      if (period ? period.date !== sheet.date : sheet.stage !== "smartshot" && list.some(e => e.date !== sheet.date)) {
+        setSaveError("Check the selected day before saving.");
+        return;
+      }
+      pendingSave.current = attempt;
+      let message = label;
+      if (period) {
+        const saved = await writePeriod(id, period.date, period, active, attempt);
+        message = period.type === "PeriodStart"
+          ? (saved.anchorUpdated ? "Period logged — cycle updated" : "Earlier period logged — current cycle kept")
+          : period.type === "PeriodEnd" ? "Period end logged" : "Spotting logged";
+      } else {
+        const result = await commitReal(id, list, active, attempt);
+        if (result.error) throw new Error("Save could not be confirmed");
+      }
+      if (!active()) throw new Error("Account or day changed");
+      const verified = await reload(id, generation, Boolean(period));
+      if (!active() || !verified) throw new Error("Account or day changed");
+      pendingSave.current = null;
+      flash(message);
       closeAll();
-    } catch { if (generation === openGeneration.current) { blockedSignature.current = true; setSaveError("This period save was not confirmed. Check the day before trying again."); } }
-    finally { commitBusy.current = false; }
+    } catch {
+      if (generation !== openGeneration.current) return;
+      const count = attempt.saved || 0;
+      if (!attempt.pending && !count && !attempt.event) pendingSave.current = null;
+      setSaveError(attempt.pending && !attempt.pending.id
+        ? "This entry couldn’t be confirmed. Check the day before adding it again."
+        : count ? `${count} confirmed. Keep your selection and save again to check the rest.`
+        : "This save couldn’t be confirmed. Keep your selection and try again.");
+    } finally {
+      commitBusy.current = false;
+      setSaving(false);
+    }
   };
 
   const refreshCalendar = async generation => {
@@ -428,7 +468,7 @@ export default function CalendarOverlay({ launch = null }) {
         ? document.querySelector('[aria-label="Open calendar — log or plan"]')
         : focused;
       setReturnDate(null);
-      setSaveError(""); blockedSignature.current = null;
+      setSaveError(""); pendingSave.current = null;
       setEntries({}); setLiveProfile(null); setPhaseTick((t) => t + 1);
       const logToday = event.detail?.logToday === true;
       setCalOpen(!logToday);
@@ -460,42 +500,13 @@ export default function CalendarOverlay({ launch = null }) {
     setSheet(null);
     setCalOpen(false);
     setSaveError("");
-    blockedSignature.current = null;
+    pendingSave.current = null;
     requestAnimationFrame(() => {
       if (generation === openGeneration.current && target?.isConnected) target.focus({ preventScroll: true });
     });
   };
 
   // REAL batch commit → base44, then refresh dots.
-  const commitAndReload = async (list, label) => {
-    if (commitBusy.current) { setSaveError("A previous save is still finishing. Wait a moment before trying again."); return; }
-    if (blockedSignature.current) { setSaveError("A save was not confirmed. Check this day before trying again."); return; }
-    commitBusy.current = true;
-    const generation = openGeneration.current;
-    setSaveError("");
-    try {
-      if (localTodayKey() !== TODAY_STR) { setSaveError("A new day has begun. Reopen the calendar before saving."); return; }
-      const id = await freshOwner(generation);
-      if (generation !== openGeneration.current) return;
-      if (!id) { setSaveError(authOwner.current ? "Your account changed or session is not ready. Reopen the calendar before saving." : "Sign in to save. Your entry is still here."); return; }
-      if (userId && id !== userId) { setSaveError("Your account changed. Reopen the calendar before saving."); return; }
-      const result = await commitReal(id, list, () => authOwner.current === id);
-      if (generation !== openGeneration.current) return;
-      if (result.error) {
-        if (result.attempted || result.saved) blockedSignature.current = true;
-        setSaveError(result.saved
-          ? `${result.saved} saved; the next entry was not confirmed. Check this day before trying again.`
-          : "This save was not confirmed. Check this day before trying again.");
-        await reload(id, generation);
-        return;
-      }
-      if (authOwner.current !== id) { blockedSignature.current = true; setSaveError("Your account changed during this save. Check the day before trying again."); return; }
-      await reload(id, generation);
-      if (generation !== openGeneration.current) return;
-      flash(label); closeAll();
-    } catch { if (generation === openGeneration.current) { blockedSignature.current = true; setSaveError("This save was not confirmed. Check the day before trying again."); } }
-    finally { commitBusy.current = false; }
-  };
 
   const status = readStatus && (
     <div role="status" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10, font: `500 14px/1.5 ${UI}`, color: C.ink }}>
@@ -556,7 +567,7 @@ export default function CalendarOverlay({ launch = null }) {
       {/* ── the DAY sheet + rich flows ── */}
       {sheet && (
         <Backdrop onClose={closeAll}>
-          <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={closeAll} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`}>
+          <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={closeAll} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`} saving={saving}>
             {saveError && <div role="alert" style={{ padding: "10px 13px", marginBottom: 12, borderRadius: 14, background: "#FFF5ED", border: `1px solid ${T.crimson}55`, color: OX, fontFamily: UI, fontSize: 13, lineHeight: 1.45 }}>{saveError}</div>}
             {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries} status={status} onBack={backToCalendar}
               onPick={(type) => type === "meal"
@@ -1962,14 +1973,25 @@ function Backdrop({ children, onClose }) {
     </div>
   );
 }
-function Sheet({ children, onClose, label, returnDate }) {
+function Sheet({ children, onClose, label, returnDate, saving = false }) {
   const dialog = useRef(null);
+  const saveControl = useRef(null);
   useLayoutEffect(() => {
     const node = dialog.current;
+    if (saving) {
+      if (node.contains(document.activeElement)) saveControl.current = document.activeElement;
+      node.focus({ preventScroll: true });
+      return;
+    }
+    if (node.contains(saveControl.current)) {
+      saveControl.current.focus({ preventScroll: true });
+      saveControl.current = null;
+      return;
+    }
     const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
     if (selected) selected.focus();
     else if (!node?.contains(document.activeElement)) node?.querySelector('button:not([disabled]), input, textarea, select')?.focus();
-  }, [returnDate]);
+  }, [returnDate, saving]);
   const onKeys = (event) => {
     if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
     if (event.key !== "Tab") return;
@@ -1993,7 +2015,8 @@ function Sheet({ children, onClose, label, returnDate }) {
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
         <div style={{ width: 34, height: 4, borderRadius: 999, background: C.hair }} />
       </div>
-      {children}
+      {saving && <div role="status" style={{ fontFamily: UI, color: C.ink, marginBottom: 10 }}>Checking your save…</div>}
+      <div inert={saving ? "" : undefined}>{children}</div>
     </div>
   );
 }

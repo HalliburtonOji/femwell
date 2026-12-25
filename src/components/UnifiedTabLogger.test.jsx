@@ -1,4 +1,5 @@
 import React from "react";
+import { format } from "date-fns";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import UnifiedTabLogger from "./UnifiedTabLogger";
@@ -10,7 +11,7 @@ import CheckinModal from "./today/CheckinModal";
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
   checkin: vi.fn(), readCheckin: vi.fn(), updateCheckin: vi.fn(), ownerId: "owner",
-  med: vi.fn(), journal: vi.fn(), task: vi.fn(), water: vi.fn(),
+  med: vi.fn(), journal: vi.fn(), task: vi.fn(), water: vi.fn(), habitCreate: vi.fn(), habitUpdate: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.ownerId } }) }));
 vi.mock("@/api/base44Client", () => ({ base44: {
@@ -31,7 +32,7 @@ vi.mock("@/api/base44Client", () => ({ base44: {
     MedicationLogs: { filter: api.filter, create: api.med },
     JournalEntries: { filter: api.filter, create: api.journal },
     PersonalTasks: { filter: api.filter, create: api.task },
-    HabitLogs: { filter: api.filter },
+    HabitLogs: { filter: api.filter, update: api.habitUpdate, create: api.habitCreate },
     CycleEvents: { filter: api.filter, create: api.create },
   },
   functions: { invoke: vi.fn(async () => ({})) },
@@ -61,6 +62,23 @@ beforeEach(() => {
 afterEach(() => {
   act(() => closeLogger());
   vi.restoreAllMocks();
+});
+
+it("shows afternoon rituals and waits for exact readback before marking a completion", async () => {
+  const date = format(new Date(), "yyyy-MM-dd");
+  const entry = { user_id: "owner", id: "ritual", date, habit_name: "Tea", time_of_day: "afternoon", is_completed: false };
+  api.filter.mockImplementation(async query => query.id === entry.id || Object.keys(query).length === 1 ? [entry] : []);
+  api.habitUpdate.mockResolvedValue({ ...entry, completed: true, is_completed: true });
+  act(() => openLogger());
+  fireEvent.click(await screen.findByRole("button", { name: "Rituals" }));
+  const button = (await screen.findByText("Tea", { selector: "span" })).closest("button");
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(button).toHaveAttribute("aria-pressed", "false");
+  api.habitUpdate.mockImplementation(async (_, patch) => Object.assign(entry, patch));
+  fireEvent.click(button);
+  await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+  expect(api.habitUpdate).toHaveBeenCalledTimes(2);
 });
 
 it.each([["pregnancy", "pregnant-t1"], ["menopause", "menopause"]])(
@@ -250,9 +268,10 @@ it("consumes Escape, cancels without a save and resets the next invocation", () 
 
 it("uses the selected day for meal totals, drinks and meal writes", async () => {
   open("meal");
-  await waitFor(() => expect(api.filter).toHaveBeenCalledWith({ user_id: "owner", day_key: day }));
+  await waitFor(() => expect(api.filter).toHaveBeenCalledWith({ user_id: "owner", day_key: day }, "-logged_at", 500));
   click("Log Water");
-  await waitFor(() => expect(api.drink).toHaveBeenCalledWith(expect.objectContaining({ day_key: day })));
+  await waitFor(() => expect(api.water).toHaveBeenCalledWith(expect.objectContaining({ day_key: day, amount_ml: 250 })));
+  expect(api.drink).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Toast" } });
   click("Log meal");
   await waitFor(() => expect(getLoggerState().open).toBe(false));
@@ -261,7 +280,7 @@ it("uses the selected day for meal totals, drinks and meal writes", async () => 
 });
 
 it.each([false, true])("keeps Nourish manual logging independent of AI consent %s", async consent_ai_processing => {
-  api.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing }]);
+  api.filter.mockImplementation(async query => query.day_key ? [] : [{ id: "profile", user_id: "owner", consent_ai_processing }]);
   act(() => openLogger());
   fireEvent.click(await screen.findByRole("button", { name: "Nourish" }));
   const text = await screen.findByPlaceholderText("What did you eat? Describe naturally…");
@@ -504,4 +523,8 @@ it("increments water only for a confirmed receipt", async () => {
   api.water.mockImplementationOnce(async data => ({ ...data, id: "water" }));
   await act(async () => fireEvent.click(plus));
   expect(screen.getByText("Water — 1 of 8 glasses")).toBeVisible();
+  click("Reduce displayed glasses only");
+  expect(screen.getByText("Display only. Your log still shows 250 ml.")).toBeVisible();
+  expect(screen.getByText("Water — 0 of 8 glasses")).toBeVisible();
+  expect(api.water).toHaveBeenCalledTimes(2);
 });

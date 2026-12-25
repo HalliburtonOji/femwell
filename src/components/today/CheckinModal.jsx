@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { settingsAccount } from "@/components/profile/profileData";
 import { withTimeout } from "@/utils/safeEntity";
 import { base44 } from "@/api/base44Client";
-import SupportMetricSlider from "../lifestages/SupportMetricSlider";
+import DailyCareForm from "../lifestages/DailyCareForm";
+import { careDate } from "../lifestages/dailyCare";
 import { useScrollLock } from "@/utils/useScrollLock";
 
 // ── Slider row ────────────────────────────────────────────────────────────────
@@ -76,9 +77,13 @@ const CHECKIN_TABS = new Set(["cycle", "body", "skin", "lifestyle", "vitals"]);
 
 const inp = { border: "1.5px solid var(--border)", borderRadius: 12, padding: "10px 12px", fontSize: 13, color: "var(--plum)", backgroundColor: "var(--ivory)", outline: "none", width: "100%", boxSizing: "border-box" };
 
-export default function CheckinModal({ existing, onClose, onSave, userId, dateStr, initialTab }) {
-  const init = existing || {};
-  const todayDs = dateStr || new Date().toISOString().split("T")[0];
+export default function CheckinModal(props) {
+  const date = props.dateStr || careDate();
+  return <Checkin key={JSON.stringify([props.userId, date])} {...props} todayDs={date} />;
+}
+
+function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
+  const init = existing?.user_id && existing.user_id !== userId ? {} : existing || {};
 
   // Lock the background page while this modal is open (no scroll-bleed). The
   // modal only mounts when it's shown, so the lock is always active here.
@@ -129,75 +134,10 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   const [loggingDrink, setLoggingDrink]       = useState(false);
   const [drinkSaved, setDrinkSaved]           = useState(false);
 
-  // ── Life stage tab state ───────────────────────────────────────────────────
-  const [lsLoaded, setLsLoaded]       = useState(false);
-  const [lsLoading, setLsLoading]     = useState(false);
-  const [pregProfile, setPregProfile] = useState(null);
-  const [menoProfile, setMenoProfile] = useState(null);
-  const [existingPregLogId, setExistingPregLogId] = useState(null);
-  const [existingMenoLogId, setExistingMenoLogId] = useState(null);
-  // Pregnancy form
-  const [pregEnergy, setPregEnergy]             = useState(3);
-  const [pregMood, setPregMood]                 = useState(3);
-  const [pregSleepQuality, setPregSleepQuality] = useState(3);
-  const [pregNausea, setPregNausea]             = useState(1);
-  const [pregPelvicPain, setPregPelvicPain]     = useState(1);
-  const [pregSwelling, setPregSwelling]         = useState(1);
-  const [pregNotes, setPregNotes]               = useState("");
-  const [pregSaving, setPregSaving]             = useState(false);
-  const [pregSaved, setPregSaved]               = useState(false);
-  // Menopause form
-  const [menoHotFlashes, setMenoHotFlashes]     = useState(1);
-  const [menoNightSweats, setMenoNightSweats]   = useState(1);
-  const [menoSleepQuality, setMenoSleepQuality] = useState(3);
-  const [menoMood, setMenoMood]                 = useState(3);
-  const [menoEnergy, setMenoEnergy]             = useState(3);
-  const [menoNotes, setMenoNotes]               = useState("");
-  const [menoSaving, setMenoSaving]             = useState(false);
-  const [menoSaved, setMenoSaved]               = useState(false);
-  const [pregError, setPregError]               = useState(false);
-  const [menoError, setMenoError]               = useState(false);
-
-  // Load life stage data when pregnancy or menopause tab opens
+  const [visited, setVisited] = useState(() => new Set([initialTab]));
   useEffect(() => {
-    if (!["pregnancy", "menopause"].includes(activeTab) || lsLoaded || !userId) return;
-    setLsLoading(true);
-    (async () => {
-      try {
-        const [pregProfiles, menoProfiles, pregLogs, menoLogs] = await Promise.all([
-          base44.entities.PregnancyProfile.filter({ user_id: userId }),
-          base44.entities.MenopauseProfile.filter({ user_id: userId }),
-          base44.entities.PregnancyDailyLog.filter({ user_id: userId }, "-date", 30),
-          base44.entities.MenopauseDailyLog.filter({ user_id: userId }, "-date", 30),
-        ]);
-        setPregProfile(pregProfiles[0] || null);
-        setMenoProfile(menoProfiles[0] || null);
-        const todayPregLog = pregLogs.find(l => l.date === todayDs);
-        if (todayPregLog) {
-          setExistingPregLogId(todayPregLog.id);
-          if (todayPregLog.energy)        setPregEnergy(todayPregLog.energy);
-          if (todayPregLog.mood)          setPregMood(todayPregLog.mood);
-          if (todayPregLog.sleep_quality) setPregSleepQuality(todayPregLog.sleep_quality);
-          if (todayPregLog.nausea)        setPregNausea(todayPregLog.nausea);
-          if (todayPregLog.pelvic_pain)   setPregPelvicPain(todayPregLog.pelvic_pain);
-          if (todayPregLog.swelling)      setPregSwelling(todayPregLog.swelling);
-          if (todayPregLog.notes)         setPregNotes(todayPregLog.notes);
-        }
-        const todayMenoLog = menoLogs.find(l => l.date === todayDs);
-        if (todayMenoLog) {
-          setExistingMenoLogId(todayMenoLog.id);
-          if (todayMenoLog.hot_flashes)   setMenoHotFlashes(todayMenoLog.hot_flashes);
-          if (todayMenoLog.night_sweats)  setMenoNightSweats(todayMenoLog.night_sweats);
-          if (todayMenoLog.sleep_quality) setMenoSleepQuality(todayMenoLog.sleep_quality);
-          if (todayMenoLog.mood)          setMenoMood(todayMenoLog.mood);
-          if (todayMenoLog.energy)        setMenoEnergy(todayMenoLog.energy);
-          if (todayMenoLog.notes)         setMenoNotes(todayMenoLog.notes);
-        }
-      } catch {}
-      setLsLoading(false);
-      setLsLoaded(true);
-    })();
-  }, [activeTab, userId, lsLoaded, todayDs]);
+    if (!visited.has(activeTab)) setVisited(previous => new Set([...previous, activeTab]));
+  }, [activeTab, visited]);
 
   // Load today's drinks when nutrition tab opens
   useEffect(() => {
@@ -326,45 +266,6 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   const deleteDrink = async (id) => {
     await base44.entities.DrinkLog.delete(id).catch(() => {});
     setDrinkLogs(prev => prev.filter(d => d.id !== id));
-  };
-
-  // ── Life stage save helpers ────────────────────────────────────────────────
-  const savePregLog = async () => {
-    if (!userId) return;
-    setPregSaving(true);
-    setPregError(false);
-    const data = { user_id: userId, date: todayDs, energy: pregEnergy, mood: pregMood, sleep_quality: pregSleepQuality, nausea: pregNausea, pelvic_pain: pregPelvicPain, swelling: pregSwelling, notes: pregNotes };
-    try {
-      if (existingPregLogId) {
-        await base44.entities.PregnancyDailyLog.update(existingPregLogId, data);
-      } else {
-        const created = await base44.entities.PregnancyDailyLog.create(data);
-        setExistingPregLogId(created.id);
-      }
-      setPregSaving(false); setPregSaved(true);
-      setTimeout(() => setPregSaved(false), 2500);
-    } catch {
-      setPregSaving(false); setPregError(true);
-    }
-  };
-
-  const saveMenoLog = async () => {
-    if (!userId) return;
-    setMenoSaving(true);
-    setMenoError(false);
-    const data = { user_id: userId, date: todayDs, hot_flashes: menoHotFlashes, night_sweats: menoNightSweats, sleep_quality: menoSleepQuality, mood: menoMood, energy: menoEnergy, notes: menoNotes };
-    try {
-      if (existingMenoLogId) {
-        await base44.entities.MenopauseDailyLog.update(existingMenoLogId, data);
-      } else {
-        const created = await base44.entities.MenopauseDailyLog.create(data);
-        setExistingMenoLogId(created.id);
-      }
-      setMenoSaving(false); setMenoSaved(true);
-      setTimeout(() => setMenoSaved(false), 2500);
-    } catch {
-      setMenoSaving(false); setMenoError(true);
-    }
   };
 
   const isCheckinTab = CHECKIN_TABS.has(activeTab);
@@ -598,85 +499,14 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               </div>
             )}
 
-            {/* PREGNANCY */}
-            {activeTab === "pregnancy" && (
-              <div>
-                {lsLoading && (
-                  <div style={{ textAlign: "center", padding: "32px 0" }}>
-                    <div style={{ width: 20, height: 20, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />
-                  </div>
-                )}
-                {!lsLoading && !pregProfile && (
-                  <div style={{ textAlign: "center", padding: "24px 0" }}>
-                    <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up pregnancy support to log here.</p>
-                    <a href="/LifeStageCare?tab=pregnancy&section=setup" onClick={onClose}
-                      style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
-                      Set up pregnancy support
-                    </a>
-                  </div>
-                )}
-                {!lsLoading && pregProfile && (
-                  <div>
-                    <p style={{ fontSize: 11, fontWeight: 600, color: "var(--rose-dust)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 14 }}>Pregnancy daily log</p>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 }}>
-                      <SupportMetricSlider label="Energy" value={pregEnergy} onChange={setPregEnergy} />
-                      <SupportMetricSlider label="Mood" value={pregMood} onChange={setPregMood} />
-                      <SupportMetricSlider label="Sleep quality" value={pregSleepQuality} onChange={setPregSleepQuality} />
-                      <SupportMetricSlider label="Nausea (1=none, 5=severe)" value={pregNausea} onChange={setPregNausea} />
-                      <SupportMetricSlider label="Pelvic discomfort" value={pregPelvicPain} onChange={setPregPelvicPain} />
-                      <SupportMetricSlider label="Swelling" value={pregSwelling} onChange={setPregSwelling} />
-                    </div>
-                    <textarea value={pregNotes} onChange={e => setPregNotes(e.target.value)} placeholder="Notes (optional)"
-                      rows={2} style={{ ...inp, resize: "none", marginBottom: 12 }} />
-                    <button onClick={savePregLog} disabled={pregSaving}
-                      style={{ width: "100%", padding: "11px", borderRadius: 9999, backgroundColor: "var(--rose-dust)", color: "white", border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: pregSaving ? 0.6 : 1 }}>
-                      {pregSaved ? "Saved" : pregSaving ? "Saving..." : "Save pregnancy log"}
-                    </button>
-                    {pregError && <p style={{ fontSize: 12, color: "var(--rose-dust)", marginTop: 8 }}>Couldn't save. Please try again.</p>}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* MENOPAUSE */}
-            {activeTab === "menopause" && (
-              <div>
-                {lsLoading && (
-                  <div style={{ textAlign: "center", padding: "32px 0" }}>
-                    <div style={{ width: 20, height: 20, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />
-                  </div>
-                )}
-                {!lsLoading && !menoProfile && (
-                  <div style={{ textAlign: "center", padding: "24px 0" }}>
-                    <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up menopause support to log here.</p>
-                    <a href="/LifeStageCare?tab=menopause&section=setup" onClick={onClose}
-                      style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
-                      Set up menopause support
-                    </a>
-                  </div>
-                )}
-                {!lsLoading && menoProfile && (
-                  <div>
-                    <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 14 }}>Menopause daily log</p>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 }}>
-                      <SupportMetricSlider label="Hot flashes (1=none, 5=severe)" value={menoHotFlashes} onChange={setMenoHotFlashes} />
-                      <SupportMetricSlider label="Night sweats" value={menoNightSweats} onChange={setMenoNightSweats} />
-                      <SupportMetricSlider label="Sleep quality" value={menoSleepQuality} onChange={setMenoSleepQuality} />
-                      <SupportMetricSlider label="Mood" value={menoMood} onChange={setMenoMood} />
-                      <SupportMetricSlider label="Energy" value={menoEnergy} onChange={setMenoEnergy} />
-                    </div>
-                    <textarea value={menoNotes} onChange={e => setMenoNotes(e.target.value)} placeholder="Notes (optional)"
-                      rows={2} style={{ ...inp, resize: "none", marginBottom: 12 }} />
-                    <button onClick={saveMenoLog} disabled={menoSaving}
-                      style={{ width: "100%", padding: "11px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: menoSaving ? 0.6 : 1 }}>
-                      {menoSaved ? "Saved" : menoSaving ? "Saving..." : "Save menopause log"}
-                    </button>
-                    {menoError && <p style={{ fontSize: 12, color: "var(--rose-dust)", marginTop: 8 }}>Couldn't save. Please try again.</p>}
-                  </div>
-                )}
-              </div>
-            )}
-
+            {["Pregnancy", "Menopause"].map(name => {
+              const stage = name.toLowerCase();
+              return visited.has(stage) && (
+                <div key={stage} hidden={activeTab !== stage}>
+                  <DailyCareForm name={name} owner={userId} date={todayDs} onClose={onClose} />
+                </div>
+              );
+            })}
           </div>
         </div>
 

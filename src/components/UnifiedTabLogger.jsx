@@ -15,7 +15,7 @@
 // 3D deck pattern proven in SmartLoggerV4 (rotateY caused label clipping).
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Plus, Minus, X as XIcon, Check,
   Heart, Utensils, Pill, Pen, Activity, Sparkles,
@@ -25,9 +25,14 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
 import MealEstimate from "./nutrition/MealEstimate";
+import DailyCareForm from "./lifestages/DailyCareForm";
 import { useScrollLock } from "@/utils/useScrollLock";
-import { computeStreaks } from "@/utils/habitStreaks";
-import { addToPending, genQueueId, getPending, withPendingLock, flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
+import { computeStreaks, habitDate } from "@/utils/habitStreaks";
+import { habitNameOf, habitCompletedOf } from "./planner/cycle/habitLogNormalise";
+import { readHabitHistory, changeTrackEntry, createTrackEntry } from "@/pages/trackData";
+import { format } from "date-fns";
+import { flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
+import { getUserId, checkOwner, writeCheckin as saveDaily, readWater, hydratingDrinks, saveManualLog, syncWater, readManualDay } from "./manualLogger";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -40,7 +45,7 @@ import {
   getLoggerState,
   isCalendarRequest,
 } from "./loggerState";
-import { TYPES, TypeGrid, DetailForm } from "./UniversalLogger";
+import { TYPES, TypeGrid, DetailForm, WaterNotice } from "./UniversalLogger";
 
 // Re-export so consumers that prefer the new module path still work.
 export { openLogger, closeLogger };
@@ -65,124 +70,8 @@ const T = {
 // GO-LIVE 2026-07: retire the app-wide "+" FAB (calendar icon is the single entry).
 // Flip to true to bring the legacy FAB back.
 const SHOW_LEGACY_FAB = false;
-const todayISO = () => new Date().toISOString().split("T")[0];
-const nowISO   = () => new Date().toISOString();
-
-async function getUserId() {
-  try {
-    const me = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    return me?.id || null;
-  } catch { return null; }
-}
-
-// ── Entity writers ──────────────────────────────────────────────────────────
-const checkinWrites = new Map();
-const unconfirmedDays = new Map();
-
-async function checkOwner(ownerId) {
-  if (!ownerId || await getUserId() !== ownerId) throw new Error("Account changed");
-}
-
-async function readCheckin(scope) {
-  const rows = await withTimeout(base44.entities.DailyCheckins.filter(scope, "-updated_at", 2));
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-    !row?.id || row.user_id !== scope.user_id || row.date !== scope.date || row.error || row.success === false || row.ok === false
-  )) throw new Error("Check-in unavailable");
-  return rows[0] || null;
-}
-
-async function queueCheckin(scope, body, previous) {
-  // The user and day were verified before the original write. An offline
-  // recheck may fail, but a known account switch must stop the producer.
-  try {
-    const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    if (account?.id !== scope.user_id || account.error || account.ok === false || account.success === false) return false;
-  } catch (error) {
-    if ([401, 403].includes(error?.response?.status || error?.status)) return false;
-  }
-  const baseline = {};
-  const missing = [];
-  if (previous) {
-    for (const field of Object.keys(body)) {
-      if (field === "updated_at") continue;
-      if (Object.hasOwn(previous, field)) baseline[field] = previous[field];
-      else missing.push(field);
-    }
-  }
-  const action = previous ? "update" : "create";
-  const data = previous ? { ...scope, id: previous.id, patch: body, baseline, missing } : { ...scope, ...body };
-  const queued = addToPending(genQueueId(), "DailyCheckins", action, data);
-  if (queued) window.dispatchEvent(new CustomEvent("femwell:offline-queued", { detail: { entity: "DailyCheckins" } }));
-  return queued;
-}
-
-async function saveCheckin(scope, patch, pulse, key) {
-  await checkOwner(scope.user_id);
-  const body = { ...patch, updated_at: nowISO() };
-  const queued = getPending().filter(entry => entry?.entityType === "DailyCheckins" &&
-    entry.data?.user_id === scope.user_id && entry.data?.date === scope.date);
-  if (queued.some(entry => entry.action === "create")) {
-    // Don't start a second online create while the first intent waits for replay.
-    if (await queueCheckin(scope, body, null)) return { queued: true };
-    throw new Error("Check-in unavailable");
-  }
-  const previous = await readCheckin(scope);
-  await checkOwner(scope.user_id);
-  if (queued.some(entry => entry.action === "update")) {
-    // Keep a later tap behind the earlier edit. Otherwise an older retry can
-    // overwrite the newest choice after the connection recovers.
-    if (previous && queued.every(entry => entry.data.id === previous.id) &&
-        await queueCheckin(scope, body, previous)) return { queued: true };
-    throw new Error("Check-in unavailable");
-  }
-  if (unconfirmedDays.has(key)) {
-    const expectedId = unconfirmedDays.get(key);
-    if (!previous || (expectedId && expectedId !== previous.id)) throw new Error("Check-in still unconfirmed");
-    unconfirmedDays.delete(key);
-  }
-  let result;
-  try {
-    if (!previous) unconfirmedDays.set(key, null);
-    result = previous
-      ? await base44.entities.DailyCheckins.update(previous.id, body)
-      : await base44.entities.DailyCheckins.create({ ...scope, ...body });
-  } catch (error) {
-    if (await queueCheckin(scope, body, previous)) {
-      unconfirmedDays.delete(key);
-      return { queued: true };
-    }
-    throw error;
-  }
-  if (!result?.id || result.error || result.success === false || result.ok === false ||
-      result.user_id !== scope.user_id || result.date !== scope.date ||
-      (previous && previous.id !== result.id)) throw new Error("Check-in unconfirmed");
-  if (!previous) unconfirmedDays.set(key, result.id);
-  await checkOwner(scope.user_id);
-  const confirmed = await readCheckin(scope);
-  await checkOwner(scope.user_id);
-  if (confirmed?.id !== result.id ||
-      Object.entries(patch).some(([field, value]) => JSON.stringify(confirmed[field]) !== JSON.stringify(value))) {
-    throw new Error("Check-in unconfirmed");
-  }
-  unconfirmedDays.delete(key);
-  if (pulse) window.dispatchEvent(new CustomEvent("femwell:checkin-saved", { detail: { ownerId: scope.user_id } }));
-  return confirmed;
-}
-
-function writeCheckin(ownerId, patch, pulse = true) {
-  if (!ownerId) return Promise.resolve(null);
-  const scope = { user_id: ownerId, date: todayISO() };
-  const key = JSON.stringify([ownerId, scope.date]);
-  // Every tap must read the result of the preceding tap before deciding to
-  // create a day. A timeout must never release the underlying write early.
-  const previous = checkinWrites.get(key) || Promise.resolve();
-  const request = previous.then(() => withPendingLock(() => saveCheckin(scope, patch, pulse, key))).catch(() => null);
-  checkinWrites.set(key, request);
-  request.finally(() => {
-    if (checkinWrites.get(key) === request) checkinWrites.delete(key);
-  });
-  return request;
-}
+const todayISO = () => format(new Date(), "yyyy-MM-dd");
+const writeCheckin = (ownerId, patch) => saveDaily(ownerId, patch, true, todayISO());
 
 async function writeCycleEvent(type, ownerId, flow) {
   try {
@@ -228,11 +117,7 @@ async function writeEntry(entityName, ownerId, fields, recordId) {
   } catch { return null; }
 }
 
-function writeHydration(ownerId, amount_ml) {
-  return writeEntry("HydrationLog", ownerId, {
-    day_key: todayISO(), amount_ml, logged_at: nowISO(), source: "manual",
-  });
-}
+
 
 function writeMedLog(ownerId, item_name, dose = "") {
   return writeEntry("MedicationLogs", ownerId, {
@@ -244,32 +129,6 @@ function writeJournal(ownerId, text, entry_type, recordId) {
   return writeEntry("JournalEntries", ownerId, {
     session_date: todayISO(), text, tags: [entry_type.toLowerCase()], prompt: `UnifiedLogger ${entry_type}`,
   }, recordId);
-}
-
-async function upsertPregLog(patch) {
-  try {
-    const user_id = await getUserId();
-    if (!user_id) return;
-    const date = todayISO();
-    const existing = await base44.entities.PregnancyDailyLog
-      .filter({ user_id, date }, "-date", 1).catch(() => []);
-    const row = (existing || [])[0];
-    if (row?.id) await base44.entities.PregnancyDailyLog.update(row.id, patch);
-    else         await base44.entities.PregnancyDailyLog.create({ user_id, date, ...patch });
-  } catch { /* silent */ }
-}
-
-async function upsertMenoLog(patch) {
-  try {
-    const user_id = await getUserId();
-    if (!user_id) return;
-    const date = todayISO();
-    const existing = await base44.entities.MenopauseDailyLog
-      .filter({ user_id, date }, "-date", 1).catch(() => []);
-    const row = (existing || [])[0];
-    if (row?.id) await base44.entities.MenopauseDailyLog.update(row.id, patch);
-    else         await base44.entities.MenopauseDailyLog.create({ user_id, date, ...patch });
-  } catch { /* silent */ }
 }
 
 function writeTask(ownerId, title, time_of_day) {
@@ -318,10 +177,11 @@ function Dots({ value, onChange, color = T.gold, max = 5 }) {
   );
 }
 
-function Stepper({ value, onChange, step = 1, min = 0, max = 99, suffix = "", disabled = false }) {
+function Stepper({ value, onChange, step = 1, min = 0, max = 99, suffix = "", disabled = false, water = false }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      <button disabled={disabled} onClick={() => onChange(Math.max(min, +(value - step).toFixed(2)))} style={{
+      <button disabled={disabled || (water && value <= min)} aria-label={water ? "Reduce displayed glasses only" : undefined}
+        onClick={() => onChange(Math.max(min, +(value - step).toFixed(3)))} style={{
         width: 32, height: 32, borderRadius: "50%", border: `1.5px solid ${T.border}`,
         background: T.paperHi, color: T.espresso, cursor: "pointer",
         display: "flex", alignItems: "center", justifyContent: "center",
@@ -329,7 +189,8 @@ function Stepper({ value, onChange, step = 1, min = 0, max = 99, suffix = "", di
       <span style={{ minWidth: 48, textAlign: "center", fontWeight: 700, fontSize: 14, color: T.espresso }}>
         {value}{suffix}
       </span>
-      <button disabled={disabled} onClick={() => onChange(Math.min(max, +(value + step).toFixed(2)))} style={{
+      <button disabled={disabled || (water && value >= max)} aria-label={water ? "Log 250 ml of water" : undefined}
+        onClick={() => onChange(Math.min(max, +(value + step).toFixed(3)))} style={{
         width: 32, height: 32, borderRadius: "50%", border: `1.5px solid ${T.border}`,
         background: T.paperHi, color: T.espresso, cursor: "pointer",
         display: "flex", alignItems: "center", justifyContent: "center",
@@ -514,7 +375,7 @@ const INFLUENCE_OPTIONS = [
   "Kegel exercises", "Travel", "Alcohol", "Disease or injury",
 ];
 
-function CheckinCard({ showToast, ownerId }) {
+function CheckinCard({ showToast, ownerId, visible }) {
   const save = async patch => {
     const result = await writeCheckin(ownerId, patch);
     if (!result) showToast("We couldn’t confirm your check-in.", false);
@@ -526,7 +387,9 @@ function CheckinCard({ showToast, ownerId }) {
   const [focus, setFocus]                 = useState(0);
   const [sleep, setSleep]                 = useState(7.0);
   const [sleepQualityTag, setSleepQTag]   = useState("");
-  const [glasses, setGlasses]             = useState(0);
+  const [loggedMl, setLoggedMl]           = useState(null);
+  const [displayOffset, setDisplayOffset] = useState(0);
+  const glasses = Math.max(0, (loggedMl || 0) - displayOffset) / 250;
   const [periodFlow, setPeriodFlow]       = useState("");
   const [periodEvents, setPeriodEvents]   = useState(new Set());
   const [discharge, setDischarge]         = useState("");
@@ -567,18 +430,51 @@ function CheckinCard({ showToast, ownerId }) {
     save({ sleep_quality_tag: sleepQualityTag === v ? null : v });
   };
   const [waterBusy, setWaterBusy] = useState(false);
-  const tapGlasses = async (v) => {
-    if (waterBusy) return;
-    if (v > glasses) {
-      setWaterBusy(true);
-      const saved = await writeHydration(ownerId, 250);
-      setWaterBusy(false);
-      if (!saved) {
-        showToast("We couldn’t confirm the water entry.", false);
-        return;
+  const addingWater = useRef(false);
+  const [waterError, setWaterError] = useState("");
+  const waterRequest = useRef(0);
+  useLayoutEffect(() => () => { waterRequest.current++; }, [ownerId]);
+  useEffect(() => {
+    if (!ownerId || !visible || addingWater.current) return;
+    const request = ++waterRequest.current;
+    readWater(ownerId, todayISO()).then(({ total }) => {
+      if (request === waterRequest.current) {
+        setLoggedMl(total);
+        setWaterError("");
       }
+    }).catch(() => {
+      if (request === waterRequest.current) setWaterError("We couldn’t load today’s drinks. Tap + to try again.");
+    });
+  }, [ownerId, visible]);
+  const tapGlasses = async (v) => {
+    if (addingWater.current) return;
+    if (v < glasses) {
+      setDisplayOffset((loggedMl || 0) - v * 250);
+      return;
     }
-    setGlasses(v);
+    if (v === glasses) return;
+    const request = ++waterRequest.current;
+    const active = () => request === waterRequest.current;
+    const day = todayISO();
+    addingWater.current = true;
+    setWaterBusy(true);
+    setWaterError("");
+    try {
+      const { total, water } = await readWater(ownerId, day);
+      const row = await saveManualLog(ownerId, "HydrationLog", {
+        day_key: day, amount_ml: 250, source: "manual",
+      }, active);
+      setLoggedMl(total + (water.some(item => item.id === row.id) ? 0 : row.amount_ml));
+      syncWater(ownerId, day, row);
+    } catch {
+      if (active()) {
+        setWaterError("We couldn’t confirm the water entry. Tap + to retry.");
+        showToast("We couldn’t confirm the water entry.", false);
+      }
+    } finally {
+      addingWater.current = false;
+      if (active()) setWaterBusy(false);
+    }
   };
   const tapFlow = (opt) => {
     const next = periodFlow === opt ? "" : opt;
@@ -684,8 +580,11 @@ function CheckinCard({ showToast, ownerId }) {
             fontSize: 10, fontWeight: 700, color: T.muted,
             textTransform: "uppercase", letterSpacing: "0.12em",
           }}>Water — {glasses} of 8 glasses</span>
-          <Stepper value={glasses} onChange={tapGlasses} step={1} min={0} max={20} suffix="" disabled={waterBusy} />
+          <Stepper value={glasses} onChange={tapGlasses} water max={Infinity} disabled={waterBusy} />
         </div>
+        {displayOffset > 0 && <p role="status">Display only. Your log still shows {loggedMl} ml.</p>}
+        {waterError && <p role="alert">{waterError}</p>}
+        {visible && <WaterNotice ownerId={ownerId} day={todayISO()} />}
         <div style={{ height: 4, borderRadius: 3, background: "rgba(58,44,26,0.10)", overflow: "hidden" }}>
           <div style={{
             width: `${Math.min(100, (glasses / 8) * 100)}%`, height: "100%",
@@ -925,9 +824,9 @@ const DRINK_KCAL = {
   juice: 110, alcohol: 180, smoothie: 200, milk: 120,
 };
 const DRINK_SIZE_MULT = { small: 0.6, medium: 1.0, large: 1.6 };
-const HYDRATION_DRINK_TYPES = new Set(["water", "tea", "coffee", "juice", "smoothie", "milk"]);
+
 const PORTION_MULT_MAP = { small: 0.7, medium: 1.0, large: 1.4 };
-function NourishCard({ showToast, ownerId }) {
+function NourishCard({ showToast, ownerId, visible }) {
   const analysisRequest = useRef(0);
   useLayoutEffect(() => () => { analysisRequest.current++; }, [ownerId]);
   // ── Loaded data ───────────────────────────────────────────────────────────
@@ -956,34 +855,43 @@ function NourishCard({ showToast, ownerId }) {
   const [customMl, setCustomMl]         = useState(250);
   const [customKcal, setCustomKcal]     = useState(0);
 
-  // ── Initial load ──────────────────────────────────────────────────────────
+  const [logError, setLogError] = useState("");
+  const [drinkError, setDrinkError] = useState("");
+  const [drinkBusy, setDrinkBusy] = useState(false);
+  const [mealError, setMealError] = useState("");
+  const drinkRequest = useRef(0);
+  const busy = useRef(false);
+  const day = todayISO();
+  useLayoutEffect(() => () => { drinkRequest.current++; }, [ownerId]);
   useEffect(() => {
+    if (!ownerId || !visible) return;
     let cancelled = false;
+    const request = drinkRequest.current;
     (async () => {
       try {
-        const me = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-        if (!me?.id || me.id !== ownerId || cancelled) return;
-        const date = todayISO();
-        const [nutProfiles, mealLogs, drinks, hydration] = await Promise.all([
-          base44.entities.NutritionProfile.filter({ user_id: me.id }).catch(() => []),
-          base44.entities.MealLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
-          base44.entities.DrinkLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
-          base44.entities.HydrationLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
+        await checkOwner(ownerId);
+        const [profiles, mealLogs, ledger] = await Promise.all([
+          base44.entities.NutritionProfile.filter({ user_id: ownerId }).catch(() => []),
+          readManualDay(ownerId, day, "MealLog"),
+          readWater(ownerId, day),
         ]);
         await checkOwner(ownerId);
-        if (cancelled) return;
-        setUserId(me.id);
-        setNutProfile(nutProfiles.find(row => row.user_id === ownerId) || null);
-        setMeals((mealLogs || []).filter(row => row?.user_id === ownerId && row.day_key === date));
-        setDrinkLogs((drinks || []).filter(row => row?.user_id === ownerId && row.day_key === date));
-        setHydrationLogs((hydration || []).filter(row => row?.user_id === ownerId && row.day_key === date));
-      } catch { /* silent */ }
+        if (cancelled || request !== drinkRequest.current || busy.current) return;
+        setUserId(ownerId);
+        setNutProfile(profiles.find(row => row.user_id === ownerId) || null);
+        setMeals(mealLogs);
+        setDrinkLogs(ledger.drinks);
+        setHydrationLogs(ledger.water);
+        setLogError("");
+      } catch {
+        if (!cancelled) setLogError("We couldn’t load all of today’s entries. Reopen Nourish to try again.");
+      }
     })();
     return () => { cancelled = true; };
-  }, [ownerId]);
+  }, [ownerId, visible, day]);
 
   // ── Derived totals (memo not strictly needed at this size) ────────────────
-  const totalDrinkCal = drinkLogs.reduce((s, d) => s + (d.calories || 0), 0);
+  const totalDrinkCal = drinkLogs.reduce((s, d) => s + (Number(d.calories) || 0), 0);
   const totalMealCal = meals.reduce((s, m) => {
     const sum = getMealSummary(m).summary;
     const mult = PORTION_MULT_MAP[m.portion_size] || 1.0;
@@ -1002,55 +910,40 @@ function NourishCard({ showToast, ownerId }) {
   }, 0);
   const calTarget = nutProfile?.calories_target || nutProfile?.calorie_target || 2000;
   const calPct = Math.min(100, Math.round((totalCal / calTarget) * 100));
-  const totalHydrationMl = hydrationLogs.reduce((s, l) => s + (l.amount_ml || 0), 0)
-    + drinkLogs.filter(d => HYDRATION_DRINK_TYPES.has(d.drink_type)).reduce((s, d) => s + (d.amount_ml || 0), 0);
+  const totalHydrationMl = hydrationLogs.reduce((s, l) => s + l.amount_ml, 0)
+    + drinkLogs.filter(d => hydratingDrinks.has(d.drink_type)).reduce((s, d) => s + d.amount_ml, 0);
   const hydrationTarget = nutProfile?.hydration_target_ml || 2000;
   const glassDots = Math.max(8, Math.round(hydrationTarget / 250));
-  const glassesLit = Math.min(glassDots, Math.round(totalHydrationMl / 250));
-
-  // ── Auto-mirror hydration_glasses to today's DailyCheckins ───────────────
-  const mirrorHydration = async (newTotalMl) => {
-    if (!userId) return;
-    await writeCheckin(userId, { hydration_glasses: Math.round(newTotalMl / 250) }, false);
-  };
+  const glassesLit = Math.min(glassDots, Math.floor(totalHydrationMl / 250));
 
   // ── logMeal pipeline (mirrors NutritionTodayTab) ─────────────────────────
   const logMeal = async () => {
     const trimmed = mealText.trim();
-    if (!trimmed || !userId || logging) return;
+    if (!trimmed || !userId || busy.current) return;
+    busy.current = true;
     setLogging(true);
+    setMealError("");
     setQuickCheck(null);
     const request = ++analysisRequest.current;
     const active = () => request === analysisRequest.current && userId === ownerId;
 
     const resolvedType = userToggledType ? mealType : inferMealTypeFromTime();
-    const date = todayISO();
-
-    let log;
     try {
-      await checkOwner(ownerId);
-      if (!active()) return;
-      log = await base44.entities.MealLog.create({
-        user_id: userId, day_key: date, logged_at: nowISO(),
-        meal_type: resolvedType, method: "text", raw_text: trimmed,
-        wellness_goal: selectedGoal || undefined,
+      const log = await saveManualLog(ownerId, "MealLog", {
+        day_key: day, meal_type: resolvedType, method: "text", raw_text: trimmed,
+        ...(selectedGoal ? { wellness_goal: selectedGoal } : {}),
         portion_size: portionSize,
-      });
-      await checkOwner(ownerId);
-      if (!active()) return;
-      if (!log?.id || log.user_id !== ownerId || log.day_key !== date || log.raw_text !== trimmed ||
-        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
-      setMeals(prev => [...prev, log]);
+      }, active);
+      setMeals(prev => [...prev.filter(item => item.id !== log.id), log]);
       setMealText("");
       setEstimateTarget(log.ai_analysis ? null : log);
       showToast("Meal logged");
     } catch {
-      if (active()) showToast("We couldn’t confirm your meal. Try again.", false);
-      return;
+      if (active()) setMealError("We couldn’t confirm your meal. Try again.");
     } finally {
+      busy.current = false;
       if (active()) setLogging(false);
     }
-
   };
 
   const applyEstimate = ({ update }) => {
@@ -1063,65 +956,81 @@ function NourishCard({ showToast, ownerId }) {
     setEstimateTarget(null);
   };
 
-  const deleteMeal = async (id) => {
-    if (id === estimateTarget?.id) setEstimateTarget(null);
-    try { await base44.entities.MealLog.delete(id); } catch {}
-    setMeals(prev => prev.filter(m => m.id !== id));
-  };
-
-  // ── Drinks ────────────────────────────────────────────────────────────────
-  const openDrinkPicker = (typeId) => setDrinkPicker({ typeId, size: "medium" });
-  const confirmDrink = async () => {
-    if (!drinkPicker || !userId) return;
-    const info = NOURISH_DRINK_TYPES.find(d => d.id === drinkPicker.typeId);
-    const mult = DRINK_SIZE_MULT[drinkPicker.size] || 1.0;
-    const amount_ml = Math.round((info?.ml || 250) * mult);
-    const calories = Math.round((DRINK_KCAL[drinkPicker.typeId] || 0) * mult);
+  const removeEntry = async (name, id) => {
+    if (busy.current || !userId) return;
+    const request = ++drinkRequest.current;
+    busy.current = true;
+    setDrinkBusy(true);
     try {
-      const log = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayISO(),
-        drink_type: drinkPicker.typeId, amount_ml, calories,
-        logged_at: nowISO(),
-      });
-      setDrinkLogs(prev => [...prev, log]);
-      if (HYDRATION_DRINK_TYPES.has(drinkPicker.typeId)) {
-        mirrorHydration(totalHydrationMl + amount_ml);
+      await checkOwner(ownerId);
+      const rows = await readManualDay(ownerId, day, name);
+      const entry = rows.find(row => row.id === id);
+      await checkOwner(ownerId);
+      if (!entry || request !== drinkRequest.current) return;
+      const result = await base44.entities[name].delete(id);
+      if (result?.error || result?.success === false || result?.ok === false) throw new Error("Delete failed");
+      const remaining = await readManualDay(ownerId, day, name);
+      await checkOwner(ownerId);
+      if (request !== drinkRequest.current || remaining.some(row => row.id === id)) throw new Error("Unconfirmed deletion");
+      if (name === "MealLog") {
+        if (id === estimateTarget?.id) setEstimateTarget(null);
+        setMeals(remaining);
+      } else {
+        setDrinkLogs(remaining);
+        if (hydratingDrinks.has(entry.drink_type)) syncWater(ownerId, day);
       }
-      showToast(`${info?.label || drinkPicker.typeId} logged`);
-    } catch { /* silent */ }
-    setDrinkPicker(null);
-  };
-  const deleteDrink = async (id) => {
-    try { await base44.entities.DrinkLog.delete(id); } catch {}
-    setDrinkLogs(prev => prev.filter(d => d.id !== id));
-  };
-  const logCustomDrink = async () => {
-    const name = customName.trim();
-    if (!name || !userId) return;
-    try {
-      const log = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayISO(),
-        drink_type: name, amount_ml: Number(customMl) || 250, calories: Number(customKcal) || 0,
-        logged_at: nowISO(),
-      });
-      setDrinkLogs(prev => [...prev, log]);
-      setCustomName(""); setCustomMl(250); setCustomKcal(0);
-      setShowCustom(false);
-      showToast(`${name} logged`);
-    } catch { /* silent */ }
+    } catch {
+      if (request === drinkRequest.current) showToast("We couldn’t confirm removal.", false);
+    } finally {
+      busy.current = false;
+      if (request === drinkRequest.current) setDrinkBusy(false);
+    }
   };
 
-  // ── Hydration ─────────────────────────────────────────────────────────────
-  const addWater = async (ml) => {
-    if (!userId) return;
+  const openDrinkPicker = typeId => setDrinkPicker({ typeId, size: "medium" });
+  const saveDrink = async (type, amount_ml, calories) => {
+    if (busy.current || !userId) return;
+    if (!Number.isSafeInteger(amount_ml) || amount_ml <= 0 ||
+        !Number.isFinite(calories) || calories < 0) {
+      setDrinkError("Enter a positive amount in ml and zero or more kcal.");
+      return;
+    }
+    const request = ++drinkRequest.current;
+    const active = () => request === drinkRequest.current;
+    busy.current = true;
+    setDrinkBusy(true);
+    setDrinkError("");
     try {
-      const log = await base44.entities.HydrationLog.create({
-        user_id: userId, day_key: todayISO(), amount_ml: ml, logged_at: nowISO(),
-      });
-      setHydrationLogs(prev => [...prev, log]);
-      mirrorHydration(totalHydrationMl + ml);
-      showToast(`+${ml}ml water`);
-    } catch { /* silent */ }
+      const water = type === "water";
+      const log = await saveManualLog(ownerId, water ? "HydrationLog" : "DrinkLog", {
+        day_key: day, amount_ml,
+        ...(water ? { source: "manual" } : { drink_type: type, calories }),
+      }, active);
+      const append = prev => [...prev.filter(item => item.id !== log.id), log];
+      if (water) setHydrationLogs(append);
+      else setDrinkLogs(append);
+      if (hydratingDrinks.has(type)) syncWater(ownerId, day, log);
+      showToast(water ? `+${amount_ml} ml water` : "Drink logged");
+      setDrinkPicker(null);
+      if (type === "other") {
+        setCustomName("");
+        setCustomMl(250);
+        setCustomKcal(0);
+        setShowCustom(false);
+      }
+    } catch {
+      if (active()) setDrinkError("We couldn’t confirm your drink. Try again.");
+    } finally {
+      busy.current = false;
+      if (active()) setDrinkBusy(false);
+    }
+  };
+
+  const confirmDrink = () => {
+    if (!drinkPicker) return;
+    const info = NOURISH_DRINK_TYPES.find(d => d.id === drinkPicker.typeId);
+    const mult = DRINK_SIZE_MULT[drinkPicker.size];
+    saveDrink(info.id, Math.round(info.ml * mult), Math.round(DRINK_KCAL[info.id] * mult));
   };
 
   // ── Group meals by type for the timeline ──────────────────────────────────
@@ -1136,8 +1045,9 @@ function NourishCard({ showToast, ownerId }) {
 
   return (
     <div>
+      {logError && <p role="alert">{logError}</p>}
       {/* ── Calorie summary bar ──────────────────────────────────────────── */}
-      <div style={{
+      <div hidden={!userId || !!logError} style={{
         background: "rgba(58,44,26,0.04)", borderRadius: 12,
         padding: "10px 12px", marginBottom: 12,
       }}>
@@ -1182,7 +1092,7 @@ function NourishCard({ showToast, ownerId }) {
       {/* ── Meal logger ──────────────────────────────────────────────────── */}
       <SectionLabel>Log a meal</SectionLabel>
       <textarea
-        value={mealText} onChange={e => setMealText(e.target.value)}
+        value={mealText} disabled={logging} onChange={e => setMealText(e.target.value)}
         placeholder="What did you eat? Describe naturally…"
         rows={2}
         style={{
@@ -1237,7 +1147,8 @@ function NourishCard({ showToast, ownerId }) {
         </div>
       )}
 
-      <button onClick={logMeal} disabled={!mealText.trim() || logging || !userId} style={{
+      {mealError && <p role="alert">{mealError}</p>}
+      <button onClick={logMeal} disabled={!mealText.trim() || logging || drinkBusy || !userId} style={{
         width: "100%", padding: "10px 18px", borderRadius: 10, border: "none",
         background: (mealText.trim() && !logging) ? T.espresso : "rgba(58,44,26,0.20)",
         color: T.cream, fontWeight: 700, fontSize: 13,
@@ -1351,7 +1262,7 @@ function NourishCard({ showToast, ownerId }) {
                               }}>{readAiAnalysis(m).insight.headline}</div>
                             )}
                           </div>
-                          <button onClick={() => deleteMeal(m.id)} style={{
+                          <button disabled={drinkBusy || logging} onClick={() => removeEntry("MealLog", m.id)} style={{
                             background: "none", border: "none", color: T.muted, cursor: "pointer",
                             padding: 4,
                           }}><XIcon size={12} /></button>
@@ -1368,9 +1279,11 @@ function NourishCard({ showToast, ownerId }) {
 
       {/* ── Drinks ───────────────────────────────────────────────────────── */}
       <SectionLabel>Drinks</SectionLabel>
+      {drinkError && <p role="alert">{drinkError}</p>}
+      {visible && <WaterNotice ownerId={ownerId} day={day} />}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
         {NOURISH_DRINK_TYPES.map(d => (
-          <button key={d.id} onClick={() => openDrinkPicker(d.id)} style={{
+          <button key={d.id} disabled={drinkBusy || logging} onClick={() => openDrinkPicker(d.id)} style={{
             padding: "6px 12px", borderRadius: 14, minHeight: 34,
             background: `${d.tone}1F`, border: `1.5px solid ${d.tone}55`,
             color: T.espresso, fontSize: 11.5, fontWeight: 700, cursor: "pointer",
@@ -1431,7 +1344,7 @@ function NourishCard({ showToast, ownerId }) {
                 background: "transparent", border: `1px solid ${T.border}`,
                 color: T.muted, fontSize: 12, fontWeight: 600, cursor: "pointer",
               }}>Cancel</button>
-              <button onClick={confirmDrink} style={{
+              <button disabled={drinkBusy || logging || !userId} onClick={confirmDrink} style={{
                 flex: 1, padding: "8px", borderRadius: 9999, border: "none",
                 background: T.espresso, color: T.cream,
                 fontSize: 12, fontWeight: 700, cursor: "pointer",
@@ -1447,7 +1360,8 @@ function NourishCard({ showToast, ownerId }) {
           background: "rgba(58,44,26,0.04)", border: `1px dashed ${T.gold}55`,
           borderRadius: 10, padding: "8px 10px", marginBottom: 10,
         }}>
-          <input value={customName} onChange={e => setCustomName(e.target.value)}
+          <p>We save the amount and calories under Other. The custom name is temporary.</p>
+          <input value={customName} disabled={drinkBusy} onChange={e => setCustomName(e.target.value)}
             placeholder="Drink name (e.g. matcha latte)"
             style={{
               width: "100%", boxSizing: "border-box", padding: "6px 10px", borderRadius: 8,
@@ -1456,7 +1370,7 @@ function NourishCard({ showToast, ownerId }) {
             }}
           />
           <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-            <input type="number" value={customMl} onChange={e => setCustomMl(e.target.value)}
+            <input type="number" min="1" disabled={drinkBusy} value={customMl} onChange={e => setCustomMl(e.target.value)}
               placeholder="ml"
               style={{
                 flex: 1, padding: "6px 8px", borderRadius: 8,
@@ -1464,7 +1378,7 @@ function NourishCard({ showToast, ownerId }) {
                 fontSize: 12, color: T.espresso, outline: "none", boxSizing: "border-box",
               }}
             />
-            <input type="number" value={customKcal} onChange={e => setCustomKcal(e.target.value)}
+            <input type="number" min="0" disabled={drinkBusy} value={customKcal} onChange={e => setCustomKcal(e.target.value)}
               placeholder="kcal"
               style={{
                 flex: 1, padding: "6px 8px", borderRadius: 8,
@@ -1472,7 +1386,8 @@ function NourishCard({ showToast, ownerId }) {
                 fontSize: 12, color: T.espresso, outline: "none", boxSizing: "border-box",
               }}
             />
-            <button onClick={logCustomDrink} disabled={!customName.trim()} style={{
+            <button onClick={() => saveDrink("other", Number(customMl), Number(customKcal))}
+              disabled={!customName.trim() || drinkBusy || logging || !userId} style={{
               padding: "6px 12px", borderRadius: 8, border: "none",
               background: customName.trim() ? T.espresso : "rgba(58,44,26,0.18)",
               color: T.cream, fontSize: 12, fontWeight: 700,
@@ -1497,7 +1412,7 @@ function NourishCard({ showToast, ownerId }) {
               }}>
                 {label}
                 {d.calories > 0 && <span style={{ color: T.muted }}>· {d.calories}kcal</span>}
-                <button onClick={() => deleteDrink(d.id)} style={{
+                <button disabled={drinkBusy || logging} onClick={() => removeEntry("DrinkLog", d.id)} style={{
                   background: "none", border: "none", color: T.muted, cursor: "pointer", padding: 0,
                   display: "inline-flex", alignItems: "center",
                 }}><XIcon size={10} /></button>
@@ -1511,13 +1426,13 @@ function NourishCard({ showToast, ownerId }) {
       <SectionLabel>Hydration</SectionLabel>
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 4 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: T.espresso }}>
-          {totalHydrationMl} ml
+          {userId && !logError ? totalHydrationMl : "—"} ml
           <span style={{ color: T.muted, fontSize: 10, marginLeft: 4 }}>of {hydrationTarget}ml</span>
         </span>
         <span style={{
           fontSize: 11, fontWeight: 700,
           color: glassesLit >= glassDots ? T.sageDeep : T.muted,
-        }}>{Math.min(100, Math.round((totalHydrationMl / hydrationTarget) * 100))}%</span>
+        }}>{userId && !logError ? Math.min(100, Math.round((totalHydrationMl / hydrationTarget) * 100)) + "%" : "—"}</span>
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {Array.from({ length: glassDots }).map((_, i) => (
@@ -1530,7 +1445,7 @@ function NourishCard({ showToast, ownerId }) {
       </div>
       <div style={{ display: "flex", gap: 6 }}>
         {[250, 500, 750].map(ml => (
-          <button key={ml} onClick={() => addWater(ml)} style={{
+          <button key={ml} disabled={drinkBusy || logging || !userId} onClick={() => saveDrink("water", ml, 0)} style={{
             flex: 1, padding: "8px", borderRadius: 10,
             border: `1px solid ${T.sage}66`, background: `${T.sage}22`,
             color: T.sageDeep, fontSize: 12, fontWeight: 700, cursor: "pointer",
@@ -1808,182 +1723,20 @@ function MindLifeCard({ showToast, ownerId }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // LIFE STAGE — Pregnancy / Menopause daily-log card (gated by profile.life_stage)
 // ─────────────────────────────────────────────────────────────────────────────
-function PregnancyCard() {
-  const [hasProfile, setHasProfile] = useState(null); // null = loading
-  const [energy, setEnergy] = useState(3);
-  const [mood, setMood] = useState(3);
-  const [sleepQ, setSleepQ] = useState(3);
-  const [nausea, setNausea] = useState(1);
-  const [pelvic, setPelvic] = useState(1);
-  const [swelling, setSwelling] = useState(1);
-  const [notes, setNotes] = useState("");
-  const notesTimer = useRef(null);
-
+function StageCard({ ownerId, name, visible }) {
+  const [visited, setVisited] = useState(visible);
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const user_id = await getUserId();
-        if (!user_id || cancelled) return;
-        const profiles = await base44.entities.PregnancyProfile
-          .filter({ user_id }, null, 1).catch(() => []);
-        if (cancelled) return;
-        setHasProfile(!!profiles?.[0]);
-        // Load today's log if it exists.
-        const date = todayISO();
-        const logs = await base44.entities.PregnancyDailyLog
-          .filter({ user_id, date }, "-date", 1).catch(() => []);
-        const row = logs?.[0];
-        if (row) {
-          if (row.energy)        setEnergy(row.energy);
-          if (row.mood)          setMood(row.mood);
-          if (row.sleep_quality) setSleepQ(row.sleep_quality);
-          if (row.nausea)        setNausea(row.nausea);
-          if (row.pelvic_pain)   setPelvic(row.pelvic_pain);
-          if (row.swelling)      setSwelling(row.swelling);
-          if (row.notes)         setNotes(row.notes);
-        }
-      } catch { /* silent */ }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  const wrap = (key, setter) => (v) => { setter(v); upsertPregLog({ [key]: v }); };
-  const handleNotes = (e) => {
-    const v = e.target.value;
-    setNotes(v);
-    clearTimeout(notesTimer.current);
-    notesTimer.current = setTimeout(() => upsertPregLog({ notes: v }), 600);
-  };
-
-  if (hasProfile === null) {
-    return <div style={{ padding: 20, color: T.muted, fontSize: 12 }}>Loading…</div>;
-  }
-  if (!hasProfile) {
-    return (
-      <div style={{ padding: "16px 8px", textAlign: "center" }}>
-        <p style={{ fontSize: 13, color: T.muted, marginBottom: 14 }}>
-          Set up pregnancy support to log here.
-        </p>
-        <a href="/LifeStageCare?tab=pregnancy&section=setup" onClick={() => closeLogger()} style={{
-          display: "inline-flex", alignItems: "center", minHeight: 44, padding: "10px 20px", borderRadius: 9999,
-          background: T.espresso, color: T.cream, textDecoration: "none",
-          fontSize: 13, fontWeight: 700,
-        }}>Set up pregnancy support</a>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <SectionLabel>Pregnancy daily log</SectionLabel>
-      <SliderRow label="Energy"        value={energy}   onChange={wrap("energy", setEnergy)} />
-      <SliderRow label="Mood"          value={mood}     onChange={wrap("mood", setMood)} />
-      <SliderRow label="Sleep quality" value={sleepQ}   onChange={wrap("sleep_quality", setSleepQ)} />
-      <SliderRow label="Nausea (1=none, 5=severe)" value={nausea}   onChange={wrap("nausea", setNausea)} />
-      <SliderRow label="Pelvic discomfort"          value={pelvic}   onChange={wrap("pelvic_pain", setPelvic)} />
-      <SliderRow label="Swelling"      value={swelling} onChange={wrap("swelling", setSwelling)} />
-      <textarea
-        value={notes} onChange={handleNotes} placeholder="Notes (optional)"
-        rows={3}
-        style={{
-          width: "100%", boxSizing: "border-box",
-          height: 72, minHeight: 72, borderRadius: 10,
-          border: `1.5px solid ${T.border}`,
-          background: "rgba(244,237,219,0.5)", padding: "8px 10px",
-          fontSize: 12, color: T.espresso, resize: "none", outline: "none",
-          fontFamily: "inherit",
-        }}
-      />
-    </div>
-  );
+    if (visible) setVisited(true);
+  }, [visible]);
+  return visited ? <DailyCareForm owner={ownerId} name={name} autosave onClose={closeLogger} /> : null;
 }
 
-function MenopauseCard() {
-  const [hasProfile, setHasProfile] = useState(null);
-  const [hot, setHot] = useState(1);
-  const [sweats, setSweats] = useState(1);
-  const [sleepQ, setSleepQ] = useState(3);
-  const [mood, setMood] = useState(3);
-  const [energy, setEnergy] = useState(3);
-  const [notes, setNotes] = useState("");
-  const notesTimer = useRef(null);
+function PregnancyCard(props) {
+  return <StageCard {...props} name="Pregnancy" />;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const user_id = await getUserId();
-        if (!user_id || cancelled) return;
-        const profiles = await base44.entities.MenopauseProfile
-          .filter({ user_id }, null, 1).catch(() => []);
-        if (cancelled) return;
-        setHasProfile(!!profiles?.[0]);
-        const date = todayISO();
-        const logs = await base44.entities.MenopauseDailyLog
-          .filter({ user_id, date }, "-date", 1).catch(() => []);
-        const row = logs?.[0];
-        if (row) {
-          if (row.hot_flashes)   setHot(row.hot_flashes);
-          if (row.night_sweats)  setSweats(row.night_sweats);
-          if (row.sleep_quality) setSleepQ(row.sleep_quality);
-          if (row.mood)          setMood(row.mood);
-          if (row.energy)        setEnergy(row.energy);
-          if (row.notes)         setNotes(row.notes);
-        }
-      } catch { /* silent */ }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  const wrap = (key, setter) => (v) => { setter(v); upsertMenoLog({ [key]: v }); };
-  const handleNotes = (e) => {
-    const v = e.target.value;
-    setNotes(v);
-    clearTimeout(notesTimer.current);
-    notesTimer.current = setTimeout(() => upsertMenoLog({ notes: v }), 600);
-  };
-
-  if (hasProfile === null) {
-    return <div style={{ padding: 20, color: T.muted, fontSize: 12 }}>Loading…</div>;
-  }
-  if (!hasProfile) {
-    return (
-      <div style={{ padding: "16px 8px", textAlign: "center" }}>
-        <p style={{ fontSize: 13, color: T.muted, marginBottom: 14 }}>
-          Set up menopause support to log here.
-        </p>
-        <a href="/LifeStageCare?tab=menopause&section=setup" onClick={() => closeLogger()} style={{
-          display: "inline-flex", alignItems: "center", minHeight: 44, padding: "10px 20px", borderRadius: 9999,
-          background: T.espresso, color: T.cream, textDecoration: "none",
-          fontSize: 13, fontWeight: 700,
-        }}>Set up menopause support</a>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <SectionLabel>Menopause daily log</SectionLabel>
-      <SliderRow label="Hot flashes (1=none, 5=severe)" value={hot}    onChange={wrap("hot_flashes", setHot)} />
-      <SliderRow label="Night sweats"                   value={sweats} onChange={wrap("night_sweats", setSweats)} />
-      <SliderRow label="Sleep quality"                  value={sleepQ} onChange={wrap("sleep_quality", setSleepQ)} />
-      <SliderRow label="Mood"                           value={mood}   onChange={wrap("mood", setMood)} />
-      <SliderRow label="Energy"                         value={energy} onChange={wrap("energy", setEnergy)} />
-      <textarea
-        value={notes} onChange={handleNotes} placeholder="Notes (optional)"
-        rows={3}
-        style={{
-          width: "100%", boxSizing: "border-box",
-          height: 72, minHeight: 72, borderRadius: 10,
-          border: `1.5px solid ${T.border}`,
-          background: "rgba(244,237,219,0.5)", padding: "8px 10px",
-          fontSize: 12, color: T.espresso, resize: "none", outline: "none",
-          fontFamily: "inherit",
-        }}
-      />
-    </div>
-  );
+function MenopauseCard(props) {
+  return <StageCard {...props} name="Menopause" />;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1995,83 +1748,101 @@ const RITUAL_TIMES = [
   { id: "anytime", label: "Anytime" },
 ];
 
-function RitualsCard({ showToast }) {
-  const [userId, setUserId]   = useState(null);
-  const [rituals, setRituals] = useState([]);
-  const [streaks, setStreaks] = useState({}); // V3 Task 1b — { habit_name → N }
+function RitualsCard({ showToast, ownerId, visible }) {
+  const [history, setHistory] = useState(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const active = useRef(false);
+  const pending = useRef(new Map());
+  const writing = useRef(false);
+  const today = format(new Date(), "yyyy-MM-dd");
   const [newName, setNewName] = useState("");
   const [newTime, setNewTime] = useState("morning");
 
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [ownerId]);
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const me = await base44.auth.me().catch(() => null);
-        if (!me?.id || cancelled) return;
-        setUserId(me.id);
-        const [today, history] = await Promise.all([
-          base44.entities.HabitLogs.filter({ user_id: me.id, date: todayISO() }, null, 200).catch(() => []),
-          base44.entities.HabitLogs.filter({ user_id: me.id }, "-date", 400).catch(() => []),
-        ]);
-        if (cancelled) return;
-        setRituals((today || []).filter(Boolean));
-        setStreaks(computeStreaks(history || []));
-      } catch { /* silent */ }
-    })();
+    setHistory(null);
+    setError("");
+    if (!ownerId || !visible) return;
+    readHabitHistory(ownerId).then(rows => {
+      if (!cancelled) setHistory(rows);
+    }).catch(() => {
+      if (!cancelled) setError("We couldn’t load your rituals.");
+    });
     return () => { cancelled = true; };
-  }, []);
+  }, [ownerId, attempt, visible]);
 
-  const nameOf = (r) => r.habit_name || r.habit_type || "Ritual";
-  const isDone = (r) => !!(r.completed || r.is_completed);
+  const nameOf = habitNameOf;
+  const isDone = habitCompletedOf;
+  const rituals = (history || []).filter(row => habitDate(row) === today && typeof nameOf(row) === "string" && nameOf(row).trim());
+  const streaks = useMemo(() => computeStreaks(history, today), [history, today]);
 
-  const morning = rituals.filter(r => (r.time_of_day || "").toLowerCase() === "morning");
-  const evening = rituals.filter(r => (r.time_of_day || "").toLowerCase() === "evening");
+  const timeOf = row => String(row.time_of_day || "").toLowerCase();
+  const morning = rituals.filter(r => timeOf(r) === "morning");
+  const afternoon = rituals.filter(r => timeOf(r) === "afternoon");
+  const evening = rituals.filter(r => timeOf(r) === "evening");
   const anytime = rituals.filter(r => {
-    const t = (r.time_of_day || "").toLowerCase();
+    const t = timeOf(r);
     return !t || (t !== "morning" && t !== "evening" && t !== "afternoon");
   });
 
-  const toggle = async (r) => {
-    const next = !isDone(r);
-    setRituals(prev => prev.map(x => x.id === r.id ? { ...x, completed: next, is_completed: next } : x));
+  const save = async (task, message, existing) => {
+    if (writing.current || !history || !ownerId) return;
+    writing.current = true;
+    setSaving(true);
+    setError("");
     try {
-      await base44.entities.HabitLogs.update(r.id, {
-        completed: next, is_completed: next,
-        updated_at: nowISO(),
-      });
-      if (next) showToast(`${nameOf(r)} done`);
-    } catch {
-      // Revert.
-      setRituals(prev => prev.map(x => x.id === r.id ? r : x));
+      const saved = await task();
+      if (!active.current) return;
+      setHistory(rows => existing ? rows.map(row => row.id === saved.id ? saved : row) : [...rows, saved]);
+      if (!existing) setNewName("");
+      showToast(message);
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") setHistory(null);
+      setError("We couldn’t confirm this ritual. Check your entry and try again.");
+    } finally {
+      writing.current = false;
+      if (active.current) setSaving(false);
     }
+  };
+
+  const toggle = r => {
+    const next = !isDone(r);
+    const patch = { completed: next, is_completed: next };
+    save(() => changeTrackEntry("HabitLogs", r, patch, pending.current, () => active.current),
+      nameOf(r) + (next ? " done" : " reopened"), true);
   };
 
   const addRitual = async () => {
     const name = newName.trim();
-    if (!name || !userId) return;
+    if (!name || !ownerId) return;
+    if (rituals.some(row => nameOf(row).trim().toLowerCase() === name.toLowerCase())) {
+      setError("This ritual is already on today’s list.");
+      return;
+    }
     const time_of_day = newTime === "anytime" ? undefined : newTime;
     const payload = {
-      user_id: userId,
+      user_id: ownerId,
       habit_type: name, habit_name: name,
       habit_category: "other",
-      date: todayISO(),
+      date: today,
       completed: false, is_completed: false,
-      created_at: nowISO(), updated_at: nowISO(),
     };
     if (time_of_day) payload.time_of_day = time_of_day;
-    try {
-      const created = await base44.entities.HabitLogs.create(payload);
-      setRituals(prev => [...prev, created]);
-      setNewName("");
-      showToast(`${name} added`);
-    } catch { /* silent */ }
+    save(() => createTrackEntry("HabitLogs", payload, pending.current, () => active.current), name + " added", false);
   };
 
   const renderRow = (r) => {
     const done = isDone(r);
     return (
-      <div key={r.id} onClick={() => toggle(r)} style={{
-        display: "flex", alignItems: "center", gap: 10, padding: "6px 0",
+      <button type="button" key={r.id} onClick={() => toggle(r)} disabled={saving} aria-pressed={done} style={{
+        width: "100%", textAlign: "left", minHeight: 44, display: "flex", alignItems: "center", gap: 10, padding: "6px 0",
         borderBottom: `1px solid ${T.border}`, cursor: "pointer",
       }}>
         <div style={{
@@ -2083,7 +1854,7 @@ function RitualsCard({ showToast }) {
           {done && <Check size={10} strokeWidth={3} style={{ color: "#FFFFFF" }} />}
         </div>
         <span style={{
-          flex: 1, fontSize: 12.5, color: T.espresso, fontWeight: 500,
+          flex: 1, overflowWrap: "anywhere", minWidth: 0, fontSize: 14, color: T.espresso, fontWeight: 500,
           textDecoration: done ? "line-through" : "none",
           opacity: done ? 0.6 : 1,
         }}>{nameOf(r)}</span>
@@ -2105,7 +1876,7 @@ function RitualsCard({ showToast }) {
             textTransform: "uppercase", letterSpacing: "0.08em",
           }}>{r.time_of_day}</span>
         )}
-      </div>
+      </button>
     );
   };
 
@@ -2115,7 +1886,10 @@ function RitualsCard({ showToast }) {
     <div>
       <SectionLabel>Today's rituals</SectionLabel>
 
-      {empty && (
+      {error && <p role="alert" style={{ color: T.crimson }}>{error}</p>}
+      {!history && error && <button onClick={() => setAttempt(n => n + 1)} style={{ minHeight: 44 }}>Try again</button>}
+      {visible && !history && !error && <p role="status">Opening your rituals…</p>}
+      {history && empty && (
         <div style={{
           padding: "10px 12px", borderRadius: 10,
           background: "rgba(58,44,26,0.04)", border: `1px dashed ${T.border}`,
@@ -2132,6 +1906,12 @@ function RitualsCard({ showToast }) {
             textTransform: "uppercase", letterSpacing: "0.10em", marginBottom: 4,
           }}>Morning</div>
           {morning.map(renderRow)}
+        </div>
+      )}
+      {afternoon.length > 0 && (
+        <div style={{ marginBottom: 10 }}>
+          <SectionLabel>Afternoon</SectionLabel>
+          {afternoon.map(renderRow)}
         </div>
       )}
       {anytime.length > 0 && (
@@ -2159,14 +1939,14 @@ function RitualsCard({ showToast }) {
       }}>
         <SectionLabel>Add ritual</SectionLabel>
         <input
-          value={newName} onChange={e => setNewName(e.target.value)}
+          value={newName} disabled={saving || !history} aria-label="Ritual name" onChange={e => setNewName(e.target.value)}
           onKeyDown={e => e.key === "Enter" && addRitual()}
           placeholder="e.g. Morning walk"
           style={{
             width: "100%", boxSizing: "border-box",
             padding: "8px 10px", borderRadius: 8,
             border: `1px solid ${T.border}`, background: T.paperHi,
-            fontSize: 12, color: T.espresso, outline: "none", marginBottom: 8,
+            fontSize: 16, color: T.espresso, outline: "none", marginBottom: 8,
           }}
         />
         <div style={{ display: "flex", gap: 5, marginBottom: 8 }}>
@@ -2177,14 +1957,14 @@ function RitualsCard({ showToast }) {
           ))}
         </div>
         <button
-          onClick={addRitual} disabled={!newName.trim() || !userId}
+          onClick={addRitual} disabled={!newName.trim() || !ownerId || saving || !history}
           style={{
             width: "100%", padding: "8px 14px", borderRadius: 9999, border: "none",
             background: newName.trim() ? T.espresso : "rgba(58,44,26,0.18)",
             color: T.cream, fontSize: 12, fontWeight: 700,
             cursor: newName.trim() ? "pointer" : "not-allowed",
           }}
-        >Add ritual</button>
+        >{saving ? "Saving…" : "Add ritual"}</button>
       </div>
     </div>
   );
@@ -2322,7 +2102,7 @@ function LogTab({ cards, showToast, ownerId }) {
                 padding: "0 20px 20px", flex: 1, minHeight: 0, overflowY: "auto",
                 overscrollBehavior: "contain", WebkitOverflowScrolling: "touch",
               }}>
-                <CardCmp showToast={showToast} ownerId={ownerId} />
+                <CardCmp showToast={showToast} ownerId={ownerId} visible={isActive} />
               </div>
             </div>
           );
@@ -2603,7 +2383,7 @@ function LoggerSession({ ownerId }) {
                 </div>}
 
                 {/* Content */}
-                {activeTab === "log" && <PendingCheckins ownerId={ownerId} />}
+                <PendingCheckins ownerId={ownerId} />
                 {activeTab === "log" ? (
                   <LogTab key={request.sequence} cards={cards} showToast={showToast} ownerId={ownerId} />
                 ) : (
