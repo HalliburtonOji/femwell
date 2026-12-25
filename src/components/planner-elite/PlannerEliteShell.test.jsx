@@ -41,10 +41,30 @@ it("opens the exact saved block on its day and returns to the original Lifestyle
 
 it("does not focus a foreign or missing target with the same title", async () => {
   const date = "2027-01-10";
-  mock.blocks.mockResolvedValue([{ ...block, date }, { ...block, date, id:"selected", user_id:"other" }]);
+  mock.blocks.mockImplementation(async query => query.id ? [] : [{ ...block, date }, { ...block, date, id:"selected", user_id:"other" }]);
   render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
   expect(await screen.findByText("We couldn’t find that plan on this day.")).toBeVisible();
   expect(document.activeElement?.dataset.plannerBlock).toBeUndefined();
+  expect(document.querySelector('[data-planner-block="selected"]')).toBeNull();
+});
+
+it("looks up an off-page Planner item on the same owned day and focuses only that item", async () => {
+  const date = "2027-01-10";
+  const selected = { ...block, date, id: "selected", time: "22:15" };
+  const page = Array.from({length:200}, (_, index) => ({ ...block, id:"earlier-"+index, date, source:undefined }));
+  mock.blocks.mockImplementation(async query => query.id ? [selected] : page);
+  render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
+  await waitFor(()=>expect(document.activeElement?.dataset.plannerBlock).toBe("selected"),{timeout:10000});
+  expect(mock.blocks).toHaveBeenCalledWith({user_id:"owner",date,id:"selected"}, "-created_date", 2);
+  expect(mock.blocks).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('[data-planner-block="earlier-199"]')).toBeInTheDocument();
+});
+
+it.each([{user_id:"other"}, {date:"2027-01-11"}, {id:"different"}])("rejects an off-page result from the wrong account, day or item", async mismatch => {
+  const date = "2027-01-10";
+  mock.blocks.mockImplementation(async query => query.id ? [{ ...block, date, id:"selected", ...mismatch }] : []);
+  render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
+  expect(await screen.findByText("Your blocks couldn’t load.")).toBeVisible();
   expect(document.querySelector('[data-planner-block="selected"]')).toBeNull();
 });
 

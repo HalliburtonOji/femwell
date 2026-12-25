@@ -310,7 +310,14 @@ function PlannerDay({ target, back }) {
     const intentLoad = off === 0 && ++intentRequest.current;
     if (intentLoad) setIntentionStatus("loading");
     try {
-      const rows = await readPlannerDay(uid, dkOf(off));
+      const day = dkOf(off);
+      const rows = await readPlannerDay(uid, day);
+      if (request !== blockLoadRef.current && !intentLoad) return;
+      // A full day can omit the selected block from its first page.
+      if (request === blockLoadRef.current && target?.date === day && !rows.some(row => row.id === target.item)) {
+        const [selected] = await readPlannerDay(uid, day, target.item);
+        if (selected) rows.push(selected);
+      }
       if (target && (await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account"))?.id !== uid) {
         throw new Error("Account changed");
       }
