@@ -4,7 +4,7 @@ import SavedItemCard from "@/components/saved/SavedItemCard";
 import { ArrowLeft, Bookmark, BookMarked } from "lucide-react";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
-import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
+import { useInRouterContext, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { mergeSavedCollections, readOwnerSavedRows } from "@/lib/savedCollections";
@@ -62,10 +62,20 @@ function StandaloneSaved() {
 }
 function RoutedSaved() {
   const navigate = useNavigate();
-  const { search, state } = useLocation();
-  return <SavedPage search={search} navigate={navigate} state={state} />;
+  const { pathname, search, state } = useLocation();
+  const returning = useNavigationType() === "POP";
+  const remember = event => {
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest("a[data-saved-session]");
+    if (link) navigate(pathname + search, {
+      replace: true, preventScrollReset: true,
+      state: { ...state, savedSession: link.dataset.savedSession },
+    });
+  };
+  return <SavedPage search={search} navigate={navigate} state={state} remember={remember}
+    restoreSession={returning ? state?.savedSession : null} />;
 }
-function SavedPage({ search, navigate, state }) {
+function SavedPage({ search, navigate, state, remember, restoreSession }) {
   const params = new URLSearchParams(search);
   const returnToMain = params.get("from") === "lifestyle-main";
   const fromPreview = params.get("from") === "lifestyle-ideas" || (!params.has("from") && params.get("appearance") === "calm");
@@ -168,6 +178,17 @@ function SavedPage({ search, navigate, state }) {
   }, [items, tab]);
 
   const visibleItems = items.filter((item) => item.item_type === tab);
+  const results = useRef(null);
+  const restored = useRef(false);
+  useEffect(() => {
+    if (loading || !restoreSession || restored.current || tab !== "CONTENT") return;
+    const link = Array.from(results.current?.querySelectorAll("a[data-saved-session]") || [])
+      .find(node => node.dataset.savedSession === restoreSession);
+    if (link) {
+      restored.current = true;
+      link.focus();
+    }
+  }, [loading, restoreSession, tab]);
 
   const removeItem = async (item) => {
     if (!user?.id || removingRef.current || item.user_id !== user.id) return;
@@ -304,7 +325,7 @@ function SavedPage({ search, navigate, state }) {
             </p>
           </div>
         ) : !loading && (
-          <div className="grid gap-4">
+          <div className="grid gap-4" ref={results} onClickCapture={remember}>
             {visibleItems.map((item) => (
               <div key={item.id} aria-busy={removing === item.id} style={removing === item.id ? { pointerEvents: "none", opacity: 0.7 } : undefined}>
                 {item._href ? <SavedItemCard item={item} onRemove={removeItem} user={user} disabled={!!removing} calm returnToMain={returnToMain} fromPreview={fromPreview} /> : <div className="fw-saved-message" style={{ ...card, padding: 16 }}><h3>{item.title}</h3>{item.preview_text && <p>{item.preview_text}</p>}<p role={item._unavailable?.includes("couldn’t") ? "alert" : undefined}>{item._unavailable || "The original link isn’t available."}</p><div style={{ display: "flex", gap: 16 }}><button onClick={load}>Try again</button><button onClick={() => removeItem(item)} disabled={!!removing}>Remove this save</button></div></div>}

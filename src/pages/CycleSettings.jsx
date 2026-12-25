@@ -193,10 +193,11 @@ export default function CycleSettings() {
                 <button type="submit" disabled={status === "saved"}
                   className="w-full min-h-12 rounded-xl font-semibold"
                   style={{ background: C.ink, color: C.surface }}>
-                  <span role="status">
-                    {status === "saved" ? "Saved" : status === "saving" ? "Saving…" : "Save changes"}
-                  </span>
+                  {status === "saved" ? "Saved" : status === "saving" ? "Saving…" : "Save changes"}
                 </button>
+                <span className="sr-only" role="status">
+                  {status === "saved" ? "Cycle settings saved" : status === "saving" ? "Saving cycle settings" : ""}
+                </span>
               </fieldset>
             </form>
           )}

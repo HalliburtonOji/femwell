@@ -236,7 +236,7 @@ export default function Upgrade() {
           <Dialog.Trigger
             style={{ width: "100%", padding: "16px", borderRadius: 16, backgroundColor: C.ink, color: C.surface, fontSize: 16, fontWeight: 600, marginBottom: 32, boxShadow: CLEAN_SHADOW }}
           >
-            Start 7-day free trial
+            Join the Plus waitlist
           </Dialog.Trigger>
           {showModal && <Waitlist close={() => setShowModal(false)} />}
         </Dialog.Root>

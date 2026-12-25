@@ -10,7 +10,7 @@ vi.mock("@/api/base44Client", () => ({
 }));
 
 const account = { id: "owner", email: "member@example.invalid" };
-const trial = "Start 7-day free trial";
+const trial = "Join the Plus waitlist";
 
 function Location() {
   const { pathname, search, hash } = useLocation();

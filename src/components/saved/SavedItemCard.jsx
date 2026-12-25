@@ -76,6 +76,7 @@ export default function SavedItemCard({ item, onRemove, disabled = false, calm =
 
       <div className="mt-4 flex gap-2">
         <OpenLink
+          data-saved-session={internal && item.item_type === "CONTENT" ? item.id : undefined}
           {...(internal ? { to: openHref, state: { lifestyleSource: "/Saved" } } : { href: openHref })}
           target={openHref.startsWith("http") ? "_blank" : undefined}
           rel={openHref.startsWith("http") ? "noreferrer" : undefined}

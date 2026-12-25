@@ -108,6 +108,7 @@ export default function ProgramsEliteShell() {
   const [contentRetry, setContentRetry] = useState(0);
   const [action, setAction] = useState(null);
   const pending = useRef(false);
+  const sheetOrigin = useRef(null);
   const mounted = useRef(false);
   const [userPlan, setUserPlan] = useState("free");
   // controls
@@ -119,6 +120,7 @@ export default function ProgramsEliteShell() {
   const detail = matches.length === 1 ? matches[0] : null;
   const setDetail = (program) => {
     if (pending.current) return;
+    if (program) sheetOrigin.current = document.activeElement;
     setAction(null);
     setParams(previous => {
       const next = new URLSearchParams(previous);
@@ -329,7 +331,7 @@ export default function ProgramsEliteShell() {
     </div>
   );
 
-  const ctx = { source, isLocked, upFor, metaOf, totalDays, progressOf, navigate, setDetail, save, action };
+  const ctx = { source, isLocked, upFor, metaOf, totalDays, progressOf, navigate, setDetail, save, action, sheetOrigin };
 
   return (
     <div className="fw-clean fw-programmes" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
@@ -625,6 +627,14 @@ function ProgramSheet({ p, ctx, onClose, content, onRetry }) {
       <Dialog.Portal>
         <Dialog.Overlay style={scrim} />
         <Dialog.Content aria-describedby={undefined} className="fw-sheet-safe fw-clean fw-programmes"
+          onCloseAutoFocus={event => {
+            const origin = ctx.sheetOrigin.current;
+            if (origin?.isConnected) {
+              event.preventDefault();
+              origin.focus({ preventScroll: true });
+            }
+            ctx.sheetOrigin.current = null;
+          }}
           style={{ ...sheetStyle, borderTop: `3px solid ${c.petal}` }}>
         <div style={grab} />
         <div style={{ display: "flex", gap: 12, marginBottom: 6 }}>
