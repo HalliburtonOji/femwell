@@ -20,9 +20,9 @@ const TIER_STYLE = {
   pro:  { backgroundColor: "var(--mauve)",     color: "white" },
 };
 
-export default function ExploreContentCard({ item, locked, bookmarked, onToggleBookmark, isAudio }) {
+export default function ExploreContentCard({ item, locked, bookmarked, onToggleBookmark, isAudio, bookmarkPending }) {
   const typeLabel  = TYPE_LABEL[item.content_type] || item.content_type;
-  const playerUrl  = createPageUrl(`ContentPlayer?key=${item.content_key || item.id}`);
+  const playerUrl = createPageUrl(`ContentPlayer?${item.content_key ? "key" : "id"}=${encodeURIComponent(item.content_key || item.id)}`);
   const audioBg    = AUDIO_BG[item.content_type];
 
   const placeholderStyle = audioBg
@@ -34,9 +34,9 @@ export default function ExploreContentCard({ item, locked, bookmarked, onToggleB
     : { backgroundColor: "rgba(244,239,227,0.85)", color: "var(--rose-dust)" };
 
   return (
-    <div className="relative group rounded-[20px] overflow-hidden transition-all hover:-translate-y-0.5"
-      style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-sm)" }}>
-      <Link to={playerUrl} className="block">
+    <div className="relative group rounded-[20px] overflow-hidden"
+      style={{ backgroundColor: "#fff", border: "1px solid #EAE7E0" }}>
+      <Link to={playerUrl} className="block" aria-label={item.title + (locked ? " · Locked" : "")}>
         <div className={`relative overflow-hidden ${isAudio ? "aspect-square" : "aspect-video"}`}>
           {item.thumbnail_url ? (
             <img src={item.thumbnail_url} alt={item.title} className="w-full h-full object-cover" loading="lazy" />
@@ -100,9 +100,9 @@ export default function ExploreContentCard({ item, locked, bookmarked, onToggleB
       </Link>
 
       <div className="p-3">
-        <Link to={playerUrl}>
-          <p className="text-xs font-semibold leading-tight line-clamp-2 mb-1.5"
-            style={{ color: "var(--plum)", }}>
+        <Link to={playerUrl} tabIndex={-1}>
+          <p className="text-sm font-semibold leading-tight mb-1.5"
+            style={{ color: "#191510", overflowWrap: "anywhere" }}>
             {item.title}
           </p>
         </Link>
@@ -119,8 +119,10 @@ export default function ExploreContentCard({ item, locked, bookmarked, onToggleB
             )}
           </div>
           <button onClick={(e) => { e.stopPropagation(); onToggleBookmark(); }}
-            className="ml-1 flex-shrink-0 transition-colors"
-            style={{ color: bookmarked ? "var(--rose-dust)" : "var(--border)" }}>
+            aria-label={`${bookmarked ? "Remove from Saved" : "Save"} ${item.title}`} aria-pressed={bookmarked}
+            disabled={bookmarkPending} aria-busy={bookmarkPending}
+            className="ml-1 flex-shrink-0 inline-flex items-center justify-center"
+            style={{ width: 44, height: 44, color: bookmarked ? "#BC2E27" : "#6E6A61" }}>
             {bookmarked
               ? <BookmarkCheck className="w-3.5 h-3.5" style={{ color: "var(--rose-dust)" }} />
               : <Bookmark className="w-3.5 h-3.5" />
