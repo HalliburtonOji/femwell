@@ -21,4 +21,8 @@ The final production preview at 360px had 1,014 elements in Journal, 3,328 in Ga
 
 The eight-worker test run stalled in a Planner case. The revised test scopes checks to the active editor and uses a controlled save acknowledgement. The initial query could time out under load. The source of the repeated scroll warnings remains unconfirmed. Use five test workers for the wider run and isolate the Planner suite. The wider run passed 1,146 tests and the final checks passed 44, including 35 Planner tests. Across both reports, all 1,181 distinct tests in 94 files passed. Production build, scoped lint and diff checks passed.
 
+## Live release
+
+Base44 deployed 22cc773 at 01:13 UTC. Both domains returned index-qiK8i01P.js. From Today the live Journal quick line focused its input, then Escape restored Leave a line. Menu opened today’s log in one tap and Escape restored the menu button. Profile → Data export → Open data controls opened Privacy and Back to Profile restored the export trigger. The live checks used opening and dismissal only.
+
 Next pass covers remaining shared tools, search, community and secondary pages. Keep the four-hour schedule paused.

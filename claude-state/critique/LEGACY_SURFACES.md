@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC38
+
+[Journal, Garden, Profile and shared controls](lifestyle-lc38-2026-12-25.md) cover confirmed entry and retry, Garden identity, archive and sharing, account settings, exports, Menu and Jess handoffs. Continue with Search, Community, secondary pages and the remaining shared sheets. Verify resumed scroll and focus, actual device dictation and Garden’s largest main-thread task.
+
 ## 25 December · LC37
 
 [Five journeys and low-end measurements](lifestyle-lc37-2026-12-25.md) cover Planner secondary tools and focus, player clock, reader scroll, Health letters, Pulse conditions and Nutrition meal logging. Next verify shared secondary sheets, device dictation, native phone behaviour, and remaining legacy surfaces across Journal, Garden and Profile. Keep one owner per journey and measure production startup on the same fixtures.

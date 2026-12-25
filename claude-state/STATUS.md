@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC38 JOURNAL, GARDEN, PROFILE AND SHARED CONTROLS LIVE
+>
+> - **Done:** Base44 deployed 22cc773 as index-qiK8i01P.js on both domains. [LC38 checks](critique/lifestyle-lc38-2026-12-25.md) cover the new flows, 1,181 distinct tests, 360/390/430px fixtures, Director and independent review. Live Journal, Menu and Profile returns passed. Two fresh Codex sessions each ran eight subagents in parallel.
+> - **Next:** continue the [journey ledger](critique/LEGACY_SURFACES.md) with shared tools, Search, Community and secondary routes. Investigate Garden’s long task and verify physical phone performance. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC37 FIVE PARALLEL JOURNEYS LIVE
 >
 > - **Done:** `1a16ebc` on both origins, `index-Bg1gXB1G.js` at 1,669,864 bytes. [LC37 proof](critique/lifestyle-lc37-2026-12-25.md) covers Planner tools, Lifestyle player and readers, Health, Pulse and Nutrition. 1,127 tests passed and nine focused tests passed after the last book fix. Production checks verified timer, GP sheet, Pulse Jump, meal sheet and book return. Local throttled Today JS fell from 11.78 MB to 2.00 MB.

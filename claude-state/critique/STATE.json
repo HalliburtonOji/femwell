@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC37 five parallel journeys live. Continue Journal, Garden, Profile and shared tools with mobile performance checks.",
-    "status": "Main 1a16ebc deployed as index-Bg1gXB1G.js on both origins. 1,127 regression tests and nine final focused tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc37-2026-12-25.md"
+    "atom": "LC38 live. Continue shared tools, Search, Community and secondary pages with mobile checks.",
+    "status": "Main 22cc773 deployed as index-qiK8i01P.js on both origins. 1,181 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc38-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,
