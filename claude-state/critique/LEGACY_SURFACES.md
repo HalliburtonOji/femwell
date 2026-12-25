@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC37
+
+[Five journeys and low-end measurements](lifestyle-lc37-2026-12-25.md) cover Planner secondary tools and focus, player clock, reader scroll, Health letters, Pulse conditions and Nutrition meal logging. Next verify shared secondary sheets, device dictation, native phone behaviour, and remaining legacy surfaces across Journal, Garden and Profile. Keep one owner per journey and measure production startup on the same fixtures.
+
 ## 24 December · whole-app migration
 
 Halli asked for parallel builds and delegated routine review. One owner per journey, one integrator for shared controls, independent review against the combined candidate. Use the existing Lifestyle typography, clear white surfaces, alabaster ground, distinct botanical identity and direct action/return. The existing five slots and room-specific features remain. The four-hour scheduler stays paused.

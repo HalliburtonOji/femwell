@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC37 FIVE PARALLEL JOURNEYS LIVE
+>
+> - **Done:** `1a16ebc` on both origins, `index-Bg1gXB1G.js` at 1,669,864 bytes. [LC37 proof](critique/lifestyle-lc37-2026-12-25.md) covers Planner tools, Lifestyle player and readers, Health, Pulse and Nutrition. 1,127 tests passed and nine focused tests passed after the last book fix. Production checks verified timer, GP sheet, Pulse Jump, meal sheet and book return. Local throttled Today JS fell from 11.78 MB to 2.00 MB.
+> - **Next:** continue the [whole-app rollout](critique/LEGACY_SURFACES.md) in parallel across Journal, Garden, profile and shared tools with measured performance and independent review. Physical low-end phone and device dictation verification remain open. Scheduler paused.
+>
 > ### CURRENT STATE - 2026-12-25 - LC36 PLANNER AND LIFESTYLE LIVE
 >
 > - **Done:** `6710f92` deployed on both domains as `index-tQHi0Uuk.js`. [LC36 verification](critique/lifestyle-lc36-2026-12-25.md) covers Planner day/hour, confirmed edits and single-task review, the clipboard preview, global calendar, Saved and Listen. Full regression suite 1,100 passed and final affected checks 212 passed. Signed-in Planner opened 26 December at 10:00 with Event name focused. Escape restored the hour and closing the schedule and day restored 26 December. Listen retained Over 15 min and the episode focus after Back, then browser Back returned to Lifestyle Listen.
