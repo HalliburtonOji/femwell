@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import TodayClipboardDemo from "./TodayClipboardDemo";
 import { nutritionToday } from "@/utils/nutritionSummary";
@@ -68,6 +68,42 @@ it("keeps every section usable while deferring offscreen data and artwork", asyn
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  ["exact active programme", "plan-1", "plan-1", "/ProgramsHub?program_key=rest%20%26%20reset"],
+  ["mismatched programme", "plan-1", "plan-2", "/ProgramsHub"],
+  ["older membership without key", "plan-1", "plan-1", "/ProgramsHub?program_key=rest%20%26%20reset"],
+])("routes Today to the verified programme for %s", async (caseName, memberId, programmeId, expected) => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const key = "rest & reset";
+  mocks.rows.mockImplementation(async (name, { user_id }) => {
+    if (name === "UserProfile") return [record(user_id, { display_name: "Audrey" })];
+    if (name === "UserPrograms") return [record(user_id, {
+      program_id: memberId, program_key: caseName.startsWith("older") ? undefined : key, status: "active",
+    })];
+    if (name === "Programs") return [{ id: programmeId, program_key: key, title: "Rest and reset" }];
+    return [];
+  });
+  function Journey() {
+    const location = useLocation();
+    const navigate = useNavigate();
+    const active = location.pathname === "/Today";
+    return <>
+      <TodayClipboardDemo routeActive={active} />
+      {!active && <button onClick={() => navigate(-1)}>Back to Today</button>}
+    </>;
+  }
+  render(<MemoryRouter initialEntries={["/Today"]}><Journey /></MemoryRouter>);
+  const link = await screen.findByRole("link", { name: "Continue programme" });
+  expect(link).toHaveAttribute("href", expected);
+  const rail = link.closest("#t-section-track");
+  rail.scrollLeft = 720;
+  fireEvent.click(link);
+  rail.scrollLeft = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Back to Today" }));
+  await waitFor(() => expect(link).toHaveFocus());
+  expect(rail.scrollLeft).toBe(720);
 });
 
 it("rejects an invalid startup profile and uses a fresh read on retry", async () => {

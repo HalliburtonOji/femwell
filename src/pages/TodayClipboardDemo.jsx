@@ -1,4 +1,5 @@
 import { storyScope } from "@/components/lifestyle/readStorySource";
+import { readProgramRows } from "@/components/programs/programAccess";
 // TodayClipboardDemo — the COMPACT Today (Halli-approved → now LIVE as /Today via pages.config lock+swap;
 // also reachable at /TodayClipboardDemo as the demo/fallback). TodayDemo6 is kept as the one-line revert.
 // The long vertical stack is moved into the §6.10 Clipboard Stack Slider; nothing stripped — every section
@@ -363,11 +364,12 @@ function todayReader(ownerId) {
     const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
     const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
     if (!up) return null;
-    const matches = up.program_key
-      ? await base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)
-      : [];
-    const prog = visible(matches).find(row => row.program_key === up.program_key && (!up.program_id || row.id === up.program_id));
-    return { up, prog: prog || null };
+    const query = up.program_key ? { program_key: up.program_key } : up.program_id ? { id: up.program_id } : null;
+    if (!query) return { up, prog: null };
+    const matches = visible(await readProgramRows("Programs", query));
+    const prog = matches.length === 1 ? matches[0] : null;
+    if (!prog?.program_key?.trim() || (up.program_id && prog.id !== up.program_id)) return { up, prog: null };
+    return { up, prog };
   };
   return { read, owned, confirmedRows, failures, visible, activeProgram };
 }
@@ -1001,7 +1003,8 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     // PROGRAMS — real active programme / tonight's practice, inline begin
     (() => {
       const accent = T.sage;
-      const action = prog ? { type: "deeplink", Icon: Activity, label: "Continue programme", href: "/ProgramsHub" }
+      const href = prog?.prog ? "/ProgramsHub?program_key=" + encodeURIComponent(prog.prog.program_key) : "/ProgramsHub";
+      const action = prog ? { type: "deeplink", Icon: Activity, label: "Continue programme", href, internal: true }
         : { type: "check", Icon: Moon, label: "Begin tonight's practice", note: "Tonight's practice · body-scan", doneLabel: "Begun. Rest is part of it." };
       return { key: "programs", section: "Programs", accent, Icon: Activity, tag: "Programs", flower: "lavender", open: { href: "/ProgramsHub", label: "Open Programs" }, ...progI, action };
     })(),
@@ -1829,8 +1832,11 @@ function inlineBtn(accent, disabled) {
 }
 function InlineAction({ action, accent, uid, cycle, onSheet, onTend, routeActive }) {
   const { type } = action || {};
-  if (action?.dailyStory) return <TodayStoryLink action={action} accent={accent} owner={uid} routeActive={routeActive} />;
-  if (type === "deeplink") { const A = action.Icon || ChevronRight; return action.internal ? <Link to={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</Link> : <a href={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</a>; }
+  if (type === "deeplink") {
+    if (action.internal) return <TodaySectionLink action={action} accent={accent} owner={uid} routeActive={routeActive} />;
+    const Icon = action.Icon || ChevronRight;
+    return <a href={action.href} style={inlineBtn(accent)}><Icon size={15} /> {action.label}</a>;
+  }
   if (type === "sheet") { const A = action.Icon || Plus; return <button onClick={event => onSheet(action.sheet, event.currentTarget)} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>; }
   if (type === "audio") return <AudioAction key={action.id} action={action} accent={accent} />;
   if (type === "water") return <WaterAction action={action} accent={accent} uid={uid} />;
@@ -1839,25 +1845,30 @@ function InlineAction({ action, accent, uid, cycle, onSheet, onTend, routeActive
   if (type === "chips") return <ChipsAction action={action} accent={accent} uid={uid} onTend={onTend} />;
   return null;
 }
-export function TodayStoryLink({ action, accent, owner, routeActive }) {
+export function TodayStoryLink(props) {
+  return <TodaySectionLink {...props} story />;
+}
+
+function TodaySectionLink({ action, accent, owner, routeActive, story = action.dailyStory }) {
   const { key } = useLocation();
   const opener = useRef(null);
   const returning = useRef(null);
+  const Icon = action.Icon || Feather;
   useLayoutEffect(() => {
     if (!routeActive || !returning.current) return;
     const source = returning.current;
     returning.current = null;
-    if (source.key !== key || source.owner !== owner) return;
+    if (source.key !== key || source.owner !== owner || source.href !== action.href) return;
     const track = opener.current?.closest("#t-section-track");
     if (track) track.scrollLeft = source.left;
     opener.current?.focus({ preventScroll: true });
-  }, [key, owner, routeActive]);
+  }, [key, owner, routeActive, action.href]);
   function remember(event) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    returning.current = { key, owner, left: event.currentTarget.closest("#t-section-track")?.scrollLeft || 0 };
+    returning.current = { key, owner, href: action.href, left: event.currentTarget.closest("#t-section-track")?.scrollLeft || 0 };
   }
-  return <Link ref={opener} onClick={remember} to={action.href} state={{ fromTodayStory: true }}
-    style={inlineBtn(accent)}><Feather size={15} /> {action.label}</Link>;
+  return <Link ref={opener} onClick={remember} to={action.href} state={story ? { fromTodayStory: true } : undefined}
+    style={inlineBtn(accent)}><Icon size={15} /> {action.label}</Link>;
 }
 
 function AudioAction({ action, accent }) {
