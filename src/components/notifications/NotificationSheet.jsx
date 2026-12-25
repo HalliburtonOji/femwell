@@ -37,10 +37,24 @@ export function belongsToUser(note, userId) {
     Boolean(note.id.trim()) && note.notification_type !== "waitlist";
 }
 
+function complete(value) {
+  return !!value && !value.error && !value.failed && !value.partial && !value.partialFailure &&
+    value.ok !== false && value.success !== false;
+}
+
+export function ownedNotifications(notes, userId) {
+  if (!Array.isArray(notes) || !complete(notes)) throw new Error("Notifications unavailable");
+  const owned = notes.filter(note => belongsToUser(note, userId));
+  if (owned.some(note => !complete(note)) || new Set(owned.map(note => note.id)).size !== owned.length) {
+    throw new Error("Notifications unavailable");
+  }
+  return owned;
+}
+
 async function readOne(userId, id) {
   const rows = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId, id }, "-sent_at", 2));
   await settingsAccount(userId);
-  if (!Array.isArray(rows) || rows.length !== 1 || !belongsToUser(rows[0], userId) || rows[0].id !== id) {
+  if (!Array.isArray(rows) || rows.length !== 1 || !ownedNotifications(rows, userId).length || rows[0].id !== id) {
     throw new Error("Notification unavailable");
   }
   return rows[0];
@@ -88,9 +102,7 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
         if (cancelled || !active.current) return;
         await settingsAccount(userId);
         if (cancelled || !active.current) return;
-        if (!Array.isArray(notes)) throw new Error("Notifications unavailable");
-        const owned = notes.filter(note => belongsToUser(note, userId));
-        if (new Set(owned.map(note => note.id)).size !== owned.length) throw new Error("Duplicate notification");
+        const owned = ownedNotifications(notes, userId);
         setNotifications(owned);
         setStatus("ready");
       } catch {
@@ -121,7 +133,7 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
         }));
         if (!active.current) return;
         if (!belongsToUser(saved, userId) || saved.id !== notif.id ||
-            saved.is_read !== true || saved.error || saved.success === false || saved.ok === false) {
+            saved.is_read !== true || !complete(saved)) {
           throw new Error("Read status unconfirmed");
         }
         const verified = await readOne(userId, notif.id);

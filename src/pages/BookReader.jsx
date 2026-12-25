@@ -9,7 +9,7 @@ import { checkCommunityOwner } from "@/components/community/communityRooms";
 import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { withTimeout } from "@/utils/safeEntity";
+import { freshAccount } from "@/components/lifestyle/readStorySource";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { readerKey } from "@/components/lifestyle/readerStorage";
 import DailyStoryReader from "@/components/lifestyle/DailyStoryReader";
@@ -275,7 +275,8 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
   const [reflectNow, setReflectNow] = useState(null);   // anytime reflect: { chapterIndex, prompt } | null
 
   const gutenbergId = useMemo(() => {
-    const p = new URLSearchParams(routeSearch).get("gutenberg_id");
+    const ids = new URLSearchParams(routeSearch).getAll("gutenberg_id");
+    const p = ids.length === 1 ? ids[0] : null;
     const n = Number(p);
     return /^[1-9]\d*$/.test(p) && Number.isSafeInteger(n) ? n : null;
   }, [routeSearch]);
@@ -336,8 +337,8 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
   useEffect(() => {
     if (!ownerId) return;
     let cancelled = false;
-    withTimeout(base44.auth.me({ fresh: true }), 4500, "Reading account")
-      .then(u => { if (!cancelled) setMe(u?.id === ownerId && !u.error && u.ok !== false && u.success !== false ? u : null); })
+    freshAccount()
+      .then(u => { if (!cancelled) setMe(u?.id === ownerId ? u : null); })
       .catch(() => { if (!cancelled) setMe(null); });
     return () => { cancelled = true; };
   }, [ownerId]);
@@ -414,7 +415,9 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
           const res = await base44.functions.invoke("fetchGutenbergBook", { gutenberg_id: gutenbergId });
           if (cancelled) return;
           const data = res?.data || res || {};
-          if (data.error || (data.gutenberg_id != null && String(data.gutenberg_id) !== bookId)) {
+          if ([res, data].some(value => value?.error || value?.partial || value?.failed ||
+              value?.ok === false || value?.success === false) ||
+              (data.gutenberg_id != null && String(data.gutenberg_id) !== bookId)) {
             setError(data.error || "This edition could not be verified.");
             setLoading(false);
             return;
@@ -451,9 +454,16 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
 
   const onMarks = useCallback(({ currentIndex, bookmarks }) => {
     if (typeof currentIndex === "number") { setLiveCurrent(currentIndex); setMarksReady(true); }
-    if (Array.isArray(bookmarks)) setLiveBookmarks(bookmarks.filter(mark =>
-      Number.isSafeInteger(mark?.chapterIndex) && mark.chapterIndex >= 0 && mark.chapterIndex < chapters.length));
-  }, [chapters.length]);
+    if (Array.isArray(bookmarks)) {
+      setLiveBookmarks(bookmarks.flatMap(mark => {
+        const index = mark?.chapterId
+          ? chapters.findIndex(chapter => chapter.id === mark.chapterId)
+          : mark?.chapterIndex;
+        return Number.isSafeInteger(index) && index >= 0 && index < chapters.length
+          ? [{ ...mark, chapterIndex: index }] : [];
+      }));
+    }
+  }, [chapters]);
   // Reflect icon → open a context-aware reflection for wherever she currently is.
   const onReflectNow = useCallback(() => {
     const idx = liveCurrent || 0;

@@ -354,12 +354,12 @@ function SegmentHeader({ title, sub, active, accent = T.gold }) {
 }
 
 // ── §6.7.6 QUICK-ACTION POPUP — edit a single field in place without a full page ─────────────────────
-function ProfileEditPopup({ cfg, onClose, opener }) {
+function ProfileEditPopup({ cfg, onClose, opener, visible }) {
   const [val, setVal] = useState(cfg?.value ?? "");
   const [savingEdit, setSavingEdit] = useState(false);
   const lock = useRef(false);
   const [saveError, setSaveError] = useState("");
-  if (!cfg) return null;
+  if (!cfg || !visible) return null;
   const arr = Array.isArray(val) ? val : [];
   const saveEdit = async (nextValue) => {
     if (lock.current) return;
@@ -876,7 +876,7 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
       )}
 
       {/* quick-edit popup */}
-      {verifiedActive && editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
+      {editing && <ProfileEditPopup cfg={editing} visible={verifiedActive} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
 
       {/* preserved data export / delete modals */}
       {verifiedActive && <ProfileDataModals

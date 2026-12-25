@@ -1,13 +1,19 @@
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
 
+function incomplete(row) {
+  return row?.error || row?.failed || row?.partial || row?.ok === false || row?.success === false;
+}
+
 export function ownerTags(item) {
   return Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
 }
 
 export async function freshAccount() {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (account?.error || account?.ok === false || account?.success === false) throw new Error("Account unavailable");
+  if (incomplete(account) || (account?.id != null && (typeof account.id !== "string" || !account.id.trim()))) {
+    throw new Error("Account unavailable");
+  }
   return account;
 }
 
@@ -20,7 +26,7 @@ export function isReaderFiction(item) {
 // A missing owner on a private record cannot be inferred from a saved item,
 // a matching title or a catalogue response.
 export function storyScope(item, ownerId) {
-  if (!item?.id || item.error || item.ok === false || item.success === false ||
+  if (!item?.id || incomplete(item) ||
       (item.status && item.status !== "PUBLISHED") || item.hidden || item.is_hidden ||
       item.is_active === false || item.deleted || item.is_deleted || item.archived ||
       (item.tags != null && !Array.isArray(item.tags))) return null;
@@ -44,16 +50,16 @@ export async function resolveStoryOwner(item, ownerId) {
   const works = await withTimeout(base44.entities.FictionWork.filter({
     user_id: ownerId, lifestyle_item_id: item.id, scope: "PERSONAL_USER",
   }, "-created_date", 2), 6000, "Story ownership");
-  if (!Array.isArray(works) || works.length !== 1 || !works[0]?.id || works[0].user_id !== ownerId ||
-      works[0].lifestyle_item_id !== item.id || works[0].scope !== "PERSONAL_USER" ||
-      works[0].error || works[0].ok === false || works[0].success === false) return null;
+  if (!Array.isArray(works) || incomplete(works) || works.some(incomplete)) throw new Error("Story ownership unavailable");
+  if (works.length !== 1 || !works[0]?.id || works[0].user_id !== ownerId ||
+      works[0].lifestyle_item_id !== item.id || works[0].scope !== "PERSONAL_USER") return null;
   return (await freshAccount())?.id === ownerId ? { item, ownerId } : null;
 }
 
 export async function readStorySource(id, expectedOwnerId) {
   if (typeof id !== "string" || !id.trim()) return null;
   const rows = await withTimeout(base44.entities.LifestyleItems.filter({ id }, "-created_date", 2), 6000, "Reading");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => row?.id !== id ||
+  if (!Array.isArray(rows) || incomplete(rows) || rows.length > 1 || rows.some(row => incomplete(row) || row?.id !== id ||
       typeof row.title !== "string" || !row.title.trim())) throw new Error("Story lookup unavailable");
   const item = rows[0];
   if (!item) return null;
@@ -70,7 +76,7 @@ export async function readFictionSource(id, ownerId) {
   const item = result?.item;
   if (!item || (item.content_type && !isReaderFiction(item))) return null;
   if (item.chapters_json != null && (!Array.isArray(item.chapters_json) ||
-      item.chapters_json.some(chapter => typeof chapter?.body !== "string" || !chapter.body.trim()))) {
+      item.chapters_json.some(chapter => incomplete(chapter) || typeof chapter?.body !== "string" || !chapter.body.trim()))) {
     throw new Error("Incomplete story");
   }
   return item;

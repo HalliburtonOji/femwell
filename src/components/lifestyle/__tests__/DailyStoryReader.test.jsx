@@ -602,6 +602,33 @@ describe("DailyStoryReader — v4 contract", () => {
     expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
   });
 
+  it("resumes the unfinished daily chapter only when the selected source matches", async () => {
+    measuredSource();
+    const rows = [1, 2].map(index => ({
+      id: "daily-" + index, day_number: index, series_key: "run", is_active: true,
+      segment_text: "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.",
+    }));
+    storyApi.filter.mockResolvedValue(rows);
+    const reader = index => <DailyStoryReader seriesKey="run" ownerId="reader" bookId="daily_run" goToChapter={index} />;
+    localStorage.setItem(readerKey("reader", "daily_run"), JSON.stringify({ chapterId: "daily-1", chapterIndex: 0, paragraphIndex: 1 }));
+    const view = render(reader(0));
+    await waitFor(() => expect(visibleProse()).toContain("Second paragraph"));
+    view.unmount();
+    render(reader(1));
+    await waitFor(() => expect(visibleProse()).toContain("First paragraph"));
+    expect(JSON.parse(localStorage.getItem(readerKey("reader", "daily_run")))).toMatchObject({ chapterId: "daily-2", pageInChapter: 0 });
+  });
+
+  it("offers retry on incomplete daily chapters before saving any position", async () => {
+    const chapter = { id: "day", day_number: 1, series_key: "run", segment_text: "Incomplete words." };
+    storyApi.filter.mockResolvedValueOnce([{ ...chapter, partial: true }]).mockResolvedValue([chapter]);
+    render(<DailyStoryReader seriesKey="run" ownerId="reader" bookId="daily_run" goToChapter={0} />);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(localStorage.getItem(readerKey("reader", "daily_run"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(visibleProse()).toContain("Incomplete words."));
+  });
+
   it("opens an explicit numeric chapter after a delayed fetch without reaching or saving the stored final chapter", async () => {
     const rows = Array.from({ length: 30 }, (_, index) => ({
       id: `daily-${index + 1}`, day_number: index + 1, series_key: "requested_series", is_active: true,

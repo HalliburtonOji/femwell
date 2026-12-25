@@ -48,6 +48,25 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("hides an open edit during account verification and restores the same owner’s unsaved field", async () => {
+    const view = show();
+    fireEvent.click(await screen.findByRole("button", { name: /City.*Bath/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Your city" }), { target: { value: "Leeds" } });
+    let finish;
+    api.entities.UserProfile.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    await act(async () => finish([profile]));
+    expect(await screen.findByRole("textbox", { name: "Your city" })).toHaveValue("Leeds");
+    api.viewer = "another";
+    api.auth.me.mockResolvedValue({ id: "another" });
+    api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, id: "another-profile", user_id: "another" }]);
+    view.rerender(page());
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
   it("joins the startup read once and refreshes only after a verified cached return", async () => {
     const startupProfiles = vi.fn().mockResolvedValue([profile]);
     render(<MemoryRouter><ProfileClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
