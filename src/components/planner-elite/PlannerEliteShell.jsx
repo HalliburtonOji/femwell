@@ -19,6 +19,7 @@ import { differenceInCalendarDays, parseISO } from "date-fns";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle } from "./plannerDay";
+import { readTools, saveTool } from "./plannerTools";
 import { withTimeout } from "@/utils/safeEntity";
 import {
   Plus, X, Check, Mic, ChevronLeft, ChevronRight, Sun, Moon, CalendarDays, Gauge, Sparkles,
@@ -150,8 +151,14 @@ const parseBlk = row => {
   const duration = Number(/(?:^|;)d:(\d+)/.exec(notes)?.[1]);
   return { type: TYPE_META[type] ? type : "task", dur: Number(row.duration_minutes) || duration || 30 };
 };
-const isIntent = (notes) => /^intent/.test(notes || "");
-const intNotes = (dom) => `intent;dom:${dom}`;
+const isIntent = notes => /^intent(?:;|$)/.test(notes || "");
+const intNotes = (domain, notes = "") => {
+  const extra = notes.replace(/^intent;?/, "").replace(/(?:^|;)dom:[^;]*(?=;|$)/, "").replace(/^;/, "");
+  return `intent;dom:${domain}${extra ? `;${extra}` : ""}`;
+};
+const toIntention = row => ({
+  id: row.id, text: row.title, domain: /(?:^|;)dom:(\w+)/.exec(row.notes || "")?.[1] || "self", _raw: row,
+});
 const hourOf = (time) => { const m = /^(\d{1,2})/.exec(String(time || "")); const h = m ? Number(m[1]) : 9; return h >= 0 && h <= 23 ? h : 9; };
 
 function toBlock(row) {
@@ -167,7 +174,18 @@ export default function PlannerEliteShell() {
   const [loading, setLoading] = useState(true);
   const [offset, setOffset] = useState(0);
   const [blocks, setBlocks] = useState([]);
-  const [anchors, setAnchors] = useState(ANCHORS.map((a) => ({ ...a, done: false, logId: null })));
+  const [anchors, setAnchors] = useState([]);
+  const [anchorStatus, setAnchorStatus] = useState("loading");
+  const [intentionStatus, setIntentionStatus] = useState("loading");
+  const [toolWrite, setToolWrite] = useState(null);
+  const [toolError, setToolError] = useState(null);
+  const toolLock = useRef(false);
+  const toolOwner = useRef(null);
+  const toolOpener = useRef(null);
+  const anchorRequest = useRef(0);
+  const intentRequest = useRef(0);
+  const today = dkOf(0);
+  toolOwner.current = user?.id && `${user.id}:${today}`;
   const [intentions, setIntentions] = useState([]);
   const [invisible, setInvisible] = useState([]);
   const [admin, setAdmin] = useState([]);
@@ -235,25 +253,60 @@ export default function PlannerEliteShell() {
   const loadBlocks = useCallback(async (uid, off) => {
     const request = ++blockLoadRef.current;
     setBlockLoading(true);
+    const intentLoad = off === 0 && ++intentRequest.current;
+    if (intentLoad) setIntentionStatus("loading");
     try {
       const rows = await readPlannerDay(uid, dkOf(off));
+
+      if (intentLoad && intentLoad === intentRequest.current) {
+        setIntentions(rows.filter(row => isIntent(row.notes)).map(toIntention));
+        setIntentionStatus("ready");
+      }
       if (request !== blockLoadRef.current) return;
       setBlocks(sortBlocks(rows.filter(row => !isIntent(row.notes)).map(toBlock)));
-      if (off === 0) {
-        setIntentions(rows.filter(row => isIntent(row.notes)).map(row => ({
-          id: row.id, text: row.title, domain: /dom:(\w+)/.exec(row.notes || "")?.[1] || "self", _raw: row,
-        })));
-      }
       setBlockError(false);
-    } catch { if (request === blockLoadRef.current) { setBlocks([]); setBlockError(true); } }
+    } catch {
+      if (intentLoad && intentLoad === intentRequest.current) setIntentionStatus("failed");
+      if (request === blockLoadRef.current) {
+        setBlocks([]);
+        setBlockError(true);
+      }
+    }
     finally { if (request === blockLoadRef.current) setBlockLoading(false); }
   }, []);
-  const loadToday = useCallback(async (uid) => {
-    const tk = dkOf(0);
+  const loadIntentions = async () => {
+    if (offset === 0) return loadBlocks(user.id, 0);
+    const request = ++intentRequest.current;
+    setIntentionStatus("loading");
     try {
-      const logs = await base44.entities.HabitLogs.filter({ user_id: uid, date: tk }, null, 100);
-      setAnchors(ANCHORS.map((a) => { const log = (logs || []).find((l) => l.habit_type === a.habit); return { ...a, done: !!(log && (log.completed || log.is_completed)), logId: log?.id || null }; }));
-    } catch { /* ignore */ }
+      const rows = await readPlannerDay(user.id, today);
+      if (request !== intentRequest.current) return;
+      setIntentions(rows.filter(row => isIntent(row.notes)).map(toIntention));
+      setIntentionStatus("ready");
+    } catch {
+      if (request === intentRequest.current) setIntentionStatus("failed");
+    }
+  };
+
+  const loadAnchors = useCallback(async uid => {
+    const request = ++anchorRequest.current;
+    setAnchorStatus("loading");
+    try {
+      const logs = await readTools("HabitLogs", uid, { date: dkOf(0) });
+      if (request !== anchorRequest.current) return;
+      setAnchors(ANCHORS.map(anchor => {
+        const log = logs.find(row => row.habit_type === anchor.habit);
+        return { ...anchor, done: !!(log?.completed || log?.is_completed), _raw: log };
+      }));
+      setAnchorStatus("ready");
+    } catch {
+      if (request === anchorRequest.current) setAnchorStatus("failed");
+    }
+  }, []);
+
+  const loadToday = useCallback(async uid => {
+    const tk = dkOf(0);
+    loadAnchors(uid);
     try { const inv = await base44.entities.InvisibleTask.filter({ user_id: uid }, "-created_date", 50); setInvisible((inv || []).map((r) => ({ id: r.id, title: r.title, carry: r.carry || "You notice · track", handed: !!r.handed, handed_to: r.handed_to }))); } catch { /* ignore */ }
     try { const ad = await base44.entities.LifeAdminItem.filter({ user_id: uid }, "-created_date", 50); setAdmin((ad || []).map((r) => ({ id: r.id, title: r.title, due: r.due || "—", disp: r.disposition || null }))); } catch { /* ignore */ }
     try {
@@ -261,7 +314,7 @@ export default function PlannerEliteShell() {
       if (ws && ws[0]) { const w = ws[0]; setRecovery({ sleep: w.sleep_deep_hours || w.sleep_rem_hours ? `${Math.round(((w.sleep_deep_hours || 0) + (w.sleep_rem_hours || 0) + (w.sleep_light_hours || 0)) * 10) / 10}h` : null, readiness: w.readiness_score ?? null, hrv: w.hrv_ms ?? null, source: w.source }); }
       else { const dc = await base44.entities.DailyCheckins.filter({ user_id: uid, date: tk }, "-created_date", 1); if (dc && dc[0]?.sleep_hours) setRecovery({ sleep: `${dc[0].sleep_hours}h`, readiness: null, hrv: null, source: "check-in" }); else setRecovery(null); }
     } catch { setRecovery(null); }
-  }, []);
+  }, [loadAnchors]);
 
   useEffect(() => {
     let alive = true;
@@ -280,7 +333,12 @@ export default function PlannerEliteShell() {
       } catch { /* unauth / offline — render gracefully */ }
       if (alive) setLoading(false);
     })();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      toolOwner.current = null;
+      anchorRequest.current++;
+      intentRequest.current++;
+    };
   }, [loadToday]);
 
   useEffect(() => {
@@ -409,21 +467,67 @@ export default function PlannerEliteShell() {
     setBlockSaveError("");
     setEditBlock(block);
   };
-  const toggleAnchor = async (habit) => {
-    if (!user) return; const a = anchors.find((x) => x.habit === habit); if (!a) return; const next = !a.done;
-    setAnchors((as) => as.map((x) => x.habit === habit ? { ...x, done: next } : x));
+  const writeTool = async (kind, action, commit) => {
+    if (toolLock.current || !toolOwner.current) return;
+    const owner = toolOwner.current;
+    const current = () => toolOwner.current === owner;
+    toolLock.current = true;
+    setToolWrite(kind);
+    setToolError(null);
     try {
-      if (a.logId) { await base44.entities.HabitLogs.update(a.logId, { completed: next, is_completed: next, updated_at: nowISO() }); }
-      else { const created = await base44.entities.HabitLogs.create({ user_id: user.id, date: dkOf(0), habit_type: habit, habit_name: a.title, habit_category: "mindfulness", completed: next, is_completed: next, created_at: nowISO(), updated_at: nowISO() }); setAnchors((as) => as.map((x) => x.habit === habit ? { ...x, logId: created.id } : x)); }
-    } catch { setAnchors((as) => as.map((x) => x.habit === habit ? { ...x, done: a.done } : x)); }
+      const saved = await action(current);
+      if (current()) commit(saved);
+    } catch (error) {
+      if (current()) setToolError({ kind, message: error.message?.startsWith("This ")
+        ? error.message : "We couldn’t confirm that change. Try again." });
+    } finally {
+      toolLock.current = false;
+      if (current()) setToolWrite(null);
+    }
   };
-  const saveIntention = async (d) => {
-    if (!user) return;
-    if (d.id) { setIntentions((xs) => xs.map((x) => x.id === d.id ? d : x)); setIntentDraft(null); flash("Intention set"); try { await base44.entities.PlannerItems.update(d.id, { title: d.text, notes: intNotes(d.domain), updated_at: nowISO() }); } catch { /* ignore */ } return; }
-    const temp = { id: "tmp" + Date.now(), text: d.text, domain: d.domain }; setIntentions((xs) => [...xs, temp]); setIntentDraft(null); flash("Intention set");
-    try { const created = await base44.entities.PlannerItems.create({ user_id: user.id, title: d.text, date: dkOf(0), category: "wellbeing", notes: intNotes(d.domain), is_completed: false, created_at: nowISO(), updated_at: nowISO() }); setIntentions((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: created.id } : x)); } catch { setIntentions((xs) => xs.filter((x) => x.id !== temp.id)); }
+  const toggleAnchor = habit => {
+    const anchor = anchors.find(item => item.habit === habit);
+    if (!anchor || anchorStatus !== "ready") return;
+    const next = !anchor.done;
+    const patch = {
+      habit_type: habit, date: today, completed: next, updated_at: nowISO(),
+      ...(anchor._raw?.is_completed != null ? { is_completed: next } : {}),
+      ...(!anchor._raw ? { user_id: user.id, habit_category: "mindfulness", created_at: nowISO() } : {}),
+    };
+    writeTool("anchors", active => saveTool("HabitLogs", anchor._raw, patch, pendingCreate.current, active), saved => {
+      setAnchors(items => items.map(item => item.habit === habit ? { ...item, done: next, _raw: saved } : item));
+    });
   };
-  const removeIntention = async (id) => { setIntentions((xs) => xs.filter((x) => x.id !== id)); try { await base44.entities.PlannerItems.delete(id); } catch { /* ignore */ } };
+
+  const editIntention = (draft, opener) => {
+    toolOpener.current = opener;
+    setToolError(null);
+    setIntentDraft(draft);
+  };
+  const saveIntention = draft => {
+    if (intentionStatus !== "ready" || !draft.text.trim()) return;
+    const patch = { title: draft.text.trim(), notes: intNotes(draft.domain, draft._raw?.notes), updated_at: nowISO() };
+    writeTool("intentions", active => draft._raw
+      ? changePlannerRow(draft._raw, patch, pendingRemove.current, active)
+      : createPlannerRow({ ...patch, user_id: user.id, date: today, category: "wellbeing", is_completed: false, created_at: nowISO() }, pendingCreate.current, active),
+    saved => {
+      setIntentions(items => draft.id
+        ? items.map(item => item.id === saved.id ? toIntention(saved) : item)
+        : [toIntention(saved), ...items.filter(item => item.id !== saved.id)]);
+      setIntentDraft(null);
+      flash("Intention saved");
+    });
+  };
+  const removeIntention = id => {
+    const intention = intentions.find(item => item.id === id);
+    if (!intention || intentionStatus !== "ready") return;
+    writeTool("intentions", active => changePlannerRow(intention._raw, null, pendingRemove.current, active), () => {
+      setIntentions(items => items.filter(item => item.id !== id));
+      flash("Intention removed");
+    });
+  };
+  const toolMessage = kind => toolError?.kind === kind ? toolError.message : "";
+  const anchorState = { status: anchorStatus, busy: !!toolWrite, error: toolMessage("anchors"), retry: () => loadAnchors(user.id) };
   const handOver = async (id) => { setInvisible((xs) => xs.map((x) => x.id === id ? { ...x, handed: true } : x)); flash("Handed over — fully"); try { await base44.entities.InvisibleTask.update(id, { handed: true, handed_to: "shared", updated_at: nowISO() }); } catch { /* ignore */ } };
   const addInvisible = async (title) => { if (!title.trim() || !user) return; const temp = { id: "tmp" + Date.now(), title: title.trim(), carry: "You notice · track", handed: false }; setInvisible((xs) => [temp, ...xs]); setAddLoadOpen(null); flash("Named"); try { const c = await base44.entities.InvisibleTask.create({ user_id: user.id, title: title.trim(), carry: "You notice · track", handed: false, created_at: nowISO(), updated_at: nowISO() }); setInvisible((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: c.id } : x)); } catch { setInvisible((xs) => xs.filter((x) => x.id !== temp.id)); } };
   const addAdmin = async (title) => { if (!title.trim() || !user) return; const temp = { id: "tmp" + Date.now(), title: title.trim(), due: "—", disp: null }; setAdmin((xs) => [temp, ...xs]); setAddLoadOpen(null); flash("Added"); try { const c = await base44.entities.LifeAdminItem.create({ user_id: user.id, title: title.trim(), status: "open", created_at: nowISO(), updated_at: nowISO() }); setAdmin((xs) => xs.map((x) => x.id === temp.id ? { ...x, id: c.id } : x)); } catch { setAdmin((xs) => xs.filter((x) => x.id !== temp.id)); } };
@@ -496,7 +600,7 @@ export default function PlannerEliteShell() {
                 {planMessage && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Deck accent={gold}>
-                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor} />}</Panel>
+                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor} anchorState={anchorState} />}</Panel>
                     <Panel label="Hour by hour" Icon={Clock} accent={gold}>
                       {blockLoading ? <p role="status">Opening this day…</p> : blockError
                         ? <p>Plans unavailable. Retry in Agenda.</p>
@@ -530,8 +634,8 @@ export default function PlannerEliteShell() {
               <BoardBody>
                 <StackedCard topAccent={crimson} bottomAccent={gold}
                   top={[
-                    <Panel key="today" label="Today's intentions" Icon={Sparkles} accent={crimson}><Intentions intentions={intentions} phaseKey={phaseKey} onEdit={setIntentDraft} onAdd={() => setIntentDraft({ domain: "career", text: "" })} onRemove={removeIntention} /></Panel>,
-                    <Panel key="anchors" label="Anchors" Icon={Sun} accent={crimson}><AnchorsLens anchors={anchors} onToggle={toggleAnchor} /></Panel>,
+                    <Panel key="today" label="Today's intentions" Icon={Sparkles} accent={crimson}><Intentions intentions={intentions} phaseKey={plannerCycle(profile, today)?.phase} onEdit={editIntention} onRemove={removeIntention} busy={!!toolWrite} error={toolMessage("intentions")} status={intentionStatus} retry={loadIntentions} /></Panel>,
+                    <Panel key="anchors" label="Anchors" Icon={Sun} accent={crimson}><AnchorsLens anchors={anchors} onToggle={toggleAnchor} state={anchorState} /></Panel>,
                   ]}
                   bottom={[
                     <Panel key="reset" label="Reset" Icon={Wind} accent={gold}><ResetLens onPlan={planReset} /></Panel>,
@@ -547,7 +651,8 @@ export default function PlannerEliteShell() {
         <p style={{ textAlign: "center", fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "6px auto 0", maxWidth: 300, lineHeight: 1.55 }}>A planned day is a tended one. Only the few things that are truly yours.</p>
       </div>
 
-      {intentDraft && <IntentionSheet draft={intentDraft} onClose={() => setIntentDraft(null)} onSave={saveIntention} />}
+      {intentDraft && <IntentionSheet draft={intentDraft} busy={!!toolWrite} error={toolMessage("intentions")}
+        restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setIntentDraft(null)} onSave={saveIntention} />}
       {voiceOpen && <VoiceSheet onClose={() => setVoiceOpen(false)} onParse={async text => { if (await addToDay(text)) setVoiceOpen(false); }} busy={creating} error={planMessage} />}
       {jumpOpen && <JumpSheet boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
       {calOpen && !logger.open && !scheduleDate && <CalendarOverlay user={user} profile={profile} onClose={closeCalendar}
@@ -666,7 +771,7 @@ function AddInline({ onAdd, dayName, busy }) {
     </div>
   );
 }
-function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, dataUnavailable = false }) {
+function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, anchorState, dataUnavailable = false }) {
   const groups = ["Morning", "Afternoon", "Evening", "Any time"];
   const byGroup = groups.map((g) => ({ g, items: blocks.filter((b) => partOfDay(b.hour) === g) })).filter((x) => x.items.length);
   return (
@@ -674,9 +779,10 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
       {offset === 0 && (
         <div style={{ marginBottom: 12 }}>
           <div style={{ ...lbl, marginBottom: 6 }}>Daily anchors</div>
+          <ToolStatus {...anchorState} name="anchors" />
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {anchors.map((a) => (
-              <button key={a.habit} onClick={() => onAnchor(a.habit)} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 999, cursor: "pointer", background: a.done ? `${cwOf("sage").petal}1F` : T.paperHi, border: `1px solid ${a.done ? cwOf("sage").petal : T.paperDeep}`, fontFamily: UI, fontSize: 13, fontWeight: 600, color: a.done ? T.muted : T.inkSoft }}>
+              <button key={a.habit} disabled={anchorState.busy} aria-pressed={a.done} onClick={() => onAnchor(a.habit)} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 999, cursor: "pointer", background: a.done ? `${cwOf("sage").petal}1F` : T.paperHi, border: `1px solid ${a.done ? cwOf("sage").petal : T.paperDeep}`, fontFamily: UI, fontSize: 13, fontWeight: 600, color: a.done ? T.muted : T.inkSoft }}>
                 {a.slot === "am" ? <Sun size={12} color={cwOf("gold").petal} /> : <Moon size={12} color={cwOf("plum").petal} />}
                 <span style={{ textDecoration: a.done ? "line-through" : "none" }}>{a.title}</span>{a.done && <Check size={12} color={cwOf("sage").petal} />}
               </button>
@@ -848,40 +954,50 @@ function AdminLens({ items, onDisp, onAdd }) {
     </div>
   );
 }
-function Intentions({ intentions, phaseKey, onEdit, onAdd, onRemove }) {
+function ToolStatus({ status, error, retry, name }) {
+  if (status === "loading") return <p role="status">Opening {name}…</p>;
+  if (status === "failed") return <p role="alert">Couldn’t load {name}. <button onClick={retry}>Try again</button></p>;
+  return error ? <p role="alert">{error}</p> : null;
+}
+
+function Intentions({ intentions, phaseKey, onEdit, onRemove, busy, status, retry, error }) {
+  if (status !== "ready") return <ToolStatus status={status} retry={retry} name="intentions" />;
   const lean = { menstrual: ["rest", "self"], follicular: ["career", "create"], ovulatory: ["career", "love"], luteal: ["rest", "friend"] }[phaseKey] || ["self"];
   return (
     <div style={{ flex: 1 }}>
       <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "0 0 10px", lineHeight: 1.5 }}>Up to three. Not tasks — what would make today feel like yours.</p>
-      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{intentions.slice(0, 3).map((it) => {
+      {error && <p role="alert">{error}</p>}
+      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{intentions.map((it) => {
         const d = domainOf(it.domain), dcw = cwOf(d.cw).petal;
         return (
           <div key={it.id} style={{ display: "flex", alignItems: "flex-start", gap: 9, ...subCard(dcw) }}>
             <span style={{ width: 26, height: 26, borderRadius: 8, background: `${dcw}1F`, display: "grid", placeItems: "center", flexShrink: 0 }}><d.Icon size={13} color={dcw} /></span>
-            <button onClick={() => onEdit(it)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}><div style={{ ...lbl, color: dcw, marginBottom: 2 }}>{d.label}</div><div style={{ fontFamily: SERIF, fontSize: 16, color: T.ink, lineHeight: 1.35 }}>{it.text}</div></button>
-            <button onClick={() => onRemove(it.id)} aria-label="Remove intention" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, flexShrink: 0 }}><X size={15} /></button>
+            <button disabled={busy} onClick={event => onEdit(it, event.currentTarget)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}><div style={{ ...lbl, color: dcw, marginBottom: 2 }}>{d.label}</div><div style={{ fontFamily: SERIF, fontSize: 16, color: T.ink, lineHeight: 1.35 }}>{it.text}</div></button>
+            <button disabled={busy} onClick={() => onRemove(it.id)} aria-label={`Remove intention: ${it.text}`} style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, flexShrink: 0 }}><X size={15} /></button>
           </div>
         );
       })}</div>
       {intentions.length < 3 && (
         <div style={{ marginTop: 10 }}>
           <div style={{ ...lbl, marginBottom: 6 }}>Add one{phaseKey && ` — ${PHASE[phaseKey].label.toLowerCase()} leans toward`}</div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{lean.map(domainOf).map((d) => <Pill key={d.id} Icon={d.Icon} cw={d.cw} onClick={() => onEdit({ domain: d.id, text: "" })}>{d.label}</Pill>)}<Pill Icon={Plus} cw="gold" onClick={onAdd}>Other</Pill></div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{lean.map(domainOf).map((d) => <Pill key={d.id} Icon={d.Icon} cw={d.cw} onClick={event => !busy && onEdit({ domain: d.id, text: "" }, event.currentTarget)}>{d.label}</Pill>)}<Pill Icon={Plus} cw="gold" onClick={event => !busy && onEdit({ domain: "career", text: "" }, event.currentTarget)}>Other</Pill></div>
         </div>
       )}
     </div>
   );
 }
-function AnchorsLens({ anchors, onToggle }) {
+function AnchorsLens({ anchors, onToggle, state }) {
+  if (state.status !== "ready") return <ToolStatus {...state} name="anchors" />;
   const groups = [{ slot: "am", label: "Morning", Icon: Sun, cw: "gold" }, { slot: "pm", label: "Evening", Icon: Moon, cw: "plum" }];
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+      <ToolStatus {...state} name="anchors" />
       {groups.map((g) => {
         const items = anchors.filter((a) => a.slot === g.slot), done = items.filter((a) => a.done).length, accent = cwOf(g.cw).petal;
         return (
           <div key={g.slot}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 7 }}><g.Icon size={15} color={accent} /><span style={{ fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}>{g.label}</span><span style={{ ...lbl, marginLeft: "auto" }}>{done}/{items.length}</span></div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>{items.map((a) => <button key={a.habit} onClick={() => onToggle(a.habit)} className="fw-elite-press" style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "7px 11px", borderRadius: 11, background: T.paperHi, border: `1px solid ${T.paperDeep}`, cursor: "pointer" }}><span style={{ width: 22, height: 22, borderRadius: 6, flexShrink: 0, border: `1.5px solid ${a.done ? accent : T.paperDeep}`, background: a.done ? accent : "transparent", display: "grid", placeItems: "center" }}>{a.done && <Check size={13} color="#fff" />}</span><span style={{ fontFamily: SERIF, fontSize: 15, color: a.done ? T.muted : T.ink, textDecoration: a.done ? "line-through" : "none" }}>{a.title}</span></button>)}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>{items.map((a) => <button key={a.habit} aria-pressed={a.done} disabled={state.busy} onClick={() => onToggle(a.habit)} className="fw-elite-press" style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "7px 11px", borderRadius: 11, background: T.paperHi, border: `1px solid ${T.paperDeep}`, cursor: "pointer" }}><span style={{ width: 22, height: 22, borderRadius: 6, flexShrink: 0, border: `1.5px solid ${a.done ? accent : T.paperDeep}`, background: a.done ? accent : "transparent", display: "grid", placeItems: "center" }}>{a.done && <Check size={13} color="#fff" />}</span><span style={{ fontFamily: SERIF, fontSize: 15, color: a.done ? T.muted : T.ink, textDecoration: a.done ? "line-through" : "none" }}>{a.title}</span></button>)}</div>
           </div>
         );
       })}
@@ -933,17 +1049,20 @@ function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, restoreFocus, 
     </SheetShell>
   );
 }
-function IntentionSheet({ draft, onClose, onSave }) {
+function IntentionSheet({ draft, onClose, onSave, busy, error, restoreFocus }) {
   const [d, setD] = useState(draft);
   const dom = domainOf(d.domain);
   return (
-    <SheetShell title="An intention" eyebrowText="What matters today" accent={cwOf("crimson").petal} onClose={onClose}>
+    <SheetShell title="An intention" eyebrowText="What matters today" restoreFocus={restoreFocus} onClose={onClose}>
+      <fieldset disabled={busy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
       <label style={fieldLabel}>Which part of life?</label>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>{DOMAINS.map((x) => <button key={x.id} onClick={() => setD((s) => ({ ...s, domain: x.id }))} style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "7px 11px", borderRadius: 999, background: d.domain === x.id ? cwOf(x.cw).petal : T.paper, color: d.domain === x.id ? "#fff" : T.inkSoft, border: `1px solid ${d.domain === x.id ? cwOf(x.cw).petal : T.paperDeep}`, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><x.Icon size={12} color={d.domain === x.id ? "#fff" : cwOf(x.cw).petal} /> {x.label}</button>)}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>{DOMAINS.map((x) => <button key={x.id} aria-pressed={d.domain === x.id} onClick={() => setD((s) => ({ ...s, domain: x.id }))} style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "7px 11px", borderRadius: 999, background: d.domain === x.id ? cwOf(x.cw).petal : T.paper, color: d.domain === x.id ? "#fff" : T.inkSoft, border: `1px solid ${d.domain === x.id ? cwOf(x.cw).petal : T.paperDeep}`, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><x.Icon size={12} color={d.domain === x.id ? "#fff" : cwOf(x.cw).petal} /> {x.label}</button>)}</div>
       <label style={fieldLabel}>The intention</label>
-      <input autoFocus value={d.text} onChange={(e) => setD((s) => ({ ...s, text: e.target.value }))} placeholder={dom.prompt} style={{ ...inputBase, marginBottom: 8 }} />
+      <input aria-label="The intention" autoFocus value={d.text} onChange={(e) => setD((s) => ({ ...s, text: e.target.value }))} placeholder={dom.prompt} style={{ ...inputBase, marginBottom: 8 }} />
       <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, margin: "0 0 16px" }}>{dom.prompt}</p>
-      <button onClick={() => d.text.trim() && onSave(d)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf("crimson").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Set this intention</button>
+      {error && <p role="alert">{error}</p>}
+      <button disabled={!d.text.trim() || busy} onClick={() => onSave(d)} style={{ width: "100%", padding: "13px", borderRadius: 12, background: cwOf("crimson").petal, color: "#fff", border: "none", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{busy ? "Saving…" : "Set this intention"}</button>
+      </fieldset>
     </SheetShell>
   );
 }

@@ -4,8 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes } from "./PlannerEliteShell";
 import { createPlannerRow } from "./plannerDay";
 
-const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
-vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,create:mock.create,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.empty},InvisibleTask:{filter:mock.empty},LifeAdminItem:{filter:mock.empty},WearableSync:{filter:mock.empty},DailyCheckins:{filter:mock.empty}}}}));
+const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),anchors:vi.fn(),anchorUpdate:vi.fn(),blocks:vi.fn(),create:vi.fn(),update:vi.fn(),remove:vi.fn(),empty:vi.fn()}));
+vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},PlannerItems:{filter:mock.blocks,create:mock.create,update:mock.update,delete:mock.remove},HabitLogs:{filter:mock.anchors,update:mock.anchorUpdate},InvisibleTask:{filter:mock.empty},LifeAdminItem:{filter:mock.empty},WearableSync:{filter:mock.empty},DailyCheckins:{filter:mock.empty}}}}));
 vi.mock("@/components/planner/MonthlyCalendarCard",()=>({default:()=>null}));
 vi.mock("@/components/planner/DayDetailSheet",()=>({default:()=>null}));
 // These are artwork-only wrappers; retain the real planner controls and edit sheet.
@@ -14,7 +14,7 @@ vi.mock("@/components/brand/ClipboardSlider",()=>({Clipboard:({title,children})=
 vi.mock("@/components/brand/flora",async importOriginal=>({...await importOriginal(),Bouquet:()=>null,Pollinator:()=>null}));
 const today=new Date().toLocaleDateString("sv-SE");
 const block={date:today,id:"block",user_id:"owner",title:"Read Pride and Prejudice",time:"09:45",category:"reading",source:"books",ref:"gutenberg:1342",repeat:"weekly",notes:"t:task;d:30;reading note:chapter 4",is_completed:false};
-beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.update.mockImplementation(async(id,patch)=>{
+beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.profiles.mockResolvedValue([]);mock.blocks.mockResolvedValue([block]);mock.empty.mockResolvedValue([]);mock.anchors.mockResolvedValue([]);mock.update.mockImplementation(async(id,patch)=>{
   const [original]=await mock.blocks();
   const result={...original,...patch};
   mock.blocks.mockResolvedValue([result]);
@@ -34,6 +34,44 @@ describe("Planner precise source returns and note preservation",()=>{
     [{source:"sky",ref:"sky-lesson:unknown:v1"},"/Lifestyle?direction=petal-press&section=sky&lesson=unknown&lessonVersion=1#daily-sky-lesson"],
   ])("opens the exact source recorded by %j",(item,href)=>{expect(plannerReturnLink(item)?.href).toBe(href);});
   it.each([{source:"books",ref:"gutenberg:0"},{source:"books",ref:"gutenberg:1342?x=1"},{source:"sky",ref:"sky-lesson:../unknown:v1"},{source:"sky",ref:"sky-lesson:unknown:v9000000"},{source:"unknown",ref:"sky-lesson:earthshine:v1"},{source:"books",ref:"https://evil.example"}])("does not invent a destination for %j",item=>{expect(plannerReturnLink(item)).toBeNull();});
+});
+
+describe("Planner secondary tools", () => {
+  it("keeps an unsaved intention editable and preserves its other notes on retry", async () => {
+    const original = { ...block, notes: "intent;dom:self;keep this" };
+    mock.blocks.mockResolvedValue([original]);
+    mock.update.mockRejectedValueOnce(new Error("offline"));
+    render(<PlannerEliteShell />);
+    const opener = await screen.findByRole("button", { name: /Self.*Read Pride and Prejudice/ }, { timeout: 5000 });
+    fireEvent.click(opener);
+    const sheet = screen.getByRole("dialog", { name: "An intention" });
+    const input = within(sheet).getByRole("textbox", { name: "The intention" });
+    fireEvent.change(input, { target: { value: "Take a pause" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Rest" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Set this intention" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("couldn’t confirm");
+    expect(input).toHaveValue("Take a pause");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Set this intention" }));
+    expect(await screen.findByText("Take a pause")).toBeVisible();
+    expect(mock.update).toHaveBeenLastCalledWith("block", expect.objectContaining({
+      title: "Take a pause", notes: "intent;dom:rest;keep this",
+    }));
+  });
+
+  it("does not celebrate an anchor toggle until the same owned log reads back", async () => {
+    const log = { user_id: "owner", id: "log", date: today, habit_type: "anchor_move_5", completed: false };
+    mock.anchors.mockResolvedValue([log]);
+    mock.anchorUpdate.mockResolvedValue({ id: "log" });
+    render(<PlannerEliteShell />);
+    const control = (await screen.findAllByRole("button", { name: "Move 5 minutes" }, { timeout: 5000 }))[0];
+    fireEvent.click(control);
+    await waitFor(() => expect(mock.anchorUpdate).toHaveBeenCalledWith("log", expect.objectContaining({ completed: true })));
+    await waitFor(() => expect(control).toBeEnabled());
+    expect(control).toHaveAttribute("aria-pressed", "false");
+    mock.anchorUpdate.mockImplementation(async () => mock.anchors.mockResolvedValue([{ ...log, completed: true }]));
+    fireEvent.click(control);
+    await waitFor(() => expect(control).toHaveAttribute("aria-pressed", "true"));
+  });
 });
 
 describe("Planner actual edit and failure lifecycle",()=>{
@@ -140,9 +178,9 @@ describe("Planner actual edit and failure lifecycle",()=>{
   });
   it("reports a failed agenda read without pretending the day is empty, and retries",async()=>{
     mock.blocks.mockRejectedValue(new Error("offline"));render(<PlannerEliteShell/>);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Your blocks couldn’t load.");
+    const alert=await screen.findByText(/Your blocks couldn’t load/);
     expect(screen.queryByText(/Nothing planned yet/)).not.toBeInTheDocument();
-    mock.blocks.mockResolvedValue([block]);fireEvent.click(screen.getByRole("button",{name:"Try again"}));
+    mock.blocks.mockResolvedValue([block]);fireEvent.click(within(alert).getByRole("button",{name:"Try again"}));
     await screen.findAllByRole("button",{name:/Read Pride and Prejudice/});expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
