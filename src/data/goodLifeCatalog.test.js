@@ -17,6 +17,14 @@ describe("shared Good life published catalogue", () => {
     expect(await goodLifePublishedCatalog()).toBe(rows);
     expect(mock.filter).toHaveBeenCalledExactlyOnceWith({ status: "PUBLISHED" }, "-engagement_score", 500);
   });
+  it("shares only public sources across room visits", async () => {
+    const publicRow = { id: "public", status: "PUBLISHED" };
+    mock.filter.mockResolvedValue([publicRow, { id: "hidden", hidden: true },
+      { id: "private", is_private: true }, { id: "personal", user_id: "somebody" }]);
+    expect(await goodLifePublishedCatalog()).toEqual([publicRow]);
+    expect(await goodLifePublishedCatalog()).toEqual([publicRow]);
+    expect(mock.filter).toHaveBeenCalledOnce();
+  });
   it("retries a failed source on the next visit instead of caching an empty shelf", async () => {
     mock.filter.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([{ id: "recovered" }]);
     await expect(goodLifePublishedCatalog()).rejects.toThrow("offline");
