@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC39 Search | Search, route, exact owned results and tests | 2026-12-25 | ACTIVE on codex/lc39-shared. |
-| Codex | LC39 Community | Community gate, hub, activity and accessible flows | 2026-12-25 | ACTIVE on codex/lc39-community. |
-| Codex | LC39 shared tools | Menu, quick switching, notification, shared sheets and tests | 2026-12-25 | ACTIVE on codex/lc39-shared. |
-| Codex | LC39 Garden | Initial rendering, artwork, activity and performance proof | 2026-12-25 | ACTIVE on codex/lc39-garden. |
-| Codex | LC39 integration | Layout, Ideas, cross-review and release | 2026-12-25 | ACTIVE on codex/lifestyle-lc39. |
+| Codex | LC39 Search | Search, route, exact owned results and tests | 2026-12-25 | RELEASED. codex/lc39-shared integrated in aa3fba6. Live on both origins. |
+| Codex | LC39 Community | Community gate, hub, activity and accessible flows | 2026-12-25 | RELEASED. codex/lc39-community integrated in aa3fba6. Live on both origins. |
+| Codex | LC39 shared tools | Menu, quick switching, notification, shared sheets and tests | 2026-12-25 | RELEASED. codex/lc39-shared integrated in aa3fba6. Live on both origins. |
+| Codex | LC39 Garden | Initial rendering, artwork, activity and performance proof | 2026-12-25 | RELEASED. codex/lc39-garden integrated in aa3fba6. Live on both origins. |
+| Codex | LC39 integration | Layout, Ideas, cross-review and release | 2026-12-25 | RELEASED. codex/lifestyle-lc39 integrated in aa3fba6. Live on both origins. |
 | Codex | LC38 Journal | JournalHub, journal-specific editor and tests | 2026-12-25 | RELEASED. codex/lc38-journal integrated in 22cc773. Live on both origins. |
 | Codex | LC38 Garden | GardenEliteShell and Garden-specific tools | 2026-12-25 | RELEASED. codex/lc38-garden integrated in 22cc773. Live on both origins. |
 | Codex | LC38 Profile | ProfileClipboardDemo and profile sheets | 2026-12-25 | RELEASED. codex/lc38-profile integrated in 22cc773. Live on both origins. |
