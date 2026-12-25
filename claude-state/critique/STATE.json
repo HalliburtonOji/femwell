@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC42 live. Complete Today, Planner returns, on-demand tools and Journal and Community checks.",
-    "status": "Main 736dbcb deployed as index-B14dJ5vg.js on both origins. 1,825 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc42-2026-12-25.md"
+    "atom": "LC43 live. Finish Community, Journal and the shared book club checks, then continue Track, Life Stage Care and Jess.",
+    "status": "Main aca0748 deployed as index-B1Oj_ZBk.js on both origins. 1,889 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc43-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,
