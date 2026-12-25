@@ -1,12 +1,12 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import JournalHub from "./JournalHub";
 
-const mock = vi.hoisted(() => ({ me: vi.fn(), entries: vi.fn(), empty: vi.fn(), update: vi.fn(), remove: vi.fn() }));
+const mock = vi.hoisted(() => ({ me: vi.fn(), entries: vi.fn(), create: vi.fn(), empty: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 // The real SDK creates a fresh handler on each access; keep that behaviour here.
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: mock.me }, entities: new Proxy({}, { get: (_, name) => name === "JournalEntries" ? { filter: mock.entries, update: mock.update, delete: mock.remove } : { filter: mock.empty } }) } }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: mock.me }, entities: new Proxy({}, { get: (_, name) => name === "JournalEntries" ? { filter: mock.entries, create: mock.create, update: mock.update, delete: mock.remove } : { filter: mock.empty } }) } }));
 vi.mock("@/components/journal/UnpackWithJess", () => ({ default: () => null }));
 vi.mock("@/components/share/ShareButton", () => ({ default: () => null }));
 vi.mock("@/components/journal/NewEntrySheet", () => ({ default: ({ mode }) => <div role="dialog" aria-label="New journal entry">{mode}</div> }));
@@ -18,6 +18,49 @@ beforeEach(() => {
 });
 
 describe("actual /Journal hub exact note return", () => {
+  it("keeps a quick line editable until its owned record is confirmed and does not repeat the create", async () => {
+    let saved;
+    mock.create.mockImplementation(async payload => {
+      saved = { ...payload, id: "line" };
+      return saved;
+    });
+    mock.entries.mockImplementation(async query => query.id ? [] : []);
+    mount("");
+    const opener = await screen.findByRole("button", { name: "Leave a line" });
+    fireEvent.click(opener);
+    const sheet = screen.getByRole("dialog", { name: "Leave a line" });
+    const field = within(sheet).getByRole("textbox");
+    fireEvent.change(field, { target: { value: "A different kind of day" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Keep it" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Your words are still here");
+    expect(field).toHaveValue("A different kind of day");
+    mock.entries.mockImplementation(async query => query.id === "line" ? [saved] : []);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Keep it" }));
+    expect(await within(sheet).findByRole("status")).toHaveTextContent("Kept in your journal");
+    expect(mock.create).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(await screen.findByText("A different kind of day")).toBeVisible();
+  });
+
+  it("does not dismiss a reader when the delete did not persist", async () => {
+    mock.remove.mockResolvedValue({});
+    mount();
+    const reader = await screen.findByRole("dialog", { name: "Reflection entry" });
+    fireEvent.click(within(reader).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(reader).getByRole("button", { name: "Delete" }));
+    expect(await within(reader).findByRole("alert")).toHaveTextContent("couldn’t confirm");
+    expect(reader).toHaveTextContent(note.text);
+  });
+
+  it("shows a read error instead of claiming that the journal is empty", async () => {
+    mock.entries.mockRejectedValueOnce(new Error("offline"));
+    mount("");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your entries couldn’t load");
+    expect(screen.queryByText("A fresh page this week")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("The recent entry.")).toBeVisible();
+  });
+
   it("opens an old exact owner note independently of its latest-200 ledger and preserves existing actions", async () => {
     mount(); const dialog = await screen.findByRole("dialog", { name: "Reflection entry" });
     expect(dialog).toHaveTextContent(note.text);

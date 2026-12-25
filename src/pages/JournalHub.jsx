@@ -21,7 +21,11 @@
 //
 // Brand: Editorial cream/ink (Ephesis + Cormorant via Editorial constants), Lucide/SVG,
 // NO EMOJI, gentle glances not scoreboards/streaks, Jess present, phone-first, UK voice.
-import { useState, useEffect, useRef } from "react";
+import { lazy, memo, Suspense, useMemo, useState, useEffect, useRef } from "react";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { withTimeout } from "@/utils/safeEntity";
+import { changeEntry, createEntry } from "@/components/journal/journalWrites";
+import JournalDialog from "@/components/journal/JournalDialog";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { format, parseISO } from "date-fns";
@@ -33,9 +37,9 @@ import {
   Sprout, X, Check, Mic,
 } from "lucide-react";
 import {
-  T, UI, SERIF, Eyebrow, Rule, Hand, Heart, Script, InkFilter, useEditorialFonts, PAPER_BG,
+  T, UI, SERIF, Eyebrow, Rule, Hand, Heart, Script, useEditorialFonts,
 } from "@/components/journal/Editorial";
-import { HubSheet } from "@/components/nutrition/hub/HubShell";
+
 import { VineMotifV2, floraKeyframes, Butterfly, SwayBloom } from "@/components/brand/flora";
 import JumpToButton from "@/components/layout/JumpToButton";
 import { collectThreads, entriesInThread } from "@/components/journal/threads";
@@ -46,22 +50,22 @@ import { TWIN_ENABLED } from "@/components/journal/twin/twinConfig";
 import NewEntrySheet from "@/components/journal/NewEntrySheet";
 import EntryReader from "@/components/journal/EntryReader";
 import FourLivesChooser from "@/components/journal/FourLivesChooser";
-import EchoWall from "@/components/journal/echo/EchoWall";
-import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
-import AskForWitnessSheet from "@/components/journal/witness/AskForWitnessSheet";
-import WitnessInbox from "@/components/journal/witness/WitnessInbox";
-import PhaseTwin from "@/components/journal/twin/PhaseTwin";
-import CycleMirror from "@/components/journal/CycleMirror";
-import ThreadView from "@/components/journal/ThreadView";
-import SealedLetterCompose from "@/components/journal/sealed/SealedLetterCompose";
-import SealedLettersList from "@/components/journal/sealed/SealedLettersSection";
-import JournalInsightsTab from "@/components/journal/JournalInsightsTab";
+const EchoWall = lazy(() => import("@/components/journal/echo/EchoWall"));
+const ShareAsEchoSheet = lazy(() => import("@/components/journal/echo/ShareAsEchoSheet"));
+const AskForWitnessSheet = lazy(() => import("@/components/journal/witness/AskForWitnessSheet"));
+const WitnessInbox = lazy(() => import("@/components/journal/witness/WitnessInbox"));
+const PhaseTwin = lazy(() => import("@/components/journal/twin/PhaseTwin"));
+const CycleMirror = lazy(() => import("@/components/journal/CycleMirror"));
+const ThreadView = lazy(() => import("@/components/journal/ThreadView"));
+const SealedLetterCompose = lazy(() => import("@/components/journal/sealed/SealedLetterCompose"));
+const SealedLettersList = lazy(() => import("@/components/journal/sealed/SealedLettersSection"));
+const JournalInsightsTab = lazy(() => import("@/components/journal/JournalInsightsTab"));
 import JournalHubSheet from "@/components/journal/JournalHubSheet";
 // v4 REDESIGN (approved 2026-06-21): flora hero + ONE summary card + the §6.10 clipboard slider + the §6.7.6 quick-line popup. Every surface (write/echo/witness/twin/threads/sealed letters/mirror/on-this-day/insights/tonight) opens its FULL real component via the kept sheets — no feature lost, no new function.
 import { SpeciesBloom } from "@/components/brand/floraLibrary";
 import { SummaryCard } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
-import { useScrollLock } from "@/utils/useScrollLock";
+
 
 const COL = 430;     // phone column (matches NutritionHub)
 
@@ -179,6 +183,16 @@ export default function JournalHub() {
   const [profile, setProfile] = useState(null);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [entryError, setEntryError] = useState(false);
+  const [profileError, setProfileError] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [savingEntry, setSavingEntry] = useState(false);
+  const [readerError, setReaderError] = useState("");
+  const pendingDelete = useRef(null);
+  const pendingChoice = useRef(null);
+  const updateLock = useRef(false);
+  const active = useRef(false);
+
 
   // slider + sheets
   const [openSheet, setOpenSheet] = useState(null);    // surface id or null
@@ -202,128 +216,166 @@ export default function JournalHub() {
   const [showWitnessInbox, setShowWitnessInbox] = useState(false);
   const [showTwin, setShowTwin] = useState(false);
   const [threadFilter, setThreadFilter] = useState(null);
-  const [deleteErr, setDeleteErr] = useState(false);
+
 
   const linkedEntry = useExactJournalEntry({ entity: base44.entities.JournalEntries, userId: user?.id, authLoading: loading, search, onOpen: setReadEntry });
 
 
-  // ── init: auth + entries + profile (both guarded, never crash) ─────────────
   useEffect(() => {
+    active.current = true;
+    let cancelled = false;
+    setLoading(true);
+    setEntryError(false);
+    setProfileError(false);
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [data, profiles] = await Promise.all([
-          base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 200).catch(() => []),
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
+        const account = await withTimeout(base44.auth.me(), 3500, "Account");
+        if (!account?.id || cancelled) return;
+        const [data, profiles] = await Promise.allSettled([
+          withTimeout(base44.entities.JournalEntries.filter({ user_id: account.id }, "-created_date", 200), 5000, "Journal"),
+          withTimeout(base44.entities.UserProfile.filter({ user_id: account.id }), 5000, "Profile"),
         ]);
-        setEntries(Array.isArray(data) ? data.filter(entry => entry?.user_id === u.id) : []);
-        setProfile(pickProfile(profiles));   // not [0] — see utils/userProfile
-      } catch (err) {
-        console.error("JournalHub init failed:", err);
+        if (cancelled) return;
+        setUser(account);
+        const validEntries = Array.isArray(data.value);
+        const validProfiles = Array.isArray(profiles.value);
+        setEntryError(!validEntries);
+        setProfileError(!validProfiles);
+        setEntries(validEntries ? data.value.filter(entry => entry?.id && entry.user_id === account.id) : []);
+        setProfile(validProfiles ? pickProfile(profiles.value.filter(row => row?.user_id === account.id)) : null);
+      } catch {
+        if (!cancelled) setUser(null);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
-  }, []);
+    return () => { cancelled = true; active.current = false; };
+  }, [reload]);
+  const retryPage = () => setReload(value => value + 1);
 
   // ── deep-links: ?open=witness|twin and ?compose=1&seed=&type= (same as Journal.jsx)
   const composeSeedDone = useRef(false);
   useEffect(() => {
     try {
-      const sp = new URLSearchParams(window.location.search);
+      const sp = new URLSearchParams(search);
       const open = sp.get("open");
       if (open === "witness") setShowWitnessInbox(true);
       else if (open === "twin" && TWIN_ENABLED) setShowTwin(true);
       if (!composeSeedDone.current && sp.get("compose") === "1") {
         composeSeedDone.current = true;
         const seed = sp.get("seed") || "";
-        openSeeded(seed ? decodeURIComponent(seed) : "", sp.get("type") || null);
+        openSeeded(seed, sp.get("type") || null);
       }
     } catch { /* ignore */ }
-  }, []);
+  }, [search]);
 
   // derived (real, guarded — null when there's no cycle data)
-  const phase = profile?.last_period_start_date ? safeCycle(profile).phase : null;
-  const cycleDay = profile?.last_period_start_date ? safeCycle(profile).cycleDay : null;
+  const { phase, cycleDay } = useMemo(() => safeCycle(profile), [profile]);
   const season = phase ? PHASE_SEASON[phase] : null;
-  const cycleCount = entriesThisCycle(entries, profile);
-  const threads = collectThreads(entries);
+  const cycleCount = useMemo(() => entriesThisCycle(entries, profile), [entries, profile]);
+  const threads = useMemo(() => collectThreads(entries), [entries]);
   const lastEntry = entries[0] || null;
-  const onThisDay = onThisDayEntries(entries, profile, cycleDay);
-  const threadMatches = threadFilter ? entriesInThread(entries, threadFilter) : [];
-  const threadEntries = [...threadMatches.filter((e) => e.is_pinned), ...threadMatches.filter((e) => !e.is_pinned)];
-
-  // entries-this-week fraction for the diary ring (gentle, capped at 1 — a glance,
-  // never a target). 7 entries fills the ring; fewer is a soft arc.
-  const weekCount = entries.filter((e) => {
-    const d = entryDateObj(e);
-    return d && (Date.now() - d.getTime()) < 7 * 86400000;
-  }).length;
+  const onThisDay = useMemo(() => onThisDayEntries(entries, profile, cycleDay), [entries, profile, cycleDay]);
+  const threadEntries = useMemo(() => {
+    const matches = threadFilter ? entriesInThread(entries, threadFilter) : [];
+    return [...matches.filter(entry => entry.is_pinned), ...matches.filter(entry => !entry.is_pinned)];
+  }, [entries, threadFilter]);
+  const weekCount = useMemo(() => entries.filter(entry => {
+    const date = entryDateObj(entry);
+    const elapsed = date && Date.now() - date.getTime();
+    return date && elapsed >= 0 && elapsed < 7 * 86400000;
+  }).length, [entries]);
 
   // ── seed helpers — verbatim from Journal.jsx so the composer behaves identically
   const openBlank = () => { setSeedText(""); setSeedType(null); setSeedThread(""); setComposerMode("Write"); setShowNewEntry(true); };
   const openVoice = () => { setSeedText(""); setSeedType(null); setSeedThread(""); setComposerMode("Voice"); setShowNewEntry(true); };  // hub mic → composer straight in Voice mode
-  const openSeeded = (text, type = null) => { setSeedText(text || ""); setSeedType(type); setSeedThread(""); setShowNewEntry(true); };
-  const openInThread = (thread) => { setSeedText(""); setSeedType(null); setSeedThread(thread || ""); setShowNewEntry(true); };
+  const openSeeded = (text, type = null) => { setComposerMode("Write"); setSeedText(text || ""); setSeedType(type); setSeedThread(""); setShowNewEntry(true); };
+  const openInThread = (thread) => { setComposerMode("Write"); setSeedText(""); setSeedType(null); setSeedThread(thread || ""); setShowNewEntry(true); };
   const replyToPast = () => openSeeded("Replying to who I was…\n\n", "reflection");
-  const closeComposer = () => { setShowNewEntry(false); setEditEntry(null); setSeedText(""); setSeedType(null); setSeedThread(""); };
-
-  // ── the REUSED write paths (identical to Journal.jsx) ──────────────────────
-  const handleSaved = (entry) => {
-    if (!entry) return;
-    const wasNew = !entries.some((e) => e.id === entry.id);
-    setEntries((prev) => {
-      const idx = prev.findIndex((e) => e.id === entry.id);
-      if (idx >= 0) { const next = [...prev]; next[idx] = entry; return next; }
-      return [entry, ...prev];
-    });
-    if (wasNew && (entry.text || "").trim()) setChooseEntry(entry);
-  };
-
-  const handleDelete = async (entry) => {
-    try {
-      await base44.entities.JournalEntries.delete(entry.id);
-      setEntries((prev) => prev.filter((e) => e.id !== entry.id));
-    } catch (err) {
-      console.error("Delete entry failed:", err);
-      setDeleteErr(true); setTimeout(() => setDeleteErr(false), 3500);
+  const closeComposer = saved => {
+    setShowNewEntry(false);
+    setEditEntry(null);
+    setSeedText("");
+    setSeedType(null);
+    setSeedThread("");
+    if (editEntry) setReadEntry(saved?.id ? saved : editEntry);
+    if (pendingChoice.current) {
+      setChooseEntry(pendingChoice.current);
+      pendingChoice.current = null;
     }
   };
 
-  const handlePin = async (entry) => {
-    const next = !entry.is_pinned;
-    setEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, is_pinned: next } : e)));
-    setReadEntry((r) => (r && r.id === entry.id ? { ...r, is_pinned: next } : r));
-    try { await base44.entities.JournalEntries.update(entry.id, { is_pinned: next }); }
-    catch (err) { console.error("Pin toggle failed:", err); }
+  const mergeEntry = entry => setEntries(previous => {
+    const index = previous.findIndex(row => row.id === entry.id);
+    if (index < 0) return [entry, ...previous];
+    return previous.map(row => row.id === entry.id ? entry : row);
+  });
+  const handleSaved = entry => {
+    if (!entry?.id || entry.user_id !== user?.id) return;
+    if (editEntry) {
+      setReadEntry(entry);
+      setEditEntry(null);
+      setShowNewEntry(false);
+      if (entries.some(row => row.id === entry.id)) mergeEntry(entry);
+      return;
+    }
+    mergeEntry(entry);
+    if (entry.text?.trim()) pendingChoice.current = entry;
   };
 
-  const handleEditFromReader = (entry) => { setReadEntry(null); setEditEntry(entry); };
+  const changeFromReader = async (entry, patch) => {
+    if (updateLock.current) return;
+    updateLock.current = true;
+    setReaderError("");
+    setSavingEntry(true);
+    try {
+      const saved = await changeEntry(user?.id, entry, patch, pendingDelete);
+      if (!active.current) return;
+      if (saved && entries.some(row => row.id === saved.id)) mergeEntry(saved);
+      if (!saved) setEntries(previous => previous.filter(row => row.id !== entry.id));
+      setReadEntry(saved);
+    } catch (error) {
+      if (active.current) setReaderError(error.message === "Entry changed"
+        ? "This entry changed elsewhere. Close it and reload your journal before trying again."
+        : "We couldn’t confirm that change. Try again.");
+    } finally {
+      updateLock.current = false;
+      if (active.current) setSavingEntry(false);
+    }
+  };
+  const handleEditFromReader = entry => {
+    setReadEntry(null);
+    setReaderError("");
+    setEditEntry(entry);
+    setComposerMode("Write");
+  };
 
   // ── open a surface by id. "write"/"tonight"/"onthisday"/"threads" route to the
   // composer or an in-page lens; the rest open their full surface in the HubSheet.
   const openSurface = (id) => {
     if (id === "write") { openBlank(); return; }
+    if (id === "twin") { setShowTwin(true); return; }
     if (id === "tonight") { openSeeded(`${TONIGHT_LINE(phase)}\n\n`, "reflection"); return; }
     setOpenSheet(id);
   };
 
   // ── Jump-to switcher selection — same routing as Journal.jsx's handleHubSelect
-  const handleHubSelect = (id) => {
-    if (id === "insights")        { setOpenSheet("insights"); return; }
-    if (id === "doctor")          { navigate("/DoctorExport"); return; }
-    if (id === "echo")            { setOpenSheet("echo"); return; }
-    if (id === "witness")         { setShowWitnessInbox(true); return; }
-    if (id === "twin")            { setShowTwin(true); return; }
-    if (id === "letters")         { setOpenSheet("letters"); return; }
-    if (id === "threads")         { setOpenSheet("threads"); return; }
-    if (id.startsWith("thread:")) { setThreadFilter(id.replace("thread:", "")); setOpenSheet("threads"); return; }
+  const handleHubSelect = id => {
+    if (id === "doctor") { navigate("/DoctorExport"); return; }
+    if (id.startsWith("thread:")) {
+      setThreadFilter(id.slice("thread:".length));
+      setOpenSheet("threads");
+      return;
+    }
+    openSurface(id);
   };
 
   // ── the real surface for the open sheet ────────────────────────────────────
   const renderSurface = (id) => {
     if (!user) return null;
+    if (entryError && ["mirror", "onthisday", "threads", "insights"].includes(id)) {
+      return <p role="alert">Your entries couldn’t load. Close this sheet to try again.</p>;
+    }
     switch (id) {
       case "echo":
         return <EchoWall user={user} profile={profile} phase={phase} lifeStage={profile?.life_stage || null} />;
@@ -336,11 +388,11 @@ export default function JournalHub() {
       case "mirror":
         return entries.length > 0
           ? <CycleMirror entries={entries} profile={profile} phase={phase} todayCycleDay={cycleDay} onReply={() => { setOpenSheet(null); replyToPast(); }} />
-          : <Empty>Once you have written a few entries, your cycle mirror gathers here — what you wrote on this day, in this phase, before.</Empty>;
+          : <p>Once you have written a few entries, your cycle mirror gathers here — what you wrote on this day, in this phase, before.</p>;
       case "onthisday":
         return entries.length > 0
           ? <CycleMirror entries={entries} profile={profile} phase={phase} todayCycleDay={cycleDay} onReply={() => { setOpenSheet(null); replyToPast(); }} />
-          : <Empty>Nothing to look back on yet. As you keep writing, this is where past pages on the same day surface.</Empty>;
+          : <p>Nothing to look back on yet. As you keep writing, this is where past pages on the same day surface.</p>;
       case "threads":
         return threadFilter
           ? <ThreadView thread={threadFilter} entries={threadEntries} onBack={() => setThreadFilter(null)} onTap={(e) => setReadEntry(e)} onWrite={() => { setOpenSheet(null); openInThread(threadFilter); }} />
@@ -354,21 +406,34 @@ export default function JournalHub() {
 
   if (loading) {
     return (
-      <div style={{ ...PAPER_BG, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <InkFilter />
+      <div role="status" aria-label="Opening your journal" style={{ ...CLEAN_BG, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
           style={{ borderColor: T.paperDeep, borderTopColor: T.gold }} />
       </div>
     );
   }
 
+  if (!user) return (
+    <div style={{ ...CLEAN_BG, padding: 24, minHeight: "100vh" }}>
+      <p role="alert">Your journal couldn’t open. Sign in to your account and try again.</p>
+      <button onClick={retryPage} style={{ minHeight: 44 }}>Try again</button>
+    </div>
+  );
+
   const greeting = greetingForNow();
   const firstName = firstNameOf(user);
   const phaseWord = phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : null;
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}>
-      <InkFilter />
+    <div className="fw-clean fw-journal" style={{ ...CLEAN_BG, minHeight: "100vh", fontFamily: SERIF, color: C.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}
+>
+      <style>{CLEAN_CSS}{`
+        .fw-journal button {min-height:44px;min-width:44px;overflow-wrap:anywhere;text-shadow:none!important}
+        .fw-journal button:focus-visible {outline:2px solid ${C.ink};outline-offset:3px}
+        .fw-journal .fw-clipboard-track section {background:${C.surface}!important;border-color:${C.hair}!important;box-shadow:${CLEAN_SHADOW}!important}
+        .fw-journal .fw-clipboard-track section span {text-shadow:none!important}
+        .fw-journal button[aria-label^="Board "] {min-width:20px;min-height:20px}
+      `}</style>
       {["loading", "auth", "missing", "error"].includes(linkedEntry.status) && <div role={linkedEntry.status === "loading" ? "status" : "alert"} style={{ position: "relative", zIndex: 1, maxWidth: COL, margin: "18px auto", padding: "12px 18px", fontFamily: UI, fontSize: 13, lineHeight: 1.5 }}>
         {linkedEntry.status === "loading" ? "Opening your note…" : linkedEntry.status === "auth" ? "Your note couldn’t open. Sign in to your account and try again." : linkedEntry.status === "missing" ? "That note isn’t available in your journal. It may have been removed, or this link belongs to another account." : "Your note couldn’t load. Try again."}
         {linkedEntry.status === "error" && <button type="button" onClick={linkedEntry.retry} style={{ display: "block", minHeight: 44, color: T.ink, background: "transparent", border: 0, textDecoration: "underline" }}>Try again</button>}
@@ -382,13 +447,9 @@ export default function JournalHub() {
         <div style={{ position: "absolute", top: 1320, right: -24 }}><VineMotifV2 color={T.gold} color2={T.sage} opacity={0.08} w={140} /></div>
       </div>
 
-      {deleteErr && (
-        <div role="alert" style={{
-          position: "fixed", left: "50%", bottom: 90, transform: "translateX(-50%)", zIndex: 4000,
-          padding: "9px 16px", borderRadius: 9999, fontFamily: UI, fontSize: 13, fontWeight: 700,
-          color: T.paper, background: T.crimson,
-        }}>Couldn{"’"}t delete that just now — the entry is still here. Try again.</div>
-      )}
+      {(entryError || profileError) && <div role="alert" style={{ maxWidth: COL, margin: "auto", padding: 16, fontFamily: UI }}>
+        {entryError ? "Your entries couldn’t load." : "Your profile couldn’t load."} <button onClick={retryPage}>Try again</button>
+      </div>}
 
       <div style={{ maxWidth: COL, margin: "0 auto", position: "relative", zIndex: 1 }}>
 
@@ -409,7 +470,7 @@ export default function JournalHub() {
           <SummaryCard eyebrow="Your pages, today" accent={T.gold} width="100%" rows={[
             lastEntry ? { Icon: Feather, label: `Last entry · ${relativeDate(lastEntry)}`, text: entryPreview(lastEntry), onClick: () => setReadEntry(lastEntry) } : null,
             onThisDay.length > 0 ? { Icon: CalendarHeart, label: "On this day", text: entryPreview(onThisDay[0]), onClick: () => openSurface("onthisday") } : null,
-            { Icon: BarChart2, label: weekCount > 0 ? `${weekCount} ${weekCount === 1 ? "entry" : "entries"} this week` : "A fresh page this week", text: cycleCount.count > 0 ? `${cycleCount.count} ${cycleCount.label} — you're building a pattern.` : "Whenever you're ready — a line is plenty.", onClick: () => openSurface("insights") },
+            { Icon: BarChart2, label: entryError ? "Entries unavailable" : weekCount > 0 ? `${weekCount} ${weekCount === 1 ? "entry" : "entries"} this week` : "A fresh page this week", text: entryError ? "Try again above." : cycleCount.count > 0 ? `${cycleCount.count} ${cycleCount.label} — you're building a pattern.` : "Whenever you're ready — a line is plenty.", onClick: () => openSurface("insights") },
           ].filter(Boolean)} />
         </div>
 
@@ -453,7 +514,7 @@ export default function JournalHub() {
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <SurfaceTile Icon={BarChart2} label="Insights" sub="the shape of it" accent={T.gold} onClick={() => openSurface("insights")} />
                 <SurfaceTile Icon={Lock} label="Sealed Letters" sub="notes to future you" accent={T.gold} onClick={() => openSurface("letters")} />
-                <SurfaceTile Icon={Sprout} label="Your garden" sub="tend it" accent={T.sage} onClick={() => navigate(createPageUrl("Garden"))} />
+                <SurfaceTile Icon={Sprout} label="Your garden" sub="tend it" accent={T.sage} onClick={() => navigate("/Garden")} />
                 <SurfaceTile Icon={Feather} label="Write a page" sub="the full composer" accent={T.crimson} onClick={openBlank} />
               </div>
             </Clipboard>
@@ -482,13 +543,18 @@ export default function JournalHub() {
         />
 
         {/* ── the bottom sheet — the FULL real surface ───────────────────── */}
-        {openMeta && (
-          <HubSheet title={openMeta.label} eyebrow={openMeta.eyebrow} onClose={() => { setOpenSheet(null); if (openMeta.id === "threads") setThreadFilter(null); }}>
+        <Suspense fallback={<div role="status" style={{ padding: 18 }}>Opening your journal…</div>}>
+        {openMeta && !readEntry && !editEntry && !showNewEntry && !chooseEntry && (
+          <JournalDialog title={openMeta.label} onClose={() => { setOpenSheet(null); if (openMeta.id === "threads") setThreadFilter(null); }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+              <h2 style={{ margin: 0, fontSize: 24 }}>{openMeta.label}</h2>
+              <button aria-label="Close" onClick={() => { setOpenSheet(null); setThreadFilter(null); }}><X size={18} /></button>
+            </div>
             {renderSurface(openMeta.id)}
-          </HubSheet>
+          </JournalDialog>
         )}
 
-        {quickLine && <QuickLinePopup user={user} onClose={() => setQuickLine(false)} onSaved={(e) => setEntries((prev) => [e, ...prev])} />}
+        {quickLine && <QuickLinePopup user={user} onClose={() => setQuickLine(false)} onSaved={mergeEntry} />}
 
         {/* ── Composer (reused NewEntrySheet — the proven write path) ─────── */}
         {(showNewEntry || editEntry) && user && (
@@ -503,16 +569,18 @@ export default function JournalHub() {
         )}
 
         {/* ── Entry reader (reused, with the proven delete/pin/share paths) ── */}
-        <EntryReader
+        <EntryReader key={readEntry?.id || "closed"}
           entry={readEntry} profile={profile} phase={phase}
-          onClose={() => setReadEntry(null)}
+          onClose={() => { setReaderError(""); setReadEntry(null); }}
           onEdit={handleEditFromReader}
-          onDelete={handleDelete} onPin={handlePin}
+          managed busy={savingEntry} error={readerError}
+          onDelete={entry => changeFromReader(entry, null)}
+          onPin={entry => changeFromReader(entry, { is_pinned: !entry.is_pinned })}
           onShare={(entry) => { setChooseEntry(entry); setReadEntry(null); }}
         />
 
         {/* ── One entry, four lives (reused chooser → echo/seal/witness) ──── */}
-        {chooseEntry && (
+        {chooseEntry && !showNewEntry && !editEntry && (
           <FourLivesChooser
             entry={chooseEntry}
             onClose={() => setChooseEntry(null)}
@@ -561,6 +629,7 @@ export default function JournalHub() {
             onClose={() => setShowTwin(false)}
           />
         )}
+        </Suspense>
       </div>
     </div>
   );
@@ -589,11 +658,11 @@ function SurfaceTile({ Icon, label, sub, accent = T.gold, onClick }) {
   return (
     <button onClick={onClick} aria-label={label} style={{
       textAlign: "left", cursor: "pointer", minHeight: 98, display: "flex", flexDirection: "column",
-      background: `linear-gradient(165deg, ${T.paperHi} 0%, ${accent}14 100%)`,
-      border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${accent}`, borderRadius: 14, padding: "13px 12px",
-      boxShadow: "0 3px 12px rgba(58,44,26,0.08)",
+      background: C.surface,
+      border: `1px solid ${C.hair}`, borderLeft: `4px solid ${accent}`, borderRadius: 14, padding: "13px 12px",
+      boxShadow: CLEAN_SHADOW,
     }}>
-      <span style={{ width: 32, height: 32, borderRadius: 9, background: T.wax, border: `1px solid ${T.paperDeep}`, display: "grid", placeItems: "center", marginBottom: 8 }}>
+      <span style={{ width: 32, height: 32, borderRadius: 9, background: C.sunk, border: `1px solid ${C.hair}`, display: "grid", placeItems: "center", marginBottom: 8 }}>
         <Icon size={16} strokeWidth={1.7} color={accent} />
       </span>
       <span style={{ fontFamily: SERIF, fontSize: 16, fontWeight: 600, color: T.ink, lineHeight: 1.2 }}>{label}</span>
@@ -602,58 +671,88 @@ function SurfaceTile({ Icon, label, sub, accent = T.gold, onClick }) {
   );
 }
 
-// ── QuickLinePopup — the §6.7.6 quick-action popup for "Leave a line": write in place → it saves as a
-//    pressed-flower entry (existing JournalEntries path, guarded; optimistic prepend). No full composer. ─
-function QuickLinePopup({ user, onClose, onSaved }) {
-  useScrollLock(true);
-  const [text, setText] = useState("");
-  const [saved, setSaved] = useState(false);
-  useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const day = (() => { try { return new Date().toISOString().slice(0, 10); } catch { return ""; } })();
-  const save = () => {
-    if (!text.trim() || saved) return;
-    setSaved(true);
-    const optimistic = { id: "tmp-" + Date.now(), session_date: day, text: text.trim(), created_date: new Date().toISOString(), card_type: "free", card_color: "cream" };
-    onSaved && onSaved(optimistic);
-    if (user?.id) base44.entities.JournalEntries.create({ user_id: user.id, session_date: day, text: text.trim(), tags: ["note"], prompt: "A quick line", card_type: "free", card_color: "cream" }).catch(() => {});
-    setTimeout(onClose, 1200);
-  };
+function ThreadsPicker({ threads, onPick, onWrite, onNewThread }) {
+  const [name, setName] = useState("");
   return (
-    <div role="dialog" aria-modal="true" aria-label="Leave a line" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{ position: "fixed", inset: 0, zIndex: 220, display: "flex", alignItems: "flex-end", justifyContent: "center", background: "rgba(11,8,5,0.42)" }}>
-      <div onClick={(e) => e.stopPropagation()} className="fw-sheet-safe"
-        style={{ background: T.paperHi, width: "100%", maxWidth: 460, borderRadius: "20px 20px 0 0", padding: "16px 18px 24px", maxHeight: "86vh", overflowY: "auto", boxShadow: "0 -8px 32px rgba(11,8,5,0.22)" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-          <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: T.crimson }}>Journal · leave a line</span>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 4, display: "inline-flex" }}><X size={18} /></button>
-        </div>
-        {saved ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 0 4px" }}>
-            <span style={{ lineHeight: 0, display: "inline-block", animation: "fwcBreath 2.4s ease-in-out infinite" }}><SpeciesBloom name="camellia" size={42} /></span>
-            <span style={{ fontFamily: SERIF, fontSize: 17, color: T.ink, lineHeight: 1.4 }}>Kept — a pressed flower for today.</span>
-          </div>
-        ) : (
-          <>
-            <h2 style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, fontWeight: 600, color: T.ink, margin: "0 0 10px" }}>A line is enough.</h2>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={800} autoFocus placeholder="Whatever it was today…"
-              style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 17, lineHeight: 1.5, color: T.ink, outline: "none" }} />
-            <button onClick={save} disabled={!text.trim()}
-              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%", boxSizing: "border-box", marginTop: 14, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: text.trim() ? "pointer" : "default", opacity: text.trim() ? 1 : 0.5 }}>
-              <Check size={15} /> Keep it
-            </button>
-            <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, textAlign: "center", margin: "10px 0 0" }}>Saved to your journal · open the full composer any time for more.</p>
-          </>
-        )}
-      </div>
+    <div style={{ display: "grid", gap: 10 }}>
+      {threads.length === 0 && <p>A thread is a name that links a series of entries.</p>}
+      {threads.map(thread => <button key={thread.name} onClick={() => onPick(thread.name)}
+        style={{ textAlign: "left", padding: 12, background: C.sunk, borderRadius: 14, color: C.ink }}>
+        {thread.name} · {thread.count} {thread.count === 1 ? "entry" : "entries"}
+      </button>)}
+      <button onClick={onWrite}>Write a page</button>
+      <label htmlFor="journal-thread-name">Name a new thread</label>
+      <input id="journal-thread-name" value={name} maxLength={80} onChange={event => setName(event.target.value)}
+        style={{ width: "100%", padding: 12, border: `1px solid ${C.hair}` }} />
+      <button disabled={!name.trim()} onClick={() => onNewThread(name.trim())}>Write in this thread</button>
     </div>
   );
 }
 
+function QuickLinePopup({ user, onClose, onSaved }) {
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(null);
+  const lock = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const save = async () => {
+    if (!text.trim() || saved || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const entry = await createEntry(user.id, {
+        text: text.trim(), tags: ["note"], prompt: "A quick line", card_type: "free", card_color: "lavender",
+      }, pending);
+      if (!active.current) return;
+      onSaved(entry);
+      setSaved(true);
+    } catch {
+      if (active.current) setError("We couldn’t confirm your line. Your words are still here. Try again.");
+    } finally {
+      lock.current = false;
+      if (active.current) setBusy(false);
+    }
+  };
+  return (
+    <JournalDialog title="Leave a line" busy={busy} onClose={onClose} focusSelector="textarea">
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+        <h2 style={{ fontFamily: SERIF, fontSize: 24, margin: 0 }}>Leave a line</h2>
+        <button onClick={onClose} disabled={busy} aria-label="Close" style={{ color: C.ink }}><X size={18} /></button>
+      </div>
+      {saved ? (
+        <div role="status" style={{ display: "grid", gap: 12, justifyItems: "center" }}>
+          <SpeciesBloom name="camellia" size={42} />
+          <span style={{ fontFamily: SERIF, fontSize: 19, color: C.ink }}>Kept in your journal.</span>
+          <button onClick={onClose}>Done</button>
+        </div>
+      ) : (
+        <>
+          <label htmlFor="journal-quick-line" style={{ fontFamily: SERIF, fontSize: 19, color: C.ink }}>A line is enough.</label>
+          <textarea id="journal-quick-line" value={text} onChange={event => setText(event.target.value)}
+            disabled={busy} rows={4} maxLength={800} placeholder="Whatever it was today…"
+            style={{ width: "100%", boxSizing: "border-box", background: C.sunk, border: `1px solid ${C.hair}`, padding: 12,
+              marginTop: 8, resize: "vertical", fontFamily: SERIF, fontSize: 18, lineHeight: 1.5, color: C.ink }} />
+          {error && <p role="alert">{error}</p>}
+          <button onClick={save} disabled={busy || !text.trim()}
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%",
+              marginTop: 14, background: C.crimson, color: C.surface, border: 0, borderRadius: 14, padding: 14,
+              fontFamily: UI, fontSize: 15, fontWeight: 700, opacity: text.trim() ? 1 : 0.55 }}>
+            <Check size={16} /> {busy ? "Saving…" : "Keep it"}
+          </button>
+        </>
+      )}
+    </JournalDialog>
+  );
+}
 
-// ── JournalHero — the §6.8 signature top, UPGRADED with the 64-species library (§5.4): a realistic
-//    SpeciesBloom (iris — identity/voice, §5.1) swaying inside a decorative ring, a resting moth (the
-//    Journal page-creature, §5.3), the carved heart (§3), the Ephesis title, flanking species. ──────
-function JournalHero({ season }) {
+const JournalHero = memo(function JournalHero({ season }) {
   const ring = 214;
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: 6 }}>
@@ -680,4 +779,4 @@ function JournalHero({ season }) {
       </div>
     </div>
   );
-}
+});
