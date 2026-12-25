@@ -157,6 +157,12 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Letters | Delivery and cross-account recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Neighbourhood | Verified recommendations and visibility | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Review | Recheck shared guidance and approved scope | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
 | Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
