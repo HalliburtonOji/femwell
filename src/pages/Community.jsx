@@ -3296,7 +3296,7 @@ function RedesignHome({ presence, lifeStage, user, onEnter, onCrisis, onOpenHub 
   );
 }
 
-export function CommunityInner({ initialView = null, embedded = false, onEmbeddedClose, ownerId, homeVariant = "classic" } = {}) {
+export function CommunityInner({ initialView = null, embedded = false, onEmbeddedClose, onSafetyRefresh, ownerId, homeVariant = "classic" } = {}) {
   useEditorialFonts();
   const location = useLocation();
   const bookClubRequest = useMemo(() => {
@@ -3418,7 +3418,10 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   const [access, setAccess] = useState("loading");
   const [blocked, setBlocked] = useState(() => new Set());
   const [accessAttempt, setAccessAttempt] = useState(0);
-  const refresh = useCallback(() => setAccessAttempt(n => n + 1), []);
+  const refresh = useCallback(() => {
+    setAccessAttempt(n => n + 1);
+    onSafetyRefresh?.();
+  }, [onSafetyRefresh]);
   const request = useRef(0);
   const ready = access === "ready";
   const [reportNotice, setReportNotice] = useState(null);
