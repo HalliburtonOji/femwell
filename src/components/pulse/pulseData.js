@@ -1,6 +1,6 @@
 import { addDays, format, subDays, subMonths } from "date-fns";
 import { base44 } from "@/api/base44Client";
-import { readTrendRows, validDate, verifyOwner } from "@/components/trends/trendData";
+import { readTrendRows, validDate, verifyOwner, verifyTrendPage } from "@/components/trends/trendData";
 import { withTimeout } from "@/utils/safeEntity";
 
 // For weekly counts, the oldest entries may have only a creation date.
@@ -12,9 +12,9 @@ async function readPulseRows(owner, name, sort, query = {}) {
     const page = await withTimeout(base44.entities[name].filter(
       { user_id: owner, ...query }, sort, pageSize, records.size,
     ), 7000, name);
-    if (!Array.isArray(page) || page.length > pageSize) throw new Error("Pulse unavailable");
+    verifyTrendPage(page, owner, pageSize, records.size);
     for (const row of page) {
-      if (!row?.id || row.user_id !== owner || records.has(row.id)) throw new Error("Invalid Pulse record");
+      if (records.has(row.id)) throw new Error("Invalid Pulse record");
       records.set(row.id, row);
     }
     if (page.length < pageSize) return [...records.values()];
@@ -38,6 +38,18 @@ async function countWeek(owner, name, from, to, tomorrow) {
   }).length;
 }
 
+// Match Insights: only the latest check-in for each local day contributes.
+// Symptoms and habits are independent observations and may share a date.
+function dailyCheckins(rows) {
+  const days = new Map();
+  const stamp = row => row.updated_date || row.updated_at || row.created_date || "";
+  for (const row of rows) {
+    const previous = days.get(row.date);
+    if (!previous || stamp(row) > stamp(previous)) days.set(row.date, row);
+  }
+  return [...days.values()];
+}
+
 export async function loadPulse(owner, weeklyLimit = 1) {
   await verifyOwner(owner);
   const now = new Date();
@@ -51,20 +63,13 @@ export async function loadPulse(owner, weeklyLimit = 1) {
       if (rows.some(row => !validDate(row.date))) throw new Error("Invalid cycle date");
       return rows.filter(row => row.date <= today);
     }),
-    checkins: readTrendRows("DailyCheckins", owner, from, today),
+    checkins: readTrendRows("DailyCheckins", owner, from, today).then(dailyCheckins),
     symptoms: readTrendRows("SymptomLogs", owner, from, today),
     habits: readTrendRows("HabitLogs", owner, from, today),
     journals: countWeek(owner, "JournalEntries", week, today, tomorrow),
     meals: countWeek(owner, "MealLog", week, today, tomorrow),
     weekly: withTimeout(base44.entities.WeeklyInsights.filter({ user_id: owner }, "-week_start", weeklyLimit))
-      .then(rows => {
-        if (!Array.isArray(rows) || rows.length > weeklyLimit ||
-            rows.some(row => !row?.id || row.user_id !== owner) ||
-            new Set(rows.map(row => row.id)).size !== rows.length) {
-          throw new Error("Invalid weekly summary");
-        }
-        return rows;
-      }),
+      .then(rows => verifyTrendPage(rows, owner, weeklyLimit)),
   };
   const results = await Promise.allSettled(Object.values(sources));
   await verifyOwner(owner);

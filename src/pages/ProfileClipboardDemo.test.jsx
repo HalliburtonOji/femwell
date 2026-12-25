@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import ProfileClipboardDemo from "./ProfileClipboardDemo";
 
@@ -48,6 +48,90 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("hides an open edit during account verification and restores the same owner’s unsaved field", async () => {
+    const view = show();
+    fireEvent.click(await screen.findByRole("button", { name: /City.*Bath/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Your city" }), { target: { value: "Leeds" } });
+    let finish;
+    api.entities.UserProfile.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    await act(async () => finish([profile]));
+    expect(await screen.findByRole("textbox", { name: "Your city" })).toHaveValue("Leeds");
+    api.viewer = "another";
+    api.auth.me.mockResolvedValue({ id: "another" });
+    api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, id: "another-profile", user_id: "another" }]);
+    view.rerender(page());
+    expect(screen.queryByRole("textbox", { name: "Your city" })).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["SkinHair", "Deals", "Events"])("returns focus from %s after fresh verification", async destination => {
+    function WarmProfile() {
+      const { pathname } = useLocation();
+      const navigate = useNavigate();
+      return <>
+        <ProfileClipboardDemo routeActive={pathname === "/Profile"} />
+        {pathname !== "/Profile" && <button onClick={() => navigate(-1)}>Back from {pathname}</button>}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile"]}><WarmProfile /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    const opener = screen.getAllByRole("link").find(link => link.pathname === "/" + destination);
+    fireEvent.click(opener);
+    const back = button("Back from /" + destination);
+    let resolve;
+    api.auth.me.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(back);
+    expect(opener.closest("[inert]")).toBeTruthy();
+    expect(opener).not.toHaveFocus();
+    await act(async () => resolve({ id: "owner" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins the startup read once and refreshes only after a verified cached return", async () => {
+    const startupProfiles = vi.fn().mockResolvedValue([profile]);
+    render(<MemoryRouter><ProfileClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+
+    profile = { ...profile, location_city: "York" };
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "other" } })));
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await screen.findByRole("button", { name: /City.*York/i });
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledOnce();
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+  });
+
+  it("offers the Settings deletion review alongside support and restores the exact opener after Back", async () => {
+    function ProfileJourney() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return <>
+        <ProfileClipboardDemo routeActive={location.pathname === "/Profile"} />
+        {location.pathname === "/Settings" && <button onClick={() => navigate(-1)}>
+          {location.state?.fromProfile && location.search + location.hash}
+        </button>}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile"]}><ProfileJourney /></MemoryRouter>);
+    const opener = await screen.findByRole("button", { name: /Delete my data/i });
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Delete my data" });
+    expect(within(dialog).getByRole("link", { name: "Write to support" })).toHaveAttribute(
+      "href", "mailto:support@femwells.com?subject=FemWell%20data%20deletion%20request");
+    fireEvent.click(within(dialog).getByRole("link", { name: "Review deletion options" }));
+    fireEvent.click(await screen.findByRole("button", { name: "?section=privacy#account-deletion" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
   it("opens the profile while tone preferences are pending, then enables verified choices", async () => {
     let finish;
     api.entities.UserPreferences.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

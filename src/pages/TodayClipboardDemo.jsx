@@ -1,4 +1,5 @@
 import { storyScope } from "@/components/lifestyle/readStorySource";
+import { readProgramRows } from "@/components/programs/programAccess";
 // TodayClipboardDemo — the COMPACT Today (Halli-approved → now LIVE as /Today via pages.config lock+swap;
 // also reachable at /TodayClipboardDemo as the demo/fallback). TodayDemo6 is kept as the one-line revert.
 // The long vertical stack is moved into the §6.10 Clipboard Stack Slider; nothing stripped — every section
@@ -17,7 +18,7 @@ import { storyScope } from "@/components/lifestyle/readStorySource";
 // (3) one-time first-open "bloom grows" ceremony; (4) the deck remembers the last-opened card;
 // (5) the calendar peeks a day on tap + swipes month-to-month. Calm by default.
 
-import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, memo, useContext, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -38,6 +39,9 @@ import { fetchStoryChapters, chapterForDay, chapterForHer } from "@/components/l
 import { exactGutenbergId } from "@/components/lifestyle-elite/finishLifestyle";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
+import { inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
+import { habitDate } from "@/utils/habitStreaks";
+import { habitCompletedOf, habitNameOf } from "@/components/planner/cycle/habitLogNormalise";
 import { Bloom } from "@/components/nurture/Bloom";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
 import { qotdForDay } from "@/components/community/communityConfig";
@@ -47,6 +51,8 @@ import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
+import { loggerReceipt, readWater, readManualDay, syncWater } from "@/components/manualLogger";
+import { WaterNotice } from "@/components/WaterNotice";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -55,12 +61,6 @@ import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/l
 // not a generic prompt. The rest of Today (hero, day-paragraph, Your-Day, cycle, suggestions,
 // closing) is unchanged.
 import JumpToButton from "@/components/layout/JumpToButton";
-// Growth Phase-0 (Halli-approved, live): the daily loop — intention · line of the day ·
-// tiny mission · a day for you · someone like you. Additive; rides real entities. No new function.
-// The Growth Phase-0 loop — the five peer items, composed into a nested swipe-deck (below) instead of a
-// vertical stack. Each is the real GrowthLive component (writes preserved); GrowthStyles carries their keyframes.
-import { IntentionLive, LineOfDayLive, TinyMissionLive, DayOffLive, ResonanceLive } from "@/components/growth/GrowthLive";
-import { GrowthStyles } from "@/components/demos/growthKit";
 // §6.10 Clipboard Stack Slider + the nested CardDeck (slide WITHIN a board) — the shared mechanics.
 import { ClipboardSlider, Clipboard, CardDeck } from "@/components/brand/ClipboardSlider";
 // THE OMEN ENGINE (§10.2–10.5, AGREED canon) — the flagship daily almanac moment.
@@ -72,7 +72,7 @@ import LazyTool from "@/components/common/LazyTool";
 import {
   PenLine, Salad, Users, Stethoscope, Sparkles, BookOpen, Feather, Headphones, Star, CalendarDays,
   Activity, Sprout, TrendingUp, Leaf, Moon, Footprints, Droplet, Coffee, Check, Plus, ChevronRight,
-  ChevronLeft, Sun, Sunrise, Sunset, X, Send, Minus, Search, Mic, Camera, ScanLine, Clock,
+  ChevronLeft, Sun, Sunrise, Sunset, X, Send, Minus,
   CalendarHeart, RefreshCw, Play, Pause,
 } from "lucide-react";
 
@@ -80,6 +80,64 @@ const PEONY = FORM_LIST.find((f) => f.key === "peony") || { key: "peony", fern: 
 const CHECKS_KEY = "fw_demo6_checks_v2";
 const SEEN_KEY = "fw_demo6_intro_seen_v1";
 const TodayBloom = memo(RichBloomV2);
+
+function TodayLoop({ userId, active, requested, onOpen }) {
+  const [deck, setDeck] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const panel = useRef(null);
+  const restoreFocus = useRef(false);
+
+  // Load at the first visit, then keep the deck mounted for drafts and swipe position.
+  useEffect(() => {
+    if (!requested || !active || deck || failed) return;
+    let current = true;
+    Promise.all([
+      import("@/components/growth/GrowthLive"),
+      import("@/components/demos/growthKit"),
+    ]).then(([cards, { GrowthStyles }]) => {
+      if (current) setDeck({ ...cards, GrowthStyles });
+    }).catch(() => {
+      if (current) setFailed(true);
+    });
+    return () => { current = false; };
+  }, [active, requested, deck, failed]);
+
+  useLayoutEffect(() => {
+    if (!deck || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (!active || document.activeElement !== document.body) return;
+    const first = panel.current?.querySelector(".fw-deck-track > div");
+    const target = first?.querySelector("button:not(:disabled)") || first?.querySelector('[tabindex="-1"]');
+    (target || panel.current)?.focus();
+  }, [active, deck]);
+
+  if (deck) {
+    const { GrowthStyles, IntentionLive, LineOfDayLive, TinyMissionLive, DayOffLive, ResonanceLive } = deck;
+    return <div ref={panel} tabIndex={-1} aria-label="Today’s loop">
+      <GrowthStyles />
+      <CardDeck accent={T.gold}>
+        <IntentionLive userId={userId} />
+        <LineOfDayLive />
+        <TinyMissionLive userId={userId} />
+        <DayOffLive userId={userId} wide />
+        <ResonanceLive wide />
+      </CardDeck>
+    </div>;
+  }
+  return <div ref={panel}>
+    {failed && <p role="alert">Couldn’t open today’s loop.</p>}
+    <button type="button" aria-disabled={requested && !failed} style={inlineBtn(T.gold)}
+      onFocus={() => { restoreFocus.current = true; }}
+      onBlur={() => { restoreFocus.current = false; }}
+      onClick={() => {
+        if (requested && !failed) return;
+        if (failed) setFailed(false);
+        else onOpen();
+      }}>
+      {failed ? "Try again" : requested ? "Opening today’s loop…" : "Open today’s loop"}
+    </button>
+  </div>;
+}
 
 async function loadTodayCalendar() {
   const [{ default: MonthRibbon }, { PlannerDayView, DayActionsSheet }] = await Promise.all([
@@ -98,6 +156,26 @@ const PHASE_SEGMENTS = [
 ];
 
 function todayKey() { return format(new Date(), "yyyy-MM-dd"); }
+const TodaySession = createContext(null);
+
+async function readTodayHabits(uid, day) {
+  const rows = new Map();
+  const size = 100;
+  for (let skip = 0; skip < 500; skip += size) {
+    const page = await base44.entities.HabitLogs.filter({ user_id: uid }, "-date", size, skip);
+    if (!Array.isArray(page) || !loggerReceipt(page) || page.length > size) throw new Error("Checklist unavailable");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== uid || !loggerReceipt(row) || rows.has(row.id)) {
+        throw new Error("Unverified checklist");
+      }
+      rows.set(row.id, row);
+    }
+    if (page.length < size || page.every(row => row.date && habitDate(row) && habitDate(row) < day)) {
+      return [...rows.values()].filter(row => habitDate(row) === day);
+    }
+  }
+  throw new Error("Incomplete checklist");
+}
 function reduceMotion() { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } }
 
 // ── cycle phase ring (encircles the bloom) — the centrepiece ───────────────────────────────────
@@ -143,7 +221,7 @@ const ICON_DISC = (Icon, accent, clean = false) => (
   </span>
 );
 function ActionBtn({ Icon, children, href, onClick, accent }) {
-  const style = { display: "inline-flex", alignItems: "center", gap: 7, background: accent, color: "#fff", borderRadius: 12, padding: "11px 15px", fontFamily: UI, fontSize: 14, fontWeight: 700, textDecoration: "none", border: "none", cursor: "pointer", marginRight: 8, marginBottom: 8 };
+  const style = { display: "inline-flex", alignItems: "center", gap: 7, background: accent, color: "#fff", borderRadius: 12, padding: "11px 15px", minHeight: 44, fontFamily: UI, fontSize: 14, fontWeight: 700, textDecoration: "none", border: "none", cursor: "pointer", marginRight: 8, marginBottom: 8 };
   if (onClick) return <button type="button" onClick={onClick} style={style}><Icon size={15} /> {children}</button>;
   return <a href={href} style={style}><Icon size={15} /> {children}</a>;
 }
@@ -163,7 +241,7 @@ function buildDayParagraph({ name, tod, phase, day, season, nut, journalCount, l
     const macro = nut.keyMacro && nut.keyMacro.value ? `, ${nut.keyMacro.label.toLowerCase()} ${nut.keyMacro.value}${nut.keyMacro.unit}` : "";
     food = ` You've logged ${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} (~${nut.kcal} kcal${macro}).`;
   } else {
-    food = ` Nothing logged yet — a warm breakfast would be a kind start.`;
+    food = nut.hydrationMl ? ` You've logged ${nut.hydrationMl} ml of fluids so far.` : ` Nothing logged yet — a warm breakfast would be a kind start.`;
   }
   let jrn;
   if (lastJournalDays === 0) jrn = ` You left a line today — thank you for telling me.`;
@@ -266,12 +344,13 @@ function buildHealthInsight({ phase, cycleDay, season, symptoms, hasCycle }) {
 }
 function buildNutritionInsight(nut, phase) {
   if (!nut) return { hook: "Nutrition unavailable", line: "Try again to check today’s meals and water.", inset: null };
-  if (!nut.hasData) return { hook: "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
-  const glasses = Math.round((nut.hydrationMl || 0) / 250);
+  if (!nut.hasData) return { hook: nut.hydrationMl ? `${nut.hydrationMl} ml of fluids today` : "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
+  const glasses = nut.hydrationMl / 250;
+  const target = nut.hydrationTargetMl / 250;
   const m = nut.keyMacro;
   const head = `${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} · ~${nut.kcal} kcal${m && m.value ? ` · ${m.label.toLowerCase()} ${m.value}${m.unit}` : ""}`;
   let nudge;
-  if (glasses < 4) nudge = `Water's at ${glasses} of 6 — a glass now would round out today.`;
+  if (glasses < Math.min(4, target)) nudge = `You’ve logged ${glasses} of ${target} glasses — a glass now would round out today.`;
   else if (phase === "menstrual") nudge = "Worth topping up iron this week — lentils, spinach or a little red meat.";
   else if (phase === "luteal") nudge = "Magnesium (seeds, dark chocolate) can ease the luteal wind-down.";
   else if (m && m.label === "Protein" && m.value < 40) nudge = "A protein-rich snack would keep your energy steady into the afternoon.";
@@ -307,29 +386,100 @@ function buildProgramsInsight(prog) {
   return { hook: clip(title, 38), line: (len ? `Day ${day} of ${len} · ` : `Day ${day} · `) + clip(prog.prog?.daily_activities_summary || prog.prog?.summary || "Tonight: a 10-minute body-scan to settle.", 64), inset: null };
 }
 
-export default function TodayClipboardDemo({ routeActive = true }) {
+async function readTodayNutrition(ownerId, day, read, owned) {
+  const [meals, hydration, targets] = await Promise.all([
+    read("meals", () => readManualDay(ownerId, day, "MealLog")),
+    read("water", () => readWater(ownerId, day)),
+    read("nutrition preferences", async () => {
+      const rows = await owned("NutritionProfile", {}, "-updated_at", 2);
+      if (rows.length > 1) throw new Error("Multiple nutrition profiles");
+      return rows;
+    }),
+  ]);
+  return { meals, hydration, targets };
+}
+
+async function todayNutritionSnapshot(ownerId, day, profile, data) {
+  const { meals, hydration, targets } = data;
+  if (!meals || !hydration) return null;
+  const hydrationTargetMl = [targets?.[0]?.hydration_target_ml, profile?.hydration_target_ml]
+    .find(value => Number.isFinite(value) && value > 0) || 2000;
+  const summary = await nutritionToday(ownerId, profile, day, { rows: { meals, hydration: [] }, hydrationTargetMl });
+  return { ...summary, hydrationMl: hydration.total };
+}
+
+function todayReader(ownerId) {
+  const query = { user_id: ownerId };
+  const failures = [];
+  const read = async (name, task) => {
+    try {
+      return await bounded(Promise.resolve().then(task), 6000, name);
+    } catch {
+      failures.push(name);
+      return null;
+    }
+  };
+  const confirmedRows = (rows, entity, fields = {}) => {
+    const result = ownedRows(rows, ownerId);
+    const unconfirmed = row => !loggerReceipt(row);
+    if (unconfirmed(rows) || result.length !== rows.length || new Set(result.map(row => row.id)).size !== result.length ||
+      result.some(row => typeof row.id !== "string" || !row.id.trim() || unconfirmed(row) ||
+      Object.entries(fields).some(([key, value]) => row[key] !== value))) {
+      throw new Error("Unverified " + entity);
+    }
+    return result;
+  };
+  const owned = async (entity, fields, sort, limit, skip) => {
+    const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit, skip);
+    return confirmedRows(rows, entity, fields);
+  };
+  const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
+    const scope = storyScope(row, ownerId);
+    return scope === "public" || scope === "owned";
+  });
+  const activeProgram = async () => {
+    const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
+    const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
+    if (!up) return null;
+    const query = up.program_key ? { program_key: up.program_key } : up.program_id ? { id: up.program_id } : null;
+    if (!query) return { up, prog: null };
+    const matches = visible(await readProgramRows("Programs", query));
+    const prog = matches.length === 1 ? matches[0] : null;
+    if (!prog?.program_key?.trim() || (up.program_id && prog.id !== up.program_id)) return { up, prog: null };
+    return { up, prog };
+  };
+  return { read, owned, confirmedRows, failures, visible, activeProgram };
+}
+
+export default function TodayClipboardDemo({ routeActive = true, startupProfiles }) {
   const { user } = useAuth();
+  const firstProfileRequest = useRef(startupProfiles);
+  const [day, setDay] = useState(todayKey);
   const location = useLocation();
   const params = new URLSearchParams(location.search);
   const redirect = routeActive && location.pathname.toLowerCase() === "/today" && params.get("tab") === "track";
   if (!user?.id) return <p role="status">Sign in to open Today.</p>;
   params.delete("tab");
   return <>
-    <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive && !redirect} />
+    <TodayBoard key={JSON.stringify([user.id, day])} day={day} openToday={() => setDay(todayKey())}
+      ownerId={user.id} routeActive={routeActive && !redirect} firstProfileRequest={firstProfileRequest} />
     {redirect && <Navigate to={{ pathname: "/Track", search: params.toString() }} replace
       state={{ trackDirect: location.key === "default" }} />}
   </>;
 }
 
-function TodayBoard({ ownerId, routeActive }) {
+function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest }) {
   useEditorialFonts();
   const [tod] = useState(() => { try { const h = new Date().getHours(); return h < 11 ? "morning" : h < 17 ? "afternoon" : "evening"; } catch { return "afternoon"; } });
   const [first] = useState(false);                    // the empty/first-day state (set by the first-open ceremony)
-  const [done, setDone] = useState({});
+  const [habits, setHabits] = useState(null);
   const [custom, setCustom] = useState([]);
   const [draft, setDraft] = useState("");
   const [justFed, setJustFed] = useState(false);
   const [sheet, setSheet] = useState(null);
+  const sheetOpener = useRef(null);
+  const pending = useRef(new Map());
+  const [expired, setExpired] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const [loggedCount, setLoggedCount] = useState(0);
   const [paraSeed, setParaSeed] = useState(0);        // (2) refresh the day-paragraph
@@ -340,6 +490,9 @@ function TodayBoard({ ownerId, routeActive }) {
   const [sActive, setSActive] = useState(0);          // per-section slider index
   const sTrackRef = useRef(null);
   const [showArtwork, setShowArtwork] = useState(typeof IntersectionObserver === "undefined");
+  const [sectionsRequested, setSectionsRequested] = useState(typeof IntersectionObserver === "undefined");
+  const [loopRequested, setLoopRequested] = useState(typeof IntersectionObserver === "undefined");
+  const loopPanel = useRef(null);
   const pendingJump = useRef(null);                   // jump target, run AFTER the sheet closes (below)
   const programScroll = useRef(false);                // suppress onScroll's chip-sync during a programmatic jump
 
@@ -350,6 +503,10 @@ function TodayBoard({ ownerId, routeActive }) {
   const [me, setMe] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nut, setNut] = useState(null);
+  const hydrationIds = useRef(new Set());
+  const foodRequest = useRef(0);
+  const foodReady = useRef(false);
+  const mealRows = useRef([]);
   const [journal, setJournal] = useState(null);       // { count, lastDays, lastText }
   const [symptoms, setSymptoms] = useState([]);        // recent rows
   const [companion, setCompanion] = useState(null);
@@ -359,6 +516,36 @@ function TodayBoard({ ownerId, routeActive }) {
   const [needsVerification, setNeedsVerification] = useState(false);
   const refreshProfile = useRef(false);
   const verifiedActive = routeActive && !needsVerification;
+  const sessionActive = useRef(false);
+  useLayoutEffect(() => {
+    sessionActive.current = verifiedActive;
+    return () => { sessionActive.current = false; };
+  }, [verifiedActive]);
+  const active = () => sessionActive.current && todayKey() === day;
+  const openSheet = (name, opener) => {
+    sheetOpener.current = opener;
+    setSheet(name);
+  };
+  useEffect(() => {
+    if (!routeActive) return;
+    const check = () => setExpired(todayKey() !== day);
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = setTimeout(check, midnight.getTime() - Date.now() + 50);
+    check();
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [day, routeActive]);
+  useEffect(() => {
+    if (expired && !sheet && !draft && !pending.current.size) openToday();
+  }, [expired, draft, sheet, openToday]);
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
   const [growStage, setGrowStage] = useState(0);
@@ -386,12 +573,24 @@ function TodayBoard({ ownerId, routeActive }) {
   useEffect(() => {
     const track = sTrackRef.current;
     if (!uid || !track || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setShowArtwork(entry.isIntersecting), {
+    const observer = new IntersectionObserver(([entry]) => {
+      setShowArtwork(entry.isIntersecting);
+      if (entry.isIntersecting) setSectionsRequested(true);
+    }, {
       rootMargin: "360px",
     });
     observer.observe(track);
     return () => observer.disconnect();
   }, [uid]);
+
+  useEffect(() => {
+    if (!uid || !verifiedActive || loopRequested || !loopPanel.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setLoopRequested(true);
+    }, { rootMargin: "240px" });
+    observer.observe(loopPanel.current);
+    return () => observer.disconnect();
+  }, [uid, verifiedActive, loopRequested]);
 
   useEffect(() => {
     if (!routeActive || !uid || !needsVerification) return;
@@ -446,41 +645,8 @@ function TodayBoard({ ownerId, routeActive }) {
 
   useEffect(() => {
     let alive = true;
-    const day = todayKey();
-    const query = { user_id: ownerId };
-    const failures = [];
-    const read = async (name, task) => {
-      try {
-        return await bounded(Promise.resolve().then(task), 6000, name);
-      } catch {
-        failures.push(name);
-        return null;
-      }
-    };
-    const owned = async (entity, fields, sort, limit, skip) => {
-      const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit, skip);
-      const result = ownedRows(rows, ownerId);
-      if (result.length !== rows.length || result.some(row =>
-        Object.entries(fields).some(([key, value]) => row[key] !== value))) {
-        throw new Error("Unverified " + entity);
-      }
-      return result;
-    };
+    const { read, owned, confirmedRows, failures } = todayReader(ownerId);
     const readSchedule = () => readDaySchedule(ownerId, day, () => alive && !failures.includes("schedule"));
-    const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
-      const scope = storyScope(row, ownerId);
-      return scope === "public" || scope === "owned";
-    });
-    const activeProgram = async () => {
-      const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
-      const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
-      if (!up) return null;
-      const matches = up.program_key
-        ? await base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)
-        : [];
-      const prog = visible(matches).find(row => row.program_key === up.program_key && (!up.program_id || row.id === up.program_id));
-      return { up, prog: prog || null };
-    };
 
     async function load() {
       try {
@@ -489,32 +655,20 @@ function TodayBoard({ ownerId, routeActive }) {
         // Launch together, but a slow catalogue or programme should not hold up her day.
         const essentials = Promise.all([
           read("profile", async () => {
-            const rows = await readProfileRows(ownerId);
-            const checked = ownedRows(rows, ownerId);
-            if (checked.length !== rows.length) throw new Error("Unverified profile");
-            return checked;
+            const startup = firstProfileRequest.current;
+            firstProfileRequest.current = undefined;
+            const rows = await (startup?.() || readProfileRows(ownerId));
+            return confirmedRows(rows, "profile");
           }),
           read("companion", () => readCompanionRow(ownerId)),
-          read("meals", () => owned("MealLog", { day_key: day })),
-          read("water", () => owned("HydrationLog", { day_key: day })),
+          readTodayNutrition(ownerId, day, read, owned),
           read("journal", () => owned("JournalEntries", {}, "-created_date", 80)),
           read("symptoms", () => owned("SymptomLogs", {}, "-date", 40)),
           read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
           read("schedule", readSchedule),
+          read("checklist", () => readTodayHabits(ownerId, day)),
         ]);
-        const extras = Promise.all([
-          read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
-          read("insight cards", () => owned("InsightCards", {}, "-insight_date", 6)),
-          read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
-          read("programme", activeProgram),
-          read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
-          read("story", fetchStoryChapters),
-          read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
-          read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
-          read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
-          read("listen", () => base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)),
-        ]);
-        const [profiles, companionRow, meals, hydration, entries, recent, plans, items] = await essentials;
+        const [profiles, companionRow, nutrition, entries, recent, plans, items, checklist] = await essentials;
         if (!alive) return;
         const verified = await settingsAccount(ownerId);
         if (!alive) return;
@@ -527,11 +681,12 @@ function TodayBoard({ ownerId, routeActive }) {
         try { setCompanion(getCompanion(ownerId)); } catch { setCompanion(null); }
         try { setCeremony(!localStorage.getItem(SEEN_KEY + ":" + ownerId)); } catch { /* local storage unavailable */ }
 
-        const snapshot = meals && hydration
-          ? await nutritionToday(ownerId, prof, day, { rows: { meals, hydration } })
-          : null;
+        const snapshot = await todayNutritionSnapshot(ownerId, day, prof, nutrition);
         if (!alive) return;
         setNut(snapshot);
+        mealRows.current = nutrition.meals || [];
+        hydrationIds.current = new Set(nutrition.hydration?.water.map(row => row.id));
+        setHabits(checklist);
         const last = entries?.[0];
         const lastDate = last?.session_date || String(last?.created_date || "").slice(0, 10);
         const lastDays = lastDate ? Math.max(0, Math.round((new Date(day) - new Date(lastDate)) / 86400000)) : null;
@@ -543,6 +698,70 @@ function TodayBoard({ ownerId, routeActive }) {
         });
         setLoadError(failures.length ? "Some details couldn’t load." : "");
 
+      } catch {
+        if (alive) {
+          setUid(null);
+          setLoadError("We couldn’t verify your account.");
+        }
+      }
+    }
+    load();
+    return () => { alive = false; };
+  }, [ownerId, day, attempt]);
+
+  useEffect(() => {
+    if (!uid || !verifiedActive) return;
+    let alive = true;
+    const refresh = async () => {
+      const request = ++foodRequest.current;
+      const { read, owned, failures } = todayReader(uid);
+      try {
+        const data = await readTodayNutrition(uid, day, read, owned);
+        const snapshot = await todayNutritionSnapshot(uid, day, profile, data);
+        await settingsAccount(uid);
+        if (!alive || request !== foodRequest.current || day !== todayKey()) return;
+        mealRows.current = data.meals || [];
+        hydrationIds.current = new Set(data.hydration?.water.map(row => row.id));
+        setNut(snapshot);
+        if (failures.length) setLoadError("Some details couldn’t load.");
+      } catch {
+        if (!alive || request !== foodRequest.current) return;
+        setUid(null);
+        setLoadError("We couldn’t verify your account.");
+      }
+    };
+    const logged = event => {
+      if (event.detail?.ownerId === uid && event.detail.day === day) refresh();
+    };
+    if (foodReady.current) refresh();
+    foodReady.current = true;
+    window.addEventListener("femwell:meal-logged", logged);
+    return () => {
+      alive = false;
+      window.removeEventListener("femwell:meal-logged", logged);
+    };
+  }, [uid, verifiedActive, day, profile]);
+
+  useEffect(() => {
+    if (!verifiedActive || !uid || !sectionsRequested || content.sectionsReady) return;
+    let alive = true;
+    const { read, owned, failures, visible, activeProgram } = todayReader(uid);
+    async function loadSections() {
+      try {
+        await settingsAccount(uid);
+        if (!alive) return;
+        const extras = Promise.all([
+          read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
+          read("insight cards", () => owned("InsightCards", {}, "-insight_date", 6)),
+          read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
+          read("programme", activeProgram),
+          read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
+          read("story", fetchStoryChapters),
+          read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
+          read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
+          read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
+          read("listen", () => base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)),
+        ]);
         const [weeks, insights, readings, program, books, chapters, picks, catalogue, editorial, episodes] = await extras;
         if (!alive) return;
         await settingsAccount(ownerId);
@@ -550,12 +769,12 @@ function TodayBoard({ ownerId, routeActive }) {
         const seen = new Set();
         const reads = [...visible(editorial), ...visible(catalogue)]
           .filter(row => eligibleCurrentRead(row) && !seen.has(row.id) && seen.add(row.id));
-        const followed = new Set((Array.isArray(prof?.followed_categories) ? prof.followed_categories : [])
+        const followed = new Set((Array.isArray(profile?.followed_categories) ? profile.followed_categories : [])
           .map(value => String(value).toLowerCase()));
         const reviewed = reads.filter(isReviewedEditorial);
         const preferred = reviewed.find(row => followed.has(String(row.category || "").toLowerCase())) || reviewed[0];
         setContent(current => ({
-          ...current,
+          ...current, sectionsReady: true,
           storyChapters: visible(chapters),
           foryou: preferred ? [preferred, ...reads.filter(row => row.id !== preferred.id)] : reads,
           book: visible(picks).find(row => row.active === true),
@@ -566,7 +785,7 @@ function TodayBoard({ ownerId, routeActive }) {
           listen: firstPlayableEpisode(visible(episodes).filter(row => row.status === "PUBLISHED" && row.media_type === "PODCAST")),
           program,
         }));
-        setLoadError(failures.length ? "Some details couldn’t load." : "");
+        if (failures.length) setLoadError("Some details couldn’t load.");
       } catch {
         if (alive) {
           setUid(null);
@@ -574,9 +793,9 @@ function TodayBoard({ ownerId, routeActive }) {
         }
       }
     }
-    load();
+    loadSections();
     return () => { alive = false; };
-  }, [ownerId, attempt]);
+  }, [uid, verifiedActive, sectionsRequested, content.sectionsReady, ownerId, profile, day, attempt]);
 
   // sticky Jump-to: pin a slim bar once the masthead has scrolled past. An IntersectionObserver on a
   // sentinel (placed ~200px down) is robust to window-vs-container scrolling and needs no scrollY math
@@ -628,20 +847,19 @@ function TodayBoard({ ownerId, routeActive }) {
 
   // Older device-only ticks have no owner. Keep them intact and scope new
   // checklists to the verified account and day.
-  const checklistKey = uid ? JSON.stringify([CHECKS_KEY, uid, todayKey()]) : null;
+  const checklistKey = uid ? JSON.stringify([CHECKS_KEY, uid, day]) : null;
   const [loadedKey, setLoadedKey] = useState(null);
   useEffect(() => {
     if (!checklistKey) return;
     let saved;
     try { saved = JSON.parse(localStorage.getItem(checklistKey) || "{}"); } catch { saved = {}; }
-    setDone(saved?.done || {});
     setCustom(Array.isArray(saved?.custom) ? saved.custom : []);
     setLoadedKey(checklistKey);
   }, [checklistKey]);
   useEffect(() => {
     if (!checklistKey || loadedKey !== checklistKey) return;
-    try { localStorage.setItem(checklistKey, JSON.stringify({ done, custom })); } catch { /* storage unavailable */ }
-  }, [done, custom, checklistKey, loadedKey]);
+    try { localStorage.setItem(checklistKey, JSON.stringify({ custom })); } catch { /* storage unavailable */ }
+  }, [custom, checklistKey, loadedKey]);
 
   // ── derived (real, with graceful fallbacks) ────────────────────────────────────────────────────
   const cycle = useCycleDay(profile);
@@ -654,8 +872,27 @@ function TodayBoard({ ownerId, routeActive }) {
   const cForm = useMemo(() => FORM_LIST.find((f) => f.key === (companion?.form?.key || companion?.form)) || PEONY, [companion]);
   const cAccent = companion?.accent || T.blush;
 
-  const tended = useMemo(() => Object.values(done).filter(Boolean).length + loggedCount, [done, loggedCount]);
-  const feedGarden = async (plannerItem, note = "Tended from Today", active = () => true, count = true) => {
+  const record = async (kind, result, current) => {
+    if (kind === "line") {
+      setJournal(previous => previous && { count: previous.count + 1, lastDays: 0, lastText: result.text });
+    } else if (kind === "symptom") {
+      setSymptoms(previous => [...result, ...previous].slice(0, 40));
+    } else if (kind === "water") {
+      foodRequest.current++;
+      if (!hydrationIds.current.has(result.id)) {
+        hydrationIds.current.add(result.id);
+        setNut(previous => previous && { ...previous, hydrationMl: previous.hydrationMl + result.amount_ml });
+      }
+      syncWater(uid, day, result);
+    } else if (kind === "meal") {
+      const meals = [result, ...mealRows.current.filter(row => row.id !== result.id)];
+      const snapshot = await nutritionToday(uid, profile, day, { rows: { meals, hydration: [] } });
+      if (!current()) return;
+      mealRows.current = meals;
+      setNut(previous => previous && { ...snapshot, hydrationMl: previous.hydrationMl, hydrationTargetMl: previous.hydrationTargetMl });
+    }
+  };
+  const feedGarden = async (plannerItem, note = "Tended from Today", active, count = true) => {
     await verifyTodayOwner(uid);
     if (!active()) throw new Error("Closed");
     if (!await saveGardenCompanion(uid, "tend", note)) throw new Error("Companion unconfirmed");
@@ -673,17 +910,12 @@ function TodayBoard({ ownerId, routeActive }) {
   };
   const [tickStatus, setTickStatus] = useState("");
   const tickPending = useRef(false);
-  const tickActive = useRef(false);
   const tickAttempts = useRef(new Map());
+  const pendingGarden = useRef(new Set());
   const almanacAttempts = useRef(new Map());
-  useLayoutEffect(() => {
-    tickActive.current = true;
-    return () => { tickActive.current = false; };
-  }, []);
   const pressToJournal = async omen => {
-    const active = () => tickActive.current;
     const fields = {
-      session_date: todayKey(), text: omen.line, tags: ["almanac", "omen"],
+      session_date: day, text: omen.line, tags: ["almanac", "omen"],
       prompt: "From today's almanac", card_type: "free",
     };
     const key = JSON.stringify([uid, "JournalEntries", fields]);
@@ -693,7 +925,7 @@ function TodayBoard({ ownerId, routeActive }) {
       const query = { user_id: uid, session_date: fields.session_date, prompt: fields.prompt };
       const rows = await bounded(base44.entities.JournalEntries.filter(query, "-created_date", 20));
       await verifyTodayOwner(uid);
-      if (!active() || !Array.isArray(rows) || rows.some(row => !matchesTodayEntry(row, query))) {
+      if (!active() || !Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !matchesTodayEntry(row, query))) {
         throw new Error("Journal unavailable");
       }
       if (rows.some(row => row.text === fields.text)) return true;
@@ -701,47 +933,58 @@ function TodayBoard({ ownerId, routeActive }) {
     const saved = await createTodayEntry("JournalEntries", uid, fields, almanacAttempts.current, active);
     await feedGarden(null, "Pressed today’s almanac into the journal", active);
     if (!active()) return false;
+    almanacAttempts.current.delete(key);
     setJournal(previous => previous && { count: previous.count + 1, lastDays: 0, lastText: saved.text });
     return true;
   };
   const toggle = async (item) => {
-    if (tickPending.current || !uid) return;
+    if (tickPending.current || !uid || !active() || !habits) return;
     tickPending.current = true;
     setTickStatus("saving");
-    const active = () => tickActive.current;
     const completed = !done[item.id];
-    const scope = { user_id: uid, date: todayKey(), habit_type: item.label };
+    let confirmed = false;
     try {
       await verifyTodayOwner(uid);
-      const rows = await bounded(base44.entities.HabitLogs.filter(scope, "-created_date", 2));
+      if (!active()) return;
+      const rows = await bounded(readTodayHabits(uid, day), 6000, "Checklist");
       await verifyTodayOwner(uid);
-      if (!active() || !Array.isArray(rows) || rows.length > 1 || rows.some(row => !matchesTodayEntry(row, scope))) {
-        throw new Error("Habit changed");
-      }
-      const previous = rows[0];
-      if (!previous && completed) {
-        await createTodayEntry("HabitLogs", uid, {
-          date: scope.date, habit_type: item.label, habit_category: "other", completed,
-        }, tickAttempts.current, active);
-      } else if (previous && previous.completed !== completed) {
-        const result = await bounded(base44.entities.HabitLogs.update(previous.id, { completed }));
+      if (!active()) return;
+      const matches = rows.filter(row => habitNameOf(row) === item.label);
+      if (matches.length > 1) throw new Error("Habit changed");
+      const previous = matches[0];
+      let saved = previous;
+      const fields = { date: day, habit_type: item.label, habit_category: "other", completed };
+      const key = JSON.stringify([uid, "HabitLogs", fields]);
+      if (completed && (!previous || tickAttempts.current.has(key))) {
+        saved = await createTodayEntry("HabitLogs", uid, fields, tickAttempts.current, active);
+        if (previous && previous.id !== saved.id) throw new Error("Habit changed");
+        pendingGarden.current.add(item.label);
+      } else if (previous && habitCompletedOf(previous) !== completed) {
+        const patch = { completed, ...(previous.is_completed !== undefined ? { is_completed: completed } : {}) };
+        const result = await bounded(base44.entities.HabitLogs.update(previous.id, patch));
         await verifyTodayOwner(uid);
-        if (!active() || !matchesTodayEntry(result, { ...scope, id: previous.id, completed })) throw new Error("Habit unconfirmed");
-        const verified = await bounded(base44.entities.HabitLogs.filter({ ...scope, id: previous.id }, undefined, 2));
+        const identity = { user_id: uid, id: previous.id, ...patch };
+        const exact = row => matchesTodayEntry(row, identity) && habitDate(row) === day && habitNameOf(row) === item.label;
+        if (!active() || !exact(result)) throw new Error("Habit unconfirmed");
+        const verified = await bounded(base44.entities.HabitLogs.filter({ user_id: uid, id: previous.id }, undefined, 2));
         await verifyTodayOwner(uid);
-        if (!Array.isArray(verified) || verified.length !== 1 ||
-            !matchesTodayEntry(verified[0], { ...scope, id: previous.id, completed })) throw new Error("Habit unconfirmed");
+        if (!active() || !Array.isArray(verified) || !loggerReceipt(verified) || verified.length !== 1 || !exact(verified[0])) throw new Error("Habit unconfirmed");
+        saved = verified[0];
+        if (completed) pendingGarden.current.add(item.label);
       }
       if (!active()) return;
-      if (completed) await feedGarden(null, `Today: ${item.label}`, active, false);
+      confirmed = true;
+      if (completed && pendingGarden.current.has(item.label)) await feedGarden(null, `Today: ${item.label}`, active, false);
       if (!active()) return;
-      tickAttempts.current.clear();
-      setDone(previous => ({ ...previous, [item.id]: completed }));
+      pendingGarden.current.delete(item.label);
+      tickAttempts.current.delete(key);
+      setHabits(saved ? [...rows.filter(row => row.id !== saved.id), saved] : rows);
       setTickStatus("");
     } catch {
-      if (active()) setTickStatus("failed");
+      if (active()) setTickStatus(confirmed ? "garden" : "failed");
     } finally {
       tickPending.current = false;
+      if (!active()) setTickStatus("");
     }
   };
   const addCustom = () => { const v = draft.trim(); if (!v) return; setCustom((prev) => [...prev, { id: "c" + Date.now(), label: v, kind: "outapp" }]); setDraft(""); };
@@ -759,6 +1002,9 @@ function TodayBoard({ ownerId, routeActive }) {
     { id: "winddown", label: `An early wind-down tonight (${PHASE_LABEL[phase] ? PHASE_LABEL[phase].toLowerCase() : "tonight"})`, kind: "outapp", Icon: Moon },
   ];
   const allItems = [...ITEMS, ...custom.map((c) => ({ ...c, Icon: Sparkles }))];
+  const completedNames = new Set((habits || []).filter(habitCompletedOf).map(habitNameOf));
+  const done = Object.fromEntries(allItems.map(item => [item.id, completedNames.has(item.label)]));
+  const tended = new Set(allItems.filter(item => done[item.id]).map(item => item.label)).size + loggedCount;
 
   const TODS = { morning: { Icon: Sunrise, label: "Morning" }, afternoon: { Icon: Sun, label: "Afternoon" }, evening: { Icon: Sunset, label: "Evening" } };
   const greeting = tod === "morning" ? "Good morning" : tod === "afternoon" ? "Good afternoon" : "Good evening";
@@ -769,7 +1015,7 @@ function TodayBoard({ ownerId, routeActive }) {
 
   // ── real content derivations the per-section cards + the smart-suggestions rail read ──────────────
   //    (deterministic QOTD + guarded entity reads; the synthesis is done in the build*Insight helpers).
-  const qotd = qotdForDay(todayKey());
+  const qotd = qotdForDay(day);
   const lastStory = useRef(null);
   const story = useMemo(() => {
     if (!verifiedActive) return lastStory.current;
@@ -811,7 +1057,8 @@ function TodayBoard({ ownerId, routeActive }) {
   const schedI = buildScheduleInsight(planItems, planFocus);
   const pulseI = buildPulseInsight(weekly, insightCards);
   const progI = buildProgramsInsight(prog);
-  const hydGlasses = Math.round((nut?.hydrationMl || 0) / 250);
+  const hydGlasses = (nut?.hydrationMl || 0) / 250;
+  const targetGlasses = (nut?.hydrationTargetMl || 2000) / 250;
 
   const CARDS = [
     // HEALTH — a digestible read on the user's own recent symptoms × phase ("something to know today")
@@ -828,7 +1075,7 @@ function TodayBoard({ ownerId, routeActive }) {
     (() => {
       const accent = T.sage;
       const action = !nut ? { type: "deeplink", Icon: Salad, label: "View meals and water", href: "/Nutrition" }
-        : (nut.hasData && hydGlasses < 6) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses }
+        : (nut.hasData && hydGlasses < targetGlasses) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses, targetGlasses }
         : { type: "sheet", sheet: "meal", Icon: nut.hasData ? Salad : Coffee, label: nut.hasData ? "Log a meal" : "Log breakfast" };
       return { key: "nutrition", section: "Nutrition", accent, Icon: Salad, tag: "Nutrition", flower: "sunflower", open: { href: "/Nutrition", label: "Open Nutrition" }, ...nutI, action };
     })(),
@@ -872,7 +1119,8 @@ function TodayBoard({ ownerId, routeActive }) {
     // PROGRAMS — real active programme / tonight's practice, inline begin
     (() => {
       const accent = T.sage;
-      const action = prog ? { type: "deeplink", Icon: Activity, label: "Continue programme", href: "/ProgramsHub" }
+      const href = prog?.prog ? "/ProgramsHub?program_key=" + encodeURIComponent(prog.prog.program_key) : "/ProgramsHub";
+      const action = prog ? { type: "deeplink", Icon: Activity, label: "Continue programme", href, internal: true }
         : { type: "check", Icon: Moon, label: "Begin tonight's practice", note: "Tonight's practice · body-scan", doneLabel: "Begun. Rest is part of it." };
       return { key: "programs", section: "Programs", accent, Icon: Activity, tag: "Programs", flower: "lavender", open: { href: "/ProgramsHub", label: "Open Programs" }, ...progI, action };
     })(),
@@ -927,15 +1175,15 @@ function TodayBoard({ ownerId, routeActive }) {
     const out = [];
     // nutrition — real (nothing logged / hydration gap / iron nudge)
     if (!nut) out.push({ Icon: Salad, accent: T.sage, text: "Check your meals and water in Nutrition.", href: "/Nutrition" });
-    else if (!nut.hasData) out.push({ Icon: Coffee, accent: T.sage, text: "Nothing logged yet — a warm, iron-friendly breakfast is a kind start.", href: "/Nutrition" });
-    else if ((nut.hydrationMl || 0) < 1000) out.push({ Icon: Droplet, accent: T.sage, text: `${Math.round((nut.hydrationMl || 0) / 250)} of 6 glasses so far — a little more water would round out today.`, href: "/Nutrition" });
+    else if (!nut.hasData) out.push({ Icon: Coffee, accent: T.sage, text: "No meals logged yet — a warm, iron-friendly breakfast is a kind start.", href: "/Nutrition" });
+    else if (nut.hydrationMl < Math.min(1000, nut.hydrationTargetMl)) out.push({ Icon: Droplet, accent: T.sage, text: `${hydGlasses} of ${targetGlasses} glasses so far — a little more water would round out today.`, href: "/Nutrition" });
     else out.push({ Icon: Leaf, accent: T.sage, text: "A few seeds or greens would lift today's iron — a 10-minute recipe is waiting.", href: "/Nutrition" });
     // journal recency — real
     const jd = journal?.lastDays;
     if (jd == null || jd >= 2) out.push({ Icon: PenLine, accent: T.gold, text: "A prompt is waiting in Journal. One line will do.", href: "/Journal" });
     // today's symptom — real
     const recentSym = (symptoms || [])[0];
-    if (recentSym && recentSym.date === todayKey()) {
+    if (recentSym && recentSym.date === day) {
       const sname = String(recentSym.symptom_name || recentSym.symptom_type || "").toLowerCase();
       if (sname) out.push({ Icon: Stethoscope, accent: "#8E6E8E", text: `You noted ${sname} today — your Health letters have gentle, phase-aware steps for it.`, href: "/Health" });
     }
@@ -973,13 +1221,15 @@ function TodayBoard({ ownerId, routeActive }) {
 
   // Keep the board in layout for scroll restoration while a warm return checks the owner.
   return (
-    <>
+    <TodaySession.Provider value={{ active, expired, openToday, pending: pending.current, record, hasMeals: !!nut?.hasData }}>
     {routeActive && needsVerification && <p role="status" style={{ position: "fixed", inset: "40% 0 auto", textAlign: "center", color: C.ink }}>Opening your day…</p>}
     <div className="fwc-anim" inert={verifiedActive ? undefined : ""} aria-hidden={!verifiedActive || undefined}
       style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden",
         visibility: verifiedActive ? undefined : "hidden" }}>
       <InkFilter />
       <style>{CLEAN_CSS}</style>
+      {expired && !sheet && <DayChanged />}
+      <WaterNotice ownerId={uid} day={day} />
       {loadError && <div role="alert" style={{ padding: "12px 16px", color: C.ink }}>
         {loadError} <button style={{ minHeight: 44 }} onClick={() => setAttempt(n => n + 1)}>Try again</button>
       </div>}
@@ -1092,17 +1342,24 @@ function TodayBoard({ ownerId, routeActive }) {
         <ClipboardSlider hint="Slide through your day →" accent={T.gold}>
 
           {/* Board 1 — Your day checklist (garden-nourishing ticks) */}
-          <Clipboard title="Your day" sub={tended > 0 ? `${tended} tended — each fed your garden` : "invitations, never a score"} accent={T.sage} flower="rose" idx="cb-day">
+          <Clipboard title="Your day" sub={tended > 0 ? `${tended} completed today` : "invitations, never a score"} accent={T.sage} flower="rose" idx="cb-day">
           <div className="fw-hrow" style={{ maxHeight: 396, overflowY: "auto", margin: "0 -4px", padding: "0 4px" }}>
           <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14.5, color: T.muted, margin: "0 0 10px", lineHeight: 1.5 }}>
-            {tended > 0 ? "Each one fed your garden." : "Tap a tick when you do one — your garden grows from what you actually do."}
+            Tap a tick when you do one — your garden grows from what you actually do.
           </p>
           <SaveFeedback status={tickStatus} />
+          {!habits && <p role="status">Checklist unavailable. Try again above.</p>}
           {allItems.map((it) => {
             const isDone = !!done[it.id]; const It = it.Icon;
             return (
               <div key={it.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 0", borderBottom: `1px solid ${T.paperDeep}77` }}>
-                <button onClick={() => toggle(it)} disabled={!uid || tickStatus === "saving"} aria-pressed={isDone} aria-label={it.label} style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 8, border: `1.5px solid ${isDone ? T.sage : T.paperDeep}`, background: isDone ? T.sage : "transparent", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", transition: "all .15s" }}>{isDone && <Check size={16} strokeWidth={3} />}</button>
+                <button onClick={() => toggle(it)} disabled={!uid || !habits || expired || tickStatus === "saving"}
+                  aria-pressed={isDone} aria-label={it.label}
+                  style={{ flexShrink: 0, width: 44, height: 44, border: 0, background: "transparent", display: "grid", placeItems: "center", cursor: "pointer" }}>
+                  <span style={{ width: 26, height: 26, borderRadius: 8, border: `1.5px solid ${isDone ? T.sage : T.paperDeep}`, background: isDone ? T.sage : "transparent", color: "#fff", display: "grid", placeItems: "center" }}>
+                    {isDone && <Check size={16} strokeWidth={3} />}
+                  </span>
+                </button>
                 <It size={16} color={T.muted} style={{ flexShrink: 0 }} />
                 {it.kind === "inapp" && it.href
                   ? <a href={it.href} style={{ flex: 1, fontFamily: SERIF, fontSize: 16, color: isDone ? T.muted : T.ink, textDecoration: isDone ? "line-through" : "none", lineHeight: 1.4 }}>{it.label}</a>
@@ -1123,14 +1380,10 @@ function TodayBoard({ ownerId, routeActive }) {
               you) — not a vertical stack. The deck's overscroll-contain keeps the inner swipe from fighting
               the outer board slide. Each item is the real GrowthLive component, so every write is preserved. */}
           <Clipboard title="Today's loop" sub="swipe through your loop →" accent={T.gold} flower="camellia" idx="cb-loop">
-            <GrowthStyles />
-            <CardDeck accent={T.gold}>
-              <IntentionLive userId={uid} />
-              <LineOfDayLive />
-              <TinyMissionLive userId={uid} />
-              <DayOffLive userId={uid} wide />
-              <ResonanceLive wide />
-            </CardDeck>
+            <div ref={loopPanel}>
+              <TodayLoop userId={uid} active={verifiedActive && !!uid} requested={loopRequested}
+                onOpen={() => setLoopRequested(true)} />
+            </div>
           </Clipboard>
 
           {/* Board 3 — Cycle & body */}
@@ -1142,7 +1395,7 @@ function TodayBoard({ ownerId, routeActive }) {
           <h3 style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: T.ink, margin: "0 0 6px", lineHeight: 1.3 }}>{hasCycle ? `${PHASE_LABEL[phase]} · day ${cycle.cycleDay} · ${season}` : "Your cycle, whenever you're ready"}</h3>
           <p style={{ fontFamily: SERIF, fontSize: 16, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>{hasCycle ? "Note anything your body's saying — it keeps your patterns honest." : "Add your last period and I'll shape your day around your phases."}</p>
           <div>
-            <ActionBtn Icon={Stethoscope} onClick={() => setSheet("symptom")} accent={phaseColor}>Log a symptom</ActionBtn>
+            <ActionBtn Icon={Stethoscope} onClick={event => openSheet("symptom", event.currentTarget)} accent={phaseColor}>Log a symptom</ActionBtn>
             <ActionBtn Icon={CalendarHeart} onClick={() => setCalOpen(true)} accent={phaseColor}>Cycle calendar</ActionBtn>
           </div>
           <a href="/Health" style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 4, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>Open your Health letters <ChevronRight size={14} /></a>
@@ -1180,7 +1433,7 @@ function TodayBoard({ ownerId, routeActive }) {
             onScroll={(e) => { if (programScroll.current) return; const i = Math.round(e.currentTarget.scrollLeft / (CARD_W + GAP)); setSActive(Math.max(0, Math.min(sLast, i))); }}
             style={{ display: "flex", gap: GAP, overflowX: "auto", scrollSnapType: "x mandatory", padding: "0 0 4px", WebkitOverflowScrolling: "touch", margin: "0 -2px" }}>
             {CARDS.map((c, i) => (
-              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden}
+              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={openSheet} onTend={feedGarden}
                 artwork={showArtwork && Math.abs(i - sActive) <= 1} routeActive={verifiedActive} />
             ))}
             <div style={{ flex: `0 0 ${Math.max(0, COL - CARD_W - 36)}px` }} aria-hidden />
@@ -1226,7 +1479,8 @@ function TodayBoard({ ownerId, routeActive }) {
         </div>
       </div>
 
-      {verifiedActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
+      {verifiedActive && sheet && <ActionSheet key={sheet} sheetKey={sheet} uid={uid} cycle={cycle} opener={sheetOpener.current}
+        onClose={() => setSheet(null)} onSaved={feedGarden} />}
       {verifiedActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
       {verifiedActive && calOpen && <LazyTool loader={loadTodayCalendar} name="calendar"
         close={() => { calendarReturn.current = null; setCalOpen(false); }}
@@ -1235,7 +1489,7 @@ function TodayBoard({ ownerId, routeActive }) {
         onClose={() => { calendarReturn.current = null; setCalOpen(false); }} />}
       {ceremony && verifiedActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
     </div>
-    </>
+    </TodaySession.Provider>
   );
 }
 
@@ -1285,12 +1539,12 @@ const SHEETS = {
   practice:{ eyebrow: "Programs", accent: "#8FAF8F", title: "Tonight's practice", prompt: "A 10-minute body-scan to settle.", kind: "begin", cta: "Begin", full: "/ProgramsHub", done: "Begun. Rest is part of it." },
 };
 async function verifyTodayOwner(uid) {
-  const owner = await bounded(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!uid || owner?.id !== uid) throw new Error("Account changed");
+  if (!uid) throw new Error("Account changed");
+  await settingsAccount(uid);
 }
 
 function matchesTodayEntry(row, fields) {
-  return !!row?.id && !row.error && row.ok !== false && row.success !== false &&
+  return typeof row?.id === "string" && !!row.id.trim() && loggerReceipt(row) &&
     Object.entries(fields).every(([key, value]) => JSON.stringify(row[key]) === JSON.stringify(value));
 }
 
@@ -1308,7 +1562,7 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
     attempt = { created_at };
     attempts.set(key, attempt);
     attempt.request = entity.create({ user_id: uid, ...fields, created_at }).then(row => {
-      if (row?.id && row.user_id === uid && !row.error && row.ok !== false && row.success !== false) attempt.id = row.id;
+      if (typeof row?.id === "string" && row.id.trim() && row.user_id === uid) attempt.id = row.id;
       return row;
     }).catch(() => {
       attempt.failed = true;
@@ -1318,8 +1572,11 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
   const receipt = await bounded(attempt.request, 6000, "Save");
   await verifyTodayOwner(uid);
   if (!active()) throw new Error("Closed");
-  if (receipt && (receipt.error || receipt.success === false || receipt.ok === false ||
-      (receipt.user_id != null && receipt.user_id !== uid))) throw new Error("Save unconfirmed");
+  if (receipt?.user_id != null && receipt.user_id !== uid) throw new Error("Save unconfirmed");
+  if (receipt && !loggerReceipt(receipt) && !attempt.recheck) {
+    attempt.recheck = true;
+    throw new Error("Save unconfirmed");
+  }
   const identity = attempt.id ? { id: attempt.id } : {
     created_at: attempt.created_at,
     ...(entityName === "SymptomLogs" ? { symptom_type: fields.symptom_type } : {}),
@@ -1327,29 +1584,33 @@ async function createTodayEntry(entityName, uid, fields, attempts, active) {
   const records = await bounded(entity.filter({ user_id: uid, ...identity }, undefined, 2));
   await verifyTodayOwner(uid);
   if (!active()) throw new Error("Closed");
-  if (!Array.isArray(records) || records.length !== 1 ||
+  if (!Array.isArray(records) || !loggerReceipt(records) || records.length !== 1 ||
       !matchesTodayEntry(records[0], { user_id: uid, ...identity, ...fields })) {
     // A definite rejection with a successful empty read can be retried safely.
-    if (attempt.failed && Array.isArray(records) && records.length === 0) attempts.delete(key);
+    if (attempt.failed && Array.isArray(records) && loggerReceipt(records) && records.length === 0) attempts.delete(key);
     throw new Error("Save unconfirmed");
   }
   attempt.confirmed = records[0];
   return attempt.confirmed;
 }
 
-async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem }, attempts, active) {
+async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem, glasses = 1 }, attempts, active) {
   if (!uid || !active()) throw new Error("Account unavailable");
   const day = todayKey();
   const create = (entity, fields) => createTodayEntry(entity, uid, fields, attempts, active);
   if (kind === "meal") {
-    const label = picked.length ? picked.join(", ") : text.trim();
+    const label = [...picked, text.trim()].filter(Boolean).join(", ");
     if (!label) throw new Error("Missing meal");
     return create("MealLog", { day_key: day, meal_type: mealType.toLowerCase(), method: "text", raw_text: label });
   }
-  if (kind === "water") return create("HydrationLog", { day_key: day, amount_ml: 250, source: "manual" });
+  if (kind === "water") {
+    if (!Number.isInteger(glasses) || glasses < 1 || glasses > 8) throw new Error("Invalid amount");
+    return create("HydrationLog", { day_key: day, amount_ml: glasses * 250, source: "manual" });
+  }
   if (kind === "symptom") {
-    for (const symptom_type of picked) await create("SymptomLogs", { date: day, symptom_type });
-    return;
+    const rows = [];
+    for (const symptom_type of picked) rows.push(await create("SymptomLogs", { date: day, symptom_type }));
+    return rows;
   }
   if (kind === "line") {
     return create("JournalEntries", { session_date: day, text: text.trim(), tags: ["note"], prompt: "From Today", card_type: "free" });
@@ -1371,43 +1632,65 @@ async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem },
   throw new Error("Unknown entry");
 }
 
-function useTodayWrite(uid, onSaved) {
-  const [status, setStatus] = useState("ready");
+function useTodayWrite(uid, onSaved, scope) {
+  const session = useContext(TodaySession);
+  const [operation] = useState(() => session.pending.get(scope) || { attempts: new Map() });
+  const [status, setStatus] = useState(operation.status || "ready");
   const mounted = useRef(false);
-  const busy = useRef(false);
-  const attempts = useRef(new Map());
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, [uid]);
   const save = async (kind, values) => {
-    if (busy.current || status === "saved") return false;
-    busy.current = true;
+    if (operation.busy || status === "saved" || !session.active()) return false;
+    operation.busy = true;
+    operation.draft = values;
+    session.pending.set(scope, operation);
     setStatus("saving");
-    const active = () => mounted.current;
+    const active = () => mounted.current && session.active();
+    let confirmed = false;
     try {
-      const result = await doWrite(kind, { ...values, uid }, attempts.current, active);
+      const result = await doWrite(kind, { ...values, uid }, operation.attempts, active);
       if (!active()) return false;
       await verifyTodayOwner(uid);
       if (!active()) return false;
-      await onSaved?.(result, values.note, active);
+      confirmed = true;
+      await onSaved?.(kind === "check" ? result : null, values.note, active);
       if (!active()) return false;
-      if (kind === "water" && !onSaved) {
-        attempts.current.clear();
-        setStatus("ready");
-      } else setStatus("saved");
+      await session.record(kind, result, active);
+      if (!active()) return false;
+      operation.attempts.clear();
+      session.pending.delete(scope);
+      setStatus(kind === "water" && !onSaved ? "ready" : "saved");
       return true;
     } catch {
-      if (active()) setStatus("failed");
+      operation.status = confirmed ? "garden" : "failed";
+      if (active()) setStatus(operation.status);
       return false;
     } finally {
-      busy.current = false;
+      operation.busy = false;
+      if (mounted.current && !active()) setStatus("failed");
     }
   };
-  return { save, status, busy: status === "saving", locked: status === "saving" || attempts.current.size > 0 };
+  const remember = values => {
+    if (status === "saved" || operation.busy || operation.attempts.size) return;
+    operation.draft = values;
+    if (values) session.pending.set(scope, operation);
+    else session.pending.delete(scope);
+  };
+  return { save, status, draft: operation.draft, remember, busy: status === "saving",
+    locked: session.expired || status === "saving" || operation.attempts.size > 0 };
+}
+
+function DayChanged() {
+  const { openToday } = useContext(TodaySession);
+  return <p role="alert">A new day has started. This draft belongs to the previous day.{" "}
+    <button type="button" style={{ minHeight: 44 }} onClick={openToday}>Open today and discard this draft</button>
+  </p>;
 }
 
 function SaveFeedback({ status }) {
+  if (status === "garden") return <p role="alert">Your entry is saved. We couldn’t confirm the garden update. Try again to tend your garden.</p>;
   if (status === "failed") return <p role="alert">We couldn’t confirm this save. Please try again.</p>;
   if (status === "saving") return <p role="status">Saving…</p>;
   return null;
@@ -1415,9 +1698,9 @@ function SaveFeedback({ status }) {
 
 // Today's cached page can be hidden or animated while its sheet is open.
 // A viewport portal keeps the sheet's focus and scroll boundary independent.
-function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh", restoreCycle }) {
+function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh", restoreCycle, returnTarget }) {
   useScrollLock(true);
-  const opener = useRef(restoreCycle?.opener || document.activeElement);
+  const opener = useRef(returnTarget || restoreCycle?.opener || document.activeElement);
   const panel = useRef(null);
 
   return <Dialog.Root open={!suspended} onOpenChange={open => { if (!open && !suspended) onClose(); }}>
@@ -1455,29 +1738,32 @@ const sheetCloseStyle = {
 };
 
 // Keep the sheet and its draft open until the save and companion are confirmed.
-function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
+function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved, opener }) {
   const cfg = SHEETS[sheetKey] || SHEETS.line;
-  const [text, setText] = useState("");
-  const [picked, setPicked] = useState([]);
-  const [glasses, setGlasses] = useState(3);
-  const [mealType, setMealType] = useState("Breakfast");
-  const [method, setMethod] = useState("recents");
-  const { save, status, busy, locked } = useTodayWrite(uid, onSaved);
+  const { expired, hasMeals } = useContext(TodaySession);
+  const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onSaved, sheetKey);
+  const [text, setText] = useState(draft?.text || "");
+  const [picked, setPicked] = useState(draft?.picked || []);
+  const [glasses, setGlasses] = useState(draft?.glasses || 1);
+  const [mealType, setMealType] = useState(() => draft?.mealType || (hasMeals ? inferMealTypeFromTime() : "breakfast"));
+  useLayoutEffect(() => {
+    remember(text || picked.length ? { text, picked, mealType } : null);
+  }, [text, picked, mealType]);
   const saved = status === "saved";
   const closeTimer = useRef(null);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
-  const canSave = !saved && !busy && (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
+  const canSave = !expired && !saved && !busy && (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
   const submit = async () => {
     if (!canSave) return;
-    if (await save(sheetKey, { cycle, text, picked, mealType })) closeTimer.current = setTimeout(onClose, 1400);
+    if (await save(sheetKey, { cycle, text, picked, mealType, glasses })) closeTimer.current = setTimeout(onClose, 1400);
   };
   const toggleChip = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
   const inputStyle = { width: "100%", boxSizing: "border-box", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: C.ink, outline: "none" };
   return (
-    <TodaySheet title={cfg.title} onClose={onClose}>
+    <TodaySheet title={cfg.title} returnTarget={opener} onClose={() => { if (!busy) onClose(); }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: C.slate }}>{cfg.eyebrow} · on Today</span>
-        <button type="button" onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={18} /></button>
+        <button type="button" disabled={busy} onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={18} /></button>
       </div>
       <h2 style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, fontWeight: 600, color: C.ink, margin: "0 0 12px", lineHeight: 1.2 }}>{cfg.title}</h2>
 
@@ -1492,41 +1778,24 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
           {cfg.prompt && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 17, color: C.ink, margin: "0 0 12px", lineHeight: 1.45 }}>{cfg.prompt}</p>}
           {cfg.kind === "text" && <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} aria-label={cfg.title} placeholder={cfg.placeholder} style={inputStyle} autoFocus />}
           {cfg.kind === "meal" && (() => {
-            const METHODS = [
-              { key: "search", Icon: Search, label: "Search" }, { key: "recents", Icon: Clock, label: "Recents" },
-              { key: "snap", Icon: Camera, label: "Snap" }, { key: "say", Icon: Mic, label: "Say" }, { key: "scan", Icon: ScanLine, label: "Scan" },
-            ];
-            const RECENTS = [
-              { name: "Porridge with seeds & berries", meta: "240 kcal · iron-rich", tag: "frequent" },
-              { name: "Greek yogurt & honey", meta: "180 kcal · protein 15g" },
-              { name: "Spinach & lentil salad", meta: "320 kcal · iron-rich" },
-              { name: "Katsu curry (meal deal)", meta: "640 kcal" },
-              { name: "Banana", meta: "90 kcal" },
-            ];
-            const toggleFood = (n) => setPicked((p) => p.includes(n) ? p.filter((x) => x !== n) : [...p, n]);
+            const foods = ["Porridge with seeds & berries", "Greek yogurt & honey", "Spinach & lentil salad", "Katsu curry", "Banana"];
             return (
               <>
                 <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-                  {["Breakfast", "Lunch", "Dinner", "Snack"].map((m) => { const on = mealType === m; return <button key={m} type="button" onClick={() => setMealType(m)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "7px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? cfg.accent : "transparent", color: on ? C.ink : C.slate }}>{m}</button>; })}
+                  {["Breakfast", "Lunch", "Dinner", "Snack"].map(label => {
+                    const type = label.toLowerCase();
+                    const selected = mealType === type;
+                    return <button key={type} type="button" aria-pressed={selected} onClick={() => setMealType(type)}
+                      style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, minHeight: 44, padding: "7px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${selected ? cfg.accent : C.hair}`, background: selected ? cfg.accent : "transparent", color: selected ? C.ink : C.slate }}>{label}</button>;
+                  })}
                 </div>
-                <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 12 }}>
-                  {METHODS.map((mt) => { const on = method === mt.key; return (
-                    <button key={mt.key} type="button" onClick={() => setMethod(mt.key)} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "9px 2px", borderRadius: 12, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? `${cfg.accent}14` : "transparent" }}>
-                      <mt.Icon size={18} color={on ? cfg.accent : C.slate} strokeWidth={1.8} /><span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: on ? cfg.accent : C.slate }}>{mt.label}</span>
-                    </button>); })}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 9, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "11px 13px", marginBottom: 12 }}>
-                  <Search size={16} color={C.slate} />
-                  <input value={text} onChange={(e) => setText(e.target.value)} aria-label="Meal details" placeholder={method === "scan" ? "Point at a barcode…" : method === "say" ? "“I had porridge and a banana…”" : "Search foods (CoFID + branded)…"} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", fontFamily: SERIF, fontSize: 16, color: C.ink, outline: "none" }} />
-                </div>
-                <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: C.slate, margin: "0 0 8px" }}>Recent &amp; quick-add</div>
+                <input value={text} maxLength={600} onChange={event => setText(event.target.value)} aria-label="Meal details"
+                  placeholder="Describe your meal…" style={{ ...inputStyle, marginBottom: 12 }} />
+                <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: C.slate, margin: "0 0 8px" }}>Quick add</div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {RECENTS.map((f) => { const on = picked.includes(f.name); return (
-                    <button key={f.name} type="button" onClick={() => toggleFood(f.name)} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", background: on ? `${cfg.accent}12` : C.surface, border: `1px solid ${on ? cfg.accent : C.hair}`, borderRadius: 12, padding: "11px 13px", cursor: "pointer" }}>
-                      <span style={{ flex: 1 }}>
-                        <span style={{ display: "block", fontFamily: SERIF, fontSize: 16, color: C.ink, lineHeight: 1.3 }}>{f.name}</span>
-                        <span style={{ display: "block", fontFamily: UI, fontSize: 13, color: C.slate, marginTop: 2 }}>{f.meta}{f.tag ? ` · ${f.tag}` : ""}</span>
-                      </span>
+                  {foods.map(name => { const on = picked.includes(name); return (
+                    <button key={name} type="button" aria-pressed={on} onClick={() => toggleChip(name)} style={{ display: "flex", alignItems: "center", gap: 11, textAlign: "left", background: on ? `${cfg.accent}12` : C.surface, border: `1px solid ${on ? cfg.accent : C.hair}`, borderRadius: 12, padding: "11px 13px", cursor: "pointer" }}>
+                      <span style={{ flex: 1, fontFamily: SERIF, fontSize: 16, color: C.ink, lineHeight: 1.3 }}>{name}</span>
                       <span style={{ width: 28, height: 28, borderRadius: 99, flexShrink: 0, display: "grid", placeItems: "center", background: on ? cfg.accent : "transparent", border: `1.5px solid ${on ? cfg.accent : C.hair}`, color: C.ink }}>{on ? <Check size={15} strokeWidth={3} /> : <Plus size={15} color={C.slate} />}</span>
                     </button>); })}
                 </div>
@@ -1537,24 +1806,26 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
             const stepBtn = { width: 52, height: 52, borderRadius: 14, border: `1.5px solid ${cfg.accent}`, background: "transparent", color: cfg.accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 };
             return (
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "4px 0 8px" }}>
-                <button type="button" onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
-                <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: C.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses + 1} of 6 glasses</span>
-                <button type="button" onClick={() => setGlasses((g) => Math.min(7, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
+                <button type="button" disabled={glasses <= 1} onClick={() => setGlasses((g) => Math.max(1, g - 1))} aria-label="One fewer glass" style={stepBtn}><Minus size={22} strokeWidth={2.5} /></button>
+                <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: C.ink }}><Droplet size={17} style={{ verticalAlign: "-3px", color: cfg.accent }} /> {glasses} {glasses === 1 ? "glass" : "glasses"} · {glasses * 250} ml</span>
+                <button type="button" disabled={glasses >= 8} onClick={() => setGlasses((g) => Math.min(8, g + 1))} aria-label="One more glass" style={stepBtn}><Plus size={22} strokeWidth={2.5} /></button>
               </div>
             );
           })()}
           {cfg.kind === "chips" && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {cfg.chips.map((c) => { const on = picked.includes(c); return <button key={c} type="button" onClick={() => toggleChip(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? cfg.accent : "transparent", color: on ? C.ink : C.slate }}>{c}</button>; })}
+              {cfg.chips.map((c) => { const on = picked.includes(c); return <button key={c} type="button" aria-pressed={on} onClick={() => toggleChip(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, minHeight: 44, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? cfg.accent : C.hair}`, background: on ? cfg.accent : "transparent", color: on ? C.ink : C.slate }}>{c}</button>; })}
             </div>
           )}
           {cfg.kind === "begin" && <p style={{ fontFamily: SERIF, fontSize: 16, color: C.ink, margin: 0, lineHeight: 1.5 }}>Find a comfortable spot. When you're ready, we'll move slowly from your toes to the crown of your head.</p>}
 
           </fieldset>
-          <SaveFeedback status={status} />
+          {expired ? <DayChanged /> : <SaveFeedback status={status} />}
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
             <button type="button" onClick={submit} disabled={!canSave} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: cfg.accent, color: cfg.accent === C.crimson ? C.surface : C.ink, border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: canSave ? "pointer" : "default", opacity: canSave ? 1 : 0.5 }}><Send size={15} /> {cfg.cta}</button>
-            <a href={cfg.full} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 3 }}>or open the full page <ChevronRight size={14} /></a>
+            {!busy && <Link to={cfg.full} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, minHeight: 44, color: C.slate, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 3 }}>
+              {cfg.kind === "meal" ? "Open Nutrition for Snap, Say, Scan, Search or Recents" : "or open the full page"} <ChevronRight size={14} />
+            </Link>}
           </div>
         </>
       )}
@@ -1674,9 +1945,12 @@ function inlineBtn(accent, disabled) {
 }
 function InlineAction({ action, accent, uid, cycle, onSheet, onTend, routeActive }) {
   const { type } = action || {};
-  if (action?.dailyStory) return <TodayStoryLink action={action} accent={accent} owner={uid} routeActive={routeActive} />;
-  if (type === "deeplink") { const A = action.Icon || ChevronRight; return action.internal ? <Link to={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</Link> : <a href={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</a>; }
-  if (type === "sheet") { const A = action.Icon || Plus; return <button onClick={() => onSheet(action.sheet)} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>; }
+  if (type === "deeplink") {
+    if (action.internal) return <TodaySectionLink action={action} accent={accent} owner={uid} routeActive={routeActive} />;
+    const Icon = action.Icon || ChevronRight;
+    return <a href={action.href} style={inlineBtn(accent)}><Icon size={15} /> {action.label}</a>;
+  }
+  if (type === "sheet") { const A = action.Icon || Plus; return <button onClick={event => onSheet(action.sheet, event.currentTarget)} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>; }
   if (type === "audio") return <AudioAction key={action.id} action={action} accent={accent} />;
   if (type === "water") return <WaterAction action={action} accent={accent} uid={uid} />;
   if (type === "check") return <CheckAction action={action} accent={accent} uid={uid} onTend={onTend} />;
@@ -1684,39 +1958,64 @@ function InlineAction({ action, accent, uid, cycle, onSheet, onTend, routeActive
   if (type === "chips") return <ChipsAction action={action} accent={accent} uid={uid} onTend={onTend} />;
   return null;
 }
-export function TodayStoryLink({ action, accent, owner, routeActive }) {
+export function TodayStoryLink(props) {
+  return <TodaySectionLink {...props} story />;
+}
+
+function TodaySectionLink({ action, accent, owner, routeActive, story = action.dailyStory }) {
   const { key } = useLocation();
   const opener = useRef(null);
   const returning = useRef(null);
+  const Icon = action.Icon || Feather;
   useLayoutEffect(() => {
     if (!routeActive || !returning.current) return;
     const source = returning.current;
     returning.current = null;
-    if (source.key !== key || source.owner !== owner) return;
+    if (source.key !== key || source.owner !== owner || source.href !== action.href) return;
     const track = opener.current?.closest("#t-section-track");
     if (track) track.scrollLeft = source.left;
     opener.current?.focus({ preventScroll: true });
-  }, [key, owner, routeActive]);
+  }, [key, owner, routeActive, action.href]);
   function remember(event) {
     if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    returning.current = { key, owner, left: event.currentTarget.closest("#t-section-track")?.scrollLeft || 0 };
+    returning.current = { key, owner, href: action.href, left: event.currentTarget.closest("#t-section-track")?.scrollLeft || 0 };
   }
-  return <Link ref={opener} onClick={remember} to={action.href} state={{ fromTodayStory: true }}
-    style={inlineBtn(accent)}><Feather size={15} /> {action.label}</Link>;
+  return <Link ref={opener} onClick={remember} to={action.href} state={story ? { fromTodayStory: true } : undefined}
+    style={inlineBtn(accent)}><Icon size={15} /> {action.label}</Link>;
 }
 
 function AudioAction({ action, accent }) {
   const ref = useRef(null); const playRef = useRef(null); const fallbackRef = useRef(null); const restoreFocus = useRef(false);
+  const requested = useRef(false);
   const [playing, setPlaying] = useState(false); const [err, setErr] = useState(false);
-  const fail = () => { restoreFocus.current = document.activeElement === playRef.current; setErr(true); };
+  const fail = () => {
+    if (!requested.current) return;
+    requested.current = false;
+    restoreFocus.current = document.activeElement === playRef.current;
+    setErr(true);
+  };
   useEffect(() => {
     if (!err || !fallbackRef.current) return;
+    const { top, bottom, left, right } = fallbackRef.current.getBoundingClientRect();
+    if (bottom <= 0 || top >= window.innerHeight || right <= 0 || left >= window.innerWidth) return;
     if (restoreFocus.current) { fallbackRef.current.focus({preventScroll:true}); restoreFocus.current = false; }
-    const bottom = fallbackRef.current.getBoundingClientRect().bottom;
     const clearOfNav = window.innerHeight - 108;
     if (bottom > clearOfNav) window.scrollBy({top:bottom - clearOfNav + 8,behavior:"auto"});
   }, [err]);
-  const toggle = () => { const el = ref.current; if (!el) return; if (el.paused) { el.play().then(() => setPlaying(true)).catch(fail); } else { el.pause(); setPlaying(false); } };
+  const toggle = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.paused) {
+      playRef.current?.focus({ preventScroll: true });
+      requested.current = true;
+      if (!el.getAttribute("src")) el.src = action.url;
+      el.play().then(() => { if (requested.current) setPlaying(true); }).catch(fail);
+    } else {
+      requested.current = false;
+      el.pause();
+      setPlaying(false);
+    }
+  };
   if (err || !action.url) return (
     <div>
       <Link ref={fallbackRef} to={action.href} style={{...inlineBtn(accent),color:T.ink}}><Headphones size={15} /> Open episode</Link>
@@ -1732,21 +2031,22 @@ function AudioAction({ action, accent }) {
         <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, letterSpacing: "0.04em" }}>{playing ? "Playing — right here" : "Play inline"}</div>
         <div style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, ...CLAMP2 }}>{clip(action.title, 40)}</div>
       </div>
-      <audio ref={ref} src={action.url} preload="none" onEnded={() => setPlaying(false)} onError={fail} />
+      <audio ref={ref} preload="none" onEnded={() => { requested.current = false; setPlaying(false); }} onError={fail} />
     </div>
   );
 }
 function WaterAction({ action, accent, uid }) {
-  const [glasses, setGlasses] = useState(action.startGlasses || 0);
-  const { save, status, busy } = useTodayWrite(uid);
+  const [adjustment, setAdjustment] = useState(0);
+  const glasses = Math.max(0, action.startGlasses + adjustment);
+  const { save, status, busy } = useTodayWrite(uid, null, "water");
   const add = async () => {
-    if (glasses < 8 && await save("water", {})) setGlasses(g => Math.min(8, g + 1));
+    if (glasses < action.targetGlasses) await save("water", {});
   };
   return (
     <><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `3px solid ${accent}`, borderRadius: 12, padding: "10px 13px" }}>
-      <button onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer" disabled={busy || glasses === 0} style={{ width: 44, height: 44, borderRadius: 12, border: `1.5px solid ${accent}`, background: "transparent", color: accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Minus size={20} strokeWidth={2.5} /></button>
-      <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of 6 glasses</span>
-      <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= 8} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
+      <button onClick={() => setAdjustment(value => value - 1)} aria-label="One fewer" disabled={busy || glasses === 0} style={{ width: 44, height: 44, borderRadius: 12, border: `1.5px solid ${accent}`, background: "transparent", color: accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Minus size={20} strokeWidth={2.5} /></button>
+      <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of {action.targetGlasses} glasses</span>
+      <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= action.targetGlasses} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
     </div>
     <p style={{ fontFamily: UI, fontSize: 13, lineHeight: 1.5, color: T.ink, margin: "6px 0 0" }}>
       Minus adjusts this display only. Saved drinks stay in Nutrition.
@@ -1756,7 +2056,7 @@ function WaterAction({ action, accent, uid }) {
 }
 function CheckAction({ action, accent, uid, onTend }) {
   const A = action.Icon || Check;
-  const { save, status, busy } = useTodayWrite(uid, onTend);
+  const { save, status, busy } = useTodayWrite(uid, onTend, action.plannerItem?.id || action.note);
   if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Done."} />;
   return <>
     <button onClick={() => save("check", action)} disabled={busy} style={inlineBtn(accent, busy)}><A size={15} /> {action.label}</button>
@@ -1764,8 +2064,9 @@ function CheckAction({ action, accent, uid, onTend }) {
   </>;
 }
 function ComposeAction({ action, accent, uid, cycle, onTend }) {
-  const [text, setText] = useState("");
-  const { save, status, busy, locked } = useTodayWrite(uid, onTend);
+  const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onTend, "inline-line");
+  const [text, setText] = useState(draft?.text || "");
+  useLayoutEffect(() => { remember(text ? { text } : null); }, [text]);
   const A = action.Icon || Send;
   const can = text.trim().length > 0 && !busy;
   const post = () => { if (can) save(action.kind, { cycle, text, note: "Left a line from Today" }); };
@@ -1780,15 +2081,16 @@ function ComposeAction({ action, accent, uid, cycle, onTend }) {
   );
 }
 function ChipsAction({ action, accent, uid, onTend }) {
-  const [picked, setPicked] = useState([]);
-  const { save, status, busy, locked } = useTodayWrite(uid, onTend);
+  const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onTend, "inline-symptom");
+  const [picked, setPicked] = useState(draft?.picked || []);
+  useLayoutEffect(() => { remember(picked.length ? { picked } : null); }, [picked]);
   const toggle = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
   if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Noted, gently."} />;
   return (
     <div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 11 }}>
         {action.chips.map((c) => { const on = picked.includes(c); return (
-          <button key={c} disabled={locked} aria-pressed={on} onClick={() => toggle(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? accent : T.paperDeep}`, background: on ? accent : "transparent", color: on ? "#fff" : T.muted }}>{c}</button>
+          <button key={c} disabled={locked} aria-pressed={on} onClick={() => toggle(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, minHeight: 44, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? accent : T.paperDeep}`, background: on ? accent : "transparent", color: on ? "#fff" : T.muted }}>{c}</button>
         ); })}
       </div>
       <SaveFeedback status={status} />

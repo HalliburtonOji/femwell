@@ -73,6 +73,25 @@ it("discards the list when the signed-in account changes during the request", as
   expect(api.update).not.toHaveBeenCalled();
 });
 
+it.each([[Object.assign([], { partial: true })], [[{ ...note, failed: true }]], [[{ ...note, partial: true }]]])(
+  "does not display an incomplete notification list or start navigation", async rows => {
+    api.filter.mockResolvedValueOnce(rows);
+    render(sheet(note.user_id));
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
+    expect(screen.queryByText(note.title)).toBeNull();
+    expect(api.update).not.toHaveBeenCalled();
+  }
+);
+
+it("rechecks the exact notification before following even a previously read link", async () => {
+  const reminder = { ...note, action_route: "/Planner", is_read: true };
+  api.filter.mockResolvedValueOnce([reminder]).mockResolvedValueOnce([{ ...reminder, partial: true }]);
+  render(sheet(note.user_id));
+  fireEvent.click(await screen.findByRole("button", { name: /Reading reminder/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t open");
+  expect(screen.getByTestId("path")).not.toHaveTextContent("/Planner");
+});
+
 it("offers a fresh owner-scoped list request after a failure", async () => {
   api.filter.mockRejectedValueOnce(new Error("offline"));
   render(sheet(note.user_id));

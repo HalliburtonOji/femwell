@@ -24,6 +24,16 @@ vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) =>
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
+  it("mounts the programme drawer only on pages that provide its trigger", () => {
+    const page = name => <MemoryRouter><Layout currentPageName={name}><p>Page</p></Layout></MemoryRouter>;
+    const { rerender } = render(page("Today"));
+    expect(screen.queryByRole("button", { name: "Log today" })).toBeNull();
+    rerender(page("ProgramDay"));
+    expect(screen.getByRole("button", { name: "Log today" })).toBeVisible();
+    rerender(page("Lifestyle"));
+    expect(screen.queryByRole("button", { name: "Log today" })).toBeNull();
+  });
+
   it("loads Quick Log for the verified owner and returns focus to the opener", async () => {
     const { base44 } = await import("@/api/base44Client");
     base44.auth.me.mockResolvedValue({ id: "owner" });

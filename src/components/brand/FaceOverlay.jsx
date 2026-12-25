@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useCallback } from "react";
 import { ArrowLeft } from "lucide-react";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
-import { OXBLOOD } from "@/components/brand/SliderKit";
+import { OXBLOOD } from "./sliderTokens";
 import { reduceMotion } from "@/components/brand/expandCards";
 import { FlowerGlyph } from "@/components/brand/flora";
 

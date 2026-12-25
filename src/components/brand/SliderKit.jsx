@@ -12,7 +12,9 @@ import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
 import { cwOf } from "@/components/brand/flora";
 
-export const OXBLOOD = "#7A1A12";   // deep-red script heading colour
+import { OXBLOOD } from "./sliderTokens";
+
+export { OXBLOOD };
 export const CARD_H = 432;          // legacy single-panel height (kept for back-compat)
 export const BOARD_BODY_H = 820;    // FULL-LENGTH board body → split 50/50, each half fits its lens (no internal scroll)
 

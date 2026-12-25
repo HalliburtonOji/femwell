@@ -1,13 +1,13 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import TodayClipboardDemo from "./TodayClipboardDemo";
 import { nutritionToday } from "@/utils/nutritionSummary";
 
 const mocks = vi.hoisted(() => ({
-  owner: "a", auth: vi.fn(), rows: vi.fn(),
+  owner: "a", auth: vi.fn(), rows: vi.fn(), loadLoop: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: mocks.owner } }) }));
 vi.mock("@/api/base44Client", () => ({
@@ -17,11 +17,15 @@ vi.mock("@/api/base44Client", () => ({
     functions: { invoke: vi.fn() },
   },
 }));
-vi.mock("@/components/growth/GrowthLive", () => ({
-  IntentionLive: () => null, LineOfDayLive: () => null, TinyMissionLive: () => null,
-  DayOffLive: () => null, ResonanceLive: () => null,
-}));
+vi.mock("@/components/growth/GrowthLive", () => {
+  mocks.loadLoop();
+  return {
+    IntentionLive: ({ userId }) => <button>Intention for {userId}</button>,
+    LineOfDayLive: () => null, TinyMissionLive: () => null, DayOffLive: () => null, ResonanceLive: () => null,
+  };
+});
 vi.mock("@/components/brand/OmenAlmanac", () => ({ OmenAlmanac: () => null }));
+vi.mock("@/components/demos/growthKit", () => ({ GrowthStyles: () => null }));
 
 const view = active => <MemoryRouter initialEntries={["/Today"]}>
   <TodayClipboardDemo routeActive={active} />
@@ -38,7 +42,7 @@ beforeEach(() => {
     ? [record(user_id, { display_name: user_id === "a" ? "Audrey" : "Beth" })] : []);
 });
 
-it("keeps every section usable while limiting offscreen artwork", async () => {
+it("keeps every section usable while deferring offscreen data and artwork", async () => {
   const observers = new Map();
   vi.stubGlobal("IntersectionObserver", class {
     constructor(callback) { this.callback = callback; }
@@ -55,17 +59,75 @@ it("keeps every section usable while limiting offscreen artwork", async () => {
     expect(cards).toHaveLength(9);
     expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
     expect(corners(cards[0])).toBe(0);
+    expect(mocks.rows.mock.calls.some(([name]) => name === "WeeklyInsights")).toBe(false);
     act(() => observers.get(track)([{ isIntersecting: true }]));
+    await waitFor(() => expect(mocks.rows.mock.calls.filter(([name]) => name === "WeeklyInsights")).toHaveLength(1));
     expect(corners(cards[0])).toBe(4);
     expect(corners(cards[8])).toBe(0);
     fireEvent.click(screen.getAllByRole("button", { name: "Companion" })[0]);
     expect(corners(cards[8])).toBe(4);
     expect(corners(cards[0])).toBe(0);
     expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
+    expect(mocks.loadLoop).not.toHaveBeenCalled();
+    const openLoop = screen.getByRole("button", { name: "Open today’s loop" });
+    openLoop.focus();
+    fireEvent.click(openLoop);
+    const intention = await screen.findByRole("button", { name: "Intention for a" }, { timeout: 3000 });
+    expect(intention).toHaveFocus();
+    expect(mocks.loadLoop).toHaveBeenCalledTimes(1);
     unmount();
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  ["exact active programme", "plan-1", "plan-1", "/ProgramsHub?program_key=rest%20%26%20reset"],
+  ["mismatched programme", "plan-1", "plan-2", "/ProgramsHub"],
+  ["older membership without key", "plan-1", "plan-1", "/ProgramsHub?program_key=rest%20%26%20reset"],
+])("routes Today to the verified programme for %s", async (caseName, memberId, programmeId, expected) => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const key = "rest & reset";
+  mocks.rows.mockImplementation(async (name, { user_id }) => {
+    if (name === "UserProfile") return [record(user_id, { display_name: "Audrey" })];
+    if (name === "UserPrograms") return [record(user_id, {
+      program_id: memberId, program_key: caseName.startsWith("older") ? undefined : key, status: "active",
+    })];
+    if (name === "Programs") return [{ id: programmeId, program_key: key, title: "Rest and reset" }];
+    return [];
+  });
+  function Journey() {
+    const location = useLocation();
+    const navigate = useNavigate();
+    const active = location.pathname === "/Today";
+    return <>
+      <TodayClipboardDemo routeActive={active} />
+      {!active && <button onClick={() => navigate(-1)}>Back to Today</button>}
+    </>;
+  }
+  render(<MemoryRouter initialEntries={["/Today"]}><Journey /></MemoryRouter>);
+  const link = await screen.findByRole("link", { name: "Continue programme" });
+  expect(link).toHaveAttribute("href", expected);
+  const rail = link.closest("#t-section-track");
+  rail.scrollLeft = 720;
+  fireEvent.click(link);
+  rail.scrollLeft = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Back to Today" }));
+  await waitFor(() => expect(link).toHaveFocus());
+  expect(rail.scrollLeft).toBe(720);
+});
+
+it("rejects an invalid startup profile and uses a fresh read on retry", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const startupProfiles = vi.fn().mockResolvedValue([record("a", { display_name: "Invalid", ok: false })]);
+  render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
+  await ready();
+  expect(screen.queryByText(/Good .*Invalid/)).toBeNull();
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/Good .*Audrey/)).toBeVisible();
+  expect(startupProfiles).toHaveBeenCalledTimes(1);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(1);
 });
 
 it("checks ownership again after the last private request and before showing Today", async () => {
@@ -111,6 +173,24 @@ it("drops mixed owner and wrong-day results, and never imports ownerless reading
   expect(await screen.findByRole("alert")).toHaveTextContent("Some details couldn’t load");
   expect(document.body.textContent).not.toMatch(/Private note|Old appointment|Foreign insight|foreign symptom|Other read|Pick up your current book/);
   expect(mocks.rows.mock.calls.filter(([entity]) => entity === "Programs")).toHaveLength(0);
+});
+
+it("refreshes drinks on a warm return without replacing the rest of Today", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  let amount = 240;
+  mocks.rows.mockImplementation(async name => {
+    if (name === "UserProfile") return [record("a", { display_name: "Audrey", hydration_target_ml: 1800 })];
+    if (name === "DrinkLog") return [record("a", { day_key: day, drink_type: "tea", amount_ml: amount })];
+    return [];
+  });
+  const rendered = render(view(true));
+  expect(await screen.findByText("240 ml of fluids today")).toBeVisible();
+  const reads = mocks.rows.mock.calls.filter(([name]) => name === "UserProfile").length;
+  rendered.rerender(view(false));
+  amount = 480;
+  rendered.rerender(view(true));
+  expect(await screen.findByText("480 ml of fluids today")).toBeVisible();
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(reads);
 });
 
 it.each(["a", "b"])("guards warm returns while verifying the owner, then resolves for %s", async owner => {

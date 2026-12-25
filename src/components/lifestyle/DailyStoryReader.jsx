@@ -962,9 +962,15 @@ function ReaderSession({
     const clamp = value => Math.min(Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0), chapters.length - 1);
     const firstOpen = !initialPositionRef.current;
     if (!firstOpen && !jumpPending) return;
-    const saved = jumpPending
+    let saved = jumpPending
       ? { ...goToChapter, chapterIndex: jumpIndex }
       : readReaderPosition(ownerId, bookId);
+    // Normal daily opens choose the next available chapter. A matching place
+    // within that exact chapter is still more precise than its first page.
+    if (firstOpen && jumpPending && jumpKind === "number" && !providedSource && bookId === `daily_${seriesKey}`) {
+      const place = readReaderPosition(ownerId, bookId);
+      if (place?.chapterId && place.chapterId === chapters[jumpIndex]?.id) saved = place;
+    }
     const requested = saved?.chapterId
       ? chapters.findIndex(chapter => chapter.id === saved.chapterId)
       : saved?.chapterIndex;
@@ -990,7 +996,7 @@ function ReaderSession({
     setCurrentIndex(index);
     setPositionReady(true);
     if (jumpPending) setAppliedJump({kind: jumpKind, nonce: jumpNonce});
-  }, [active, loading, chapters, ownerId, bookId, goToChapter, jumpIndex, jumpKind, jumpNonce, jumpPending, providedSource?.currentIndex, currentIndex]);
+  }, [active, loading, chapters, ownerId, bookId, seriesKey, goToChapter, jumpIndex, jumpKind, jumpNonce, jumpPending, providedSource, currentIndex]);
 
   // Phase-1 Books — fire the chapter-boundary hook whenever the reader REACHES a
   // chapter (initial mount included). Fire-and-forget + guarded so a throwing or

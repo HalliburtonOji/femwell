@@ -52,6 +52,15 @@ describe("actual /Journal hub exact note return", () => {
     expect(reader).toHaveTextContent(note.text);
   });
 
+  it("treats an incomplete journal as a retryable error and never shows its contents", async () => {
+    mock.entries.mockResolvedValueOnce(Object.assign([note], { partial: true }));
+    mount("");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your entries couldn’t load");
+    expect(screen.queryByText(note.text)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("The recent entry.")).toBeVisible();
+  });
+
   it("shows a read error instead of claiming that the journal is empty", async () => {
     mock.entries.mockRejectedValueOnce(new Error("offline"));
     mount("");

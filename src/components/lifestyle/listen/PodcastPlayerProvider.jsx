@@ -1,6 +1,7 @@
-import { createContext, useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { createContext, useContext, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { base44 } from '@/api/base44Client';
 import { withTimeout } from '@/utils/safeEntity';
+import { AccountResumeOwner } from "@/components/common/AccountResume";
 import { episodeOwner, mediaUrl } from './episode';
 
 const SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -109,6 +110,7 @@ export const PodcastTransportContext = createContext(null);
  *   id, title, source_name, image_url, audio_url, duration_seconds
  */
 export function PodcastPlayerProvider({ children }) {
+  const shellOwner = useContext(AccountResumeOwner);
   const audioRef = useRef(null);
   const episodeOwnerRef = useRef(_singletonOwner);
   const progressReadyRef = useRef(_singletonProgressReady);
@@ -680,14 +682,17 @@ export function PodcastPlayerProvider({ children }) {
       } catch { /* account recovery is handled by the shell */ }
     };
     if (_singletonEpisode) verify();
-    document.addEventListener('visibilitychange', verify);
-    window.addEventListener('pageshow', verify);
+    const onReturn = () => {
+      if (!shellOwner || episodeOwnerRef.current !== shellOwner) verify();
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('pageshow', onReturn);
     return () => {
       alive = false;
-      document.removeEventListener('visibilitychange', verify);
-      window.removeEventListener('pageshow', verify);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('pageshow', onReturn);
     };
-  }, []);
+  }, [shellOwner]);
   // Playback ticks only belong to the active clock. Cards, the Listen ranking
   // and the mini player need transport changes, even while browsing elsewhere.
   const transport = useMemo(() => ({

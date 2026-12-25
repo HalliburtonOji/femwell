@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { format } from "date-fns";
 import TodayClipboardDemo from "./TodayClipboardDemo";
@@ -53,6 +53,44 @@ beforeEach(() => {
     Object.assign(row, data);
     return row;
   });
+});
+
+it("does not mark a flagged habit finished or tend the garden until an exact retry", async () => {
+  await show();
+  const habit = screen.getByRole("button", { name: "A gentle 20-minute walk" });
+  fixture.create.mockImplementationOnce(async (entity, data) => {
+    const row = { id: "attempt", ...data };
+    fixture.rows[entity] = [row];
+    return { ...row, failed: true };
+  });
+  fireEvent.click(habit);
+  await screen.findByRole("alert");
+  expect(habit).toHaveAttribute("aria-pressed", "false");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  fireEvent.click(habit);
+  await waitFor(() => expect(habit).toHaveAttribute("aria-pressed", "true"));
+  expect(fixture.create).toHaveBeenCalledOnce();
+  expect(fixture.garden).toHaveBeenCalledOnce();
+});
+
+it("keeps the note and never tends the garden after a partial readback", async () => {
+  await show();
+  const field = screen.getByPlaceholderText("A line is plenty…");
+  fireEvent.change(field, { target: { value: "A private draft" } });
+  const read = fixture.filter.getMockImplementation();
+  fixture.filter.mockImplementation(async (...args) => {
+    const rows = await read(...args);
+    if (args[0] === "JournalEntries" && args[1].id) return Object.assign(rows, { partial: true });
+    return rows;
+  });
+  click("Keep it");
+  await screen.findByRole("alert");
+  expect(field).toHaveValue("A private draft");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  fixture.filter.mockImplementation(read);
+  click("Keep it");
+  await screen.findByText("Kept. Your companion felt that.");
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
 });
 
 it("retains the journal draft after failure and only tends the garden on a confirmed retry", async () => {
@@ -148,15 +186,43 @@ it("never increments water on a rejected receipt", async () => {
   fixture.create.mockRejectedValueOnce(new Error("Offline"));
   click("Add a glass");
   await screen.findByRole("alert");
-  expect(screen.getByText("1 of 6 glasses")).toBeVisible();
+  expect(screen.getByText("1 of 8 glasses")).toBeVisible();
   click("Add a glass");
-  await screen.findByText("2 of 6 glasses");
+  await screen.findByText("2 of 8 glasses");
   expect(fixture.rows.HydrationLog).toHaveLength(2);
   expect(screen.getByText(/Minus adjusts this display only/)).toBeVisible();
   click("One fewer");
-  expect(screen.getByText("1 of 6 glasses")).toBeVisible();
+  expect(screen.getByText("1 of 8 glasses")).toBeVisible();
   expect(fixture.rows.HydrationLog).toHaveLength(2);
-  expect(fixture.create).toHaveBeenCalledTimes(2);
+  expect(fixture.create.mock.calls.filter(([entity]) => entity === "HydrationLog")).toHaveLength(2);
+  await waitFor(() => expect(fixture.rows.DailyCheckins?.[0]).toMatchObject({ user_id: "owner", date: day, hydration_glasses: 2 }));
+});
+
+it("shows the chosen target, counts hydrating drinks and refreshes only this owner and day", async () => {
+  fixture.rows.UserProfile = [{ id: "profile", user_id: "owner", hydration_target_ml: 1800 }];
+  fixture.rows.NutritionProfile = [{ id: "nut", user_id: "owner", hydration_target_ml: 1500 }];
+  const entry = { user_id: "owner", day_key: day };
+  fixture.rows.HydrationLog = [{ ...entry, id: "glass", amount_ml: 250 }];
+  fixture.rows.MealLog = [{ ...entry, id: "meal", raw_text: "An apple" }];
+  fixture.rows.DrinkLog = [
+    { ...entry, id: "tea", drink_type: "tea", amount_ml: 240 },
+    { ...entry, id: "wine", drink_type: "alcohol", amount_ml: 250 },
+    { ...entry, id: "foreign", user_id: "other", drink_type: "water", amount_ml: 500 },
+  ];
+  await show();
+  expect(await screen.findByText("1.96 of 6 glasses")).toBeVisible();
+  fixture.rows.DrinkLog.push({ ...entry, id: "coffee", drink_type: "coffee", amount_ml: 240 });
+  const notify = (ownerId, date) => window.dispatchEvent(new CustomEvent("femwell:meal-logged", {
+    detail: { ownerId, day: date },
+  }));
+  await act(async () => { notify("other", day); notify("owner", "2020-01-01"); });
+  expect(screen.getByText("1.96 of 6 glasses")).toBeVisible();
+  await act(async () => notify("owner", day));
+  expect(await screen.findByText("2.92 of 6 glasses")).toBeVisible();
+  click("Add a glass");
+  await screen.findByText("3.92 of 6 glasses");
+  await waitFor(() => expect(fixture.rows.DailyCheckins?.[0]?.hydration_glasses).toBe(3.92));
+  expect(fixture.rows.HydrationLog).toHaveLength(2);
 });
 
 const fullPage = () => Array.from({ length: 50 }, (_, index) => ({
@@ -207,7 +273,7 @@ it("rejects overlapping pages instead of reporting completion from repeated rows
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
 
-it.each(["MealLog", "HydrationLog"])("shows retry instead of a false empty state when %s fails", async entity => {
+it.each(["MealLog", "HydrationLog", "DrinkLog"])("shows retry instead of a false empty state when %s fails", async entity => {
   const read = fixture.filter.getMockImplementation();
   let offline = true;
   fixture.filter.mockImplementation(async (...args) => {

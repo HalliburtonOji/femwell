@@ -174,6 +174,10 @@ export function renderBodyBlocks(body) {
   return blocks;
 }
 
+function rejectedReceipt(row) {
+  return row?.error || row?.failed || row?.partial || row?.success === false || row?.ok === false;
+}
+
 export default function LifestyleDetail() {
   const location = useLocation();
   const ids = new URLSearchParams(location.search).getAll("id");
@@ -193,16 +197,23 @@ function Detail({ id }) {
   const ideasReturn = urlParams.get("from") === "ideas-good" && (ideasRoom
     ? new URLSearchParams({room: ideasRoom, topic: urlParams.get("topic") || "all"})
     : ["few", "fifteen", "evening"].includes(ideasBand) && new URLSearchParams({band: ideasBand}));
-  const originSection = urlParams.get("return_section") === "yours" ? "yours" : "read";
+  const [item, setItem] = useState(null);
+  const mediaType = String(item?.media_type || item?.content_type || "").toUpperCase();
+  const isVideo = mediaType === "VIDEO";
+  const isAudio = !isVideo && Boolean(item?.audio_url || ["AUDIO", "PODCAST"].includes(mediaType));
+  const requestedSection = urlParams.get("return_section");
+  const originSection = ["read", "listen", "yours"].includes(requestedSection)
+    ? requestedSection : isAudio || isVideo ? "listen" : "read";
   const savedTab = urlParams.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(urlParams.get("saved_tab")) ? urlParams.get("saved_tab") : null;
   const savedOrigin = fromLifestyleMain ? "lifestyle-main" : urlParams.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
-  const mediaReturn = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
+  const watchContext = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
+  const mediaReturn = !savedTab && watchContext;
+  const savedSource = watchContext ? ["watch-listen", String(watchContext)].filter(Boolean).join("&") : savedOrigin;
   const backTo = ideasReturn ? `/CalmLifestyleDemo?section=good&${ideasReturn}`
     : mediaReturn ? `/WatchListen?${mediaReturn}`
-    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}`
-    : fromToday ? "/Today" : fromLifestyleMain ? `/Lifestyle?section=${originSection}` : "/Lifestyle?section=read";
+    : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedSource}`
+    : fromToday ? "/Today" : `/Lifestyle?section=${originSection}`;
 
-  const [item, setItem] = useState(null);
   const [sourceOwner, setSourceOwner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fullBody, setFullBody] = useState("");
@@ -378,7 +389,17 @@ function Detail({ id }) {
       const removedSavedRecordIds=acknowledgedRemovals.current;
       let confirmedWriteId=null;
       if(field==="saved_item_ids" && !target){
-        for(const row of physical){await assertOwner();await withTimeout(base44.entities.SavedItems.delete(row.id));removedSavedRecordIds.add(row.id);}
+        for (const row of physical) {
+          await assertOwner();
+          const receipt = await withTimeout(base44.entities.SavedItems.delete(row.id));
+          if (rejectedReceipt(receipt) || (receipt?.id != null && receipt.id !== row.id) ||
+              (receipt?.user_id != null && receipt.user_id !== ownerId) ||
+              (receipt?.item_id != null && receipt.item_id !== itemId) ||
+              (receipt?.item_type != null && receipt.item_type !== "LIFESTYLE")) {
+            throw new Error("Keep removal not confirmed");
+          }
+          removedSavedRecordIds.add(row.id);
+        }
         // Read back deletion and the latest canonical profile before updating its array.
         ({profile,physical}=await withTimeout(readFindAuthority(ownerId,itemId,assertOwner), 12000, "Keeps and likes"));
         if(physical.length)throw new Error("Keep removal not confirmed");
@@ -390,14 +411,19 @@ function Detail({ id }) {
         const row=profile
           ? await withTimeout(base44.entities.UserProfile.update(profile.id,{[field]:value}))
           : await withTimeout(base44.entities.UserProfile.create({user_id:ownerId,user_email:viewer.email,[field]:value}));
-        const matches=row=>row?.id && row.user_id===ownerId && (!profile || row.id===profile.id) && Array.isArray(row[field]) && JSON.stringify(row[field])===JSON.stringify(value);
-        if(row?.error || row?.success === false || row?.ok === false)throw new Error("Change not confirmed");
+        const matches = entry => !rejectedReceipt(entry) && entry?.id === row.id && entry.user_id === ownerId &&
+          Array.isArray(entry[field]) && JSON.stringify(entry[field]) === JSON.stringify(value);
+        if (rejectedReceipt(row) || typeof row?.id !== "string" || !row.id.trim() ||
+            (profile && row.id !== profile.id) || (row.user_id != null && row.user_id !== ownerId) ||
+            (row[field] !== undefined && (!Array.isArray(row[field]) || JSON.stringify(row[field]) !== JSON.stringify(value)))) {
+          throw new Error("Change not confirmed");
+        }
         if(!matches(row)){
-          if(!row?.id || (profile && row.id!==profile.id) || (row.user_id && row.user_id!==ownerId))throw new Error("Wrong acknowledgement");
           await assertOwner();
           const rows=await withTimeout(base44.entities.UserProfile.filter({user_id:ownerId,id:row.id}));
-          const accepted=Array.isArray(rows) ? rows.find(entry=>entry.id===row.id && matches(entry)) : null;
-          if(!accepted)throw new Error("Change not confirmed");
+          if (!Array.isArray(rows) || rejectedReceipt(rows) || rows.length !== 1 || !matches(rows[0])) {
+            throw new Error("Change not confirmed");
+          }
         }
         confirmedWriteId=row.id;
       }
@@ -480,9 +506,6 @@ function Detail({ id }) {
   }
 
   const isFemwell = FEMWELL_GENERATED_PROVIDERS.has(item.provider);
-  const mediaType = String(item.media_type || item.content_type || "").toUpperCase();
-  const isVideo = mediaType === "VIDEO";
-  const isAudio = !isVideo && Boolean(item.audio_url || ["AUDIO", "PODCAST"].includes(mediaType));
   const videoId = isVideo ? youtubeId(item) : null;
   const youtubeEmbedUrl = videoId
     ? `https://www.youtube-nocookie.com/embed/${videoId}?enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}&playsinline=1`
@@ -1139,7 +1162,7 @@ function Detail({ id }) {
                 return (
                   <Link
                     key={r.id}
-                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain ? `&from=lifestyle-main${originSection === "yours" ? "&return_section=yours" : ""}` : ""}`}
+                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedSource}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain || originSection === "listen" ? `&from=lifestyle-main${originSection !== "read" ? "&return_section=" + originSection : ""}` : ""}`}
                     state={location.state?.lifestyleSource ? {
                       lifestyleSource: location.state.lifestyleSource,
                       lifestyleSteps: (location.state.lifestyleSteps ?? 1) + 1,

@@ -24,7 +24,7 @@
 import { lazy, memo, Suspense, useMemo, useState, useEffect, useRef } from "react";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { withTimeout } from "@/utils/safeEntity";
-import { changeEntry, createEntry } from "@/components/journal/journalWrites";
+import { changeEntry, createEntry, validJournalAccount, validJournalRows } from "@/components/journal/journalWrites";
 import JournalDialog from "@/components/journal/JournalDialog";
 import { base44 } from "@/api/base44Client";
 import JournalPeer, { useJournalPeer } from "@/components/journal/JournalPeer";
@@ -244,21 +244,21 @@ export default function JournalHub() {
     (async () => {
       try {
         const account = await withTimeout(base44.auth.me(), 3500, "Account");
-        if (!account?.id || cancelled) return;
+        if (!validJournalAccount(account) || cancelled) return;
         const [data, profiles] = await Promise.allSettled([
           withTimeout(base44.entities.JournalEntries.filter({ user_id: account.id }, "-created_date", 200), 5000, "Journal"),
           withTimeout(base44.entities.UserProfile.filter({ user_id: account.id }), 5000, "Profile"),
         ]);
         if (cancelled) return;
         const verified = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
-        if (cancelled || verified?.id !== account.id) return;
+        if (cancelled || !validJournalAccount(verified) || verified.id !== account.id) return;
         setUser(account);
-        const validEntries = Array.isArray(data.value);
-        const validProfiles = Array.isArray(profiles.value);
+        const validEntries = validJournalRows(data.value, account.id, 200);
+        const validProfiles = validJournalRows(profiles.value, account.id, Infinity);
         setEntryError(!validEntries);
         setProfileError(!validProfiles);
-        setEntries(validEntries ? data.value.filter(entry => entry?.id && entry.user_id === account.id) : []);
-        setProfile(validProfiles ? pickProfile(profiles.value.filter(row => row?.user_id === account.id)) : null);
+        setEntries(validEntries ? data.value : []);
+        setProfile(validProfiles ? pickProfile(profiles.value) : null);
       } catch {
         if (!cancelled) setUser(null);
       } finally {

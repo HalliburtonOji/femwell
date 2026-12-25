@@ -1,4 +1,5 @@
 import React from "react";
+import { format } from "date-fns";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import UnifiedTabLogger from "./UnifiedTabLogger";
@@ -10,7 +11,7 @@ import CheckinModal from "./today/CheckinModal";
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
   checkin: vi.fn(), readCheckin: vi.fn(), updateCheckin: vi.fn(), ownerId: "owner",
-  med: vi.fn(), journal: vi.fn(), task: vi.fn(), water: vi.fn(),
+  med: vi.fn(), journal: vi.fn(), task: vi.fn(), water: vi.fn(), habitCreate: vi.fn(), habitUpdate: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.ownerId } }) }));
 vi.mock("@/api/base44Client", () => ({ base44: {
@@ -31,7 +32,7 @@ vi.mock("@/api/base44Client", () => ({ base44: {
     MedicationLogs: { filter: api.filter, create: api.med },
     JournalEntries: { filter: api.filter, create: api.journal },
     PersonalTasks: { filter: api.filter, create: api.task },
-    HabitLogs: { filter: api.filter },
+    HabitLogs: { filter: api.filter, update: api.habitUpdate, create: api.habitCreate },
     CycleEvents: { filter: api.filter, create: api.create },
   },
   functions: { invoke: vi.fn(async () => ({})) },
@@ -61,6 +62,23 @@ beforeEach(() => {
 afterEach(() => {
   act(() => closeLogger());
   vi.restoreAllMocks();
+});
+
+it("shows afternoon rituals and waits for exact readback before marking a completion", async () => {
+  const date = format(new Date(), "yyyy-MM-dd");
+  const entry = { user_id: "owner", id: "ritual", date, habit_name: "Tea", time_of_day: "afternoon", is_completed: false };
+  api.filter.mockImplementation(async query => query.id === entry.id || Object.keys(query).length === 1 ? [entry] : []);
+  api.habitUpdate.mockResolvedValue({ ...entry, completed: true, is_completed: true });
+  act(() => openLogger());
+  fireEvent.click(await screen.findByRole("button", { name: "Rituals" }));
+  const button = (await screen.findByText("Tea", { selector: "span" })).closest("button");
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(button).toHaveAttribute("aria-pressed", "false");
+  api.habitUpdate.mockImplementation(async (_, patch) => Object.assign(entry, patch));
+  fireEvent.click(button);
+  await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+  expect(api.habitUpdate).toHaveBeenCalledTimes(2);
 });
 
 it.each([["pregnancy", "pregnant-t1"], ["menopause", "menopause"]])(
@@ -250,9 +268,10 @@ it("consumes Escape, cancels without a save and resets the next invocation", () 
 
 it("uses the selected day for meal totals, drinks and meal writes", async () => {
   open("meal");
-  await waitFor(() => expect(api.filter).toHaveBeenCalledWith({ user_id: "owner", day_key: day }));
+  await waitFor(() => expect(api.filter).toHaveBeenCalledWith({ user_id: "owner", day_key: day }, "-logged_at", 500));
   click("Log Water");
-  await waitFor(() => expect(api.drink).toHaveBeenCalledWith(expect.objectContaining({ day_key: day })));
+  await waitFor(() => expect(api.water).toHaveBeenCalledWith(expect.objectContaining({ day_key: day, amount_ml: 250 })));
+  expect(api.drink).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Toast" } });
   click("Log meal");
   await waitFor(() => expect(getLoggerState().open).toBe(false));
@@ -261,7 +280,7 @@ it("uses the selected day for meal totals, drinks and meal writes", async () => 
 });
 
 it.each([false, true])("keeps Nourish manual logging independent of AI consent %s", async consent_ai_processing => {
-  api.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing }]);
+  api.filter.mockImplementation(async query => query.day_key ? [] : [{ id: "profile", user_id: "owner", consent_ai_processing }]);
   act(() => openLogger());
   fireEvent.click(await screen.findByRole("button", { name: "Nourish" }));
   const text = await screen.findByPlaceholderText("What did you eat? Describe naturally…");
@@ -315,6 +334,40 @@ it("records a start only when explicitly selected, with the chosen flow", async 
   expect(api.create).toHaveBeenCalledExactlyOnceWith({
     user_id: "owner", date: entry.date, type: "PeriodStart", flow_level: "light",
   });
+});
+
+it("loads the current check-in and preserves existing tags when logging a new one", async () => {
+  const record = { id: "day", date: format(new Date(), "yyyy-MM-dd"), user_id: "owner",
+    mood_tags: ["Calm"], symptoms: ["Cramps", "Bloating"], bloating: 5, sleep_hours: 6.5 };
+  api.readCheckin.mockResolvedValue([record]);
+  api.updateCheckin.mockImplementation(async (_, fields) => Object.assign(record, fields));
+  act(() => openLogger());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Calm" })).toHaveAttribute("aria-pressed", "true"));
+  click("Happy");
+  await waitFor(() => expect(record.mood_tags).toEqual(["Calm", "Happy"]));
+  click("Body");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cramps" })).toHaveAttribute("aria-pressed", "true"));
+  click("Headache");
+  await waitFor(() => expect(record.symptoms).toEqual(["Cramps", "Bloating", "Headache"]));
+  expect(record.bloating).toBe(5);
+  expect(record.sleep_hours).toBe(6.5);
+  expect(record.headache).toBe(3);
+});
+
+it("restores the latest queued tags and merges a later tap before reconnecting", async () => {
+  const date = format(new Date(), "yyyy-MM-dd");
+  const record = { user_id: "owner", id: "day", date, mood_tags: ["Calm"] };
+  api.readCheckin.mockResolvedValue([record]);
+  api.updateCheckin.mockRejectedValueOnce(new Error("offline"));
+  act(() => openLogger());
+  await act(async () => click("Happy"));
+  act(() => closeLogger());
+  act(() => openLogger());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Happy" })).toHaveAttribute("aria-pressed", "true"));
+  await act(async () => click("Energetic"));
+  const entries = JSON.parse(localStorage.getItem("femwell_pending_queue"));
+  expect(entries.at(-1).data.patch.mood_tags).toEqual(["Calm", "Happy", "Energetic"]);
+  expect(api.updateCheckin).toHaveBeenCalledOnce();
 });
 
 it("serialises rapid taps into one daily row and confirms each change before the pulse", async () => {
@@ -459,22 +512,95 @@ it("does not announce a queued save when the device refuses storage", async () =
 });
 
 it("keeps a failed medication draft and only marks a confirmed medication taken", async () => {
+  const records = [];
+  api.filter.mockImplementation(async query => records.filter(row => Object.entries(query).every(([key, value]) => row[key] === value)));
   api.med.mockRejectedValueOnce(new Error("offline"));
   act(() => openLogger());
   click("Health");
+  await screen.findByText("Vitamin D");
   click("Add medication");
   fireEvent.change(screen.getByPlaceholderText("Med name"), { target: { value: "Test entry" } });
   await act(async () => click("Save"));
   expect(screen.getByPlaceholderText("Med name")).toHaveValue("Test entry");
   expect(screen.queryByText("Test entry added")).toBeNull();
-  api.med.mockImplementation(async data => ({ ...data, id: "med" }));
+  api.med.mockImplementation(async data => {
+    const row = { ...data, id: "med-" + records.length };
+    records.push(row);
+    return row;
+  });
+  click("Try again");
+  await screen.findByText("Vitamin D");
   await act(async () => click("Save"));
   expect(screen.getByText("Test entry added")).toBeVisible();
   api.med.mockResolvedValueOnce({ id: "med", user_id: "other" });
   await act(async () => fireEvent.click(screen.getByText("Vitamin D")));
   expect(screen.queryByText("Taken")).toBeNull();
+  click("Try again");
+  await screen.findByText("Vitamin D");
   await act(async () => fireEvent.click(screen.getByText("Vitamin D")));
-  expect(screen.getByText("Taken")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Vitamin D").closest("button")).toHaveAttribute("aria-pressed", "true"));
+});
+
+it("restores a note closed before autosave without submitting it on reopen", async () => {
+  act(() => openLogger());
+  click("Mind & Life");
+  click("Gratitude");
+  fireEvent.change(screen.getByPlaceholderText("Write freely…"), { target: { value: "My quiet moment" } });
+  click("Close sheet");
+  act(() => openLogger());
+  click("Mind & Life");
+  expect(await screen.findByDisplayValue("My quiet moment")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Gratitude" })).toHaveAttribute("aria-pressed", "true");
+  expect(api.journal).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toContain("My quiet moment");
+  expect(JSON.stringify(sessionStorage)).not.toContain("My quiet moment");
+  api.journal.mockImplementation(async data => {
+    const row = { ...data, id: "note" };
+    api.filter.mockImplementation(async query => query.id === row.id ? [row] : []);
+    return row;
+  });
+  click("Save note");
+  await screen.findByText("Journal saved");
+  expect(api.journal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    user_id: "owner", text: "My quiet moment", tags: ["gratitude"],
+  }));
+  click("Close sheet");
+  act(() => openLogger());
+  click("Mind & Life");
+  expect(screen.getByPlaceholderText("Write freely…")).toHaveValue("");
+});
+
+it("stops a note waiting for account verification when the sheet closes", async () => {
+  act(() => openLogger());
+  click("Mind & Life");
+  let release;
+  const verification = new Promise(resolve => { release = resolve; });
+  api.me.mockReturnValue(verification);
+  const count = api.me.mock.calls.length;
+  fireEvent.change(screen.getByPlaceholderText("Write freely…"), { target: { value: "A note" } });
+  click("Save note");
+  await waitFor(() => expect(api.me.mock.calls.length).toBeGreaterThan(count));
+  expect(api.journal).not.toHaveBeenCalled();
+  click("Close sheet");
+  await act(async () => release({ id: "owner" }));
+  expect(api.journal).not.toHaveBeenCalled();
+  act(() => openLogger());
+  click("Mind & Life");
+  expect(await screen.findByDisplayValue("A note")).toBeVisible();
+});
+
+it("never restores a private note under another account", async () => {
+  act(() => openLogger());
+  click("Mind & Life");
+  fireEvent.change(screen.getByPlaceholderText("Write freely…"), { target: { value: "My words" } });
+  click("Close sheet");
+  api.ownerId = "other";
+  api.me.mockResolvedValue({ id: "other" });
+  view.rerender(<UnifiedTabLogger />);
+  act(() => openLogger());
+  click("Mind & Life");
+  expect(screen.getByPlaceholderText("Write freely…")).toHaveValue("");
+  expect(api.journal).not.toHaveBeenCalled();
 });
 
 it("keeps the task and journal drafts when a save fails", async () => {
@@ -492,6 +618,11 @@ it("keeps the task and journal drafts when a save fails", async () => {
   await screen.findByText("We couldn’t confirm this note.", {}, { timeout: 2200 });
   expect(journal).toHaveValue("Today");
   expect(screen.queryByText("Journal saved")).toBeNull();
+  click("Close sheet");
+  act(() => openLogger());
+  click("Mind & Life");
+  expect(await screen.findByDisplayValue("Today")).toBeVisible();
+  expect(api.journal).toHaveBeenCalledOnce();
 });
 
 it("increments water only for a confirmed receipt", async () => {
@@ -504,4 +635,8 @@ it("increments water only for a confirmed receipt", async () => {
   api.water.mockImplementationOnce(async data => ({ ...data, id: "water" }));
   await act(async () => fireEvent.click(plus));
   expect(screen.getByText("Water — 1 of 8 glasses")).toBeVisible();
+  click("Reduce displayed glasses only");
+  expect(screen.getByText("Display only. Your log still shows 250 ml.")).toBeVisible();
+  expect(screen.getByText("Water — 0 of 8 glasses")).toBeVisible();
+  expect(api.water).toHaveBeenCalledTimes(2);
 });

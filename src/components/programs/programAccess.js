@@ -4,6 +4,8 @@ import { withTimeout } from "@/utils/safeEntity";
 const pageSize = 100;
 const publicEntities = new Set(["Programs", "ProgramDays", "ProgramTasks", "ContentItems"]);
 const writes = new Map();
+export const failedProgramRecord = row => row?.error || row?.partial || row?.failed ||
+  row?.truncated || row?.ok === false || row?.success === false;
 const writable = new Set([
   "started_at", "current_day", "status", "completed_at", "is_saved", "reminder_time",
   "last_activity_date", "streak_count", "last_milestone_shown", "milestones_reached",
@@ -12,7 +14,7 @@ const writable = new Set([
 export async function requireProgramOwner(userId) {
   if (!userId) throw new Error("Account required");
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (account?.id !== userId) throw new Error("Account changed");
+  if (account?.id !== userId || failedProgramRecord(account)) throw new Error("Account changed");
   return account;
 }
 
@@ -32,9 +34,13 @@ export async function readProgramRows(entityName, query, sort = "-created_date")
       base44.entities[entityName].filter(query, sort, pageSize, rows.length),
       6000, "Programme read",
     );
-    if (!Array.isArray(page) || page.length > pageSize) throw new Error("Programme read failed");
+    if (!Array.isArray(page) || page.length > pageSize || failedProgramRecord(page) ||
+        (page.length < pageSize && (page.has_more || page.hasMore || page.total > rows.length + page.length))) {
+      throw new Error("Programme read failed");
+    }
     for (const row of page) {
-      if (!row?.id || seen.has(row.id) || entries.some(([field, value]) => row[field] !== value)) {
+      if (!row?.id || failedProgramRecord(row) || seen.has(row.id) ||
+          entries.some(([field, value]) => row[field] !== value)) {
         throw new Error("Programme records changed");
       }
       seen.add(row.id);
@@ -51,7 +57,9 @@ export function programMembership(rows, userId, program) {
   if (!userId || !program?.id || !program.program_key) throw new Error("Invalid programme");
   const matches = rows.filter(row => row.program_id === program.id);
   const row = matches[0];
-  if (matches.length > 1 || (row && (!row.id || row.user_id !== userId ||
+  if (matches.length > 1 || (row && (!row.id || row.user_id !== userId || failedProgramRecord(row) ||
+      (row.current_day != null && (!Number.isSafeInteger(row.current_day) || row.current_day < 1)) ||
+      (row.status != null && !["paused", "active", "completed"].includes(row.status)) ||
       (row.program_key && row.program_key !== program.program_key)))) {
     throw new Error("Programme membership mismatch");
   }
@@ -84,13 +92,14 @@ async function persist(userId, program, original, patch) {
   const action = before
     ? entity.update(before.id, patch)
     : entity.create({ ...patch, ...query, program_key: program.program_key });
-  const receipt = await withTimeout(action, 6000, "Programme save");
+  const receipt = await action;
   const after = await read();
-  if (!after || after.id !== receipt?.id || (before && after.id !== before.id) ||
+  if (!after || failedProgramRecord(receipt) || after.id !== receipt?.id || (before && after.id !== before.id) ||
       receipt.user_id !== userId || receipt.program_id !== program.id ||
       (receipt.program_key && receipt.program_key !== program.program_key) ||
       (!before && after.program_key !== program.program_key) ||
-      fields.some(field => !sameValue(after[field], patch[field]))) {
+      fields.some(field => !sameValue(after[field], patch[field]) ||
+        (Object.hasOwn(receipt, field) && !sameValue(receipt[field], patch[field])))) {
     throw new Error("Programme save unconfirmed");
   }
   return after;
@@ -107,11 +116,10 @@ export async function saveProgramme(userId, program, original, patch) {
   }
   const key = JSON.stringify([userId, program.id]);
   const previous = writes.get(key) || Promise.resolve();
-  const pending = previous.catch(() => {}).then(() => persist(userId, program, original, patch));
+  const pending = previous.catch(() => {}).then(() => persist(userId, program, original, patch))
+    .finally(() => { if (writes.get(key) === pending) writes.delete(key); });
   writes.set(key, pending);
-  try {
-    return await pending;
-  } finally {
-    if (writes.get(key) === pending) writes.delete(key);
-  }
+  // A timed-out response may still commit. Keep the underlying request in
+  // the queue so a retry reads that result before trying to enrol again.
+  return withTimeout(pending, 18000, "Programme save");
 }

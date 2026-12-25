@@ -11,6 +11,11 @@ it('keeps the owner delimiter unambiguous without changing existing safe keys', 
   expect(articlePositionKey('reader_', 'article')).not.toBe(articlePositionKey('reader', '_article'));
 });
 
+it.each(['failed', 'partial'])('rejects an explicitly %s owner response even with the same ID', async flag => {
+  api.me.mockResolvedValue({ id: 'reader', [flag]: true });
+  await expect(readOwnedPlace('reader', 'article', 'rev')).rejects.toThrow('Account changed');
+  expect(api.filter).not.toHaveBeenCalled();
+});
 it('checks the owner after a delayed exact read before writing a new place', async () => {
   api.me.mockResolvedValueOnce({ id:'reader' }).mockResolvedValueOnce({ id:'other' });
   await expect(writeOwnedPlace({ owner:'reader', itemId:'article', revision:'rev', paragraphIndex:2 })).rejects.toThrow('Account changed');

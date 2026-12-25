@@ -354,12 +354,12 @@ function SegmentHeader({ title, sub, active, accent = T.gold }) {
 }
 
 // ── §6.7.6 QUICK-ACTION POPUP — edit a single field in place without a full page ─────────────────────
-function ProfileEditPopup({ cfg, onClose, opener }) {
+function ProfileEditPopup({ cfg, onClose, opener, visible }) {
   const [val, setVal] = useState(cfg?.value ?? "");
   const [savingEdit, setSavingEdit] = useState(false);
   const lock = useRef(false);
   const [saveError, setSaveError] = useState("");
-  if (!cfg) return null;
+  if (!cfg || !visible) return null;
   const arr = Array.isArray(val) ? val : [];
   const saveEdit = async (nextValue) => {
     if (lock.current) return;
@@ -429,7 +429,7 @@ function ProfileEditPopup({ cfg, onClose, opener }) {
   );
 }
 
-export default function ProfileClipboardDemo({ routeActive = true }) {
+export default function ProfileClipboardDemo({ routeActive = true, startupProfiles }) {
   const { user } = useAuth();
   const [attempt, setAttempt] = useState(0);
   const [visitedOwner, setVisitedOwner] = useState(routeActive ? user?.id : null);
@@ -439,10 +439,11 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
   if (!routeActive && (!user?.id || visitedOwner !== user.id)) return null;
   if (!user?.id) return <p role="status">Sign in to open your profile.</p>;
   return <ProfileBoard key={JSON.stringify([user.id, attempt])} ownerId={user.id} routeActive={routeActive}
-    reset={() => setAttempt(value => value + 1)} />;
+    startupProfiles={attempt === 0 ? startupProfiles : undefined} reset={() => setAttempt(value => value + 1)} />;
 }
 
-function ProfileBoard({ ownerId, routeActive, reset }) {
+function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
+  const initialProfile = useRef(startupProfiles);
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -493,8 +494,14 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
     const current = ++request.current;
     let rows;
     try {
-      const result = await withTimeout(readProfileRows(account.id), 8500, "Profile");
+      const startup = initialProfile.current;
+      initialProfile.current = undefined;
+      const result = await withTimeout(startup?.() || readProfileRows(account.id), 8500, "Profile");
       rows = ownedRows(result, account.id);
+      if (result.error || result.failed || result.partial || result.ok === false || result.success === false ||
+          new Set(rows.map(row => row.id)).size !== rows.length || rows.some(row =>
+            typeof row.id !== "string" || !row.id.trim() || row.error || row.failed || row.partial ||
+            row.ok === false || row.success === false)) rows = null;
     } catch {
       rows = null;
     }
@@ -570,13 +577,27 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
 
   const refreshOnReturn = useRef(false);
   const restoreFocus = useRef(false);
+  const restoredAccount = useRef(false);
   useEffect(() => {
     const invalidate = () => { if (!routeActive) refreshOnReturn.current = true; };
+    const restored = event => {
+      if (event.detail?.owner !== ownerId) return;
+      refreshOnReturn.current = true;
+      if (routeActive) {
+        restoredAccount.current = true;
+        setNeedsVerification(true);
+      }
+    };
     window.addEventListener("femwell:profile-updated", invalidate);
-    return () => window.removeEventListener("femwell:profile-updated", invalidate);
-  }, [routeActive]);
+    window.addEventListener("fw_account_resumed", restored);
+    return () => {
+      window.removeEventListener("femwell:profile-updated", invalidate);
+      window.removeEventListener("fw_account_resumed", restored);
+    };
+  }, [ownerId, routeActive]);
   useLayoutEffect(() => {
     if (routeActive) return;
+    restoredAccount.current = false;
     setNeedsVerification(true);
     setShowDataExportModal(false);
     setShowDataDeleteModal(false);
@@ -591,15 +612,17 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   useEffect(() => {
     if (!routeActive || !needsVerification || !user || loading) return;
     let active = true;
-    settingsAccount(ownerId).then(async () => {
+    const checked = restoredAccount.current ? Promise.resolve() : settingsAccount(ownerId);
+    restoredAccount.current = false;
+    checked.then(async () => {
       if (!active) return;
       if (refreshOnReturn.current) {
         setPreferences(undefined);
         await read(user);
         if (!active) return;
         refreshOnReturn.current = false;
-        restoreFocus.current = true;
       }
+      restoreFocus.current = true;
       setNeedsVerification(false);
     }).catch(() => {
       if (active) {
@@ -613,11 +636,15 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   useEffect(() => {
     if (!verifiedActive || !user || !restoreFocus.current) return;
     restoreFocus.current = false;
-    if (navigation === "POP" && lastLink.current?.key === location.key) {
-      const element = lastLink.current.element;
-      requestAnimationFrame(() => element?.focus({ preventScroll: true }));
-    }
+    const opener = lastLink.current;
     lastLink.current = null;
+    if (navigation !== "POP" || opener?.key !== location.key) return;
+    const frame = requestAnimationFrame(() => {
+      if (!opener.element?.isConnected || opener.element.closest("[inert]") || document.activeElement !== document.body) return;
+      if (opener.center) opener.element.scrollIntoView?.({ block: "center", behavior: "instant" });
+      opener.element.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [verifiedActive, location.key, navigation, user]);
 
   const saveProfilePatch = async (patch, mirror = false) => {
@@ -719,8 +746,11 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       const link = event.target.closest("a");
       const button = event.target.closest("button");
       if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
-      if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
-        lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link };
+      if (link && /\/(Settings|CycleSettings|Onboarding|SkinHair|Deals|Events)$/i.test(link.pathname)
+        && !event.defaultPrevented && event.button === 0
+        && !event.metaKey && !event.altKey && !event.shiftKey && !event.ctrlKey) {
+        lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link,
+          center: link.hash === "#account-deletion" };
       }
     }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip", visibility: verifiedActive ? undefined : "hidden" }}>
       <style>{floraKeyframes}{CLEAN_CSS}{PROFILE_CSS}</style>
@@ -780,7 +810,7 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
               <ProfileTile full Icon={Sparkles} label="Plan" value={profile?.plan ? `${profile.plan} Plan` : "Free Plan"} sub="Tap to see what's in the upgrade" accent={T.gold} onClick={() => navigate(createPageUrl("Upgrade"))} />
               <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} disabled={!profile || saving} />
               <ProfileTile Icon={ChevronRight} label="Data export" value="See options" sub="Choose what to download" accent={T.blush} onClick={() => setShowDataExportModal(true)} />
-              <ProfileTile full danger Icon={Shield} label="Delete my data" value="See how to request it" accent={T.crimson} onClick={() => setShowDataDeleteModal(true)} />
+              <ProfileTile full danger Icon={Shield} label="Delete my data" value="Review options" accent={T.crimson} onClick={() => setShowDataDeleteModal(true)} />
             </div>
           </Clipboard>
         </ClipboardSlider>
@@ -848,7 +878,7 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       )}
 
       {/* quick-edit popup */}
-      {verifiedActive && editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
+      {editing && <ProfileEditPopup cfg={editing} visible={verifiedActive} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
 
       {/* preserved data export / delete modals */}
       {verifiedActive && <ProfileDataModals

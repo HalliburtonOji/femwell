@@ -19,7 +19,7 @@ export function articlePositionKey(owner, itemId) {
 
 export async function verifyReadingOwner(owner) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, 'Reading account');
-  if (!owner || account?.id !== owner) throw new Error('Account changed');
+  if (typeof owner !== 'string' || !owner.trim() || account?.id !== owner || failed(account)) throw new Error('Account changed');
 }
 
 function failed(value) {
@@ -28,7 +28,7 @@ function failed(value) {
 
 async function readRows(query, limit) {
   const rows = await withTimeout(base44.entities.LifestyleReadingPlace.filter(query, '-updated_date', limit), 6000, 'Reading places');
-  if (!Array.isArray(rows) || failed(rows) || rows.some(failed)) throw new Error('Reading places unavailable');
+  if (!Array.isArray(rows) || rows.length > limit || failed(rows) || rows.some(failed)) throw new Error('Reading places unavailable');
   return rows;
 }
 

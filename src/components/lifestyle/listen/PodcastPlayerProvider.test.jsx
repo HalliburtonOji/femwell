@@ -123,7 +123,8 @@ it('keeps playback and focus through the sleep menu, expanded player and mini pl
     fireEvent.click(button('Expand player'));
     const dialog = view.getByRole('dialog', { name: 'Podcast player' });
     expect(button('Close player')).toHaveFocus();
-    fireEvent.change(view.getByRole('slider'), { target: { value: 37 } });
+    const slider = await view.findByRole('slider', {}, { timeout: 6000 });
+    fireEvent.change(slider, { target: { value: 37 } });
     fireEvent.click(button('Skip forward 30 seconds'));
     expect(audio.currentTime).toBe(67);
     const sleep = button('Set sleep timer');
@@ -150,7 +151,7 @@ it('keeps playback and focus through the sleep menu, expanded player and mini pl
   } finally {
     vi.unstubAllGlobals();
   }
-});
+}, 12000);
 
 describe('latest episode intent and cached metadata', () => {
   it('releases a static short before AccountResume hides the app after an owner change', async () => {

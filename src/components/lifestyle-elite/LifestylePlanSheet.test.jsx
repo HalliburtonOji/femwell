@@ -110,6 +110,22 @@ it('rechecks an unconfirmed created id instead of creating a duplicate on Retry'
   expect(await screen.findByRole('heading',{name:'It’s in your planner'})).toBeVisible();
   expect(api.create).toHaveBeenCalledTimes(1);expect(api.filter).toHaveBeenLastCalledWith({id:'uncertain',user_id:'owner'},undefined,2);
 });
+it.each(['partial', 'failed', 'changed'])('does not confirm an incomplete or altered plan on %s readback', async flag => {
+  const request = { title: 'Tea', ref: 'joy:tea' };
+  api.filter.mockImplementationOnce(async () => {
+    const saved = await api.create.mock.results[0].value;
+    if (flag === 'partial') return Object.assign([saved], { partial: true });
+    if (flag === 'failed') return [{ ...saved, failed: true }];
+    return [{ ...saved, repeat: 'weekly' }];
+  });
+  render(<LifestylePlanSheet ownerId="owner" request={request} onFinish={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Save plan' }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Open planner' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry remaining plans' }));
+  expect(await screen.findByRole('link', { name: 'Open planner' })).toBeVisible();
+  expect(api.create).toHaveBeenCalledTimes(1);
+});
 it('does not confirm a read-back record with the wrong created id',async()=>{
   let payload;api.create.mockImplementation(async row=>{payload=row;return {id:'created-id'};});
   api.filter.mockImplementation(async()=>[{...payload,id:'different-id'}]);

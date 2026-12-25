@@ -23,7 +23,7 @@ import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard, ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
 import { cwOf } from "@/components/brand/flora";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { createPageUrl } from "@/utils";
 import { GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { fmtDuration } from "@/utils/duration";
@@ -81,10 +81,9 @@ export default function Becoming() {
   const [items, setItems] = useState([]);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [itemsRevision, setItemsRevision] = useState(0);
-  const [firstName, setFirstName] = useState("");
+  const { ownerId, firstName } = useGoodLifeProfile();
   const [lens, setLens] = useState(LENS[0]);
   const [expanded, setExpanded] = useState(null);
-  const [ownerId, setOwnerId] = useState(null);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
   const saveVersion = useRef(0);
@@ -105,22 +104,7 @@ export default function Becoming() {
     return () => { alive = false; };
   }, [itemsRevision]);
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          if (alive) { ownerRef.current = u.id; setOwnerId(u.id); }
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (alive && nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-        }
-      } catch { /* anon */ }
-    })();
-    return () => { alive = false; };
-  }, []);
+  ownerRef.current = ownerId;
 
   useEffect(() => { expandedRef.current = expanded?.id || null; }, [expanded?.id]);
 

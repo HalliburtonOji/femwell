@@ -371,7 +371,7 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
           <div className="grid gap-4" ref={results} onClickCapture={remember}>
             {visibleItems.map((item) => (
               <div key={item.id} aria-busy={removing === item.id} style={removing === item.id ? { pointerEvents: "none", opacity: 0.7 } : undefined}>
-                {item._href ? <SavedItemCard item={item} onRemove={removeItem} user={user} disabled={!!removing} calm returnToMain={returnToMain} fromPreview={fromPreview} /> : <div className="fw-saved-message" style={{ ...card, padding: 16 }}><h3>{item.title}</h3>{item.preview_text && <p>{item.preview_text}</p>}<p role={item._unavailable?.includes("couldn’t") ? "alert" : undefined}>{item._unavailable || "The original link isn’t available."}</p><div style={{ display: "flex", gap: 16 }}><button onClick={load}>Try again</button><button onClick={() => removeItem(item)} disabled={!!removing}>Remove this save</button></div></div>}
+                {item._href ? <SavedItemCard item={item} onRemove={removeItem} user={user} disabled={!!removing} calm returnToMain={returnToMain} fromPreview={fromPreview} watchParams={watchParams} /> : <div className="fw-saved-message" style={{ ...card, padding: 16 }}><h3>{item.title}</h3>{item.preview_text && <p>{item.preview_text}</p>}<p role={item._unavailable?.includes("couldn’t") ? "alert" : undefined}>{item._unavailable || "The original link isn’t available."}</p><div style={{ display: "flex", gap: 16 }}><button onClick={load}>Try again</button><button onClick={() => removeItem(item)} disabled={!!removing}>Remove this save</button></div></div>}
                 {removing === item.id && <p role="status">Removing this save…</p>}
               </div>
             ))}

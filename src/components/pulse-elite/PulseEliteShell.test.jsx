@@ -7,6 +7,8 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import PulseEliteShell from "./PulseEliteShell";
 import Pulse from "@/pages/Pulse";
+import { loadPulse } from "@/components/pulse/pulseData";
+import { closeLogger, openLogger } from "@/components/loggerState";
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({
@@ -58,6 +60,82 @@ beforeEach(() => {
 });
 
 describe("Pulse reading boundaries", () => {
+  it.each([
+    ["UserProfile", "failed", "profiles"], ["DailyCheckins", "partial", "checkins"],
+    ["SymptomLogs", "truncated", "symptoms"], ["HabitLogs", "failed", "habits"],
+    ["CycleEvents", "partial", "events"], ["MealLog", "has_more", "meals"],
+    ["JournalEntries", "failed", "journals"], ["WeeklyInsights", "partial", "weekly"],
+  ])("rejects flagged %s pages and records", async (name, flag, source) => {
+    const row = item("row", { date: day(0), day_key: day(0), session_date: day(0) });
+    for (const rows of [Object.assign([row], { [flag]: true }), [{ ...row, [flag]: true }]]) {
+      entities[name].filter.mockResolvedValue(rows);
+      expect((await loadPulse(owner.id))[source]).toBeNull();
+    }
+  });
+
+  it("uses one latest check-in per day while retaining distinct habit and symptom observations", async () => {
+    const old = item("earlier", { date: day(1), updated_at: "2026-01-01", mood: 1 });
+    const latest = item("latest", { date: day(1), updated_at: "2026-01-02", mood: 4 });
+    const today = item("today", { date: day(0), mood: 2 });
+    entities.DailyCheckins.filter.mockResolvedValue([latest, old, today, item("future", { date: day(-1) })]);
+    entities.HabitLogs.filter.mockResolvedValue([old, latest]);
+    entities.SymptomLogs.filter.mockResolvedValue([old, latest]);
+    const data = await loadPulse(owner.id);
+    expect(data.checkins).toEqual([latest, today]);
+    expect(data.symptoms).toHaveLength(2);
+    expect(data.habits).toHaveLength(2);
+  });
+
+  it("withholds an incomplete check-in page even when its listed rows look valid", async () => {
+    entities.DailyCheckins.filter.mockResolvedValue(Object.assign([item("check", { date: day(0) })], { total: 2 }));
+    render(page());
+    await screen.findByText(unavailable);
+    expect(screen.queryByText(/1 check-ins this week/)).toBeNull();
+  });
+
+  it("discards a late report after an owned check-in save and ignores foreign events", async () => {
+    let finish;
+    entities.DailyCheckins.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(page());
+    await waitFor(() => expect(entities.DailyCheckins.filter).toHaveBeenCalledOnce());
+    const save = ownerId => window.dispatchEvent(new CustomEvent("femwell:checkin-saved", { detail: { ownerId } }));
+    act(() => save("other"));
+    expect(entities.DailyCheckins.filter).toHaveBeenCalledOnce();
+    act(() => save(owner.id));
+    await screen.findByText("0 reflections · 1 check-ins this week");
+    await act(async () => finish([]));
+    expect(screen.getByText("0 reflections · 1 check-ins this week")).toBeVisible();
+    expect(entities.DailyCheckins.filter).toHaveBeenCalledTimes(2);
+    expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+  });
+
+  it.each(["/Pulse", "/PulseHub"])("keeps failed readings unavailable on %s until retry", async path => {
+    entities.DailyCheckins.filter.mockResolvedValueOnce([{ ...item("check", { date: day(0) }), failed: true }]);
+    render(<MemoryRouter initialEntries={[path]}>{path === "/Pulse" ? <PulseEliteShell /> : <Pulse />}</MemoryRouter>);
+    expect(await screen.findByText(/Some Pulse details couldn/)).toBeVisible();
+    expect(summary()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("button", { name: "Generate smart insight" });
+  });
+
+  it.each(["/Pulse", "/PulseHub"])("refreshes %s after an owned acknowledgement but not on logger cancellation", async path => {
+    render(<MemoryRouter initialEntries={[path]}>{path === "/Pulse" ? <PulseEliteShell /> : <Pulse />}</MemoryRouter>);
+    await screen.findByRole("button", { name: "Generate smart insight" });
+    fireEvent.click(screen.getByRole("button", { name: "6 months" }));
+    fireEvent.click(screen.getByRole("button", { name: "Energy" }));
+    act(() => {
+      openLogger("checkin");
+      closeLogger();
+    });
+    expect(entities.DailyCheckins.filter).toHaveBeenCalledOnce();
+    act(() => window.dispatchEvent(new CustomEvent("femwell:checkin-saved", { detail: { ownerId: owner.id } })));
+    await waitFor(() => expect(entities.DailyCheckins.filter).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Generate smart insight" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "6 months" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Energy" })).toHaveAttribute("aria-pressed", "true");
+    expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+  });
+
   it("opens the Books section from the follicular reading and ignores a malformed cycle date", async () => {
     entities.UserProfile.filter.mockResolvedValue([item("profile", { last_period_start_date: day(7) })]);
     const mounted = render(page());

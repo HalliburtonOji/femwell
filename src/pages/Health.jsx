@@ -28,6 +28,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
+import { useHealthRefresh, withHealthLock } from "@/utils/healthWrites";
+import { confirmProfileEdit } from "@/components/profile/profileData";
+import { computeStreaks } from "@/utils/habitStreaks";
+import { habitCompletedOf, habitNameOf } from "@/components/planner/cycle/habitLogNormalise";
 import { T, Heart as BrandHeart } from "@/components/journal/Editorial";
 import { VineMotifV2, FlowerGlyph, CardFrame, floraKeyframes, cwOf } from "@/components/brand/flora";
 // Canonical signature top (BRAND_IDENTITY §6.8) — the flora hero every page opens with.
@@ -977,9 +981,22 @@ function validNotes(notes) {
   return notes;
 }
 
+function verifiedProfiles(rows, owner) {
+  if (!Array.isArray(rows) || rows.error || rows.partial || rows.failed || rows.ok === false ||
+    rows.success === false || new Set(rows.map(row => row?.id)).size !== rows.length ||
+    rows.some(row => typeof row?.id !== "string" || !row.id.trim() || row.user_id !== owner ||
+      row.error || row.partial || row.failed || row.ok === false || row.success === false)) {
+    throw new Error("Profile unavailable");
+  }
+  const profile = pickProfile(rows);
+  validNotes(profile?.health_notes);
+  return profile;
+}
+
 async function verifyHealthOwner(ownerId) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
-  if (!ownerId || user?.id !== ownerId || user.error || user.ok === false || user.success === false) throw new Error("Account changed");
+  if (!ownerId || user?.id !== ownerId || user.error || user.failed || user.partial ||
+    user.ok === false || user.success === false) throw new Error("Account changed");
   return user;
 }
 
@@ -1023,10 +1040,13 @@ function HealthLetters({ ownerId, restart }) {
   const [expanded, setExpanded] = useState(() => previous?.expanded || {});
   const [profile, setProfile] = useState(null);
   const [retrySources, setRetrySources] = useState(null);
+  const [reload, setReload] = useState(0);
   const [loadStatus, setLoadStatus] = useState("loading");
   const [failedSources, setFailedSources] = useState([]);
   const [verified, setVerified] = useState(false);
   const mounted = useRef(false);
+  const loadRevision = useRef(0);
+  const noteRevision = useRef(0);
   const restore = useRef(previous);
   const [noteError, setNoteError] = useState("");
   const savingNote = useRef(false);
@@ -1051,6 +1071,30 @@ function HealthLetters({ ownerId, restart }) {
   const notesKey = "health_notes_draft:" + ownerId;
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
+  useHealthRefresh(ownerId, sources => {
+    if (!mounted.current) return;
+    if (!verified || loadStatus === "loading") sources = null;
+    loadRevision.current++;
+    if (!sources) {
+      setVerified(false);
+      setProfile(null);
+      setHealthNotes([]);
+      setRecentSymptoms([]);
+      setRecentCheckins([]);
+      setHabits([]);
+      setHydration([]);
+      setGpQuestions([]);
+      setDraftNotes([]);
+      setGpSheetOpen(false);
+      setLoadStatus("loading");
+    }
+    if (sources?.includes("UserProfile")) {
+      setProfile(null);
+      setHealthNotes([]);
+    }
+    setRetrySources(sources ? [...new Set([...failedSources, ...sources])] : null);
+    setReload(n => n + 1);
+  });
   const showToast = useCallback((text) => {
     setToast(text);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1068,11 +1112,14 @@ function HealthLetters({ ownerId, restart }) {
   // verified. A slow source must not hold them back or repeat good reads.
   useEffect(() => {
     let cancelled = false;
+    const revision = loadRevision.current;
+    const notesAtStart = noteRevision.current;
+    const current = () => !cancelled && revision === loadRevision.current;
     setLoadStatus("loading");
     const load = async () => {
       try {
         const user = await verifyHealthOwner(ownerId);
-        if (cancelled) return;
+        if (!current()) return;
         const owner = { user_id: user.id };
         const sources = [
           ["UserProfile"], ["SymptomLogs", "-date", 30], ["DailyCheckins", "-date", 30],
@@ -1088,7 +1135,7 @@ function HealthLetters({ ownerId, restart }) {
             if (!Array.isArray(rows) || rows.error || rows.partial || rows.failed || rows.ok === false ||
                 rows.success === false || rows.some(row => row?.user_id !== user.id || row.error ||
                   row.failed || row.partial || row.ok === false || row.success === false)) throw new Error("Unavailable");
-            if (entity === "UserProfile") validNotes(pickProfile(rows)?.health_notes);
+            if (entity === "UserProfile") verifiedProfiles(rows, user.id);
             results.set(entity, rows);
           } catch {
             failed.push(entity);
@@ -1100,9 +1147,9 @@ function HealthLetters({ ownerId, restart }) {
           results.clear();
           const failures = [...failed];
           await verifyHealthOwner(ownerId);
-          if (cancelled) return;
+          if (!current()) return;
           const profiles = received.get("UserProfile");
-          if (profiles) {
+          if (profiles && noteRevision.current === notesAtStart) {
             const primary = pickProfile(profiles);
             setProfile(primary || { full_name: user.full_name });
             setHealthNotes(validNotes(primary?.health_notes));
@@ -1116,9 +1163,9 @@ function HealthLetters({ ownerId, restart }) {
         };
         if (!retrySources) {
           await tasks[0];
-          if (cancelled) return;
+          if (!current()) return;
           await apply();
-          if (cancelled) return;
+          if (!current()) return;
           setVerified(true);
           try {
             setGpQuestions(readDraft(questionsKey));
@@ -1133,12 +1180,12 @@ function HealthLetters({ ownerId, restart }) {
           }
         }
         await Promise.all(tasks);
-        if (cancelled) return;
+        if (!current()) return;
         if (results.size || failed.length !== verifiedFailures) await apply();
-        if (cancelled) return;
+        if (!current()) return;
         setLoadStatus(failed.length ? "partial" : "ready");
       } catch {
-        if (!cancelled) {
+        if (current()) {
           setVerified(false);
           setLoadStatus("account");
         }
@@ -1146,7 +1193,7 @@ function HealthLetters({ ownerId, restart }) {
     };
     load();
     return () => { cancelled = true; };
-  }, [retrySources, ownerId, questionsKey, notesKey]);
+  }, [retrySources, ownerId, questionsKey, notesKey, reload]);
 
   const cycle = useCycleDay(profile);
   const phase = Number.isFinite(cycle?.cycleDay) ? cycle.phase : null;
@@ -1415,7 +1462,7 @@ function HealthLetters({ ownerId, restart }) {
   const saveNote = useCallback(async (text, sectionTitle, letterTitle = tab.label) => {
     if (!verified || typeof text !== "string" || !text.trim() || savingNote.current) return;
     const note = { text, sectionTitle, letterTitle, savedAt: new Date().toISOString() };
-    const matches = item => item.text === text && item.sectionTitle === sectionTitle;
+    const matches = item => item.text === text && item.sectionTitle === sectionTitle && item.letterTitle === letterTitle;
     savingNote.current = true;
     setNoteError("");
     let retained = false;
@@ -1428,34 +1475,33 @@ function HealthLetters({ ownerId, restart }) {
       setDraftNotes(pending);
       retained = true;
       if (!profile?.id || profile.user_id !== ownerId) throw new Error("Profile unavailable");
-      const owner = { id: profile.id, user_id: ownerId };
-      const read = async () => {
-        const rows = await withTimeout(base44.entities.UserProfile.filter(owner), 5000, "Health notes");
-        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== owner.id || rows[0].user_id !== ownerId) {
-          throw new Error("Profile unavailable");
-        }
+      const active = () => mounted.current;
+      const confirmed = await withHealthLock(ownerId, async () => {
+        if (!active()) throw new Error("Reader closed");
+        const rows = await withTimeout(readProfileRows(ownerId), 5000, "Health notes");
+        const current = verifiedProfiles(rows, ownerId);
+        if (current?.id !== profile.id) throw new Error("Profile changed");
+        const notes = validNotes(current.health_notes);
         await verifyHealthOwner(ownerId);
-        if (!mounted.current) throw new Error("Reader closed");
-        return validNotes(rows[0].health_notes);
-      };
-      const notes = await read();
-      if (!notes.some(matches)) {
-        const saved = await withTimeout(base44.entities.UserProfile.update(owner.id, { health_notes: [...notes, note] }), 6000, "Save note");
-        if (saved?.error || saved?.success === false || (saved?.id && saved.id !== owner.id) ||
-            (saved?.user_id && saved.user_id !== ownerId)) throw new Error("Note unavailable");
-      }
-      const confirmed = await read();
-      if (!confirmed.some(matches) || !notes.every(before => confirmed.some(after =>
-        before.text === after.text && before.sectionTitle === after.sectionTitle))) {
-        throw new Error("Note unavailable");
-      }
-      setHealthNotes(confirmed);
-      const remaining = pending.filter(item => !matches(item));
+        if (!active()) throw new Error("Reader closed");
+        if (notes.some(matches)) return current;
+        const draft = pending.find(matches);
+        return confirmProfileEdit("UserProfile", current, { health_notes: [...notes, draft] }, { strict: true, active });
+      });
+      if (!active()) return;
+      noteRevision.current++;
+      setProfile(confirmed);
+      setHealthNotes(validNotes(confirmed.health_notes));
+      const remaining = readDraft(notesKey).filter(item => !matches(item));
       saveDraft(notesKey, remaining);
       setDraftNotes(remaining);
       showToast("Saved to your health notes");
-    } catch {
-      if (mounted.current) setNoteError(retained
+    } catch (error) {
+      if (mounted.current && error?.message === "Account changed") {
+        setVerified(false);
+        setLoadStatus("account");
+        setGpSheetOpen(false);
+      } else if (mounted.current) setNoteError(retained
         ? "We couldn’t confirm your note. Your draft is in the GP list for this tab."
         : "We couldn’t save your note. Check your account and try again.");
     } finally {
@@ -1479,7 +1525,7 @@ function HealthLetters({ ownerId, restart }) {
   }, [sections]);
 
   const isStory = activeTab === "story";
-  const notesUnavailable = !verified || profileUnavailable;
+  const notesUnavailable = !verified || profileUnavailable || !profile?.id;
   if (loadStatus === "account") {
     return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 24 }}>
       <p role="alert">We couldn’t verify your account. Try opening Health again.</p>
@@ -1827,7 +1873,7 @@ function HealthLetters({ ownerId, restart }) {
                 askJess={askJess}
                 onSaveForGp={saveForGp}
                 onSaveNote={saveNote}
-                saveDisabled={gpBusy || !verified}
+                saveDisabled={gpBusy || !verified || profileUnavailable}
               />
             </div>
           ))}
@@ -2099,7 +2145,7 @@ function HealthLetters({ ownerId, restart }) {
                 {draftNotes.map(note => (
                   <div key={note.text + note.sectionTitle}>
                     <p>{note.text}</p>
-                    <button onClick={() => saveNote(note.text, note.sectionTitle, note.letterTitle)}>Retry note</button>
+                    <button disabled={notesUnavailable} onClick={() => saveNote(note.text, note.sectionTitle, note.letterTitle)}>Retry note</button>
                   </div>
                 ))}
               </div>
@@ -2516,27 +2562,11 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, failedSources, rece
   const energySeries = [...dailyScores(checkins, "energy_level", "energy").values()];
   const topSx = symptomCounts(recentDays(recentSymptoms, 14)).slice(0, 3);
 
-  // Habit streaks — count consecutive recent days per habit
-  const habitDays = {};
-  (habits || []).forEach((h) => {
-    const n = h?.habit_name || h?.habit_id || "Habit";
-    const d = h?.date || h?.day_key || "";
-    if (!d) return;
-    if (!habitDays[n]) habitDays[n] = new Set();
-    habitDays[n].add(d);
-  });
-  const streaks = Object.entries(habitDays).map(([n, set]) => {
-    const sorted = Array.from(set).sort().reverse();
-    let streak = 0;
-    let prev = null;
-    for (const day of sorted) {
-      if (prev === null) { streak = 1; prev = new Date(day); continue; }
-      const cur = new Date(day);
-      const diff = (prev - cur) / (24 * 3600 * 1000);
-      if (Math.abs(diff - 1) < 0.5) { streak++; prev = cur; } else break;
-    }
-    return { name: n, streak };
-  }).sort((a, b) => b.streak - a.streak).slice(0, 3);
+  const completed = habits.filter(habitCompletedOf).map(row => ({
+    ...row, habit_name: habitNameOf(row) || row.habit_id, date: row.date || row.day_key,
+  }));
+  const streaks = Object.entries(computeStreaks(completed)).map(([name, streak]) => ({ name, streak }))
+    .sort((a, b) => b.streak - a.streak).slice(0, 3);
 
   // Hydration this week — sum amount_ml from last 7 day_keys
   const today = new Date();

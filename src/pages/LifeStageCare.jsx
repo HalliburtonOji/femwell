@@ -87,6 +87,7 @@ function StagePanel({ user, accountProfile, stage, section, onSection }) {
     const field = stage === "pregnancy" ? "trimester" : "stage";
     if (profiles.length > 1 || (profile?.[field] && !menus[stage].includes(profile[field])) ||
         (profile?.care_focus != null && !Array.isArray(profile.care_focus)) ||
+        new Set(logs.map(log => log.date)).size !== logs.length ||
         logs.some(log => !/^\d{4}-\d{2}-\d{2}$/.test(log.date) || !isValid(parseISO(log.date)))) {
       throw new Error("Care records unavailable");
     }

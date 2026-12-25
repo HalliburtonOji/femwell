@@ -10,12 +10,13 @@ export async function stageRows(entity, ownerId, fields = {}, sort = "-created_d
   const query = { ...fields, user_id: ownerId };
   const rows = await withTimeout(base44.entities[entity].filter(query, sort, limit), 6000, "Care");
   if (!Array.isArray(rows) || rows.length > limit || rows.error || rows.failed || rows.partial ||
-      rows.ok === false || rows.success === false || new Set(rows.map(row => row?.id)).size !== rows.length ||
+      rows.ok === false || rows.success === false ||
       rows.some(row => typeof row?.id !== "string" || !row.id.trim() || row.user_id !== ownerId ||
         row.error || row.failed || row.partial || row.ok === false || row.success === false ||
         Object.entries(fields).some(([key, value]) => row[key] !== value))) {
     throw new Error("Couldn’t verify your records");
   }
+  if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Duplicate records");
   return rows;
 }
 
@@ -141,7 +142,13 @@ export async function saveStageRow({ entity, ownerId, fields, original, scope, p
     if (current) {
       const before = Object.fromEntries(Object.keys(fields).map(key => [key, original[key]]));
       if (!matches(current, before)) throw new Error("Record changed");
-      await withTimeout(base44.entities[entity].update(current.id, { ...payload, updated_at: stamp }), 6000, "Save");
+      const receipt = await withTimeout(base44.entities[entity].update(current.id, { ...payload, updated_at: stamp }), 6000, "Save");
+      if (receipt?.error || receipt?.failed || receipt?.partial || receipt?.success === false || receipt?.ok === false ||
+          (receipt?.id && receipt.id !== current.id) || (receipt?.user_id && receipt.user_id !== ownerId)) {
+        throw new Error("Save not confirmed");
+      }
+      await settingsAccount(ownerId);
+      check();
       const [saved] = await read({ id: current.id });
       if (!matches(saved, payload)) throw new Error("Save not confirmed");
       return saved;
