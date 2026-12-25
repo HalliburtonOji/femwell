@@ -199,15 +199,30 @@ function RoutedPlanner() {
   const location = useLocation();
   const navigate = useNavigate();
   const params = new URLSearchParams(location.search);
-  const date = params.get("date");
-  const item = params.get("item");
+  const origin = location.state?.plannerReturn;
+  const date = origin?.date || params.get("date");
+  const item = origin?.item || params.get("item");
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parseISO(date).getTime());
-  const target = useMemo(() => valid && item ? { date, item } : null, [valid, date, item]);
+  const target = useMemo(() => valid && item ? { date, item, ownerId: origin?.ownerId } : null,
+    [valid, date, item, origin?.ownerId]);
+  const openSource = (event, block) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || !block.user_id) return;
+    event.preventDefault();
+    const plannerReturn = { ownerId: block.user_id, date: block.date, item: block.id };
+    // Keep the day and the source control on the originating entry, even
+    // after stepping to a different date from the original Planner URL.
+    navigate(location.pathname + location.search + location.hash,
+      { replace: true, state: { ...location.state, plannerReturn } });
+    navigate(plannerReturnLink(block).href, {
+      state: { plannerReturn: { ...plannerReturn, ref: block.ref, source: block.source } },
+    });
+  };
   const back = location.state?.lifestylePlan ? () => navigate(-1) : null;
-  return <PlannerDay key={location.key} target={target} back={back} />;
+  return <PlannerDay key={location.key} target={target} back={back} openSource={openSource} />;
 }
 
-function PlannerDay({ target, back }) {
+function PlannerDay({ target, back, openSource }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -497,13 +512,14 @@ function PlannerDay({ target, back }) {
 
   useEffect(() => {
     if (!pendingTarget || blockLoading || blockError || !user) return;
-    if (date !== pendingTarget.date) {
+    if (date !== pendingTarget.date || (pendingTarget.ownerId && pendingTarget.ownerId !== user.id)) {
       setPendingTarget(null);
       return;
     }
     const matching = blocks.filter(row => row.id === pendingTarget.item && row.user_id === user.id && row.date === date);
-    const control = matching.length === 1 && Array.from(sliderRef.current?.querySelectorAll("[data-planner-block]") || [])
-      .find(button => button.dataset.plannerBlock === pendingTarget.item);
+    const selector = pendingTarget.ownerId ? "[data-planner-source]" : "[data-planner-block]";
+    const control = matching.length === 1 && Array.from(sliderRef.current?.querySelectorAll(selector) || [])
+      .find(button => (button.dataset.plannerSource || button.dataset.plannerBlock) === pendingTarget.item);
     if (control) {
       control.focus({ preventScroll: true });
       control.scrollIntoView?.({ block: "center", inline: "nearest" });
@@ -830,7 +846,7 @@ function PlannerDay({ target, back }) {
                       {blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}
                       {blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph}
                         offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor}
-                        anchorState={anchorState} linkedDay={target?.date === date} />}
+                        anchorState={anchorState} linkedDay={target?.date === date} openSource={openSource} />}
                       {extraPageError && <p role="alert">The rest of this day couldn’t load.</p>}
                       {nextPage > 0 && <button style={actionButton} disabled={loadingMore} onClick={loadMoreBlocks}>
                         {loadingMore ? "Loading more…" : extraPageError ? "Try again" : "Load earlier blocks"}
@@ -923,7 +939,7 @@ function PlannerDay({ target, back }) {
           </button>)}
         </div>
       </SheetShell>}
-      {editBlock && <BlockSheet restoreFocus={restoreEditorFocus} draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
+      {editBlock && <BlockSheet openSource={openSource} restoreFocus={restoreEditorFocus} draft={editBlock} peakHour={ENERGY_HOURS[peakIdx]} busy={blockSaving} error={blockSaveError} onClose={() => !blockSaving && setEditBlock(null)} onSave={saveBlock} onDelete={() => deleteBlock(editBlock.id)} />}
       {addLoadOpen && <AddLoadSheet kind={addLoadOpen} busy={!!toolWrite} error={toolMessage(addLoadOpen)}
         restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setAddLoadOpen(null)} onAdd={addListItem} />}
       {toast && <div role="status" className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
@@ -1039,7 +1055,7 @@ function AddInline({ onAdd, dayName, busy }) {
     </div>
   );
 }
-function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, anchorState, dataUnavailable = false, linkedDay }) {
+function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, anchorState, dataUnavailable = false, linkedDay, openSource }) {
   const [visible, setVisible] = useState(24);
   const shown = linkedDay ? blocks : blocks.slice(0, visible);
   const groups = ["Morning", "Afternoon", "Evening", "Any time"];
@@ -1080,7 +1096,7 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
                       {peak && <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: phase.hue }}>· peak</span>}
                     </div>
                   </button>
-                  {plannerReturnLink(b) && <a href={plannerReturnLink(b).href} aria-label={`${plannerReturnLink(b).label}: ${b.title}`} style={{ display: "grid", placeItems: "center", minWidth: 44, minHeight: 44, color: tcw, flexShrink: 0 }}><ArrowRight size={16} aria-hidden="true" /></a>}
+                  {plannerReturnLink(b) && <a href={plannerReturnLink(b).href} data-planner-source={b.id} onClick={event => openSource?.(event, b)} aria-label={`${plannerReturnLink(b).label}: ${b.title}`} style={{ display: "grid", placeItems: "center", minWidth: 44, minHeight: 44, color: tcw, flexShrink: 0 }}><ArrowRight size={16} aria-hidden="true" /></a>}
                 </div>
               );
             })}
@@ -1406,12 +1422,12 @@ function FocusLens({ blocks }) {
 }
 
 // ── sheets ──
-function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, restoreFocus, busy = false, error = "" }) {
+function BlockSheet({ draft, peakHour, onClose, onSave, onDelete, restoreFocus, openSource, busy = false, error = "" }) {
   const [d, setD] = useState(draft);
   const set = (k, v) => setD((x) => ({ ...x, [k]: v }));
   return (
     <SheetShell title="Edit" eyebrowText="Your day" restoreFocus={restoreFocus} onClose={onClose}>
-      {plannerReturnLink(d) && <a href={plannerReturnLink(d).href} aria-disabled={busy || undefined} onClick={event => busy && event.preventDefault()} style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600 }}>{plannerReturnLink(d).label}<ArrowRight size={14} aria-hidden="true" /></a>}
+      {plannerReturnLink(d) && <a href={plannerReturnLink(d).href} aria-disabled={busy || undefined} onClick={event => busy ? event.preventDefault() : openSource?.(event, d)} style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600 }}>{plannerReturnLink(d).label}<ArrowRight size={14} aria-hidden="true" /></a>}
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label style={fieldLabel}>What is it?</label>
       <input aria-label="What is it?" autoFocus value={d.title} onChange={(e) => set("title", e.target.value)} style={{ ...inputBase, marginBottom: 12 }} />

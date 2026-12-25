@@ -1647,17 +1647,22 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const goodLifeJoys = useMemo(() => calmLayout ? [...smallJoysFirst(ritualCards), ...permissionCards] : [...ritualCards, ...permissionCards], [calmLayout, ritualCards, permissionCards]);
   const handledJoy = useRef(null);
   useEffect(()=>{
-    if(!livingDemo || focusSection!=="good")return;
-    const wanted=new URLSearchParams(window.location.search).get("joy");
-    if(!wanted || handledJoy.current===wanted)return;
+    if (!livingDemo || !routeActive || focusSection !== "good" || loading) return;
+    const params = new URLSearchParams(routeSearch ?? window.location.search);
+    const wanted = params.get("joy");
+    if (!wanted || params.getAll("joy").length !== 1 ||
+        (handledJoy.current?.key === routeKey && handledJoy.current?.id === wanted)) return;
     const current=[...ritualCards,...permissionCards].find(card=>card.id===wanted);
     const sources=[{kind:"aday",title:A_DAY.title},{kind:"aday",title:"A quiet hour, just for you"},{kind:"slip",title:"You don’t have to make a project of your day off."},...A_DAY.alts.map(title=>({kind:"aday",title})),...TRY_THIS.map(row=>({kind:"try",title:row.title})),...PERMISSION_SLIPS.map(title=>({kind:"slip",title})),...TIME_BANDS.map(band=>({kind:"try",title:band.make.title}))];
     const source=sources.find(row=>authoredJoyId(row.kind,row.title)===wanted);
-    handledJoy.current=wanted;
+    handledJoy.current = { key: routeKey, id: wanted };
     if(current)openJoy(current);
     else if(source)openJoy({id:wanted,type:source.kind==="slip" ? "quote" : "ritual",title:source.title,why:whyFor(source.title),doable:{label:"Plan a time",title:source.kind==="slip" ? "A quiet hour, just for you" : source.title,kind:["aday","slip"].includes(source.kind) ? "day" : "try"}});
-    else flash("That activity has changed. Your plan is still in Planner.");
-  },[livingDemo,focusSection,ritualCards,permissionCards,openJoy]);
+    else {
+      setExpanded(null);
+      flash("That activity has changed. Your plan is still in Planner.");
+    }
+  }, [livingDemo, routeActive, routeKey, routeSearch, loading, focusSection, ritualCards, permissionCards, openJoy]);
 
   // ── THE "FOR YOU" DECK (pass d) — a taste of EVERYTHING, not a reads list ────────────────
   // One personalised pick from a DIFFERENT section each: Story · Read · Listen & watch · Sky ·

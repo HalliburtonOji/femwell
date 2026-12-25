@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import ProfileClipboardDemo from "./ProfileClipboardDemo";
 
@@ -48,6 +48,30 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it.each(["SkinHair", "Deals", "Events"])("returns focus from %s after fresh verification", async destination => {
+    function WarmProfile() {
+      const { pathname } = useLocation();
+      const navigate = useNavigate();
+      return <>
+        <ProfileClipboardDemo routeActive={pathname === "/Profile"} />
+        {pathname !== "/Profile" && <button onClick={() => navigate(-1)}>Back from {pathname}</button>}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile"]}><WarmProfile /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    const opener = screen.getAllByRole("link").find(link => link.pathname === "/" + destination);
+    fireEvent.click(opener);
+    const back = button("Back from /" + destination);
+    let resolve;
+    api.auth.me.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(back);
+    expect(opener.closest("[inert]")).toBeTruthy();
+    expect(opener).not.toHaveFocus();
+    await act(async () => resolve({ id: "owner" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the profile while tone preferences are pending, then enables verified choices", async () => {
     let finish;
     api.entities.UserPreferences.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
