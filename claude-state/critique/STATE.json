@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC50 live. Check privacy and export, legacy navigation and verified session logs.",
-    "status": "Main 2d4f6da deployed as index-DKJYHHg0.js on both origins. 2,588 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc50-2026-12-25.md"
+    "atom": "LC51 live. Recheck deferred mobile rendering, shared navigation and day sheets.",
+    "status": "Main afa14d3 deployed as index-DPbFwdde.js on both origins. 2,626 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc51-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

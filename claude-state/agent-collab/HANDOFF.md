@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
-| Codex | LC51 Voice | Guide and session requests | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
-| Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
-| Codex | LC51 Routes | Legacy media and device continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
-| Codex | LC51 Evidence | Director and independent verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Voice | Guide and session requests | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Routes | Legacy media and device continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Evidence | Director and independent verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
