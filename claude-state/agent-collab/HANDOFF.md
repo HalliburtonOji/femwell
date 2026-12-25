@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC62 Pilot | Startup and restore under mobile load | 2026-12-25 | ACTIVE on codex/lifestyle-lc62. |
+| Codex | LC62 Daily | Day recovery and active care writing | 2026-12-25 | ACTIVE on codex/lifestyle-lc62. |
+| Codex | LC62 Reader | Public and private media continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc62. |
+| Codex | LC62 Lifestyle | Legacy sheet convergence | 2026-12-25 | ACTIVE on codex/lifestyle-lc62. |
+| Codex | LC62 Director | Full state and accessibility review | 2026-12-25 | ACTIVE on codex/lifestyle-lc62. |
 | Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
 | Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
 | Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
