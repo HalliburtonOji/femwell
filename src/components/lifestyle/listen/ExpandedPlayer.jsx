@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { X, Play, Pause, SkipBack, SkipForward, ExternalLink, Gauge, Moon } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
 import { FloraVisualiser } from '@/components/brand/FloraVisualiser';
@@ -48,7 +48,7 @@ function PlayerSheet() {
   useScrollLock(!!player?.isExpanded);
 
   // A11y: Escape closes, focus the close button on open.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!player?.isExpanded) return;
     const returnFocus = document.activeElement;
     let navigating = false;

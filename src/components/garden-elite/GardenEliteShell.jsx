@@ -156,7 +156,7 @@ export default function GardenEliteShell() {
         <div style={{ marginTop: 40 }}><EditorialFooter /></div>
       </div>
 
-      {tendOpen && <TendPopup save={garden.saveCompanion} opener={tender} onClose={() => setTendOpen(false)} />}
+      {uid && tendOpen && <TendPopup key={uid} save={garden.saveCompanion} opener={tender} onClose={() => setTendOpen(false)} />}
       {jumpOpen && <JumpSheet clean boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
     </div>
   );

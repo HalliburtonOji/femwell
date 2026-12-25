@@ -658,6 +658,14 @@ export function PodcastPlayerProvider({ children }) {
 
   controlsRef.current = {play,pause,seek,seekBy,clearAccount: () => close(false)};
   useEffect(() => {
+    const discard = () => {
+      _pendingPositions.clear();
+      controlsRef.current?.clearAccount();
+    };
+    window.addEventListener('fw_account_changed', discard);
+    return () => window.removeEventListener('fw_account_changed', discard);
+  }, []);
+  useEffect(() => {
     let alive = true;
     const verify = async () => {
       const episode = currentEpisodeRef.current;

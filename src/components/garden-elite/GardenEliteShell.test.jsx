@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import GardenEliteShell from "./GardenEliteShell";
 import { archiveChapter, localChapters, pendingChapters } from "@/components/nurture/garden";
 import { getCompanion, saveGardenCompanion } from "@/components/nurture/companion";
-import { detectMilestones } from "@/components/nurture/milestones";
+import { detectMilestones, localMilestones } from "@/components/nurture/milestones";
+import { rememberMine } from "@/components/journal/echo/echoAnon";
 import { saveGardenRecord } from "./gardenRecords";
 
 const api = vi.hoisted(() => {
@@ -44,6 +45,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("one Garden, one owned companion", () => {
+  it.each([false, true])("counts only an owned echo for a community bloom (owned: %s)", async owned => {
+    localStorage.setItem("fw_game_old", "1");
+    rememberMine("echo", owned ? owner : "other");
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByRole("checkbox", { name: /Add my companion/ });
+    expect(localMilestones(owner).includes("first_community_act")).toBe(owned);
+    expect(api.journal.filter).toHaveBeenCalledTimes(1);
+    expect(api.chapters.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears private garden data if the account changes during the activity batch", async () => {
+    api.journal.filter.mockImplementationOnce(async () => {
+      api.owner.mockResolvedValue({ id: "other" });
+      return [];
+    });
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByText(/Couldn’t load your account/, {}, { timeout: 5000 });
+    expect(screen.queryByText("Iris · your companion")).toBeNull();
+    expect(api.companion.update).not.toHaveBeenCalled();
+    expect(api.chapters.create).not.toHaveBeenCalled();
+  });
+
   it("withholds the first account's garden if the owner changes during a read and retries for the new owner", async () => {
     api.owner.mockResolvedValueOnce({ id: owner }).mockResolvedValue({ id: "second" });
     render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);

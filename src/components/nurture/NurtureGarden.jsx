@@ -30,6 +30,7 @@ import {
 } from "@/components/nurture/garden";
 import { CIRCLE_KEYS, circlePostedEver, isJoined } from "@/components/community/circlesConfig";
 import { hasAnsweredAnyQuestion } from "@/components/community/communityAnon";
+import { myEchoIds } from "@/components/journal/echo/echoAnon";
 import { readingDaySet } from "@/components/community/readingActivity";
 import { pickProfile } from "@/utils/userProfile";
 import {
@@ -51,16 +52,11 @@ const STAGES = [
 function stageFor(c) { let s = STAGES[0]; for (const st of STAGES) if (c >= st.min) s = st; return s; }
 const DAY = 86400000;
 function daysBack(n) { const o = new Set(); for (let i = 0; i < n; i++) o.add(format(new Date(Date.now() - i * DAY), "yyyy-MM-dd")); return o; }
-// device-local community acts (anonymous — never linked to user_id, so counted locally)
+// Only count activity owned by this account. Older game markers belong to the device.
 function communityActs(userId) {
   let n = CIRCLE_KEYS.filter(key => isJoined(key, userId) || circlePostedEver(key, userId)).length;
   if (hasAnsweredAnyQuestion(userId)) n++;
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (/^fw_echo_mine_|^fw_game_/.test(k)) n += 1;
-    }
-  } catch { /* ignore */ }
+  if (myEchoIds(userId).length) n++;
   return n;
 }
 
@@ -115,8 +111,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       const last7 = daysBack(7);
       // ALL-APP signals (guarded, capped, fail-open to []). The companion is nourished by
       // genuine engagement everywhere: journal, nutrition, check-ins, cycle, PROGRAMS &
-      // practice, the PLANNER, and the COMMUNITY (per-user QOTD answers, plus anonymous
-      // acts — echoes/reactions/circles — counted device-local since they carry no user_id).
+      // practice, the PLANNER, and the COMMUNITY (owned QOTD answers, echoes and circles).
       // load the milestone cache instantly (renders before any network), then hydrate it
       if (id && !garden) { setMilestoneKeys(localMilestones(id)); loadMilestones(id).then((changed) => { if (changed && alive) setMilestoneKeys(localMilestones(id)); }).catch(() => {}); }
       if (id && !garden) {
@@ -128,7 +123,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
         if (!id) return [];
         try {
           const rows = await withTimeout(base44.entities[entity].filter({ user_id: id }, sort, limit), 7000, entity);
-          if (!Array.isArray(rows) || rows.some(row => row.user_id !== id)) throw new Error("Unavailable");
+          if (!Array.isArray(rows) || rows.some(row => row?.user_id !== id || !row.id)) throw new Error("Unavailable");
           return rows;
         } catch {
           complete = false;
@@ -159,12 +154,24 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       const currentOwner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       if (!alive) return;
       if ((currentOwner?.id || null) !== id) {
+        if (garden) {
+          garden.invalidate();
+          return;
+        }
         setUid(null); setProfile(null); setData(null); setOwnerError(true);
         return;
       }
-      const arr = (x) => (Array.isArray(x) ? x.filter(Boolean) : []);
       const dayOf = (x) => x.day_key || x.date || (x.created_date ? String(x.created_date).slice(0, 10) : (x.created_at ? String(x.created_at).slice(0, 10) : null));
-      const daySet = (...xs) => { const s = new Set(); xs.forEach((g) => arr(g).forEach((x) => { const d = dayOf(x); if (d) s.add(d); })); return s; };
+      const daySet = (...groups) => {
+        const days = new Set();
+        for (const rows of groups) {
+          for (const row of rows) {
+            const day = dayOf(row);
+            if (day) days.add(day);
+          }
+        }
+        return days;
+      };
       const commLocal = communityActs(id);
       // The current reader's local reading days feed only her own garden.
       const readingSet = readingDaySet(id);
@@ -175,9 +182,9 @@ export default function NurtureGarden({ compact = false, garden = null }) {
         reading: readingSet,
       };
       const areas = {
-        journal: arr(E).length, nutrition: arr(M).length + arr(W).length, checkins: arr(Cn).length,
-        cycle: arr(Sy).length, programs: arr(Up).length + arr(Tc).length,
-        planner: arr(Pl).length + arr(Pt).length + arr(Pi).length, community: arr(Q).length + commLocal,
+        journal: E.length, nutrition: M.length + W.length, checkins: Cn.length,
+        cycle: Sy.length, programs: Up.length + Tc.length,
+        planner: Pl.length + Pt.length + Pi.length, community: Q.length + commLocal,
         reading: readingSet.size,
       };
       const today = format(new Date(), "yyyy-MM-dd");
@@ -185,10 +192,13 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       const weekAreas = Object.keys(areaSets).filter((k) => [...areaSets[k]].some((d) => last7.has(d)));
       const allDays = new Set(); Object.values(areaSets).forEach((s) => s.forEach((d) => allDays.add(d)));
       const lifetime = Object.values(areas).reduce((a, b) => a + b, 0);
-      const sorted = [...allDays].sort();
-      const lastDay = sorted.length ? sorted[sorted.length - 1] : null;
+      let lastDay = null;
+      let tended7 = 0;
+      for (const day of allDays) {
+        if (!lastDay || day > lastDay) lastDay = day;
+        if (last7.has(day)) tended7++;
+      }
       const gapDays = lastDay ? differenceInCalendarDays(new Date(), new Date(lastDay)) : null;
-      const tended7 = [...allDays].filter((d) => last7.has(d)).length;
 
       // ── CHAPTERS — the accumulating garden (Direction B). A chapter = a calendar month:
       // the current month is the live plant; each PAST month is a kept chapter. Group the
@@ -221,8 +231,10 @@ export default function NurtureGarden({ compact = false, garden = null }) {
             summary: `You showed up ${g.activeDays} ${g.activeDays === 1 ? "day" : "days"}${g.topArea ? ` · mostly ${noun}` : ""}.`,
           }));
         }
-        setChapters(localChapters(id).filter((c) => c.chapter_key < curKey));
-        if (!garden) loadGardenChapters(id).then((all) => { if (alive) setChapters(all.filter((c) => c.chapter_key < curKey)); }).catch(() => {});
+        if (!garden) {
+          setChapters(localChapters(id).filter(c => c.chapter_key < curKey));
+          loadGardenChapters(id).then(all => { if (alive) setChapters(all.filter(c => c.chapter_key < curKey)); }).catch(() => {});
+        }
       }
 
       // ── RARE / MILESTONE BLOOMS — earned THROUGH LIVING (collection, not score). Detect from
@@ -230,24 +242,25 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       // signed-in user's created_date. detectMilestones only ADDS newly-earned keys (never
       // removes), persists them (local-first + guarded fire-and-forget), and reports what's new. ──
       if (id && complete) {
-        const lettersOpened = arr(Sl).filter((l) => l && (l.unseal_seen_at || l.unsealed_at)).length;
-        const cycleStarts = new Set(arr(Ce).filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
+        const lettersOpened = Sl.filter(l => l.unseal_seen_at || l.unsealed_at).length;
+        const cycleStarts = new Set(Ce.filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
           .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))).size;
         const accountAgeDays = me?.created_date ? Math.max(0, differenceInCalendarDays(new Date(), new Date(me.created_date))) : 0;
         const { keys, newlyEarned, saved } = detectMilestones(id, {
-          journalCount: arr(E).length,
-          communityActs: arr(Q).length + commLocal,
+          journalCount: areas.journal,
+          communityActs: areas.community,
           readingDayCount: readingSet.size,
           activeDayCount: allDays.size,
           accountAgeDays,
           lettersOpened,
           cycleStarts,
         });
+        if (garden && (newlyEarned.length || writes.length)) garden.refresh();
         writes.push(saved);
-        if (alive) { setMilestoneKeys(keys); if (newlyEarned.length) setNewRare(newlyEarned); }
+        if (!garden) setMilestoneKeys(keys);
+        if (newlyEarned.length) setNewRare(newlyEarned);
       }
 
-      if (garden && complete) garden.refresh();
       if (complete) Promise.all(writes).then(results => {
         if (alive) setArchiveError(results.some(ok => !ok));
       });
@@ -268,12 +281,39 @@ export default function NurtureGarden({ compact = false, garden = null }) {
     const cycle = computeCycleDay(profile);
     return Number.isFinite(cycle.cycleDay) && Date.parse(profile.last_period_start_date) <= Date.now() ? cycle.phase : null;
   }, [profile]);
-  const localCompanion = useMemo(() => getCompanion(uid), [uid, version]);
-  const companion = garden?.companion || localCompanion;
-  const visibleChapters = garden ? garden.chapters.filter(ch => ch.chapter_key < currentChapterKey()) : chapters;
+  const managedCompanion = garden?.companion;
+  const companion = useMemo(() => managedCompanion || (uid ? getCompanion(uid) : null), [managedCompanion, uid, version]);
+  const month = currentChapterKey();
+  const visibleChapters = useMemo(() => garden?.chapters
+    ? garden.chapters.filter(ch => ch.chapter_key < month) : chapters, [garden?.chapters, chapters, month]);
   const visibleMilestones = garden ? garden.milestones : milestoneKeys;
   const tendedT = useMemo(() => (uid ? tendedToday(uid) : false), [uid, version, justTended, companion]);
 
+  const chapterButtons = useMemo(() => visibleChapters.map((ch) => {
+      const sIdx = Math.max(0, STAGES.findIndex((s) => s.key === ch.stage_key));
+      // the chapter's form is branched from the life-area she tended most (deterministic,
+      // so it equals the form it was "born" with); stored form_key is a fallback.
+      const fk = formKeyForChapter(ch.top_area, ch.active_days) || ch.form_key;
+      const form = FORM_LIST.find((f) => f.key === fk) || FORM_LIST[0];
+      return (
+        <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
+          style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
+          <GardenArt width={88}><Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} /></GardenArt>
+          <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
+          <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted }}>{ch.active_days} {ch.active_days === 1 ? "day" : "days"}</span>
+        </button>
+      );
+    }), [visibleChapters]);
+  const rareButtons = useMemo(() => companion && MILESTONES.filter((m) => visibleMilestones.includes(m.key)).map((m) => {
+      const form = FORM_LIST.find((f) => f.key === m.form) || FORM_LIST[0];
+      return (
+        <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
+          style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
+          <GardenArt width={88}><Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} /></GardenArt>
+          <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
+        </button>
+      );
+    }), [visibleMilestones, companion]);
   if (ownerError) return <p role="alert">We couldn’t open your garden. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button></p>;
   if (data === null || !companion) {
     return <div style={{ display: "flex", justifyContent: "center", padding: compact ? "24px 0" : "60px 0" }}>
@@ -511,7 +551,8 @@ export default function NurtureGarden({ compact = false, garden = null }) {
           {writeError && <p role="alert" style={{ color: C.ink }}>{writeError}</p>}
           {archiveError && <div role="alert">Some blooms are on this device only. <button onClick={() => setActivityAttempt(n => n + 1)}>Retry sync</button></div>}
           {activityError && <div role="alert" style={{ color: C.ink }}>
-            Some garden activity is unavailable. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button>
+            Some garden activity is unavailable. <button onClick={garden?.failed?.some(key => key !== "sharing")
+              ? garden.retry : () => setActivityAttempt(n => n + 1)}>Try again</button>
           </div>}
           {leaving && (
             <div style={{ marginTop: 14, width: "100%", maxWidth: 400, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.gold}`, borderRadius: 14, padding: "14px 15px", textAlign: "left" }}>
@@ -580,21 +621,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
                 Each month grows its own plant, and it stays — a record of the seasons you&apos;ve moved through. Tap one to revisit it.
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "flex-start" }}>
-                {visibleChapters.map((ch) => {
-                  const sIdx = Math.max(0, STAGES.findIndex((s) => s.key === ch.stage_key));
-                  // the chapter's form is branched from the life-area she tended most (deterministic,
-                  // so it equals the form it was "born" with); stored form_key is a fallback.
-                  const fk = formKeyForChapter(ch.top_area, ch.active_days) || ch.form_key;
-                  const form = FORM_LIST.find((f) => f.key === fk) || FORM_LIST[0];
-                  return (
-                    <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
-                      style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <GardenArt width={88}><Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} /></GardenArt>
-                      <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
-                      <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted }}>{ch.active_days} {ch.active_days === 1 ? "day" : "days"}</span>
-                    </button>
-                  );
-                })}
+                {chapterButtons}
               </div>
             </div>
           )}
@@ -614,16 +641,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
                 A few rare blooms have grown through your living — not earned by hitting a target, just by being here. Tap one to read what grew.
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "flex-start" }}>
-                {MILESTONES.filter((m) => visibleMilestones.includes(m.key)).map((m) => {
-                  const form = FORM_LIST.find((f) => f.key === m.form) || FORM_LIST[0];
-                  return (
-                    <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
-                      style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <GardenArt width={88}><Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} /></GardenArt>
-                      <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
-                    </button>
-                  );
-                })}
+                {rareButtons}
               </div>
               <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted, marginTop: 12, lineHeight: 1.5 }}>
                 More may bloom as you go — no need to chase them.

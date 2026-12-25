@@ -20,9 +20,8 @@ import { getLoggerState, subscribeLoggerState, closeLogger } from './components/
 import LazyTool from './components/common/LazyTool';
 const loadLogger = () => import('./components/UnifiedTabLogger');
 const loadCalendar = () => import('./components/calendar/CalendarOverlay');
-const MorningBriefSheet = lazy(() => import('./components/planner/MorningBriefSheet'));
+const loadMorningBriefSheet = () => import('./components/planner/MorningBriefSheet');
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
-import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
 
 
 const Partner = lazy(() => import('./pages/Partner'));
@@ -168,6 +167,11 @@ const AuthenticatedApp = () => {
   const [brief, setBrief] = useState(null);
   const briefRequest = useRef(null);
   const briefOwner = authUser?.id;
+  const dismissBrief = () => {
+    markMorningBriefSeen(briefOwner);
+    briefRequest.current = null;
+    setBrief(null);
+  };
   const briefDay = new Date().toDateString();
   const onboarding = location.pathname === "/Onboarding";
   // A browser-modal brief would intercept gestures on a peer consent dialog.
@@ -295,22 +299,15 @@ const AuthenticatedApp = () => {
           open per day. Dismissal sets a localStorage flag so it stays
           gone until tomorrow. */}
       {brief && brief.owner === briefOwner && !authError && briefVisible && (
-        // Sprint 3 S3-3 — variant="hidden" so a crash silently skips
-        // the overlay rather than blocking the rest of the app.
-        <JessErrorBoundary variant="hidden" label="MorningBriefSheet">
-          <Suspense fallback={null}>
-            <MorningBriefSheet
-              key={brief.user.id}
-              user={brief.user}
-              profile={brief.profile}
-              onDismiss={() => {
-                markMorningBriefSeen(brief.user.id);
-                briefRequest.current = null;
-                setBrief(null);
-              }}
-            />
-          </Suspense>
-        </JessErrorBoundary>
+        <LazyTool
+          key={brief.user.id}
+          name="morning brief"
+          loader={loadMorningBriefSheet}
+          user={brief.user}
+          profile={brief.profile}
+          close={dismissBrief}
+          onDismiss={dismissBrief}
+        />
       )}
     {/* ONE persistent shell (nav/sidebar/footer) wraps the animated page swap.
         The page cross-fades; the nav stays put + its active pill migrates. */}

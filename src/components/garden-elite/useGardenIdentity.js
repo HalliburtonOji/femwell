@@ -19,16 +19,24 @@ export default function useGardenIdentity() {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const saving = useRef(false);
-  const retry = useCallback(() => {
+  const clear = useCallback(() => {
     setUser(null);
     setProfile(null);
     setCompanion(null);
     setMilestones([]);
     setChapters([]);
     setTier(null);
+  }, []);
+  const invalidate = useCallback(() => {
+    clear();
+    setFailed(["account"]);
+  }, [clear]);
+  const retry = useCallback(() => {
+    clear();
+    setFailed([]);
     setLoading(true);
     setAttempt(n => n + 1);
-  }, []);
+  }, [clear]);
   const refresh = useCallback(() => {
     if (!user?.id) return;
     const next = getCompanion(user.id);
@@ -76,17 +84,14 @@ export default function useGardenIdentity() {
         const sources = ["profile", "companion", "chapters", "sharing"];
         setFailed(sources.filter((name, index) => results[index].status === "rejected" || (name === "profile" && !validProfile)));
       } catch {
-        if (active) {
-          setUser(null);
-          setFailed(["account"]);
-        }
+        if (active) invalidate();
       } finally {
         if (active) setLoading(false);
       }
     };
     load();
     return () => { active = false; };
-  }, [attempt]);
+  }, [attempt, invalidate]);
 
   const saveCompanion = useCallback(async (action, value) => {
     if (saving.current || !user?.id || failed.includes("companion")) return false;
@@ -103,5 +108,5 @@ export default function useGardenIdentity() {
   }, [user?.id, failed, refresh]);
 
   return useMemo(() => ({ user, profile, companion, milestones, chapters, tier, setTier, refresh, saveCompanion,
-    failed, loading, retry }), [user, profile, companion, milestones, chapters, tier, refresh, saveCompanion, failed, loading, retry]);
+    failed, loading, retry, invalidate }), [user, profile, companion, milestones, chapters, tier, refresh, saveCompanion, failed, loading, retry, invalidate]);
 }

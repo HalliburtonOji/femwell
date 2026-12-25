@@ -22,9 +22,11 @@ export default function MiniPlayer() {
   const image = mediaUrl(currentEpisode.image_url);
   const active = isPlaying || ['loading','buffering'].includes(playbackStatus);
 
-  const handleClick = (e) => {
-    // Clicks on the controls (play/pause + close) should not expand.
-    if (e.target.closest('[data-mini-player-control]')) return;
+  const openPlayer = (event) => {
+    const control = event.target.closest('[data-mini-player-control]');
+    if (control && control !== event.currentTarget) return;
+    event.currentTarget.querySelector('[aria-label="Expand player"]')?.focus({ preventScroll: true });
+    if (control) control.focus({ preventScroll: true });
     expand();
   };
 
@@ -32,7 +34,7 @@ export default function MiniPlayer() {
     <div
       role="region"
       aria-label="Podcast mini player"
-      onClick={handleClick}
+      onClick={openPlayer}
       className="podcast-mini-player fw-listen-mini"
       style={{
         position: 'fixed',
@@ -87,7 +89,7 @@ export default function MiniPlayer() {
       </div>
 
       {/* Title + source */}
-      <button type="button" data-mini-player-control onClick={expand} aria-label="Expand player" style={{ flex: 1, minWidth: 0, minHeight:44,background:'transparent',border:0,color:'inherit',padding:0,textAlign:'left',cursor:'pointer' }}>
+      <button type="button" data-mini-player-control onClick={openPlayer} aria-label="Expand player" style={{ flex: 1, minWidth: 0, minHeight:44,background:'transparent',border:0,color:'inherit',padding:0,textAlign:'left',cursor:'pointer' }}>
         <div
           style={{
             fontSize: 13,

@@ -11,7 +11,7 @@ function ToolLoading({ children }) {
   );
 }
 
-export default function LazyTool({ loader, name, close, launch }) {
+export default function LazyTool({ loader, name, close, launch, ...props }) {
   const [Tool, setTool] = useState(() => lazy(loader));
   const [attempt, setAttempt] = useState(0);
   const origin = useRef(launch?.opener || document.activeElement);
@@ -35,7 +35,7 @@ export default function LazyTool({ loader, name, close, launch }) {
   return (
     <ErrorBoundary key={attempt} fallback={failed}>
       <Suspense fallback={<ToolLoading>Opening {name}…</ToolLoading>}>
-        <Tool launch={launch} />
+        <Tool launch={launch} {...props} />
       </Suspense>
     </ErrorBoundary>
   );
