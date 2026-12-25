@@ -1,45 +1,25 @@
-// PartnerPreviewBody — Sprint 10
-//
-// The shared "partner-facing" rendering used by BOTH:
-//   - PartnerSync.jsx preview modal (renders inline, given user+profile)
-//   - Partner.jsx public page (renders for the resolved share code)
-//
-// Three cards, each gated on settings:
-//   • Today's Mood  — settings.show_mood_energy
-//   • Cycle Phase   — settings.show_phase
-//   • Support Tips  — settings.show_tips
-//
-// Pulls today's DailyCheckins and derives phase from the cycle hook
-// (or falls back to profile.life_stage for peri/meno users so we don't
-// pretend they have a "phase" they're not in).
-
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
-import { useCycleDay } from "@/hooks/useCycleDay";
 import { Heart, Moon, Calendar, Sparkles } from "lucide-react";
 
+import { C as clean, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
+
 const C = {
-  cream:    "#F4EDDB",
-  paperHi:  "#EDE6D5",
-  paper:    "#FBF6E6",
-  espresso: "#3A2C1A",
-  espressoDk: "#2A1E0E",
-  muted:    "#9B8B7A",
-  gold:     "#D4AF37",
-  sage:     "#8FAF8F",
-  blush:    "#E8B4B8",
-  border:   "#D4C9B4",
+  cream: clean.ground,
+  paperHi: clean.surface,
+  espresso: clean.ink,
+  espressoDk: clean.ink,
+  muted: clean.slate,
+  sage: "#517457",
+  blush: clean.crimson,
+  border: clean.hair,
 };
 
 const PHASE_COLORS = {
-  menstrual:   "#C96B9E",
-  follicular:  "#9B7FCC",
-  ovulatory:   "#E8B84B",
-  luteal:      "#4ABFA3",
-  perimenopause: "#C4849A",
-  menopause:     "#B89E6A",
-  "post-menopause": "#7A9E8E",
-  unknown:     "#9B8B7A",
+  ...PHASE_CLEAN,
+  ovulatory: "#806634",
+  perimenopause: "#93566F",
+  menopause: "#806634",
+  "post-menopause": "#517457",
+  unknown: clean.slate,
 };
 
 const PHASE_BLURBS = {
@@ -131,50 +111,21 @@ const ENERGY_LABEL = {
   5: "peak",
 };
 
-function todayISO() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-export default function PartnerPreviewBody({ user, profile, settings }) {
-  const [checkin, setCheckin] = useState(null);
-  const [loaded, setLoaded] = useState(false);
-  const cycle = useCycleDay(profile);
-
-  useEffect(() => {
-    if (!user?.id) { setLoaded(true); return; }
-    let cancelled = false;
-    (async () => {
-      try {
-        const rows = await base44.entities.DailyCheckins
-          .filter({ user_id: user.id, date: todayISO() }, "-updated_date", 1)
-          .catch(() => []);
-        if (!cancelled) setCheckin(rows?.[0] || null);
-      } catch { /* swallow */ }
-      finally { if (!cancelled) setLoaded(true); }
-    })();
-    return () => { cancelled = true; };
-  }, [user?.id]);
-
-  // Peri / meno / post-meno users don't have a meaningful cycle phase
-  // — surface their life stage instead so partner tips track the real
-  // physiology rather than a follicular/luteal label that doesn't apply.
-  const isMenoStage = !!profile?.life_stage && ["perimenopause", "menopause", "post-menopause"].includes(profile.life_stage);
-  const phaseKey = isMenoStage ? profile.life_stage : (cycle?.phase || "unknown");
+// The caller verifies the owner, link and enabled fields before passing a snapshot.
+export default function PartnerPreviewBody({ settings, phase, mood, energy }) {
+  const phaseKey = settings.show_phase && Object.hasOwn(PHASE_LABEL, phase) ? phase : "unknown";
   const phaseColor = PHASE_COLORS[phaseKey] || PHASE_COLORS.unknown;
   const phaseLabel = PHASE_LABEL[phaseKey] || PHASE_LABEL.unknown;
   const phaseBlurb = PHASE_BLURBS[phaseKey] || PHASE_BLURBS.unknown;
   const tips = SUPPORT_TIPS[phaseKey] || SUPPORT_TIPS.unknown;
 
-  const moodScore = checkin?.mood_score ?? checkin?.mood;
-  const energyScore = checkin?.energy ?? checkin?.energy_level;
-  const moodLabel = moodScore != null ? MOOD_LABEL[Number(moodScore)] : null;
-  const energyLabel = energyScore != null ? ENERGY_LABEL[Number(energyScore)] : null;
+  const moodLabel = Number.isInteger(mood) ? MOOD_LABEL[mood] : null;
+  const energyLabel = Number.isInteger(energy) ? ENERGY_LABEL[energy] : null;
 
   const show = {
-    mood_energy: settings?.show_mood_energy !== false,
-    phase:       settings?.show_phase !== false,
-    tips:        settings?.show_tips !== false,
+    mood_energy: settings.show_mood_energy === true,
+    phase: settings.show_phase === true,
+    tips: settings.show_tips === true,
   };
 
   return (
@@ -194,11 +145,13 @@ export default function PartnerPreviewBody({ user, profile, settings }) {
           margin: 0, fontSize: 22, fontWeight: 600,
           color: C.espressoDk,
           lineHeight: 1.18,
-        }}>You've been shared someone's FemWell.</h2>
+        }}>A little about today</h2>
         <p style={{ margin: "6px 0 0", fontSize: 13, color: C.muted, lineHeight: 1.5 }}>
-          A gentle window into how she's doing today.
+          A snapshot of what she’s chosen to share.
         </p>
       </header>
+
+      {!show.mood_energy && !show.phase && !show.tips && <p className="text-center">Nothing is shared here right now.</p>}
 
       {/* Card 1 — Today's mood */}
       {show.mood_energy && (
@@ -207,25 +160,21 @@ export default function PartnerPreviewBody({ user, profile, settings }) {
             <span style={iconChip(C.blush)}><Moon size={16} /></span>
             <p style={cardTitle}>How she's feeling</p>
           </header>
-          {loaded ? (
-            (moodLabel || energyLabel) ? (
-              <>
-                {moodLabel && (
-                  <p style={cardBody}>
-                    Today she's feeling <strong style={{ color: C.espressoDk }}>{moodLabel}</strong>.
-                  </p>
-                )}
-                {energyLabel && (
-                  <p style={{ ...cardBody, margin: "6px 0 0" }}>
-                    Energy is <strong style={{ color: C.espressoDk }}>{energyLabel}</strong>.
-                  </p>
-                )}
-              </>
-            ) : (
-              <p style={cardBody}>She hasn't done a check-in yet today.</p>
-            )
+          {moodLabel || energyLabel ? (
+            <>
+              {moodLabel && (
+                <p style={cardBody}>
+                  Today she's feeling <strong style={{ color: C.espressoDk }}>{moodLabel}</strong>.
+                </p>
+              )}
+              {energyLabel && (
+                <p style={{ ...cardBody, margin: "6px 0 0" }}>
+                  Energy is <strong style={{ color: C.espressoDk }}>{energyLabel}</strong>.
+                </p>
+              )}
+            </>
           ) : (
-            <p style={{ ...cardBody, color: C.muted, fontStyle: "italic" }}>Loading…</p>
+            <p style={cardBody}>No mood or energy shared for today.</p>
           )}
         </article>
       )}
@@ -241,7 +190,7 @@ export default function PartnerPreviewBody({ user, profile, settings }) {
             display: "inline-block",
             padding: "4px 10px", borderRadius: 999,
             background: phaseColor + "22",
-            color: phaseColor,
+            color: C.espresso,
             fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase",
             marginBottom: 8,
           }}>{phaseLabel}</div>
@@ -277,6 +226,7 @@ export default function PartnerPreviewBody({ user, profile, settings }) {
 
 const card = {
   background: C.paperHi,
+  boxShadow: CLEAN_SHADOW,
   border: `1px solid ${C.border}`,
   borderRadius: 18,
   padding: "16px 16px 14px",
@@ -294,7 +244,7 @@ function iconChip(accent) {
   return {
     width: 30, height: 30, borderRadius: 10,
     background: accent + "22",
-    color: accent,
+    color: C.espresso,
     display: "inline-flex", alignItems: "center", justifyContent: "center",
     flexShrink: 0,
   };

@@ -21,7 +21,7 @@ const empty = {
   active_program: null, weekly_message: null,
 };
 
-function fixture(choices = permissions) {
+function fixture(choices = permissions, callerEntities = {}) {
   const grant = { ...link, permissions: choices };
   const profiles = [{ id: "profile", user_id: owner, last_period_start_date: date, cycle_avg_length: 28, period_length: 5 }];
   const checkins = [{ id: "checkin", user_id: owner, date, mood: 4, energy: 3, notes: "private notes" }];
@@ -37,7 +37,7 @@ function fixture(choices = permissions) {
   };
   let handler;
   runInNewContext(code, {
-    createClientFromRequest: () => ({ asServiceRole: { entities } }),
+    createClientFromRequest: () => ({ entities: callerEntities, asServiceRole: { entities } }),
     Deno: { serve: callback => { handler = callback; } },
     Response, setTimeout, clearTimeout,
   });
@@ -223,6 +223,143 @@ describe("Permission-scoped response", () => {
   it("rejects a check-in on the wrong date", async () => {
     const { read, entities } = fixture(["mood"]);
     entities.DailyCheckins.filter.mockResolvedValue([{ id: "past", user_id: owner, date: "2020-01-01", mood: 4 }]);
+    expectFailure(await read(), 503);
+  });
+});
+
+const codeRequest = { partner_share_code: "ABC123", date };
+const settings = { show_mood_energy: true, show_phase: true, show_tips: false };
+const sharedProfile = {
+  id: "profile", user_id: owner, partner_share_code: codeRequest.partner_share_code,
+  partner_sharing_settings: settings, last_period_start_date: date, cycle_avg_length: 28,
+  period_length: 5, bio: "private notes",
+};
+const checkin = { id: "checkin", user_id: owner, date, mood: 4, energy: 2, notes: "private notes" };
+const projection = { settings, phase: "menstrual", mood: 4, energy: 2 };
+const day = offset => new Date(Date.parse(date) + 86400000 * offset).toISOString().slice(0, 10);
+
+function legacy() {
+  const caller = {
+    UserProfile: { filter: vi.fn().mockResolvedValue([sharedProfile]) },
+    DailyCheckins: { filter: vi.fn().mockResolvedValue([checkin]) },
+  };
+  const run = fixture(permissions, caller);
+  return {
+    caller,
+    async read(body = codeRequest) {
+      const result = await run.read(body);
+      run.noPrivateReads();
+      expect(run.entities.PartnerAccess.filter).not.toHaveBeenCalled();
+      return result;
+    },
+  };
+}
+
+describe("Legacy code projection", () => {
+  it("uses only caller-scoped reads and projects exactly the shared fields", async () => {
+    const { read, caller } = legacy();
+    expect(await read()).toEqual({ status: 200, body: { success: true, data: projection } });
+    expect(caller.UserProfile.filter).toHaveBeenCalledTimes(2);
+    expect(caller.UserProfile.filter.mock.calls[0][0]).toEqual({ partner_share_code: "ABC123" });
+    expect(caller.DailyCheckins.filter.mock.calls[0][0]).toEqual({ user_id: owner, date });
+  });
+
+  it.each([
+    { ...codeRequest, access_token: token },
+    { ...codeRequest, access_token: "" },
+    { ...codeRequest, partner_share_code: "abc" },
+    { ...codeRequest, partner_share_code: ["ABC123"] },
+    { ...codeRequest, date: "2026-02-30" },
+    { ...codeRequest, date: day(-2) },
+    { ...codeRequest, date: day(2) },
+    { partner_share_code: "ABC123" },
+  ])("rejects invalid or mixed credentials %j before any private read", async body => {
+    const { read, caller } = legacy();
+    expectFailure(await read(body), 400);
+    expect(caller.UserProfile.filter).not.toHaveBeenCalled();
+    expect(caller.DailyCheckins.filter).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1])("accepts a local calendar day offset of %i", async offset => {
+    const { read, caller } = legacy();
+    caller.DailyCheckins.filter.mockResolvedValue([{ ...checkin, date: day(offset) }]);
+    const result = await read({ ...codeRequest, date: day(offset) });
+    expect(result.status).toBe(200);
+    expect(result.body.data.mood).toBe(4);
+  });
+
+  it.each([
+    [],
+    [sharedProfile, { ...sharedProfile, id: "second" }],
+    [{ ...sharedProfile, partner_share_code: "OTHER1" }],
+    [{ ...sharedProfile, id: "" }],
+    [{ ...sharedProfile, id: 123 }],
+    [{ ...sharedProfile, id: "   " }],
+    [{ ...sharedProfile, user_id: "" }],
+    [{ ...sharedProfile, user_id: { id: owner } }],
+    [{ ...sharedProfile, user_id: "   " }],
+    [{ ...sharedProfile, partner_sharing_settings: null }],
+    [{ ...sharedProfile, partner_sharing_settings: { ...settings, show_phase: undefined } }],
+    [{ ...sharedProfile, partner_sharing_settings: { ...settings, show_mood_energy: 1 } }],
+  ].map(rows => [rows]))("denies an unverified profile %j", async rows => {
+    const { read, caller } = legacy();
+    caller.UserProfile.filter.mockResolvedValue(rows);
+    expectFailure(await read(), 404);
+    expect(caller.DailyCheckins.filter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: "different" },
+    { user_id: "other" },
+    { partner_share_code: "OTHER1" },
+    { partner_sharing_settings: { ...settings, show_tips: true } },
+  ])("withholds a snapshot after a grant changes %j", async change => {
+    const { read, caller } = legacy();
+    caller.UserProfile.filter.mockResolvedValueOnce([sharedProfile])
+      .mockResolvedValueOnce([{ ...sharedProfile, ...change }]);
+    expectFailure(await read(), 404);
+  });
+
+  it("hides both fields and does not read check-ins when sharing is disabled", async () => {
+    const { read, caller } = legacy();
+    const flags = { show_mood_energy: false, show_phase: false, show_tips: true };
+    caller.UserProfile.filter.mockResolvedValue([
+      { ...sharedProfile, partner_sharing_settings: { ...flags, extra: "private notes" } },
+    ]);
+    expect(await read()).toEqual({
+      status: 200, body: { success: true, data: { settings: flags, mood: null, energy: null, phase: null } },
+    });
+    expect(caller.DailyCheckins.filter).not.toHaveBeenCalled();
+    expect(caller.UserProfile.filter).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([day(2), "invalid", "2026-02-30", null])("never invents a phase from %s", async start => {
+    const { read, caller } = legacy();
+    caller.UserProfile.filter.mockResolvedValue([{ ...sharedProfile, last_period_start_date: start }]);
+    expect((await read()).body.data).toEqual({ ...projection, phase: null });
+  });
+
+  it("returns null instead of inventing a check-in", async () => {
+    const { read, caller } = legacy();
+    caller.DailyCheckins.filter.mockResolvedValue([]);
+    expect((await read()).body.data).toEqual({ ...projection, mood: null, energy: null });
+  });
+
+  it.each([{ cycle_avg_length: 0 }, { period_length: 0 }])("does not assume a valid phase for %j", async change => {
+    const { read, caller } = legacy();
+    caller.UserProfile.filter.mockResolvedValue([{ ...sharedProfile, ...change }]);
+    expect((await read()).body.data).toEqual({ ...projection, phase: null });
+  });
+
+  it.each([{ user_id: "other" }, { date: day(-1) }, { id: "" }])("rejects an unrelated check-in %j", async change => {
+    const { read, caller } = legacy();
+    caller.DailyCheckins.filter.mockResolvedValue([{ ...checkin, ...change }]);
+    expectFailure(await read(), 503);
+  });
+
+  it.each(["UserProfile", "DailyCheckins"])("withholds data after a failed %s read", async name => {
+    const { read, caller } = legacy();
+    caller[name].filter.mockRejectedValueOnce(new Error("offline"));
     expectFailure(await read(), 503);
   });
 });

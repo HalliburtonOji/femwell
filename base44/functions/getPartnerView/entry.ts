@@ -1,13 +1,26 @@
 /* global Deno */
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.25';
 
-function getCyclePhase(lastPeriodDate, cycleLen, periodLen) {
-  if (!lastPeriodDate) return null;
-  const today = new Date();
-  const last = new Date(lastPeriodDate);
-  const daysSince = Math.floor((today - last) / (1000 * 60 * 60 * 24));
+function dateValue(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date.getTime() : NaN;
+}
+
+function getCyclePhase(lastPeriodDate: string, cycleLen: number, periodLen: number, date?: string) {
+  const last = dateValue(lastPeriodDate);
+  const today = date ? dateValue(date) : Date.now();
+  if (!Number.isFinite(last) || last > today || !Number.isInteger(cycleLen) || cycleLen < 1 ||
+      !Number.isInteger(periodLen) || periodLen < 1 || periodLen > cycleLen) return null;
+  const daysSince = Math.floor((today - last) / 86400000);
   const cycleDay = (daysSince % cycleLen) + 1;
   if (cycleDay <= periodLen) return 'menstrual';
+  // Legacy previews use the proportions in useCycleDay, while token views
+  // retain the phase boundaries already used by the token service.
+  if (date) {
+    if (cycleDay <= Math.floor(cycleLen * 0.43)) return 'follicular';
+    return cycleDay <= Math.floor(cycleLen * 0.5) ? 'ovulatory' : 'luteal';
+  }
   if (cycleDay <= 13) return 'follicular';
   if (cycleDay <= 17) return 'ovulatory';
   return 'luteal';
@@ -54,10 +67,62 @@ async function readRows(entity: any, query: Record<string, string>) {
   return rows;
 }
 
+const shareFields = ['show_mood_energy', 'show_phase', 'show_tips'];
+
+async function readLegacyProfile(entities: any, code: string) {
+  // A short code must never confer additional service-role privileges.
+  const rows = await withTimeout(entities.UserProfile.filter({ partner_share_code: code }, '-created_date', 2), 3000, 'partner code');
+  if (!Array.isArray(rows)) throw new Error('Partner profile unavailable');
+  const row = rows[0];
+  if (rows.length !== 1 || typeof row?.id !== 'string' || !row.id.trim() ||
+      typeof row.user_id !== 'string' || !row.user_id.trim() || row.partner_share_code !== code ||
+      !shareFields.every(key => typeof row.partner_sharing_settings?.[key] === 'boolean')) return null;
+  return row;
+}
+
+async function legacyView(entities: any, code: string, date: string) {
+  const currentDay = dateValue(new Date().toISOString().slice(0, 10));
+  if (typeof code !== 'string' || !/^[A-Z0-9]{6}$/.test(code) ||
+      !(Math.abs(dateValue(date) - currentDay) <= 86400000)) {
+    return Response.json({ error: 'Invalid partner link' }, { status: 400 });
+  }
+  const profile = await readLegacyProfile(entities, code);
+  if (!profile) return unavailable();
+  const settings = {
+    show_mood_energy: profile.partner_sharing_settings.show_mood_energy,
+    show_phase: profile.partner_sharing_settings.show_phase,
+    show_tips: profile.partner_sharing_settings.show_tips,
+  };
+  const owner = profile.user_id;
+  const id = profile.id;
+  let phase = null;
+  if (settings.show_phase) {
+    phase = ['perimenopause', 'menopause', 'post-menopause'].includes(profile.life_stage)
+      ? profile.life_stage
+      : getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length ?? 28, profile.period_length ?? 5, date);
+  }
+  let mood = null;
+  let energy = null;
+  if (settings.show_mood_energy) {
+    const rows = await readRows(entities.DailyCheckins, { user_id: owner, date });
+    const score = (value: unknown) => [1, 2, 3, 4, 5].find(n => n === value || String(n) === value) ?? null;
+    mood = score(rows[0]?.mood_score ?? rows[0]?.mood);
+    energy = score(rows[0]?.energy ?? rows[0]?.energy_level);
+  }
+  const confirmed = await readLegacyProfile(entities, code);
+  if (!confirmed || confirmed.id !== id || confirmed.user_id !== owner ||
+      shareFields.some(key => confirmed.partner_sharing_settings[key] !== settings[key])) return unavailable();
+  return Response.json({ success: true, data: { settings, phase, mood, energy } }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
     const body = await req.json().catch(() => null);
+    if (body && Object.hasOwn(body, 'partner_share_code')) {
+      if (Object.hasOwn(body, 'access_token')) return Response.json({ error: 'Invalid partner link' }, { status: 400 });
+      return await legacyView(base44.entities, body.partner_share_code, body.date);
+    }
     const access_token = body?.access_token;
 
     if (typeof access_token !== 'string' || !access_token.trim() || access_token !== access_token.trim()) {
@@ -90,7 +155,7 @@ Deno.serve(async (req) => {
     const profile = profiles.find(row => row.last_period_start_date);
     const todayCheckin = todayCheckins[0];
     const phase = profile?.last_period_start_date
-      ? getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length || 28, profile.period_length || 5)
+      ? getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length ?? 28, profile.period_length ?? 5)
       : null;
 
     const phaseInfo = phase ? PHASE_PARTNER_MSG[phase] : null;

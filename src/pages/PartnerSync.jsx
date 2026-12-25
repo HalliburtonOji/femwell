@@ -1,499 +1,259 @@
-// PartnerSync — Sprint 10
-//
-// The user's "partner sharing hub". Distinct from the existing
-// /PartnerSettings (token-based, server-function-backed) page —
-// PartnerSync is a lighter, share-code-based flow:
-//
-//   1. Mint a 6-char alphanumeric `partner_share_code` on the user's
-//      UserProfile if one doesn't already exist.
-//   2. Show the share link, a Copy button, and a Share button
-//      (navigator.share when available, copy fallback otherwise).
-//   3. Three toggles for what the partner sees:
-//        • How I'm feeling — mood + energy
-//        • My cycle phase  — phase or life stage label
-//        • Support tips    — phase-appropriate partner tips
-//      Persisted to `UserProfile.partner_sharing_settings` (object).
-//   4. A "Preview partner view" button → renders the partner view
-//      inline in a modal so the user can see exactly what gets shared.
-//
-// Public partner view itself lives at /partner?code=XXXXXX (Partner.jsx).
-
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Calendar, ChevronLeft, Copy, Eye, Moon, Share2, Sparkles, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { Link } from "react-router-dom";
-import { ChevronLeft, Copy, Share2, Check, Eye, X as XIcon, Moon, Calendar, Sparkles, Heart } from "lucide-react";
-import PartnerPreviewBody from "../components/partner/PartnerPreviewBody";
+import { useAuth } from "@/lib/AuthContext";
+import { computeCycleDay } from "@/hooks/useCycleDay";
+import { withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import PartnerPreviewBody from "@/components/partner/PartnerPreviewBody";
+import {
+  confirmedChoices, readCheckin, readOwnerProfile, sameSharing,
+} from "@/components/partner/partnerPreview";
 
-const C = {
-  cream:    "var(--ivory)",
-  paper:    "var(--ivory)",
-  paperHi:  "var(--surface)",
-  espresso: "var(--plum)",
-  espressoDk: "var(--plum)",
-  muted:    "var(--mauve)",
-  gold:     "var(--gold)",
-  sage:     "var(--sage)",
-  blush:    "var(--rose-dust)",
-  border:   "var(--border)",
-};
-
-function generateShareCode() {
-  // 6 uppercase alphanumeric chars. We disambiguate Math.random's
-  // tendency to drop characters by ensuring length.
-  let code = "";
-  while (code.length < 6) {
-    code += Math.random().toString(36).substr(2).toUpperCase().replace(/[^A-Z0-9]/g, "");
-  }
-  return code.slice(0, 6);
-}
-
-const TOGGLES = [
-  {
-    key: "show_mood_energy",
-    Icon: Moon,
-    label: "How I'm feeling",
-    blurb: "Today's mood and energy level — labels only, no numbers.",
-  },
-  {
-    key: "show_phase",
-    Icon: Calendar,
-    label: "My cycle phase",
-    blurb: "Current phase (or life stage). Helps your partner know where you are.",
-  },
-  {
-    key: "show_tips",
-    Icon: Sparkles,
-    label: "Support tips",
-    blurb: "Phase-appropriate suggestions for how they can show up for you.",
-  },
+const choices = [
+  { key: "show_mood_energy", Icon: Moon, label: "How I’m feeling", detail: "Today’s mood and energy, in words." },
+  { key: "show_phase", Icon: Calendar, label: "My cycle phase", detail: "Your current phase or life stage." },
+  { key: "show_tips", Icon: Sparkles, label: "Support tips", detail: "Ideas for how your partner could help." },
 ];
 
-const DEFAULT_SETTINGS = {
-  show_mood_energy: true,
-  show_phase:       true,
-  show_tips:        true,
+const card = {
+  background: C.surface, border: "1px solid " + C.hair, borderRadius: 20,
+  padding: 18, boxShadow: CLEAN_SHADOW,
 };
+const button = "flex items-center gap-2 justify-center rounded-full min-h-11 px-4 py-2 font-semibold";
+const primary = { background: C.ink, color: C.surface };
+const secondary = { background: C.surface, color: C.ink, border: "1px solid " + C.slate };
 
 export default function PartnerSync() {
-  // QA fix — separated the share code + sharing settings out of the
-  // `profile` object. Previously the code was nested in `profile`, and
-  // when the server silently dropped `partner_share_code` on write
-  // (likely because the entity schema doesn't define it yet), the
-  // local `profile` mutation persisted for the session but every
-  // reload re-fetched a row with no code and minted a new one.
-  //
-  // With dedicated top-level state for `shareCode`, the load-or-create
-  // logic in the effect can run exactly once per user.id, decide what
-  // to do based on the value freshly returned by the server, and the
-  // rest of the page renders straight off `shareCode` (not via a
-  // derived field on `profile`).
-  const [user, setUser] = useState(null);
-  const [profileId, setProfileId] = useState(null);
-  const [shareCode, setShareCode] = useState("");
-  const [sharingSettings, setSharingSettings] = useState(DEFAULT_SETTINGS);
-  const [profileForPreview, setProfileForPreview] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
-
-  // Resolve the auth user once on mount. Once `user.id` is in state the
-  // load-or-create effect below can fire with a stable dep.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const me = await base44.auth.me().catch(() => null);
-        if (!cancelled) setUser(me || null);
-      } catch { if (!cancelled) setUser(null); }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  // Load-or-create flow. Runs once per user.id change — NOT on every
-  // render and NOT when shareCode / settings state changes (those are
-  // separate state slots specifically to avoid triggering re-runs of
-  // this effect).
-  useEffect(() => {
-    if (!user?.id) { setLoading(false); return; }
-    let cancelled = false;
-    async function loadOrCreateCode() {
-      try {
-        // Two fetch strategies in fallback chain — FemWell convention
-        // (`user_id`) first, base44 SDK convention (`created_by` = the
-        // auth email) second. Whichever resolves a row wins.
-        let profiles = await base44.entities.UserProfile
-          .filter({ user_id: user.id }, null, 1)
-          .catch(() => []);
-        if ((!profiles || profiles.length === 0) && user?.email) {
-          profiles = await base44.entities.UserProfile
-            .filter({ created_by: user.email }, null, 1)
-            .catch(() => []);
-        }
-        if (cancelled) return;
-        const profile = profiles?.[0];
-        if (!profile?.id) { setLoading(false); return; }
-        setProfileId(profile.id);
-        setProfileForPreview(profile);
-
-        // ── 1) Share code: re-use existing 6-char string, else mint + persist ──
-        const existing = typeof profile.partner_share_code === "string"
-          ? profile.partner_share_code.trim()
-          : "";
-        if (existing && existing.length === 6) {
-          // eslint-disable-next-line no-console
-          console.info("[partner-sync] re-using existing share code:", existing);
-          setShareCode(existing);
-        } else {
-          const newCode = generateShareCode();
-          try {
-            const updated = await base44.entities.UserProfile.update(
-              profile.id,
-              { partner_share_code: newCode },
-            );
-            // Critical — only commit to local state with what the
-            // server returns. If the server drops the field (schema
-            // missing), the returned `partner_share_code` will be
-            // undefined and we log + still display the minted code so
-            // the user sees something — but they'll know the persist
-            // didn't take and the partner view will keep failing
-            // until the schema accepts the field.
-            const persisted = updated && typeof updated === "object"
-              ? (updated.partner_share_code || "")
-              : "";
-            if (persisted && persisted.length === 6) {
-              // eslint-disable-next-line no-console
-              console.info("[partner-sync] new share code persisted:", persisted);
-              setShareCode(persisted);
-              setProfileForPreview((prev) => prev ? { ...prev, partner_share_code: persisted } : prev);
-            } else {
-              // eslint-disable-next-line no-console
-              console.error(
-                "[partner-sync] share code update returned no partner_share_code — schema likely doesn't accept the field. Showing local code only:",
-                newCode,
-                "server response:",
-                updated,
-              );
-              setShareCode(newCode);
-            }
-          } catch (e) {
-            // eslint-disable-next-line no-console
-            console.error("[partner-sync] share code write FAILED:", e?.message || e);
-            setShareCode(newCode);
-          }
-        }
-
-        // ── 2) Sharing settings: re-use if present, else default + persist ──
-        if (profile.partner_sharing_settings && typeof profile.partner_sharing_settings === "object") {
-          setSharingSettings({ ...DEFAULT_SETTINGS, ...profile.partner_sharing_settings });
-        } else {
-          try {
-            await base44.entities.UserProfile.update(
-              profile.id,
-              { partner_sharing_settings: DEFAULT_SETTINGS },
-            );
-            // eslint-disable-next-line no-console
-            console.info("[partner-sync] default sharing settings persisted");
-          } catch (e) {
-            // eslint-disable-next-line no-console
-            console.error("[partner-sync] sharing settings write FAILED:", e?.message || e);
-          }
-          setSharingSettings(DEFAULT_SETTINGS);
-        }
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.error("[partner-sync] load-or-create threw:", e?.message || e);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    loadOrCreateCode();
-    return () => { cancelled = true; };
-  }, [user?.id, user?.email]);
-
-  const shareUrl = useMemo(() => {
-    if (!shareCode) return "";
-    const origin = typeof window !== "undefined" && window.location ? window.location.origin : "https://femwells.com";
-    return `${origin}/partner?code=${shareCode}`;
-  }, [shareCode]);
-
-  // QA fix — toggle handler matches the spec. Optimistic update with a
-  // rollback on failure. `profileId` is captured in dedicated state so
-  // it doesn't disappear when settings get rewritten.
-  async function toggle(key) {
-    if (!profileId || saving) return;
-    setSaving(true);
-    const prevSettings = sharingSettings;
-    const updated = { ...sharingSettings, [key]: !sharingSettings[key] };
-    setSharingSettings(updated);
-    try {
-      await base44.entities.UserProfile.update(profileId, { partner_sharing_settings: updated });
-      // eslint-disable-next-line no-console
-      console.info("[partner-sync] toggle persisted:", key, "→", updated[key]);
-    } catch (e) {
-      setSharingSettings(prevSettings);
-      // eslint-disable-next-line no-console
-      console.error("[partner-sync] toggle write FAILED:", key, e?.message || e);
-    } finally { setSaving(false); }
-  }
-
-  // Keep a `settings` alias so existing JSX below reads the right
-  // variable without a sweep. Same shape, same defaults.
-  const settings = sharingSettings;
-
-  async function copyLink() {
-    if (!shareUrl) return;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch { /* clipboard blocked — silent */ }
-  }
-
-  async function nativeShare() {
-    if (!shareUrl) return;
-    if (typeof navigator !== "undefined" && navigator.share) {
-      try {
-        await navigator.share({
-          title: "FemWell — partner view",
-          text: "I'd like to share my FemWell summary with you.",
-          url: shareUrl,
-        });
-        return;
-      } catch { /* user cancelled or unavailable, fall through to copy */ }
-    }
-    await copyLink();
-  }
-
-  if (loading) {
-    return (
-      <div style={{ minHeight: "100vh", background: C.cream, display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <p style={{ color: C.muted, }}>Loading…</p>
-      </div>
-    );
-  }
-
+  const { user, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const owner = isAuthenticated && user?.id;
   return (
-    <div style={{
-      minHeight: "100vh",
-      background: C.cream,
-      color: C.espresso,
-      paddingBottom: 80,
-    }}>
-      <div style={{ maxWidth: 600, margin: "0 auto", padding: "18px 20px 32px" }}>
-        {/* Back link */}
-        <Link
-          to="/Today"
-          style={{
-            display: "inline-flex", alignItems: "center", gap: 4,
-            color: C.muted, textDecoration: "none",
-            fontSize: 13, padding: "6px 0",
-          }}
-        >
-          <ChevronLeft size={16} /> Back
-        </Link>
-
-        {/* Header */}
-        <header style={{ margin: "14px 0 18px" }}>
-          <p style={{ margin: 0, fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", color: C.blush }}>
-            Together
-          </p>
-          <h1 className="fw-display" style={{
-            margin: "6px 0 6px",
-            lineHeight: 1.1,
-          }}>Partner Sync</h1>
-          <p style={{ margin: 0, fontSize: 15, color: C.muted, lineHeight: 1.5 }}>
-            Help your partner understand your world.
-          </p>
+    <div className="fw-clean min-h-screen pb-32" style={{ ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS}{`
+        #main-content > .fw-clean { background-image: none !important }
+        .fw-clean :is(a, button):focus-visible { outline: 2px solid ${C.ink}; outline-offset: 3px }
+        .fw-clean button:disabled { opacity: .65 }
+      `}</style>
+      <div className="max-w-xl mx-auto px-4 pt-10 space-y-5">
+        <header>
+          <button className="flex items-center gap-1 min-h-11" onClick={() =>
+            location.key === "default" ? navigate("/Profile") : navigate(-1)
+          }><ChevronLeft size={18} aria-hidden="true" /> Back</button>
+          <h1 className="fw-display mt-3">Partner Sync</h1>
         </header>
-
-        {/* Section 1 — Share card */}
-        <section style={card}>
-          <p style={sectionLabel}>Share with your partner</p>
-          <p style={{ margin: "0 0 12px", fontSize: 13.5, color: C.muted, lineHeight: 1.5 }}>
-            Send them this link. They'll see exactly what your toggles allow — nothing more.
-          </p>
-
-          <div style={{
-            background: C.cream, border: `1px solid ${C.border}`,
-            borderRadius: 12, padding: "10px 12px",
-            display: "flex", alignItems: "center", gap: 8,
-            marginBottom: 10,
-          }}>
-            <span style={{
-              fontSize: 22, fontWeight: 600, letterSpacing: 4,
-              color: C.espressoDk, flex: 1, textAlign: "center",
-            }}>{shareCode || "------"}</span>
-          </div>
-
-          <p style={{
-            margin: "0 0 10px",
-            fontSize: 11, color: C.muted, wordBreak: "break-all",
-          }}>{shareUrl || "—"}</p>
-
-          <div style={{ display: "flex", gap: 8 }}>
-            <button
-              type="button"
-              onClick={copyLink}
-              style={{
-                flex: 1, padding: "11px 12px", borderRadius: 12,
-                background: copied ? C.sage : "transparent",
-                color: copied ? C.cream : C.espresso,
-                border: `1.5px solid ${copied ? C.sage : C.border}`,
-                fontFamily: "inherit", fontSize: 13, fontWeight: 700,
-                display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
-                cursor: "pointer",
-              }}
-            >
-              {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy link</>}
-            </button>
-            <button
-              type="button"
-              onClick={nativeShare}
-              style={{
-                flex: 1, padding: "11px 12px", borderRadius: 12,
-                background: C.espresso, color: C.cream,
-                border: "none",
-                fontFamily: "inherit", fontSize: 13, fontWeight: 700,
-                display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
-                cursor: "pointer",
-              }}
-            >
-              <Share2 size={14} /> Share
-            </button>
-          </div>
-        </section>
-
-        {/* Section 2 — Toggles */}
-        <section style={card}>
-          <p style={sectionLabel}>What you're sharing</p>
-          <p style={{ margin: "0 0 12px", fontSize: 13.5, color: C.muted, lineHeight: 1.5 }}>
-            You decide what your partner sees. Toggle any of these off and that card vanishes from their view.
-          </p>
-          {TOGGLES.map((t) => {
-            const Icon = t.Icon;
-            const on = !!settings[t.key];
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => toggle(t.key)}
-                disabled={saving}
-                style={{
-                  display: "flex", alignItems: "center", gap: 12,
-                  width: "100%", padding: "12px 12px",
-                  background: on ? C.paperHi : "transparent",
-                  border: `1px solid ${on ? C.blush + "55" : C.border}`,
-                  borderLeft: `3px solid ${on ? C.blush : C.muted}`,
-                  borderRadius: 14, marginBottom: 8,
-                  cursor: "pointer",
-                  textAlign: "left",
-                  fontFamily: "inherit", color: C.espresso,
-                }}
-              >
-                <span style={{
-                  width: 32, height: 32, borderRadius: 10,
-                  background: on ? "rgba(232,180,184,0.32)" : "rgba(155,139,122,0.15)",
-                  color: on ? C.blush : C.muted,
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  flexShrink: 0,
-                }}><Icon size={16} /></span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <p style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: C.espresso }}>{t.label}</p>
-                  <p style={{ margin: "2px 0 0", fontSize: 12, color: C.muted, lineHeight: 1.4 }}>{t.blurb}</p>
-                </div>
-                <span style={{
-                  width: 36, height: 22, borderRadius: 999,
-                  background: on ? C.blush : C.border,
-                  position: "relative", flexShrink: 0,
-                  transition: "background 180ms ease",
-                }}>
-                  <span style={{
-                    position: "absolute", top: 2, left: on ? 16 : 2,
-                    width: 18, height: 18, borderRadius: "50%",
-                    background: C.cream,
-                    transition: "left 180ms ease",
-                  }} />
-                </span>
-              </button>
-            );
-          })}
-        </section>
-
-        {/* Section 3 — Preview */}
-        <section style={card}>
-          <p style={sectionLabel}>Preview</p>
-          <p style={{ margin: "0 0 12px", fontSize: 13.5, color: C.muted, lineHeight: 1.5 }}>
-            See exactly what your partner sees before you send the link.
-          </p>
-          <button
-            type="button"
-            onClick={() => setPreviewOpen(true)}
-            style={{
-              width: "100%",
-              padding: "12px 14px", borderRadius: 12,
-              background: "transparent", color: C.espresso,
-              border: `1.5px solid ${C.border}`,
-              fontFamily: "inherit", fontSize: 13.5, fontWeight: 700,
-              display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
-              cursor: "pointer",
-            }}
-          >
-            <Eye size={15} /> Preview partner view
-          </button>
-        </section>
-
-        <p style={{ margin: "8px 4px 0", fontSize: 11, color: C.muted, fontStyle: "italic" }}>
-          Not medical advice — FemWell is a wellness companion.
-        </p>
+        {owner ? <Sharing key={owner} owner={owner} /> : <p role="status">Sign in to see your partner settings.</p>}
+        <Link to="/PartnerSettings" className={button} style={primary}>Manage partner links</Link>
       </div>
-
-      {previewOpen && (
-        <div style={{
-          position: "fixed", inset: 0, zIndex: 250, background: C.cream,
-          display: "flex", flexDirection: "column",
-        }}>
-          <header style={{
-            display: "flex", alignItems: "center", justifyContent: "space-between",
-            padding: "16px 18px", borderBottom: `1px solid ${C.border}`,
-          }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, color: C.blush }}>
-              <Heart size={18} />
-              <span style={{ fontWeight: 700, color: C.espresso, fontSize: 17 }}>
-                Preview
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPreviewOpen(false)}
-              aria-label="Close preview"
-              style={{
-                width: 36, height: 36, borderRadius: 999,
-                background: C.paperHi, border: `1px solid ${C.border}`,
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                cursor: "pointer",
-              }}
-            ><XIcon size={16} /></button>
-          </header>
-          <div style={{ flex: 1, overflowY: "auto" }}>
-            <PartnerPreviewBody user={user} profile={profileForPreview} settings={settings} />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
-const sectionLabel = {
-  margin: "0 0 8px",
-  fontSize: 10.5, fontWeight: 700,
-  letterSpacing: "0.18em", textTransform: "uppercase",
-  color: "#9B8B7A",
-};
-const card = {
-  background: "#EDE6D5",
-  border: "1px solid #D4C9B4",
-  borderRadius: 18,
-  padding: "16px",
-  margin: "0 0 14px",
-};
+function Sharing({ owner }) {
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const pending = useRef(false);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    mounted.current = true;
+    readOwnerProfile(owner).then(row => {
+      if (active) setProfile(row);
+    }).catch(() => {
+      if (active) setError("We couldn’t verify your partner settings.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; mounted.current = false; };
+  }, [owner, attempt]);
+
+  function retry() {
+    setError("");
+    setLoading(true);
+    setAttempt(n => n + 1);
+  }
+
+  // A link can change elsewhere while this screen is open. Recheck it before
+  // every action and only publish a change after reading the saved row back.
+  async function act(action, failure) {
+    if (pending.current || !profile) return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const current = await readOwnerProfile(owner);
+      if (!mounted.current) return;
+      if (!sameSharing(profile, current)) throw new Error("Link changed");
+      await action(current);
+    } catch {
+      if (mounted.current) {
+        setProfile(null);
+        setError(failure);
+      }
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  function change(key, value) {
+    act(async current => {
+      const settings = { ...current.partner_sharing_settings, [key]: value };
+      const expected = { ...current, partner_sharing_settings: settings };
+      const saved = await withTimeout(base44.entities.UserProfile.update(current.id, { partner_sharing_settings: settings }));
+      if (!mounted.current) return;
+      if (!saved || saved.error || saved.success === false || !sameSharing(expected, saved)) {
+        throw new Error("Missing receipt");
+      }
+      const confirmed = await readOwnerProfile(owner);
+      if (!sameSharing(expected, confirmed)) throw new Error("Unconfirmed choices");
+      if (mounted.current) {
+        setProfile(confirmed);
+        setNotice("Sharing choices saved.");
+      }
+    }, "We couldn’t confirm the change. Check your sharing choices again.");
+  }
+
+  function openPreview() {
+    act(async current => {
+      const checkin = await readCheckin(current);
+      if (!mounted.current) return;
+      const verified = await readOwnerProfile(owner);
+      if (!sameSharing(current, verified)) throw new Error("Link changed");
+      const settings = verified.partner_sharing_settings;
+      const lifeStage = ["perimenopause", "menopause", "post-menopause"].includes(verified.life_stage);
+      const phase = settings.show_phase ? (lifeStage ? verified.life_stage : computeCycleDay(verified).phase) : null;
+      if (mounted.current) setPreview({
+        settings, phase,
+        mood: checkin?.mood_score ?? checkin?.mood,
+        energy: checkin?.energy ?? checkin?.energy_level,
+      });
+    }, "We couldn’t open the preview. Check your partner settings again.");
+  }
+
+  function send(share) {
+    act(async current => {
+      if (!confirmedChoices(current)) throw new Error("Unconfirmed choices");
+      const url = window.location.origin + "/partner?code=" + current.partner_share_code;
+      try {
+        if (share && navigator.share) {
+          await navigator.share({ title: "FemWell partner view", url });
+        } else {
+          await navigator.clipboard.writeText(url);
+          if (mounted.current) setNotice("Link copied.");
+        }
+      } catch (err) {
+        if (mounted.current && err?.name !== "AbortError") {
+          setError("We couldn’t share the link. Try copying it again.");
+        }
+      }
+    }, "We couldn’t verify this link. Check your partner settings again.");
+  }
+
+  if (loading) return <p role="status">Checking your partner settings…</p>;
+  if (!profile && error) return (
+    <div className="space-y-3">
+      <p role="alert">{error}</p>
+      <button className={button} style={secondary} onClick={retry}>Try again</button>
+    </div>
+  );
+  if (!profile) return (
+    <section style={card}>
+      <h2 className="fw-heading">Share what you choose</h2>
+      <p className="mt-2" style={{ color: C.slate }}>
+        You can create a read-only link for someone you trust in Partner settings.
+      </p>
+    </section>
+  );
+
+  const settings = profile.partner_sharing_settings || {};
+  const ready = confirmedChoices(profile);
+  const url = window.location.origin + "/partner?code=" + profile.partner_share_code;
+  return (
+    <>
+      <section style={card}>
+        <h2 className="fw-heading">What you’re sharing</h2>
+        <p className="my-3" style={{ color: C.slate }}>
+          {ready ? "Choose what appears in your existing partner link." : "Confirm each choice before sharing this link."}
+        </p>
+        <fieldset disabled={busy} className="space-y-3 min-w-0">
+          {choices.map(({ key, Icon, label, detail }) => (
+            <div key={key} className="border-t pt-3" style={{ borderColor: C.hair }}>
+              <div className="flex gap-3 items-center">
+                <Icon size={18} className="shrink-0" color={C.crimson} aria-hidden="true" />
+                <div className="flex-1">
+                  <p className="font-semibold">{label}</p>
+                  <p className="text-sm" style={{ color: C.slate }}>{detail}</p>
+                </div>
+                {typeof settings[key] === "boolean" && (
+                  <button type="button" role="switch" aria-label={label} aria-checked={settings[key]}
+                    onClick={() => change(key, !settings[key])} className={button}
+                    style={settings[key] ? primary : secondary}>{settings[key] ? "On" : "Off"}</button>
+                )}
+              </div>
+              {typeof settings[key] !== "boolean" && (
+                <div className="flex gap-2 mt-2">
+                  <button className={button} style={secondary} aria-label={"Hide " + label}
+                    onClick={() => change(key, false)}>Hide</button>
+                  <button className={button} style={secondary} aria-label={"Show " + label}
+                    onClick={() => change(key, true)}>Show</button>
+                </div>
+              )}
+            </div>
+          ))}
+        </fieldset>
+      </section>
+      {busy && <p role="status">Checking your choices…</p>}
+      {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert">{error}</p>}
+      {ready && (
+        <section className="space-y-3" style={card}>
+          <h2 className="fw-heading">Your partner link</h2>
+          <p className="text-sm break-all" style={{ color: C.slate }}>{url}</p>
+          <Dialog.Root open={!!preview} onOpenChange={open => { if (!open) setPreview(null); }}>
+            <Dialog.Trigger asChild>
+              <button className={button + " w-full"} style={secondary} disabled={busy}
+                onClick={event => { event.preventDefault(); openPreview(); }}>
+                <Eye size={18} aria-hidden="true" /> Preview partner view
+              </button>
+            </Dialog.Trigger>
+            {preview && (
+              <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-[250] bg-black/30" />
+                <Dialog.Content aria-describedby={undefined} className="fw-clean fixed inset-0 z-[251] overflow-y-auto"
+                  style={{ ...CLEAN_BG, paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+                  <div className="mx-auto max-w-xl">
+                    <header className="flex items-center justify-between p-4">
+                      <Dialog.Title className="fw-heading">Preview</Dialog.Title>
+                      <Dialog.Close aria-label="Close preview" className="grid place-items-center rounded-full w-11 h-11"
+                        style={secondary}><X size={18} aria-hidden="true" /></Dialog.Close>
+                    </header>
+                    <PartnerPreviewBody {...preview} />
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            )}
+          </Dialog.Root>
+          <div className="flex flex-wrap gap-2">
+            <button className={button + " flex-1"} style={secondary} disabled={busy} onClick={() => send(false)}>
+              <Copy size={17} aria-hidden="true" /> Copy link
+            </button>
+            <button className={button + " flex-1"} style={primary} disabled={busy} onClick={() => send(true)}>
+              <Share2 size={17} aria-hidden="true" /> Share
+            </button>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
