@@ -38,9 +38,9 @@ export function bloomprintSignature(userId) {
 
 // her disclosure TIER, persisted via the existing meadow opt-in flags (+ CompanionShare row).
 // veiled = private (default) · my-flower = a visitable bloom, no name · named = + her chosen name.
-export function bloomprintTier() {
-  if (!isShared()) return "veiled";
-  return isNameShared() ? "named" : "my-flower";
+export function bloomprintTier(userId) {
+  if (!isShared(userId)) return "veiled";
+  return isNameShared(userId) ? "named" : "my-flower";
 }
 export const TIER_LABEL = { veiled: "Veiled", "my-flower": "My flower", named: "Named" };
 export const TIER_SUB = {
