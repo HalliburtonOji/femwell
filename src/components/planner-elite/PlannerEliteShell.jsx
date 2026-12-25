@@ -776,7 +776,7 @@ export default function PlannerEliteShell() {
                   ]}
                   bottom={[
                     <Panel key="reset" label="Reset" Icon={Wind} accent={gold}><ResetLens onPlan={planReset} /></Panel>,
-                    <Panel key="focus" label="Focus" Icon={Timer} accent={gold}><FocusLens blocks={blocks} onStart={() => flash("Focus session — 25 min, I'm with you")} onFirstStep={(t) => flash(`First 2 minutes: ${t}`)} /></Panel>,
+                    <Panel key="focus" label="Focus" Icon={Timer} accent={gold}><FocusLens blocks={blocks} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -1217,13 +1217,70 @@ function ResetLens({ onPlan }) {
     </div>
   );
 }
-function FocusLens({ blocks, onStart, onFirstStep }) {
+function FocusTimer({ session, onStop }) {
+  const [remaining, setRemaining] = useState(session.minutes * 60);
+  const timer = useRef(null);
+  useEffect(() => { timer.current?.focus({ preventScroll: true }); }, []);
+  const [paused, setPaused] = useState(false);
+  const finished = remaining === 0;
+  const deadline = useRef(Date.now() + session.minutes * 60000);
+  useEffect(() => {
+    if (paused || finished) return;
+    let timeout;
+    const tick = () => {
+      const seconds = Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (seconds > 0 && !document.hidden) timeout = setTimeout(tick, 1000);
+    };
+    const sync = () => {
+      clearTimeout(timeout);
+      if (!document.hidden) tick();
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [paused, finished]);
+
+  const toggle = () => {
+    if (paused) deadline.current = Date.now() + remaining * 1000;
+    setPaused(!paused);
+  };
+  return <div style={{ ...subCard(cwOf("plum").petal), marginBottom: 12 }}>
+    <p style={{ margin: "0 0 8px", overflowWrap: "anywhere" }}>{session.title}</p>
+    <div ref={timer} tabIndex={-1} role="timer" aria-label="Focus time remaining" style={{ fontSize: 28, fontVariantNumeric: "tabular-nums" }}>
+      {pad(Math.floor(remaining / 60))}:{pad(remaining % 60)}
+    </div>
+    {remaining === 0 && <p role="status">Your focus time is complete.</p>}
+    <div style={{ display: "flex", gap: 8 }}>
+      {remaining > 0 && <Pill cw="plum" onClick={toggle}>{paused ? "Resume" : "Pause"}</Pill>}
+      <Pill onClick={onStop}>{remaining ? "Stop" : "Done"}</Pill>
+    </div>
+  </div>;
+}
+
+function FocusLens({ blocks }) {
+  const [session, setSession] = useState(null);
+  const panel = useRef(null);
+  const starter = useRef(25);
+  const start = (minutes, title) => {
+    starter.current = minutes;
+    setSession({ minutes, title });
+  };
+  const stop = () => {
+    setSession(null);
+    requestAnimationFrame(() => panel.current?.querySelector(`[data-duration="${starter.current}"] button`)?.focus());
+  };
   const stuck = blocks.filter((b) => !b.done && b.type === "focus")[0] || blocks.filter((b) => !b.done)[0];
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+    <div ref={panel} style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       <p style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, lineHeight: 1.5, margin: "0 0 12px" }}>For a low-capacity or foggy day. Borrow some focus — start small, with company.</p>
-      <div style={{ ...subCard(cwOf("gold").petal), marginBottom: 10 }}><div style={{ ...lbl, color: cwOf("gold").petal, marginBottom: 4 }}>Body-double session</div><p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, margin: "0 0 9px", lineHeight: 1.45 }}>25 minutes, gently timed, "I'm working alongside you."</p><Pill Icon={Timer} cw="gold" filled onClick={onStart}>Start a 25-min focus</Pill></div>
-      {stuck && <div style={{ ...subCard(cwOf("plum").petal) }}><div style={{ ...lbl, color: cwOf("plum").petal, marginBottom: 4 }}>The 2-minute first step</div><p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, margin: "0 0 9px", lineHeight: 1.45 }}>Don't do "{stuck.title}". Just open it for two minutes.</p><Pill Icon={ArrowRight} cw="plum" filled onClick={() => onFirstStep(stuck.title)}>Start the first 2 minutes</Pill></div>}
+      {session ? <FocusTimer session={session} onStop={stop} /> : <>
+      <div data-duration="25" style={{ ...subCard(cwOf("gold").petal), marginBottom: 10 }}><div style={{ ...lbl, color: cwOf("gold").petal, marginBottom: 4 }}>Body-double session</div><p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, margin: "0 0 9px", lineHeight: 1.45 }}>25 minutes, gently timed, "I'm working alongside you."</p><Pill Icon={Timer} cw="gold" filled onClick={() => start(25, "Focus session")}>Start a 25-min focus</Pill></div>
+      {stuck && <div data-duration="2" style={{ ...subCard(cwOf("plum").petal) }}><div style={{ ...lbl, color: cwOf("plum").petal, marginBottom: 4 }}>The 2-minute first step</div><p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, margin: "0 0 9px", lineHeight: 1.45 }}>Don't do "{stuck.title}". Just open it for two minutes.</p><Pill Icon={ArrowRight} cw="plum" filled onClick={() => start(2, stuck.title)}>Start the first 2 minutes</Pill></div>}
+      </>}
     </div>
   );
 }

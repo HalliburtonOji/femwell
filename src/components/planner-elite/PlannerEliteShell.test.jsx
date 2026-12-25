@@ -21,6 +21,31 @@ beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.
   return result;
 });mock.remove.mockResolvedValue();});
 
+it("runs the focus countdown locally, pauses it and restores the launcher on stop", async () => {
+  render(<PlannerEliteShell />);
+  const start = await screen.findByRole("button", { name: "Start a 25-min focus" });
+  vi.useFakeTimers();
+  try {
+    start.focus();
+    fireEvent.click(start);
+    expect(screen.getByRole("timer")).toHaveTextContent("25:00");
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.getByRole("timer")).toHaveTextContent("24:58");
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByRole("timer")).toHaveTextContent("24:58");
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByRole("timer")).toHaveTextContent("24:57");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    act(() => vi.advanceTimersByTime(50));
+    expect(screen.getByRole("button", { name: "Start a 25-min focus" })).toHaveFocus();
+    expect(mock.create).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("Planner precise source returns and note preservation",()=>{
   it("changes the encoded controls while retaining every unrelated note verbatim",()=>{
     expect(preserveBlockNotes("t:rest;d:30;reading note:chapter 4;user words;d:apple;custom:t:focus","task",60)).toBe("t:task;d:60;reading note:chapter 4;user words;d:apple;custom:t:focus");
