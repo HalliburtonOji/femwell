@@ -9,18 +9,21 @@
 //
 // Editorial cream/ink system, Lucide icons only, no emoji, UK voice.
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Waves, HeartHandshake, Users, Ear, Bookmark, Flag, Undo2, Clock } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { checkCommunityOwner } from "@/components/community/communityRooms";
+import { submitReport } from "@/components/community/communityReport";
+import { withTimeout } from "@/utils/safeEntity";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import {
   InkFilter, T, UI, Script, Hand, Eyebrow, Rule, useEditorialFonts,
 } from "../Editorial";
 import { rankFeed, isCooling, isExpired, hoursLeft } from "./echoSafety";
 import {
-  authorHash, hasReacted, markReacted, hasReported, markReported, forgetMine,
+  authorHash, hasReacted, markReacted, markReported, forgetMine, visibleEchoes,
 } from "./echoAnon";
-import { REACTIONS, REPORT_AUTOHIDE_THRESHOLD, PHASE_COHORT } from "./echoConfig";
+import { REACTIONS, PHASE_COHORT } from "./echoConfig";
 
 const REACTION_ICON = { same: Users, hold: HeartHandshake, hearyou: Ear, saved: Bookmark };
 
@@ -39,7 +42,27 @@ function fadeLabel(echo) {
   return `fades in ${Math.round(h / 24)}d`;
 }
 
-export default function EchoWall({ user, profile, phase = null, lifeStage = null, onShare = null }) {
+export default function EchoWall(props) {
+  return <OwnerWall key={props.user?.id} {...props} />;
+}
+
+async function changeEcho(owner, echoId, action, details) {
+  await checkCommunityOwner(owner);
+  const response = await withTimeout(base44.functions.invoke("postEcho", {
+    user_id: owner, echo_id: echoId, action, ...details,
+  }), 10000, "Update echo");
+  const data = response?.data ?? response;
+  if (data?.ok !== true || data.error || data.success === false) throw new Error("Update unconfirmed");
+  await checkCommunityOwner(owner);
+  return data;
+}
+
+function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = null, blockedAuthors }) {
+  const owner = user?.id;
+  const request = useRef(0);
+  const pending = useRef(new Set());
+  const [busy, setBusy] = useState(new Set());
+  const [failed, setFailed] = useState(false);
   useEditorialFonts();
   const [raw, setRaw] = useState([]);
   const [myHash, setMyHash] = useState(null);
@@ -52,82 +75,91 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
   }, [phase, profile]);
 
   const load = useCallback(async () => {
+    const current = ++request.current;
+    setLoading(true);
+    setError(false);
+    setRaw([]);
+    setMyHash(null);
     try {
-      const ah = await authorHash(user?.id).catch(() => null);
-      setMyHash(ah);
-      // Fetch recent, non-hidden echoes; live/cooling/expired is decided on-device.
-      const rows = await base44.entities.Echo.filter({ hidden: false }, "-created_date", 200).catch(() => []);
-      const list = Array.isArray(rows) ? rows : [];
-      // Auto-unpost: clean up the viewer's OWN expired echoes — via retractEcho
-      // (owner-proof delete under the service identity), since the Echo write policy
-      // is now locked and clients can't delete rows directly.
-      if (ah) {
-        const mineExpired = list.filter((e) => e.author_hash === ah && isExpired(e));
-        await Promise.all(mineExpired.map((e) =>
-          base44.functions.invoke("postEcho", { action: "retract", user_id: user?.id, echo_id: e.id, author_hash: ah })
-            .then(() => forgetMine(e.id)).catch(() => {})
-        ));
-      }
+      await checkCommunityOwner(owner);
+      const hash = await authorHash(owner).catch(() => null);
+      const rows = await withTimeout(base44.entities.Echo.filter(
+        { hidden: false }, "-created_date", 200,
+      ), 8000, "Echo Wall");
+      if (!Array.isArray(rows)) throw new Error("Echo Wall unavailable");
+      await checkCommunityOwner(owner);
+      if (current !== request.current) return;
+      const list = rows.filter(row => row?.hidden === false && row.visibility === "all" &&
+        typeof row.id === "string" && row.id.trim() && typeof row.author_hash === "string" &&
+        row.author_hash.trim() && typeof row.body === "string" && row.body.trim() &&
+        Date.parse(row.expires_at) > Date.parse(row.live_at));
+      setMyHash(hash);
       setRaw(list);
-    } catch (err) {
-      console.error("Echo wall load failed:", err);
-      setError(true);
+      for (const row of list) {
+        if (hash && row.author_hash === hash && isExpired(row)) {
+          changeEcho(owner, row.id, "retract", { author_hash: hash })
+            .then(() => forgetMine(row.id, owner)).catch(() => {});
+        }
+      }
+    } catch {
+      if (current === request.current) setError(true);
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  }, [user]);
+  }, [owner]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    return () => { request.current += 1; };
+  }, [load]);
 
-  const feed = useMemo(
-    () => rankFeed(raw, { viewerPhase, viewerLifeStage: lifeStage }),
-    [raw, viewerPhase, lifeStage]
-  );
-  const myCooling = useMemo(
-    () => (myHash ? raw.filter((e) => e.author_hash === myHash && isCooling(e)) : []),
-    [raw, myHash]
-  );
+  const visible = visibleEchoes(raw, owner, blockedAuthors);
+  const feed = rankFeed(visible, { viewerPhase, viewerLifeStage: lifeStage });
+  const myCooling = myHash ? visible.filter(e => e.author_hash === myHash && isCooling(e)) : [];
 
-  // L4: each of these optimistically mutates local state — roll back on failure so
-  // the UI can't drift from the server (a failed retract no longer vanishes a live
-  // echo; a failed report doesn't show it hidden when it isn't).
-  const handleReact = async (echo, kind, field) => {
-    if (hasReacted(echo.id, kind)) return;
-    const snapshot = raw;
-    markReacted(echo.id, kind);
-    const next = (echo[field] || 0) + 1;
-    setRaw((prev) => prev.map((e) => (e.id === echo.id ? { ...e, [field]: next } : e)));
-    // Through reactEcho (service-role) now that the Echo write policy is locked.
+  const runAction = async (echo, send, confirm) => {
+    const current = request.current;
+    if (pending.current.has(echo.id)) return;
+    pending.current.add(echo.id);
+    setBusy(new Set(pending.current));
+    setFailed(false);
     try {
-      const r = await base44.functions.invoke("postEcho", { action: "react", user_id: user?.id, echo_id: echo.id, field });
-      if (!(r?.data ?? r)?.ok) throw new Error("react rejected");
-    } catch (err) { console.error("React failed:", err); setRaw(snapshot); }
+      await send();
+      if (current !== request.current) return;
+      confirm();
+    } catch {
+      if (current === request.current) setFailed(true);
+    } finally {
+      pending.current.delete(echo.id);
+      if (current === request.current) setBusy(new Set(pending.current));
+    }
   };
 
-  const handleReport = async (echo) => {
-    if (hasReported(echo.id)) return;
-    const snapshot = raw;
-    markReported(echo.id);
-    const count = (echo.report_count || 0) + 1;
-    const hide = count >= REPORT_AUTOHIDE_THRESHOLD;
-    setRaw((prev) => (hide ? prev.filter((e) => e.id !== echo.id) : prev.map((e) => (e.id === echo.id ? { ...e, report_count: count } : e))));
-    try {
-      const r = await base44.functions.invoke("postEcho", { action: "report", user_id: user?.id, echo_id: echo.id });
-      if (!(r?.data ?? r)?.ok) throw new Error("report rejected");
-    } catch (err) { console.error("Report failed:", err); setRaw(snapshot); }
-  };
+  const handleReact = (echo, kind, field) => runAction(echo, async () => {
+    const result = await changeEcho(owner, echo.id, "react", { field });
+    if (result.field !== field || !Number.isSafeInteger(result.count) || result.count < 1) {
+      throw new Error("Reaction unconfirmed");
+    }
+  }, () => markReacted(echo.id, kind, owner));
 
-  const handleRetract = async (echo) => {
-    const snapshot = raw;
-    setRaw((prev) => prev.filter((e) => e.id !== echo.id));
-    // Echoes are service-owned (see postEcho), so deletion goes through retractEcho,
-    // which verifies our author_hash against the row before removing it.
-    try {
-      await base44.functions.invoke("postEcho", {
-        action: "retract", user_id: user?.id, echo_id: echo.id, author_hash: myHash || echo.author_hash,
-      });
-      forgetMine(echo.id);
-    } catch (err) { console.error("Retract failed:", err); setRaw(snapshot); }
+  const handleReport = echo => runAction(echo, () => submitReport(user, "echo", echo.id, async () => {
+    const response = await base44.functions.invoke("postEcho", {
+      action: "report", user_id: owner, echo_id: echo.id,
+    });
+    const data = response?.data ?? response;
+    if (typeof data?.hidden !== "boolean") throw new Error("Report unconfirmed");
+    return data;
+  }), () => {
+    markReported(echo.id, owner);
+    setRaw(rows => rows.filter(row => row.id !== echo.id));
+  });
+
+  const handleRetract = echo => {
+    if (!myHash || echo.author_hash !== myHash) return;
+    runAction(echo, () => changeEcho(owner, echo.id, "retract", { author_hash: myHash }), () => {
+      forgetMine(echo.id, owner);
+      setRaw(rows => rows.filter(row => row.id !== echo.id));
+    });
   };
 
   // ── loading ──
@@ -139,9 +171,10 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
 
   // ── error ──
   if (error) return (
-    <div style={{ textAlign: "center", padding: "50px 20px" }}>
+    <div role="alert" style={{ textAlign: "center", padding: "50px 20px" }}>
       <Eyebrow mb={8}>The Echo Wall</Eyebrow>
       <Hand size={20} color={T.inkSoft}>The wall couldn{"’"}t open just now. Check your connection and try again.</Hand>
+      <button onClick={load} style={pullBack}>Try again</button>
     </div>
   );
 
@@ -172,6 +205,10 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
         <Rule mt={16} />
       </header>
 
+      {failed && <p role="alert" style={{ fontFamily: UI, color: T.inkSoft }}>
+        We couldn’t confirm that change. Tap the same control to try again.
+      </p>}
+
       {/* Your own cooling echoes — pull back before they go up */}
       {myCooling.length > 0 && (
         <section style={{ marginBottom: 22 }}>
@@ -185,7 +222,7 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
                   <span style={{ fontFamily: UI, fontSize: 12, color: T.muted }}>
                     goes up {new Date(e.live_at).toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })}
                   </span>
-                  <button onClick={() => handleRetract(e)} style={pullBack}>
+                  <button disabled={busy.has(e.id)} onClick={() => handleRetract(e)} style={pullBack}>
                     <Undo2 size={13} /> Pull it back
                   </button>
                 </div>
@@ -230,11 +267,11 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
               <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
                 {REACTIONS.map((r) => {
                   const Icon = REACTION_ICON[r.id];
-                  const reacted = hasReacted(e.id, r.id);
+                  const reacted = hasReacted(e.id, r.id, owner);
                   // No counts (no scoreboard) — a kind reaction is a soft glow back to the
                   // author, never a tally. Reacted = gold fill; that's the whole signal.
                   return (
-                    <button key={r.id} onClick={() => handleReact(e, r.id, r.field)} disabled={reacted} style={{
+                    <button key={r.id} onClick={() => handleReact(e, r.id, r.field)} disabled={reacted || busy.has(e.id)} style={{
                       display: "inline-flex", alignItems: "center", gap: 5, cursor: reacted ? "default" : "pointer",
                       background: reacted ? T.paperHi : "transparent", border: `1px solid ${reacted ? T.gold : T.paperDeep}`,
                       borderRadius: 999, padding: "4px 10px", fontFamily: UI, fontSize: 12, fontWeight: 600,
@@ -245,8 +282,8 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
                     </button>
                   );
                 })}
-                <button onClick={() => handleReport(e)} disabled={hasReported(e.id)} aria-label="Report this echo" style={{
-                  background: "transparent", border: "none", cursor: hasReported(e.id) ? "default" : "pointer", padding: 4, opacity: hasReported(e.id) ? 0.4 : 1,
+                <button onClick={() => handleReport(e)} disabled={busy.has(e.id)} aria-label="Report this echo" style={{
+                  background: "transparent", border: "none", cursor: busy.has(e.id) ? "default" : "pointer", padding: 4, opacity: busy.has(e.id) ? 0.4 : 1,
                 }}>
                   <Flag size={13} style={{ color: T.muted }} />
                 </button>
@@ -257,7 +294,7 @@ export default function EchoWall({ user, profile, phase = null, lifeStage = null
       })}
 
       <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, textAlign: "center", marginTop: 26, lineHeight: 1.6 }}>
-        No handles, no threads, no replies. If a line worries you, the flag hides it from everyone.
+        No handles, no threads, no replies. If a line worries you, use the flag to report it and hide it from your view.
       </p>
     </div>
   );

@@ -9,20 +9,11 @@
 //     find and pull back its own echoes — WITHOUT de-anonymising anyone.
 //   • No other client can compute this hash (it lacks this device's secret).
 //
-// HONEST LIMITATION (documented in STATUS): retract works from the same browser
-// that posted (same device secret); clearing site data loses the ability to
-// retract by hash — but echoes auto-fade in 48h regardless, so the blast radius
-// is tiny. Platform-level created_by still records the creator at the base44
-// layer; the app never writes user_id, never queries by it, and never surfaces
-// it. Writing echoes under a service identity (true server-side anonymity) is
-// the Q3 hardening.
-//
-// Reaction / report / rate-limit dedup is also local-only (one Echo entity, no
-// backend function in v1), so it is best-effort on the device. This is called
-// out honestly rather than pretended to be server-enforced.
+// Retraction needs the original browser secret. The service stores only the
+// author hash. Local receipts belong to the signed-in account on this device.
 
 const DEVICE_SALT_KEY = "fw_echo_anon_v1";       // separate from the sealed-letters key
-const REACTED_KEY = "fw_echo_reacted_v1";        // { [echoId]: ["held","metoo"] }
+const REACTED_KEY = "fw_echo_reacted_v1";        // ["echoId:reaction"]
 const REPORTED_KEY = "fw_echo_reported_v1";      // [echoId]
 const MINE_KEY = "fw_echo_mine_v1";              // [echoId] (for the pending/retract strip)
 const RATE_KEY = "fw_echo_rate_v1";              // { day: "yyyy-mm-dd", n: <count> }
@@ -88,54 +79,73 @@ export async function sourceEntryHash(entryId) {
   return sha256Hex(`entry::${entryId}::${deviceSecret()}`);
 }
 
-// ── reactions (local dedup; one-way — you can hold, you can't un-hold) ───────
-export function hasReacted(echoId, kind) {
-  const map = readJSON(REACTED_KEY, {});
-  return Array.isArray(map[echoId]) && map[echoId].includes(kind);
-}
-export function markReacted(echoId, kind) {
-  const map = readJSON(REACTED_KEY, {});
-  const list = Array.isArray(map[echoId]) ? map[echoId] : [];
-  if (!list.includes(kind)) list.push(kind);
-  map[echoId] = list;
-  writeJSON(REACTED_KEY, map);
+function accountKey(key, userId) {
+  return typeof userId === "string" && userId.trim() ? `${key}_${userId}` : null;
 }
 
-// ── reports (local dedup) ────────────────────────────────────────────────────
-export function hasReported(echoId) {
-  return readJSON(REPORTED_KEY, []).includes(echoId);
-}
-export function markReported(echoId) {
-  const list = readJSON(REPORTED_KEY, []);
-  if (!list.includes(echoId)) { list.push(echoId); writeJSON(REPORTED_KEY, list); }
+function listFor(key) {
+  const list = key && readJSON(key, []);
+  return Array.isArray(list) ? list : [];
 }
 
-// ── my own echoes (for the pending / retract strip) ──────────────────────────
-export function rememberMine(echoId) {
-  const list = readJSON(MINE_KEY, []);
-  if (!list.includes(echoId)) { list.push(echoId); writeJSON(MINE_KEY, list); }
-}
-export function forgetMine(echoId) {
-  writeJSON(MINE_KEY, readJSON(MINE_KEY, []).filter((x) => x !== echoId));
-}
-export function myEchoIds() {
-  return readJSON(MINE_KEY, []);
+function addToList(key, id) {
+  if (!key || !id) return;
+  const list = listFor(key);
+  if (!list.includes(id)) writeJSON(key, [...list, id]);
 }
 
-// ── rate limit (best-effort, on-device) ──────────────────────────────────────
+export function hasReacted(echoId, kind, userId) {
+  return listFor(accountKey(REACTED_KEY, userId)).includes(`${echoId}:${kind}`);
+}
+
+export function markReacted(echoId, kind, userId) {
+  addToList(accountKey(REACTED_KEY, userId), `${echoId}:${kind}`);
+}
+
+export function hasReported(echoId, userId) {
+  return listFor(accountKey(REPORTED_KEY, userId)).includes(echoId);
+}
+
+export function markReported(echoId, userId) {
+  addToList(accountKey(REPORTED_KEY, userId), echoId);
+}
+
+export function rememberMine(echoId, userId) {
+  addToList(accountKey(MINE_KEY, userId), echoId);
+}
+
+export function forgetMine(echoId, userId) {
+  const key = accountKey(MINE_KEY, userId);
+  if (key) writeJSON(key, listFor(key).filter(id => id !== echoId));
+}
+
+export function myEchoIds(userId) {
+  return listFor(accountKey(MINE_KEY, userId));
+}
+
+export function visibleEchoes(rows, userId, blockedAuthors) {
+  const hidden = new Set(listFor("fw_cm_hidden_authors"));
+  const muted = listFor("fw_cm_muted_words").filter(word => typeof word === "string" && word.trim());
+  const reported = new Set(listFor(accountKey(REPORTED_KEY, userId)));
+  return rows.filter(row => !reported.has(row.id) && !hidden.has(row.author_hash) &&
+    !blockedAuthors?.has(row.author_hash) && !muted.some(word => row.body.toLowerCase().includes(word)));
+}
+
 function todayKey() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-export function echoesToday() {
-  const r = readJSON(RATE_KEY, { day: "", n: 0 });
-  return r.day === todayKey() ? r.n : 0;
+export function echoesToday(userId) {
+  const key = accountKey(RATE_KEY, userId);
+  const rate = key && readJSON(key, null);
+  return rate?.day === todayKey() && Number.isSafeInteger(rate.n) && rate.n > 0 ? rate.n : 0;
 }
-export function atDailyLimit(limit) {
-  return echoesToday() >= limit;
+
+export function atDailyLimit(limit, userId) {
+  return echoesToday(userId) >= limit;
 }
-export function bumpEchoesToday() {
-  const day = todayKey();
-  const r = readJSON(RATE_KEY, { day: "", n: 0 });
-  writeJSON(RATE_KEY, r.day === day ? { day, n: r.n + 1 } : { day, n: 1 });
+
+export function bumpEchoesToday(userId) {
+  const key = accountKey(RATE_KEY, userId);
+  if (key) writeJSON(key, { day: todayKey(), n: echoesToday(userId) + 1 });
 }
