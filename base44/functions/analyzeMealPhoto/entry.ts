@@ -18,6 +18,9 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
+const validRecord = (user: any) => typeof user?.id === "string" && !!user.id.trim() &&
+  !user.error && user.ok !== false && user.success !== false;
+
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
@@ -27,18 +30,104 @@ Deno.serve(async (req) => {
     } catch {
       return Response.json({ error: 'Auth unavailable', analysis_unavailable: true }, { status: 503 });
     }
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    if (!validRecord(user)) return Response.json({ error: 'Unauthorized', analysis_unavailable: true }, { status: 401 });
 
     const body = await withTimeout(req.json(), 4000, 'parse').catch(() => null);
-    if (!body) return Response.json({ error: 'Bad request', analysis_unavailable: true }, { status: 400 });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'Bad request', analysis_unavailable: true }, { status: 400 });
 
     const { image_base64, cycle_phase, wellness_goal, meal_log_id, mode, reference_date, intent_text, time_of_day } = body;
-    if (!image_base64) return Response.json({ error: 'image_base64 required' }, { status: 400 });
+    if (mode != null && !["meal", "intent", "schedule"].includes(mode)) {
+      return Response.json({ error: "Check the requested mode", analysis_unavailable: true }, { status: 400 });
+    }
+    if (typeof image_base64 !== "string" || image_base64.length > 8_000_000 ||
+        !/^(?:data:image\/(?:jpeg|png|webp|gif);base64,)?[a-zA-Z0-9+/]+={0,2}$/.test(image_base64)) {
+      return Response.json({ error: "Check the image", analysis_unavailable: true }, { status: 400 });
+    }
+    const imageUrl = image_base64.startsWith("data:") ? image_base64 : `data:image/jpeg;base64,${image_base64}`;
+    const userId = user.id;
+    const denied = () => Response.json({ error: "Account or AI consent unavailable", analysis_unavailable: true }, { status: 403 });
+    if (body.user_id !== undefined && body.user_id !== userId) return denied();
+    if (meal_log_id != null && (typeof meal_log_id !== "string" || !meal_log_id.trim())) return denied();
 
-    // Accept either a full data URL or raw base64; normalise to a data URL.
-    const imageUrl = String(image_base64).startsWith('data:')
-      ? String(image_base64)
-      : `data:image/jpeg;base64,${image_base64}`;
+    // Check the signed-in account, the exact parent record and every active
+    // profile before sending data and again before using the returned answer.
+    const validRow = (row: any) => validRecord(row) && row.user_id === userId;
+    async function verifyAccess() {
+      const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id: userId },
+        "-updated_date", 100), 4000, "consent");
+      if (!Array.isArray(profiles) || !profiles.length || profiles.length >= 100 ||
+          profiles.error || profiles.partial || profiles.failed ||
+          profiles.some(row => !validRow(row) || row.consent_ai_processing !== true) ||
+          new Set(profiles.map(row => row.id)).size !== profiles.length) return null;
+      if (meal_log_id) {
+        const rows = await withTimeout(base44.entities.MealLog.filter({ id: meal_log_id, user_id: userId },
+          "-created_date", 2), 4000, "meal");
+        if (!Array.isArray(rows) || rows.length !== 1 || rows.error || rows.partial || rows.failed ||
+            !validRow(rows[0]) || rows[0].id !== meal_log_id) return null;
+      }
+      const current = await withTimeout(base44.auth.me(), 4000, "account");
+      if (!validRecord(current) || current.id !== userId) return null;
+      const allowed = (key: string) => profiles.every(row => row[key] === true);
+      return {
+        cycle: allowed("consent_cycle_data"),
+        mood: allowed("consent_mood_data"),
+        health: allowed("consent_health_data"),
+      };
+    }
+    const consent = await verifyAccess();
+    if (!consent) return denied();
+
+    const phase = consent.cycle && ["menstrual", "follicular", "ovulatory", "luteal"].includes(cycle_phase)
+      ? cycle_phase : null;
+    const goal = ["general wellness", "general_wellness"].includes(wellness_goal) ||
+      (consent.mood && ["energy", "mood_support"].includes(wellness_goal)) ||
+      (consent.health && ["gut_health", "anti_inflammatory", "hormone_support", "weight_balance"].includes(wellness_goal))
+      ? wellness_goal : null;
+
+    const macros = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"];
+    function usable(data: any, items: any[]) {
+      return data && !data.error && !data.failed && !data.partial && !data.analysis_unavailable &&
+        data.ok !== false && data.success !== false && items.length > 0 &&
+        items.every(item => typeof item?.name === "string" && item.name.trim() &&
+          (item.quantity_text == null || typeof item.quantity_text === "string") &&
+          macros.every(key => item[key] === undefined || (Number.isFinite(item[key]) && item[key] >= 0))) &&
+        macros.some(key => Math.round(items.reduce((sum, item) => sum + (item[key] || 0), 0)) > 0);
+    }
+
+    async function saveItems(items: any[]) {
+      if (!meal_log_id) return;
+      const entity = base44.asServiceRole.entities.MealItems;
+      const existing = await withTimeout(entity.filter({ meal_log_id, source: "ai" }, "-created_date", 21), 4000, "items");
+      if (!Array.isArray(existing) || existing.length > items.length || existing.error || existing.failed ||
+          existing.partial || existing.ok === false || existing.success === false ||
+          new Set(existing.map(row => row?.id)).size !== existing.length) throw new Error("Items unconfirmed");
+      const pending = items.map(item => ({
+        meal_log_id, source: "ai", name: item.name, quantity_text: item.quantity_text || "",
+        calories: item.calories || 0, protein_g: item.protein_g || 0, carbs_g: item.carbs_g || 0,
+        fat_g: item.fat_g || 0, fiber_g: item.fiber_g || 0,
+      }));
+      const matches = (row: any, item: any) => validRecord(row) && !row.partial &&
+        (!row.user_id || row.user_id === userId) && Object.keys(item).every(key => row[key] === item[key]);
+      // Reconcile an earlier attempt without replacing manual items or guessing
+      // which of two differently estimated portions should win.
+      for (const row of existing) {
+        const index = pending.findIndex(item => matches(row, item));
+        if (index < 0) throw new Error("Previous estimate differs");
+        pending.splice(index, 1);
+      }
+      for (let index = 0; index < pending.length; index += 5) {
+        if (!await stillAllowed()) throw new Error("Access changed");
+        const batch = pending.slice(index, index + 5);
+        const receipts = await Promise.all(batch.map(item => withTimeout(entity.create(item), 6000, "write")));
+        if (receipts.some((row, i) => !matches(row, batch[i]))) throw new Error("Item write unconfirmed");
+      }
+    }
+
+    async function stillAllowed() {
+      const current = await verifyAccess();
+      return current && (!consent.cycle || current.cycle) &&
+        (!consent.health || current.health) && (!consent.mood || current.mood);
+    }
 
     // ── INTENT MODE (NEW) — classify what the user means from image + their words ──
     // The photo logger is NOT schedule-only: it routes to food / symptom / moment /
@@ -48,8 +137,8 @@ Deno.serve(async (req) => {
     if (mode === 'intent') {
       const refDate = /^\d{4}-\d{2}-\d{2}$/.test(String(reference_date || ''))
         ? String(reference_date) : new Date().toISOString().slice(0, 10);
-      const said = String(intent_text || '').slice(0, 300);
-      const tod = String(time_of_day || '').slice(0, 20);
+      const said = typeof intent_text === "string" ? intent_text.slice(0, 300) : "";
+      const tod = ["morning", "afternoon", "evening"].includes(time_of_day) ? time_of_day : "";
       const INTENT_UNAVAILABLE = { kind: 'intent', detected: 'other', is_retrospective: true, title: '', meal_type_guess: null, analysis_unavailable: true, notes: '' };
 
       let data;
@@ -86,6 +175,7 @@ Guidance: a receipt, a plate of food, a menu, a fridge, groceries → "food". A 
         return Response.json(INTENT_UNAVAILABLE);
       }
 
+      if (!await stillAllowed()) return denied();
       const det = ['food', 'schedule', 'symptom', 'moment', 'other'].includes(data?.detected) ? data.detected : 'other';
       const mt = ['breakfast', 'lunch', 'dinner', 'snack'].includes(data?.meal_type_guess) ? data.meal_type_guess : null;
       return Response.json({
@@ -161,6 +251,7 @@ Rules:
         return Response.json(SCHED_UNAVAILABLE);
       }
 
+      if (!await stillAllowed()) return denied();
       // Normalise defensively — never trust the shape blindly; cap at 20; NEVER write
       // anything here (the client reviews + saves). This endpoint only PARSES.
       const entries = Array.isArray(data?.entries) ? data.entries.slice(0, 30) : [];
@@ -215,7 +306,7 @@ Return valid JSON only.`,
             content: [
               {
                 type: "text",
-                text: `Estimate the meal in this photo${cycle_phase ? ` (the user is in the ${cycle_phase} phase)` : ''}${wellness_goal ? `, wellness goal: ${wellness_goal}` : ''}.
+                text: `Estimate the meal in this photo${phase ? ` (the user is in the ${phase} phase)` : ''}${goal ? `, wellness goal: ${goal}` : ''}.
 Return this exact JSON:
 {
   "summary": { "calories": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0 },
@@ -237,7 +328,8 @@ Identify up to 5 visible items. summary MUST be the sum of items' macros. All ma
     }
 
     // Server-side sum recompute so the summary is never out of step with items.
-    const items = (data.items || []).slice(0, 5);
+    const items = Array.isArray(data?.items) ? data.items.slice(0, 5) : [];
+    if (!usable(data, items)) return Response.json(UNAVAILABLE);
     data.items = items;
     data.summary = {
       calories: Math.round(items.reduce((s, i) => s + (i.calories || 0), 0)),
@@ -247,25 +339,11 @@ Identify up to 5 visible items. summary MUST be the sum of items' macros. All ma
       fiber_g: Math.round(items.reduce((s, i) => s + (i.fiber_g || 0), 0)),
     };
 
-    // If a meal_log_id is supplied, persist the item breakdown (same as analyzeMeal).
-    if (meal_log_id && items.length > 0) {
-      await Promise.all(items.map((item) =>
-        withTimeout(base44.asServiceRole.entities.MealItems.create({
-          meal_log_id,
-          name: item.name,
-          quantity_text: item.quantity_text || '',
-          calories: item.calories || 0,
-          protein_g: item.protein_g || 0,
-          carbs_g: item.carbs_g || 0,
-          fat_g: item.fat_g || 0,
-          fiber_g: item.fiber_g || 0,
-          source: 'photo',
-        }), 6000, 'write').catch(() => {})
-      ));
-    }
+    if (!await stillAllowed()) return denied();
+    await saveItems(items);
 
-    return Response.json(data);
-  } catch (error) {
-    return Response.json({ error: (error as Error).message }, { status: 500 });
+    return Response.json({ ...data, user_id: userId, meal_log_id });
+  } catch {
+    return Response.json({ error: 'Analysis unavailable', analysis_unavailable: true }, { status: 503 });
   }
 });

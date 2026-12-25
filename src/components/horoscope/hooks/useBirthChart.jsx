@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
+import { settingsAccount } from "@/components/profile/profileData";
 import { base44 } from "@/api/base44Client";
 
 const TODAY_ISO = () => new Date().toISOString().split("T")[0];
@@ -7,8 +8,7 @@ const TODAY_ISO = () => new Date().toISOString().split("T")[0];
 // useBirthChart — extracts the initial-load effect from HoroscopeTab.
 //
 // Loads user, AstroProfile, today's HoroscopeReading, UserProfile, and
-// LifestyleProfile in parallel. Fires generateHoroscopeReading optimistically
-// when a chart exists but today's reading hasn't been produced yet.
+// LifestyleProfile in parallel. Only previously saved readings are loaded.
 //
 // Props forwarded from parent let callers skip re-fetching profiles already
 // loaded by an ancestor (UserProfile / LifestyleProfile).
@@ -22,12 +22,12 @@ export function useBirthChart(propsUserProfile, propsLifestyleProfile) {
   const [loading, setLoading] = useState(true);
   // Per-section loading granularity — lets each section skeleton independently
   const [sectionsReady, setSectionsReady] = useState(false);
-  const [generatingReading, setGeneratingReading] = useState(false);
-
-  const userProfile = propsUserProfile || userProfileLocal;
-  const lifestyleProfile = propsLifestyleProfile || lifestyleProfileLocal;
+  const [revision, setRevision] = useState(0);
+  const userProfile = userProfileLocal?.user_id === user?.id ? userProfileLocal : null;
+  const lifestyleProfile = lifestyleProfileLocal?.user_id === user?.id ? lifestyleProfileLocal : null;
 
   const refresh = useCallback(() => {
+    setRevision(value => value + 1);
     setLoading(true);
     setSectionsReady(false);
   }, []);
@@ -38,7 +38,7 @@ export function useBirthChart(propsUserProfile, propsLifestyleProfile) {
       setLoading(true);
       setSectionsReady(false);
       try {
-        const u = await base44.auth.me().catch(() => null);
+        const u = await settingsAccount();
         if (cancelled) return;
         setUser(u);
 
@@ -60,38 +60,29 @@ export function useBirthChart(propsUserProfile, propsLifestyleProfile) {
         ]);
         if (cancelled) return;
 
-        const ap = (aps && aps[0]) || null;
-        const todayReading = (readings && readings[0]) || null;
-        setAstro(ap);
-        setReading(todayReading);
-        if (!propsUserProfile) setUserProfileLocal((profiles && profiles[0]) || null);
-        if (!propsLifestyleProfile) setLifestyleProfileLocal((lpRows && lpRows[0]) || null);
-
-        // Sections can render with what we have — reading may still be generating
+        await settingsAccount(u.id);
+        if (cancelled) return;
+        const own = rows => Array.isArray(rows) ? rows.find(row => row?.user_id === u.id) : null;
+        const todayReading = own(readings);
+        setAstro(own(aps) || null);
+        setReading(todayReading?.reading_date === TODAY_ISO() ? todayReading : null);
+        setUserProfileLocal(own(profiles) || null);
+        setLifestyleProfileLocal(own(lpRows) || null);
         setSectionsReady(true);
-
-        if (ap && !todayReading) {
-          setGeneratingReading(true);
-          base44.functions
-            .invoke("generateHoroscopeReading", { user_id: u.id })
-            .then((res) => {
-              if (cancelled) return;
-              const next = res?.data?.reading || res?.reading || null;
-              if (next) setReading(next);
-            })
-            .catch(() => {})
-            .finally(() => { if (!cancelled) setGeneratingReading(false); });
+      } catch {
+        if (!cancelled) {
+          setUser(null);
+          setAstro(null);
+          setReading(null);
         }
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [propsUserProfile?.user_id, propsLifestyleProfile?.user_id, revision]);
 
-  // Real-time subscription — when generateHoroscopeReading writes a new row
-  // (either from above fire-and-forget or from any other trigger), we pick it
-  // up immediately without requiring a page reload.
+  // Keep saved readings in sync without triggering generation.
   useEffect(() => {
     if (!user?.id) return;
     const todayISO = TODAY_ISO();
@@ -100,7 +91,6 @@ export function useBirthChart(propsUserProfile, propsLifestyleProfile) {
         const row = event.data;
         if (row?.user_id === user.id && row?.reading_date === todayISO) {
           setReading(row);
-          setGeneratingReading(false);
         }
       }
     });
@@ -109,7 +99,7 @@ export function useBirthChart(propsUserProfile, propsLifestyleProfile) {
 
   return {
     user, astro, reading, userProfile, lifestyleProfile,
-    loading, sectionsReady, generatingReading,
+    loading, sectionsReady, generatingReading: false,
     refresh, setAstro, setReading,
   };
 }

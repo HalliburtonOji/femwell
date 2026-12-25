@@ -36,13 +36,16 @@ export function hasWarnings(bookId) {
   return bookId != null && !!CHAPTER_WARNINGS[String(bookId)];
 }
 
-// device-local "I've seen this chapter's heads-up" flag (anonymous, like the other reader flags
-// in readingActivity.js / bookClubConfig.js — never an entity, no user_id). A heads-up is shown
-// once per chapter per device: dismissing it is remembered so it never nags on a re-read.
-const seenKey = (bookId, chapterIndex) => `fw_read_warn_${bookId}_${chapterIndex}`;
-export function hasSeenWarning(bookId, chapterIndex) {
-  try { return localStorage.getItem(seenKey(bookId, chapterIndex)) === "1"; } catch { return false; }
+import { readerKey } from "@/components/lifestyle/readerStorage";
+
+// Acknowledgements belong to one reader. Earlier device-wide flags are unowned.
+const seenKey = (bookId, chapterIndex, ownerId) => readerKey(ownerId, `${bookId}:${chapterIndex}`, "warning");
+export function hasSeenWarning(bookId, chapterIndex, ownerId) {
+  const key = seenKey(bookId, chapterIndex, ownerId);
+  try { return !!key && localStorage.getItem(key) === "1"; } catch { return false; }
 }
-export function markWarningSeen(bookId, chapterIndex) {
-  try { localStorage.setItem(seenKey(bookId, chapterIndex), "1"); } catch { /* ignore */ }
+export function markWarningSeen(bookId, chapterIndex, ownerId) {
+  const key = seenKey(bookId, chapterIndex, ownerId);
+  if (!key) return;
+  try { localStorage.setItem(key, "1"); } catch { /* The reminder can appear again. */ }
 }

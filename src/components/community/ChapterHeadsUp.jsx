@@ -28,7 +28,7 @@ const LEGACY_GOLD = "#D4AF37";
 const SERIF = '"Cormorant Garamond","Fraunces",Georgia,serif';
 const LEGACY_UI = '"Inter",system-ui,sans-serif';
 
-export default function ChapterHeadsUp({ bookId, chapterIndex, onContinue, onDefer, cleanPreview = false }) {
+export default function ChapterHeadsUp({ bookId, chapterIndex, ownerId, onContinue, onDefer, cleanPreview = false }) {
   const CREAM = cleanPreview ? "#FFFFFF" : LEGACY_CREAM;
   const CREAM_HI = cleanPreview ? "#FFFFFF" : LEGACY_CREAM_HI;
   const INK = cleanPreview ? "#191510" : LEGACY_INK;
@@ -41,14 +41,13 @@ export default function ChapterHeadsUp({ bookId, chapterIndex, onContinue, onDef
   const note = warningFor(bookId, chapterIndex);
   const closedRef = useRef(false);
 
-  // Mark seen the moment it shows so it's once-per-chapter-per-device, even if dismissed by Esc /
-  // backdrop. A heads-up you've acknowledged never reappears on a re-read.
+  // Only an acknowledgement suppresses the next reminder. Deferring keeps the warning available.
   const finish = useCallback((deferred) => {
     if (closedRef.current) return;
     closedRef.current = true;
-    markWarningSeen(bookId, chapterIndex);
+    if (!deferred) markWarningSeen(bookId, chapterIndex, ownerId);
     if (deferred) { onDefer && onDefer(); } else { onContinue && onContinue(); }
-  }, [bookId, chapterIndex, onContinue, onDefer]);
+  }, [bookId, chapterIndex, ownerId, onContinue, onDefer]);
 
   useCleanReaderDialog(cleanPreview && !!note, dialogRef, () => finish(false));
 

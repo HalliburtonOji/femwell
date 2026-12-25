@@ -29,7 +29,7 @@ const TYPE_ICONS = {
 const destinations = new Set([
   "/Today", "/Today?open_log=1", "/Today?tab=track", "/Track", "/Track?focus=cycle",
   "/Track?focus=meds", "/Planner", "/ProgramsHub", "/Pulse", "/Insights", "/Health",
-  "/Nutrition", "/Community", "/Community?view=games", "/Community?view=dm",
+  "/Nutrition", "/Community", "/Community?view=games",
 ]);
 
 export function belongsToUser(note, userId) {
@@ -56,16 +56,27 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
   const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(new Set());
-  const pending = useRef(new Set());
+  const [busyId, setBusyId] = useState(null);
+  const pending = useRef(null);
   const active = useRef(false);
+  const leaving = useRef(false);
   const trigger = useRef(opener || document.activeElement);
   const closeButton = useRef(null);
   const navigate = useNavigate();
 
   useLayoutEffect(() => {
     active.current = true;
-    return () => { active.current = false; };
-  }, []);
+    const closeOnBack = () => {
+      active.current = false;
+      leaving.current = true;
+      onClose();
+    };
+    window.addEventListener("popstate", closeOnBack);
+    return () => {
+      active.current = false;
+      window.removeEventListener("popstate", closeOnBack);
+    };
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,9 +102,10 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
   }, [userId, attempt]);
 
   const handleTap = async (notif) => {
-    if (!active.current || pending.current.has(notif.id)) return;
+    if (!active.current || pending.current) return;
     if (notif.is_read === true && !destinations.has(notif.action_route)) return;
-    pending.current.add(notif.id);
+    pending.current = notif.id;
+    setBusyId(notif.id);
     try {
       await settingsAccount(userId);
       if (!active.current) return;
@@ -126,9 +138,13 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
       });
       if (notif.is_read !== true) onRead?.();
       if (destinations.has(current.action_route)) {
+        leaving.current = true;
+        active.current = false;
         onClose();
         onNavigate?.();
-        navigate(current.action_route);
+        navigate(current.action_route === "/Today?tab=track" ? "/Track" : current.action_route);
+      } else {
+        closeButton.current?.focus({ preventScroll: true });
       }
     } catch (error) {
       if (!active.current) return;
@@ -137,7 +153,8 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
         setStatus("error");
       } else setFailed(previous => new Set(previous).add(notif.id));
     } finally {
-      pending.current.delete(notif.id);
+      pending.current = null;
+      if (active.current) setBusyId(null);
     }
   };
 
@@ -150,7 +167,7 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
           aria-describedby={undefined}
           onCloseAutoFocus={event => {
             event.preventDefault();
-            if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
+            if (!leaving.current && trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
           }}
           style={{
             position: "fixed", inset: "auto 0 0", zIndex: 9992, margin: "auto", maxWidth: 480,
@@ -207,6 +224,8 @@ function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
               return (
                 <button
                   type="button" key={notif.id} onClick={() => handleTap(notif)}
+                  aria-busy={busyId === notif.id}
+                  aria-disabled={!!busyId && busyId !== notif.id}
                   disabled={read && !destinations.has(notif.action_route)}
                   style={{
                     width: "100%", display: "flex", alignItems: "flex-start", gap: 12, padding: "14px 18px",

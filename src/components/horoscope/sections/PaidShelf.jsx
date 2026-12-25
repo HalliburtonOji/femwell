@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { useOneShotCheckout } from "@/lib/oneShotCheckout";
 import SectionWrap from "../SectionWrap";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -25,7 +24,7 @@ const PRODUCTS = [
     priceLabel: "£19",
     ribbon: "Year Ahead PDF",
     title: "Your Year Ahead, mapped.",
-    sub: "12-page PDF · sent to your inbox in 24 hours · signed by Astra.",
+    sub: "12-page PDF · signed by Astra.",
     specimen:
       `The first half of ${CURRENT_YEAR} sits under Saturn-trine-Venus — slower yes, `
       + "but a slow you'll like. June reframes a partnership question. "
@@ -37,7 +36,7 @@ const PRODUCTS = [
     priceLabel: "£29",
     ribbon: "Birth Chart Atelier",
     title: "Your full natal chart, hand-read.",
-    sub: "20-page PDF · sent in 48 hours · signed by Astra Cole, MA, FAS.",
+    sub: "20-page PDF · signed by Astra Cole, MA, FAS.",
     specimen:
       "We start at the rising — what the room feels when you walk in. "
       + "Then the moon, your most intimate weather. The Sun is least surprising. "
@@ -49,7 +48,7 @@ const PRODUCTS = [
     priceLabel: "£55",
     ribbon: "Choose The Day",
     title: "Choose The Day.",
-    sub: "Electional astrology · we pick the date for your wedding, surgery, or big launch · 7-day turnaround.",
+    sub: "Electional astrology · a date for a move, a launch or a conversation.",
     specimen:
       "You tell us the question; we walk it through the 3 best windows in the next 12 months. "
       + "Each window gets a one-page write-up — what's good, what to watch, what to avoid.",
@@ -57,42 +56,8 @@ const PRODUCTS = [
   },
 ];
 
-export default function PaidShelf() {
-  const [busyKey, setBusyKey] = useState(null);
-
-  const handleBuy = async (key) => {
-    if (busyKey) return;
-    setBusyKey(key);
-    try {
-      const res = await base44.functions.invoke("createOneShotCheckout", {
-        product: key,
-      });
-      const payload = res?.data || res || {};
-      if (payload.simulated) {
-        // Env price ID missing — operator has been logged. Route the user
-        // to the simulated thank-you page so they get a clear UX state.
-        console.warn(
-          `[PaidShelf] ${key} simulated=true — env STRIPE price ID missing. `
-            + "Interest logged to OneShotPurchases.",
-        );
-        const url = payload.thank_you_url
-          || `/OneShotThankYou?product=${encodeURIComponent(key)}&simulated=1`;
-        window.location.assign(url);
-        return;
-      }
-      if (payload.checkout_url) {
-        window.location.href = payload.checkout_url;
-        return;
-      }
-      console.warn(`[PaidShelf] ${key} — unexpected response shape`, payload);
-      alert("Something went wrong. Please try again.");
-    } catch (err) {
-      console.warn(`[PaidShelf] ${key} checkout error:`, err?.message || err);
-      alert("Something went wrong. Please try again.");
-    } finally {
-      setBusyKey(null);
-    }
-  };
+export default function PaidShelf({ userId }) {
+  const { busy, error, checkout } = useOneShotCheckout(userId);
 
   return (
     <SectionWrap>
@@ -101,6 +66,7 @@ export default function PaidShelf() {
       <p style={sectionSubStyle}>
         Three commissions, signed by Astra. Pay once, keep forever.
       </p>
+      {error && <p role="alert">{error}</p>}
       <div style={shelfStyle}>
         {PRODUCTS.map((p) => (
           <article key={p.key} style={cardStyle}>
@@ -115,11 +81,11 @@ export default function PaidShelf() {
               <span style={attributionStyle}>Backed by Astra Cole, MA, FAS</span>
               <button
                 type="button"
-                onClick={() => handleBuy(p.key)}
-                disabled={busyKey === p.key}
-                style={{ ...ctaStyle, opacity: busyKey === p.key ? 0.65 : 1 }}
+                onClick={() => checkout(p.key)}
+                disabled={!!busy}
+                style={{ ...ctaStyle, opacity: busy === p.key ? 0.65 : 1 }}
               >
-                {p.ctaLabel}
+                {busy === p.key ? "Opening…" : p.ctaLabel}
               </button>
             </div>
           </article>
@@ -250,6 +216,6 @@ const ctaStyle = {
   borderRadius: 9999,
   padding: "9px 16px",
   cursor: "pointer",
-  minHeight: 36,
+  minHeight: 44,
   boxShadow: "0 2px 6px rgba(232,196,208,0.20)",
 };

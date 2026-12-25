@@ -5,10 +5,10 @@ const mocks = vi.hoisted(() => {
   for (const name of ["MealLog", "HydrationLog", "DailyCheckins", "SymptomLogs", "JournalEntries", "HabitLogs", "MedicationLogs", "PlannerItems", "CycleEvents", "UserProfile", "PersonalTasks"]) {
     entities[name] = { create: vi.fn(), filter: vi.fn(), update: vi.fn(), get: vi.fn() };
   }
-  return { entities, invoke: vi.fn() };
+  return { entities, invoke: vi.fn(), me: vi.fn() };
 });
 
-vi.mock("@/api/base44Client", () => ({ base44: { entities: mocks.entities, functions: { invoke: mocks.invoke } } }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: mocks.me }, entities: mocks.entities, functions: { invoke: mocks.invoke } } }));
 
 import { commitEntries, loadMonthEntries, writePeriod } from "./loggerWrites";
 
@@ -21,6 +21,7 @@ beforeEach(() => {
     entity.get.mockReset().mockResolvedValue(null);
   }
   mocks.invoke.mockReset().mockResolvedValue({});
+  mocks.me.mockReset().mockResolvedValue({ id: "owner" });
 });
 
 describe("calendar write acknowledgement and plan semantics", () => {
@@ -137,7 +138,8 @@ describe("calendar write acknowledgement and plan semantics", () => {
     expect(mocks.entities.UserProfile.update).toHaveBeenCalledWith("profile", { last_period_start_date: "2026-10-10" });
   });
 
-  it("saves whole-day meal slots without inventing food analysis, but analyzes actual foods", async () => {
+  it("saves whole-day meal slots and actual foods without automatic AI analysis", async () => {
+    mocks.entities.UserProfile.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: true }]);
     const day = "2026-10-17";
     const result = await commitEntries("owner", [
       { date: day, type: "meal", title: "Breakfast", meal_type: "breakfast" },
@@ -148,6 +150,13 @@ describe("calendar write acknowledgement and plan semantics", () => {
     expect(mocks.entities.MealLog.create).toHaveBeenCalledTimes(3);
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(await commitEntries("owner", [{ date: day, type: "meal", title: "Salmon and greens", meal_type: "dinner" }])).toMatchObject({ saved: 1 });
-    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("analyzeMeal", expect.objectContaining({ raw_text: "Salmon and greens" }));
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([false, undefined, "true"])("keeps manual meals without analysis when consent is %s", async value => {
+    mocks.entities.UserProfile.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: value }]);
+    const result = await commitEntries("owner", [{ date: "2026-03-29", type: "meal", title: "Soup" }]);
+    expect(result).toMatchObject({ saved: 1 });
+    expect(mocks.invoke).not.toHaveBeenCalled();
   });
 });

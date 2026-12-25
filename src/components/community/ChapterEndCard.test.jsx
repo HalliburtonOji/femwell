@@ -17,7 +17,7 @@ import ChapterEndCard from "./ChapterEndCard";
 import ChapterHeadsUp from "./ChapterHeadsUp";
 import CrisisSheetLite from "./CrisisSheetLite";
 import { UK_RESOURCES } from "@/pages/communityShared";
-import { warningFor } from "./chapterWarnings";
+import { warningFor, hasSeenWarning } from "./chapterWarnings";
 import BooksStoryFocus from "../lifestyle-elite/BooksStoryFocus";
 const key="fw_chapter_note_v2:owner:514:2";
 const note=()=>screen.getByPlaceholderText("A line is plenty — for yourself, or leave it blank.");
@@ -100,10 +100,15 @@ it("clean note replacement keeps focus in actual support and returns to the orig
 });
 it.each(["continue","defer","escape"])("clean warning preserves complete authored content and its %s exit",async(exit)=>{
   const continuation=vi.fn(),defer=vi.fn();
-  render(<ChapterHeadsUp cleanPreview bookId="514" chapterIndex={14} onContinue={continuation} onDefer={defer}/>);
+  render(<ChapterHeadsUp cleanPreview ownerId="owner" bookId="514" chapterIndex={14} onContinue={continuation} onDefer={defer}/>);
   expect(screen.getByText(warningFor("514",14).note)).toBeVisible();const ready=screen.getByRole("button",{name:"I’m ready — continue"});expect(ready).toHaveFocus();
   if(exit==="escape")fireEvent.keyDown(ready,{key:"Escape"});else fireEvent.click(exit==="continue"?ready:screen.getByRole("button",{name:"Not right now"}));
-  expect(localStorage.getItem("fw_read_warn_514_14")).toBe("1");expect(exit==="defer"?defer:continuation).toHaveBeenCalledOnce();
+  expect(localStorage.getItem("fw_read_warn_v2_owner__514%3A14")).toBe(exit==="defer"?null:"1");
+  expect(localStorage.getItem("fw_read_warn_514_14")).toBeNull();
+  expect(hasSeenWarning("514", 14, "owner")).toBe(exit!=="defer");
+  expect(hasSeenWarning("514", 14, "other")).toBe(false);
+  expect(hasSeenWarning("514", 14)).toBe(false);
+  expect(exit==="defer"?defer:continuation).toHaveBeenCalledOnce();
 });
 it("clean chapter-end keeps the hunch, full reveal, cohort and exact discussion route",async()=>{
   mocked.cohort.mockResolvedValue(12);mocked.aggregate.mockResolvedValue(["A journey home.","She writes the letter.","The story turns."]);

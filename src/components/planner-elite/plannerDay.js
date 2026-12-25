@@ -17,7 +17,8 @@ export function plannerCycle(profile, date) {
 
 export async function checkPlannerOwner(userId) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
-  if (!userId || account?.id !== userId || account.error || account.ok === false || account.success === false) {
+  if (!userId || account?.id !== userId || account.error || account.failed || account.partial ||
+      account.ok === false || account.success === false) {
     throw new Error("Account changed");
   }
 }
@@ -53,14 +54,23 @@ export async function readDaySchedule(ownerId, date, active) {
   throw new Error("Incomplete schedule");
 }
 
-export async function readPlannerDay(userId, date, id) {
+export const plannerPageSize = 200;
+
+export async function readPlannerDay(userId, date, id, skip = 0) {
   await checkPlannerOwner(userId);
-  const rows = await withTimeout(base44.entities.PlannerItems.filter({
-    user_id: userId, date, ...(id ? { id } : {}),
-  }, "-created_date", id ? 2 : 200), 5000, "Planner");
+  const query = { user_id: userId, date, ...(id ? { id } : {}) };
+  const limit = id ? 2 : plannerPageSize;
+  const rows = await withTimeout(skip
+    ? base44.entities.PlannerItems.filter(query, "-created_date", limit, skip)
+    : base44.entities.PlannerItems.filter(query, "-created_date", limit), 5000, "Planner");
   await checkPlannerOwner(userId);
-  if (!Array.isArray(rows)) throw new Error("Plan unavailable");
+  if (!Array.isArray(rows) || rows.length > limit || rows.error || rows.failed || rows.partial ||
+      rows.ok === false || rows.success === false) throw new Error("Plan unavailable");
   const owned = rows.filter(row => row?.id && row.user_id === userId && row.date === date && (!id || id === row.id));
+  if (owned.some(row => row.error || row.failed || row.partial || row.ok === false || row.success === false) ||
+      new Set(owned.map(row => row.id)).size !== owned.length || (rows.length && !owned.length)) {
+    throw new Error("Plan unavailable");
+  }
   if (id && (rows.length !== owned.length || owned.length > 1)) throw new Error("Plan changed");
   return owned;
 }
@@ -106,6 +116,10 @@ export async function confirmCreate(entity, payload, key, pending, read, matches
     attempt = { createdAt: payload.created_at };
     pending.set(key, attempt);
     const write = base44.entities[entity].create(payload).then(row => {
+      if (row === false || row?.error || row?.failed || row?.partial || row?.ok === false ||
+          row?.success === false || (row?.user_id && row.user_id !== userId)) {
+        throw new Error("Save unconfirmed");
+      }
       if (row?.id && (!row.user_id || row.user_id === userId)) attempt.id = row.id;
     });
     try {
@@ -117,8 +131,9 @@ export async function confirmCreate(entity, payload, key, pending, read, matches
     }
   }
   const rows = await read(attempt.id);
-  const [confirmed] = attempt.id ? rows : rows.filter(row => row.created_at === attempt.createdAt);
-  if (!confirmed || !matches(confirmed)) {
+  const matchesAttempt = attempt.id ? rows : rows.filter(row => row.created_at === attempt.createdAt);
+  const [confirmed] = matchesAttempt;
+  if (matchesAttempt.length !== 1 || !confirmed || !matches(confirmed)) {
     throw new Error("Plan not confirmed");
   }
   pending.delete(key);

@@ -41,7 +41,10 @@ beforeEach(() => {
     });
   }
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function renderRoute(query = "?mode=signup") {
   const router = createMemoryRouter([
@@ -85,6 +88,77 @@ function reachFinish() {
 }
 
 describe("Onboarding receipts", () => {
+  it("shows the availability notice and skips the microphone while the voice service is unavailable", async () => {
+    const getUserMedia = vi.fn();
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+    rows.UserProfile = [{ id: "profile", user_id: owner.id, consent_ai_processing: true }];
+    await openCycle();
+    tap("Skip for now");
+    reachStage();
+    tap("Continue");
+    tap("None of the above");
+    tap("Continue");
+    tap("Continue");
+    tap("Continue");
+    expect(screen.getByText(/Voice check-ins are temporarily unavailable/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Start voice/ })).toBeNull();
+    expect(button("Skip")).toBeEnabled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("keeps a clear skip path when AI consent is missing", async () => {
+    await openCycle();
+    tap("Skip for now");
+    reachStage();
+    tap("Continue");
+    tap("None of the above");
+    tap("Continue");
+    tap("Continue");
+    tap("Continue");
+    expect(screen.queryByRole("button", { name: /Start voice/ })).toBeNull();
+    expect(button("Skip")).toBeEnabled();
+  });
+
+  it("discloses the location service and sends only rounded coordinates on an explicit request", async () => {
+    const getCurrentPosition = vi.fn(success => success({ coords: { latitude: 51.50721, longitude: -0.12753 } }));
+    const lookup = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ address: { city: "London" } }) });
+    vi.stubGlobal("navigator", { geolocation: { getCurrentPosition } });
+    vi.stubGlobal("fetch", lookup);
+    await openCycle();
+    tap("Skip for now");
+    tap("Continue");
+    tap("Calm");
+    tap("Continue");
+    expect(button("Use my location")).toHaveAccessibleDescription(/approximate coordinates.*Nominatim/);
+    expect(getCurrentPosition).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+    tap("Use my location");
+    await screen.findByDisplayValue("London");
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(
+      "https://nominatim.openstreetmap.org/reverse?lat=51.51&lon=-0.13&format=json&zoom=10",
+      expect.objectContaining({ credentials: "omit" }),
+    );
+  });
+
+  it("keeps a manual city and discards a late location result", async () => {
+    let finish;
+    const getCurrentPosition = vi.fn(success => { finish = success; });
+    const lookup = vi.fn();
+    vi.stubGlobal("navigator", { geolocation: { getCurrentPosition } });
+    vi.stubGlobal("fetch", lookup);
+    await openCycle();
+    tap("Skip for now");
+    tap("Continue");
+    tap("Calm");
+    tap("Continue");
+    tap("Use my location");
+    await waitFor(() => expect(getCurrentPosition).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Your city"), { target: { value: "Bristol" } });
+    await act(async () => finish({ coords: { latitude: 51.50721, longitude: -0.12753 } }));
+    expect(lookup).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Your city")).toHaveValue("Bristol");
+  });
+
   it("rejects ambiguous routes and avoids reading the account", async () => {
     renderRoute("?mode=signup&mode=redo");
     await screen.findByText("Today");

@@ -17,18 +17,17 @@
 // gate by data type; Planner 2nd-FAB folded into day-view + Event chip; demo-first.
 //
 // Brand: Editorial cream/plum tokens (T), Cormorant + system-sans, Lucide icons, NO EMOJI.
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addDays, addMonths,
-  isSameMonth, isSameDay, parseISO,
+  isSameMonth, parseISO,
 } from "date-fns";
 import {
   CalendarDays, X, ArrowLeft, ChevronLeft, ChevronRight, Utensils, Droplets, Smile,
   Stethoscope, StickyNote, Footprints, Pill, CalendarClock, Bell, Check, Search,
   ScanBarcode, Mic, Camera, Pen, Clock, Lock, Image as ImageIcon, ChevronDown,
-  Sparkles, ListChecks, Loader2, Upload, Trash2, WandSparkles,
+  ListChecks, Trash2, WandSparkles,
 } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { T, SERIF, UI, SCRIPT, PAPER_BG, Heart, useEditorialFonts } from "@/components/journal/Editorial";
 import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
 
@@ -51,42 +50,7 @@ function CornerVines({ color = T.gold }) {
   );
 }
 
-// Vision-call safety (the photo read must NEVER hang). We use the app's SHARED base44
-// client — it carries the real auth session on a signed-in device (a separate createClient
-// instance has no session token and STALLS on auth → the infinite spinner bug). Every
-// invoke is raced against an 8s timeout and every image is downscaled first, exactly like
-// the app's meal-photo path. Any timeout / error / 503 → we fall back to the word
-// classifier and advance, so the user is never stuck.
-const VISION_TIMEOUT_MS = 8000;
-function withTimeout(promise, ms) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("vision-timeout")), ms)),
-  ]);
-}
-// Downscale a data URL to a ~1000px JPEG so the payload is small (a raw multi-MB photo
-// slows/stalls the call). Resolves to the original on any failure — never throws.
-function downscaleDataUrl(dataUrl, maxEdge = 1000) {
-  return new Promise((resolve) => {
-    try {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const long = Math.max(img.width, img.height) || 1;
-          const scale = Math.min(1, maxEdge / long);
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const c = document.createElement("canvas"); c.width = w; c.height = h;
-          const g = c.getContext("2d"); if (!g) { resolve(dataUrl); return; }
-          g.drawImage(img, 0, 0, w, h);
-          resolve(c.toDataURL("image/jpeg", 0.7));
-        } catch { resolve(dataUrl); }
-      };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
-    } catch { resolve(dataUrl); }
-  });
-}
+// Photos in this demo stay on the device. The preview uses the selected example or the user's words.
 
 const OX = "#7A1A12"; // oxblood — the app-wide heading colour (BRAND_IDENTITY §1)
 const PHASE = { menstrual: "#BC2E27", follicular: "#8FAF8F", ovulatory: "#D4AF37", luteal: "#8E6E8E" };
@@ -692,7 +656,6 @@ function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
   const [items, setItems] = useState(sheet.suggested ? [{ name: sheet.suggested, portion: "Medium" }] : []);
   const [query, setQuery] = useState("");
   const [photoUrl, setPhotoUrl] = useState(sheet.photoUrl || null);
-  const [reading, setReading] = useState(false);
   const [feeling, setFeeling] = useState(null);
   const [showMacros, setShowMacros] = useState(false);
   const [kcal, setKcal] = useState(""); const [protein, setProtein] = useState("");
@@ -705,24 +668,12 @@ function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
   const removeItem = (i) => setItems((p) => p.filter((_, j) => j !== i));
   const matches = query.trim() ? COMMON_FOODS.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase())) : [];
 
-  // photo path INTEGRATED — pick a food photo → the app's existing meal vision names the
-  // items and adds them (8s-timeout + downscale, same safety as everywhere; unauth/slow →
-  // just attaches the photo and you type). This is the photo+intent path inside the logger.
-  const onFile = async (e) => {
-    const f = e.target.files?.[0]; if (!f) return;
-    const r = new FileReader();
-    r.onload = async () => {
-      setPhotoUrl(r.result); setReading(true);
-      try {
-        const small = await downscaleDataUrl(r.result);
-        const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { image_base64: small, mode: "meal" }), VISION_TIMEOUT_MS);
-        const d = res?.data || res;
-        const names = Array.isArray(d?.items) ? d.items.map((it) => it?.name).filter(Boolean) : [];
-        if (names.length) setItems((p) => { const have = new Set(p.map((x) => x.name.toLowerCase())); return [...p, ...names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ name: n, portion: "Medium" }))]; });
-      } catch { /* attach the photo; user types the food */ }
-      setReading(false);
-    };
-    r.readAsDataURL(f);
+  const onFile = event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setPhotoUrl(reader.result);
+    reader.readAsDataURL(file);
   };
 
   const canSave = items.length > 0;
@@ -762,7 +713,7 @@ function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
       {photoUrl ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10, ...inset, padding: 8, marginBottom: 12 }}>
           <img src={photoUrl} alt="" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 10, border: `1px solid ${T.paperDeep}` }} />
-          <div style={{ flex: 1, fontFamily: UI, fontSize: 12, color: T.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Reading your plate…</span> : "From your photo"}</div>
+          <div style={{ flex: 1, fontFamily: UI, fontSize: 12, color: T.muted }}>Photo preview · add your foods below</div>
           <button onClick={() => setPhotoUrl(null)} style={{ ...iconBtn, width: 26, height: 26 }}><X size={12} /></button>
         </div>
       ) : (
@@ -1002,20 +953,7 @@ function DayRunSheet({ sheet, onBack, onClose, onSave, onSmartShot }) {
 
 // ════════════════════════════════════════════════════════════════════════════════
 // SMART PICTURE → SCHEDULE — screenshot of a rota / event list → reviewable entries.
-// Uses the EXISTING analyzeMealPhoto function (mode:"schedule") — same gpt-4o-mini +
-// same OpenAI key, NO new function. ALWAYS shows a review/confirm step before saving.
-// ════════════════════════════════════════════════════════════════════════════════
-const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-function resolveDayLabel(label) {
-  // fallback: turn a weekday-only label (e.g. "Tue") into the next upcoming date.
-  if (!label) return null;
-  const l = String(label).toLowerCase();
-  const idx = WEEKDAYS.findIndex((w) => l.includes(w.slice(0, 3)));
-  if (idx < 0) return null;
-  let dt = new Date(TODAY); const cur = dt.getDay();
-  let add = (idx - cur + 7) % 7; if (add === 0) add = 7;
-  return iso(addDays(dt, add));
-}
+// The sample rota uses the same editable review as a manually entered plan.
 
 // Draw a sample "Shift Overview" work rota to a canvas → PNG data URL, matching the real
 // rota shape Halli shared (date · day · start–end · location, with a done tick). Lets the
@@ -1081,7 +1019,7 @@ function renderSampleReceipt() {
   return c.toDataURL("image/jpeg", 0.8);
 }
 
-// Client-side classifier fallback — the demo works even when the vision call can't run
+// Classify the user's description locally.
 // (e.g. an unauthenticated browser): the user's own words are the primary signal.
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 function guessMeal() { const h = new Date().getHours(); return h < 11 ? "breakfast" : h < 15 ? "lunch" : h < 21 ? "dinner" : "snack"; }
@@ -1136,12 +1074,11 @@ function fallbackRotaEntries() {
 // PHOTO → ANYTHING (intent-driven). Add a picture → say what it is → the app reads
 // image + intent, asks a smart follow-up (most-probable pre-highlighted + "type your
 // own"), guards LOG-vs-PLAN conflicts, and routes to food / symptom / moment / schedule.
-// Uses the EXISTING analyzeMealPhoto function (mode:"intent" / "schedule") — no new fn/key.
 // Always a review/confirm step before saving. (Component keeps the SmartShotSheet name so
 // the render branch is unchanged.)
 // ════════════════════════════════════════════════════════════════════════════════
 function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
-  const [stage, setStage] = useState("pick"); // pick|intent|reading|guard|followups|review|schedule_review|error
+  const [stage, setStage] = useState("pick"); // pick|intent|guard|followups|review|schedule_review|error
   const [imageUrl, setImageUrl] = useState(null);
   const [sampleKind, setSampleKind] = useState(null);
   const [intentText, setIntentText] = useState("");
@@ -1153,7 +1090,6 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   const [rows, setRows] = useState([]);
   const [guard, setGuard] = useState(null); // { kind, msg }
   const [target, setTarget] = useState({ date: sheet.date, mode: sheet.date > TODAY_STR ? "plan" : "log" });
-  const [degraded, setDegraded] = useState(false); // vision didn't return → we went by the words
   const [schedLocation, setSchedLocation] = useState(""); // shared rota location, applied to all
   // Schedules are FIXED (same each week → offer weekly repeat) or FLEXIBLE (varies → the
   // parsed rows as-is). We detect a default and always let the user confirm ("same every
@@ -1165,27 +1101,10 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   const pick = (url, kind) => { setImageUrl(url); setSampleKind(kind || null); setStage("intent"); };
   const onFile = (e) => { const f = e.target.files?.[0]; if (!f) return; const r = new FileReader(); r.onload = () => pick(r.result, null); r.readAsDataURL(f); };
 
-  // The photo read must NEVER hang. Race the vision call against an 8s timeout; on ANY
-  // timeout / error / 503 / unusable payload, fall back to the word classifier and advance.
-  // A `finally`-guaranteed route means we always leave the "reading" spinner.
-  async function classify() {
-    setStage("reading");
-    setDegraded(false);
-    let c = null, ok = false;
-    try {
-      const small = await downscaleDataUrl(imageUrl);
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", {
-        mode: "intent", reference_date: TODAY_STR, intent_text: intentText,
-        time_of_day: new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening",
-        image_base64: small,
-      }), VISION_TIMEOUT_MS);
-      const d = res?.data || res;
-      if (d && d.kind === "intent" && !d.analysis_unavailable && d.detected) { c = d; ok = true; }
-    } catch { /* timeout / network / auth — fall through to the words */ }
-    if (!c) c = { ...classifyByText(intentText, sampleKind), notes: "" }; // resilient: user's words drive it
-    setDegraded(!ok);
-    setCls(c);
-    routeFrom(c); // always advances (guard or a route) — the spinner can never persist
+  function classify() {
+    const choice = { ...classifyByText(intentText, sampleKind), notes: "" };
+    setCls(choice);
+    routeFrom(choice);
   }
 
   function routeFrom(c) {
@@ -1215,7 +1134,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
 
   async function proceed(c, t) {
     setTarget(t);
-    if (c.detected === "schedule") { await loadSchedule(); return; }
+    if (c.detected === "schedule") { loadSchedule(); return; }
     // set up the follow-up with the most-probable answer pre-selected
     const fu = FOLLOWUPS[c.detected];
     if (fu) {
@@ -1226,28 +1145,10 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
     setStage(fu ? "followups" : "review");
   }
 
-  async function loadSchedule() {
-    setStage("reading");
-    let entries = null, loc = null;
-    try {
-      const small = await downscaleDataUrl(imageUrl);
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { mode: "schedule", reference_date: TODAY_STR, image_base64: small }), VISION_TIMEOUT_MS);
-      const d = res?.data || res;
-      if (Array.isArray(d?.entries) && d.entries.length && !d.analysis_unavailable) {
-        loc = d.location || null;
-        entries = d.entries.map((e, i) => ({
-          ...e, _id: i,
-          title: e.title || "Work shift",
-          date: e.date || resolveDayLabel(e.day_label),
-          include: !e.done,                                             // done rows default unselected
-          location: e.location || d.location || null,
-          end_next_day: !!e.end_next_day || (!!e.start && !!e.end && e.end <= e.start),
-          done: !!e.done,
-        }));
-      }
-    } catch { /* timeout / network / auth — fall through */ }
-    if (!entries && sampleKind === "rota") { entries = fallbackRotaEntries(); loc = ROTA_LOCATION; }
-    if (!entries) { setStage("error"); return; }
+  function loadSchedule() {
+    if (sampleKind !== "rota") { setStage("error"); return; }
+    const entries = fallbackRotaEntries();
+    let loc = ROTA_LOCATION;
     // derive a shared location if every row carries the same one
     if (!loc) { const locs = [...new Set(entries.map((e) => e.location).filter(Boolean))]; if (locs.length === 1) loc = locs[0]; }
     setSchedLocation(loc || "");
@@ -1300,7 +1201,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "pick" && (
         <>
           <p style={{ fontFamily: SERIF, fontSize: 15, color: T.muted, lineHeight: 1.5, marginTop: 0 }}>
-            A photo of <b>anything</b> — a meal or receipt, a work rota, a symptom, a moment. You tell it what it is; it reads the picture and helps you log or plan it.
+            A photo of <b>anything</b> — a meal or receipt, a work rota, a symptom, a moment. Describe what you want to log or plan.
           </p>
           <button onClick={() => fileRef.current?.click()} style={{ ...solidBtn, marginBottom: 8 }}>
             <ImageIcon size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Choose a photo from library
@@ -1311,7 +1212,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
             <button onClick={() => pick(renderSampleRota(), "rota")} style={{ ...ghostBtn, flex: 1, borderColor: T.gold, color: OX }}><CalendarClock size={13} style={{ marginRight: 6, verticalAlign: -2 }} />Work rota</button>
           </div>
           <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 10, lineHeight: 1.5 }}>
-            Reads with the app's existing photo AI (the same one meal-snap uses) — no new service. You always review before anything is saved.
+            This preview uses your description. Photos stay on this device.
           </div>
         </>
       )}
@@ -1332,13 +1233,6 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
         </>
       )}
 
-      {stage === "reading" && (
-        <div style={{ ...inset, padding: 22, textAlign: "center" }}>
-          <Loader2 size={26} color={T.crimson} className="animate-spin" style={{ margin: "0 auto 10px", display: "block" }} />
-          <div style={{ fontFamily: SERIF, fontSize: 15, color: T.ink }}>Reading your photo…</div>
-          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted }}>Working out what you mean.</div>
-        </div>
-      )}
 
       {stage === "guard" && guard && (
         <div style={{ ...inset, padding: 16, borderColor: T.gold }}>
@@ -1365,7 +1259,6 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, marginBottom: 10, background: `${route.tone}22`, color: OX }}>
             <route.Icon size={12} /> {route.label.toUpperCase()} · {target.mode === "plan" ? "PLAN" : "LOG"} · {target.date === TODAY_STR ? "today" : format(parseISO(target.date), "EEE d MMM")}
           </div>
-          {degraded && <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted, marginBottom: 8 }}>Couldn't fully read the picture — going by what you said.</div>}
           <div style={{ ...eyebrow, marginBottom: 8 }}>{FOLLOWUPS[cls.detected].q}</div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 8 }}>
             {FOLLOWUPS[cls.detected].options.map((o) => {
@@ -1400,7 +1293,6 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, marginBottom: 10, background: "rgba(143,175,143,0.2)", color: "#3f6b3a" }}>
             <Check size={12} /> REVIEW BEFORE SAVING
           </div>
-          {degraded && !FOLLOWUPS[cls.detected] && <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted, marginBottom: 8 }}>Couldn't fully read the picture — going by what you said.</div>}
           {imageUrl && <img src={imageUrl} alt="" style={{ width: "100%", maxHeight: 130, objectFit: "contain", borderRadius: 12, border: `1px solid ${T.paperDeep}`, background: "#fff", marginBottom: 10 }} />}
           <div style={{ ...inset, padding: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
@@ -1436,7 +1328,6 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, marginBottom: 8, background: "rgba(143,175,143,0.2)", color: "#3f6b3a" }}>
             <Check size={12} /> REVIEW BEFORE SAVING · {rows.length} {rows.length === 1 ? "entry" : "entries"} · PLAN
           </div>
-          {degraded && <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted, marginBottom: 8 }}>Couldn't fully read the picture — check these carefully.</div>}
 
           {/* FIXED vs FLEXIBLE — the general schedule question (detected default, user confirms) */}
           <div style={{ ...eyebrow, marginBottom: 6 }}>Is this the same every week?</div>
@@ -1503,8 +1394,9 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "error" && (
         <div style={{ ...inset, padding: 18, textAlign: "center" }}>
           <div style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, marginBottom: 4 }}>Couldn't read that one</div>
-          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted, marginBottom: 6 }}>Try a clearer, upright photo — or tell it what this is and we'll go from your words.</div>
+          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted, marginBottom: 6 }}>Use the sample rota or enter your plan by hand.</div>
           <button onClick={() => setStage("pick")} style={{ ...solidBtn, marginTop: 6 }}>Try another photo</button>
+          <button onClick={onBack} style={{ ...ghostBtn, marginTop: 6 }}>Enter a plan by hand</button>
         </div>
       )}
     </>

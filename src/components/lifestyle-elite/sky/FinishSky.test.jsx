@@ -8,13 +8,14 @@ import {skyCheckoutResult,skyPairingValue,skyParagraphs,safeSkySavedReturn} from
 import {dailyLessonDeck,localSkyDay,skyLessonKey} from "./skyLessons";
 import useObservedSkyDiary from "./useObservedSkyDiary";
 
-const mock=vi.hoisted(()=>({me:vi.fn(),saves:vi.fn(),journals:vi.fn(),createNote:vi.fn(),save:vi.fn(),remove:vi.fn(),skyNotes:vi.fn(),createSkyNote:vi.fn(),cycles:vi.fn(),readings:vi.fn(),threads:vi.fn(),messages:vi.fn(),invoke:vi.fn()}));
-vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{SavedItems:{filter:mock.saves},JournalEntries:{filter:mock.journals,create:mock.createNote},SkyNote:{filter:mock.skyNotes,create:mock.createSkyNote},CycleEvents:{filter:mock.cycles},HoroscopeReading:{filter:mock.readings},AdviceThreads:{filter:mock.threads},AdviceMessages:{filter:mock.messages}},functions:{invoke:mock.invoke}}}));
+const mock=vi.hoisted(()=>({me:vi.fn(),profiles:vi.fn(),saves:vi.fn(),journals:vi.fn(),createNote:vi.fn(),save:vi.fn(),remove:vi.fn(),skyNotes:vi.fn(),createSkyNote:vi.fn(),cycles:vi.fn(),readings:vi.fn(),threads:vi.fn(),messages:vi.fn(),invoke:vi.fn()}));
+vi.mock("@/api/base44Client",()=>({base44:{auth:{me:mock.me},entities:{UserProfile:{filter:mock.profiles},SavedItems:{filter:mock.saves},JournalEntries:{filter:mock.journals,create:mock.createNote},SkyNote:{filter:mock.skyNotes,create:mock.createSkyNote},CycleEvents:{filter:mock.cycles},HoroscopeReading:{filter:mock.readings},AdviceThreads:{filter:mock.threads},AdviceMessages:{filter:mock.messages}},functions:{invoke:mock.invoke}}}));
 vi.mock("@/lib/savedItems",()=>({saveItem:mock.save,removeSavedItem:mock.remove,parseSavedMeta:row=>JSON.parse(row.meta_json || "{}")}));
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return{resolve,promise};};
 const lessonRow=(id="earthshine",owner="a",version=1)=>({id:`keep-${id}`,user_id:owner,item_id:`sky-lesson:${id}:v${version}`,title:"Earth lends a little light",meta_json:JSON.stringify({kind:"sky-lesson",lessonId:id,lessonVersion:version})});
 beforeEach(()=>{
   vi.resetAllMocks();mock.me.mockResolvedValue({id:"a"});window.history.replaceState({},"","/SkyWorldsDemo?direction=petal-press&section=sky");HTMLElement.prototype.scrollTo=vi.fn();
+  mock.profiles.mockResolvedValue([{id:"profile",user_id:"a",consent_ai_processing:true}]);
   for(const source of [mock.saves,mock.journals,mock.skyNotes,mock.cycles,mock.readings,mock.threads,mock.messages])source.mockResolvedValue([]);
   mock.save.mockImplementation(async({itemId,title,meta})=>({id:"keep",user_id:"a",item_id:itemId,title,meta_json:JSON.stringify(meta)}));
   mock.remove.mockResolvedValue({id:"keep",user_id:"a",item_id:"sky-lesson:earthshine:v1"});mock.createNote.mockImplementation(async row=>({...row,id:"note"}));mock.createSkyNote.mockImplementation(async row=>({...row,id:"moment"}));
@@ -118,7 +119,7 @@ describe("complete observed reading and existing client contracts",()=>{
     mock.readings.mockRejectedValue(new Error("offline"));const {result}=renderHook(()=>useObservedSkyDiary("a"));await waitFor(()=>expect(result.current.loading).toBe(false));expect(result.current.readingError).toContain("couldn’t load");expect(result.current.cycleError).toBe("");
   });
   it("renders the actual pairing narrative and four unsaturated 0–100 measures",async()=>{
-    mock.invoke.mockResolvedValue({data:{reading:{id:"pair",user_id:"a",narrative:"First real paragraph.\n\nSecond real paragraph.",talk_score:70,touch_score:45,trust_score:80,grow_score:35}}});
+    mock.invoke.mockResolvedValue({data:{reading:{id:"pair",user_id:"a",their_name:"Zoë",their_birthday:"1998-05-16",narrative:"First real paragraph.\n\nSecond real paragraph.",talk_score:70,touch_score:45,trust_score:80,grow_score:35}}});
     render(<Compatibility userId="a" complete celestial human/>);fireEvent.change(screen.getByLabelText("Their name"),{target:{value:"Zoë"}});fireEvent.change(screen.getByLabelText("Day"),{target:{value:"16"}});fireEvent.change(screen.getByLabelText("Month"),{target:{value:"5"}});fireEvent.change(screen.getByLabelText("Year"),{target:{value:"1998"}});fireEvent.click(screen.getByRole("button",{name:"Read this pairing"}));
     await screen.findByText("First real paragraph.");expect(screen.getByText("Second real paragraph.")).toBeVisible();for(const value of [70,45,80,35])expect(screen.getByText(`${value}/100`)).toBeVisible();
     expect(screen.getByRole("button",{name:/Copy pairing link/})).toBeVisible();expect(mock.invoke).toHaveBeenCalledExactlyOnceWith("generateCompatibility",{user_id:"a",their_name:"Zoë",their_birthday:"1998-05-16"});
@@ -126,6 +127,57 @@ describe("complete observed reading and existing client contracts",()=>{
   it("retains a current question while retrying earlier answers",async()=>{
     mock.threads.mockRejectedValueOnce(new Error("offline"));render(<AskTheSky userId="a" complete celestial human/>);await screen.findByRole("alert");fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"My current question."}});fireEvent.click(screen.getByRole("button",{name:"Reload earlier answers"}));
     await waitFor(()=>expect(screen.queryByRole("alert")).toBeNull());expect(screen.getByLabelText("Your question for the sky")).toHaveValue("My current question.");expect(mock.invoke).not.toHaveBeenCalled();
+  });
+  it("keeps confirmed threads and withholds partial, foreign and failed exchanges", async () => {
+    const threads = ["full","partial","foreign","failed"].map(id => ({id,user_id:"a",topic:"horoscope"}));
+    mock.threads.mockResolvedValue(threads);
+    mock.messages.mockImplementation(async ({thread_id}) => {
+      if (thread_id === "failed") throw new Error("offline");
+      const question = {id:"q",user_id:"a",thread_id,role:"user",content:thread_id + " question"};
+      const answer = {id:"r",user_id:thread_id === "foreign" ? "b" : "a",thread_id,role:"assistant",content:"Answer"};
+      return thread_id === "partial" ? [question] : [question,answer];
+    });
+    render(<AskTheSky userId="a" complete celestial human/>);
+    expect(await screen.findByText("full question")).toBeVisible();
+    expect(screen.queryByText("partial question")).toBeNull();
+    expect(screen.queryByText("foreign question")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Some earlier answers");
+    mock.threads.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button",{name:"Reload earlier answers"}));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Your earlier answers"));
+    expect(screen.getByText("full question")).toBeVisible();
+  });
+  it("keeps a question private when consent is off",async()=>{
+    mock.profiles.mockResolvedValue([{id:"profile",user_id:"a",consent_ai_processing:false}]);
+    render(<AskTheSky userId="a" complete celestial human/>);
+    fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"A question."}});
+    fireEvent.click(screen.getByRole("button",{name:"Ask the sky",exact:true}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enable AI insights");
+    expect(mock.invoke).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Your question for the sky")).toHaveValue("A question.");
+  });
+  it("withholds the answer when consent changes after the provider responds", async () => {
+    mock.invoke.mockImplementation(async () => {
+      mock.profiles.mockResolvedValue([{id:"profile",user_id:"a",consent_ai_processing:false}]);
+      return {data:{ok:true,answer:"Late private answer.",thread_id:null}};
+    });
+    render(<AskTheSky userId="a" complete celestial human/>);
+    fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"A question."}});
+    fireEvent.click(screen.getByRole("button",{name:"Ask the sky",exact:true}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enable AI insights");
+    expect(screen.queryByText("Late private answer.")).toBeNull();
+    expect(screen.getByLabelText("Your question for the sky")).toHaveValue("A question.");
+  });
+  it("shows an answer without claiming a foreign message pair was kept",async()=>{
+    const message = {id:"question",thread_id:"sky",user_id:"a",role:"user",content:"A question."};
+    mock.invoke.mockResolvedValue({data:{ok:true,answer:"A useful answer.",thread_id:"sky",
+      question_msg:message,answer_msg:{...message,id:"answer",user_id:"b",role:"assistant",content:"A useful answer."}}});
+    render(<AskTheSky userId="a" complete celestial human/>);
+    fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"A question."}});
+    fireEvent.click(screen.getByRole("button",{name:"Ask the sky",exact:true}));
+    await screen.findByText("A useful answer.");
+    expect(screen.getByRole("status")).toHaveTextContent("couldn’t be kept");
+    expect(screen.queryByText("You've asked before")).toBeNull();
   });
   it("keeps an answer and reports when the real endpoint could not persist its history",async()=>{
     mock.invoke.mockResolvedValue({data:{answer:"A useful answer.",thread_id:null}});render(<AskTheSky userId="a" complete celestial human/>);fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"A question."}});fireEvent.click(screen.getByRole("button",{name:"Ask the sky",exact:true}));

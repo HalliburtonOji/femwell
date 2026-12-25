@@ -36,6 +36,7 @@ import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import SwipeMonths from "./SwipeMonths";
 import { commitEntries as commitReal, writePeriod, loadProfile, loadMonthEntries } from "./loggerWrites";
+import { requireAiConsent } from "@/utils/aiConsent";
 
 // Two quiet corner sprigs remain; the old bordered paper-card treatment is retired.
 function CornerVines({ color = T.gold }) {
@@ -84,6 +85,22 @@ function downscaleDataUrl(dataUrl, maxEdge = 1000) {
       img.src = dataUrl;
     } catch { resolve(dataUrl); }
   });
+}
+
+async function readPhoto(owner, url, payload, active) {
+  await requireAiConsent(owner, active);
+  const image_base64 = await withTimeout(downscaleDataUrl(url), VISION_TIMEOUT_MS);
+  await requireAiConsent(owner, active);
+  const response = await withTimeout(base44.functions.invoke("analyzeMealPhoto", {
+    ...payload, user_id: owner, image_base64,
+  }), VISION_TIMEOUT_MS);
+  await requireAiConsent(owner, active);
+  const data = response?.data ?? response;
+  if ([response, data].some(row => !row || typeof row !== "object" || Array.isArray(row) ||
+    row.error || row.failed || row.partial || row.ok === false || row.success === false || row.analysis_unavailable ||
+    row.meal_log_id != null ||
+    (row.user_id !== undefined && row.user_id !== owner))) throw new Error("Photo unavailable");
+  return response;
 }
 
 const OX = C.ink;
@@ -258,7 +275,7 @@ function FwCalendar({ month, onMonthChange, onSelectDate, entries }) {
 // (Layout dispatches "fw_open_calendar"). Renders ONLY the overlay layer (no page
 // chrome). Every commit is a REAL base44 write to the tapped date via loggerWrites.
 // ═══════════════════════════════════════════════════════════════════════════════
-export default function CalendarOverlay({ launch = null }) {
+export default function CalendarOverlay({ launch = null, onDismiss }) {
   useEditorialFonts();
   const { user: authUser } = useAuth();
   const owner = authUser?.id || null;
@@ -268,6 +285,7 @@ export default function CalendarOverlay({ launch = null }) {
   const [sheet, setSheet] = useState(null);
   const visible = calOpen || !!sheet;
   useScrollLock(visible);
+  const [committing, setCommitting] = useState(false);
   useEffect(() => {
     if (!visible) return;
     // AppTools lives outside the router. A browser history change must
@@ -294,6 +312,9 @@ export default function CalendarOverlay({ launch = null }) {
   const blockedSignature = useRef(null);
   const opener = useRef(null);
   const [returnDate, setReturnDate] = useState(null);
+  const [returnAction, setReturnAction] = useState(null);
+  const [returnMonthAction, setReturnMonthAction] = useState(null);
+  const [freeEntry, setFreeEntry] = useState("");
   const openGeneration = useRef(0);
   const readGeneration = useRef(0);
   const [, setPhaseTick] = useState(0); // bump to re-tint after a period log
@@ -319,7 +340,12 @@ export default function CalendarOverlay({ launch = null }) {
     setLiveProfile(null);
   }, []);
 
-  const flash = (msg) => { setToast(msg); setTimeout(() => setToast(""), 1900); };
+  const flash = msg => setToast(msg);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(""), 1900);
+    return () => clearTimeout(timer);
+  }, [toast]);
   const reload = async (id, generation, includeProfile = false, read = ++readGeneration.current) => {
     let partial = false;
     const results = await Promise.allSettled([
@@ -350,7 +376,10 @@ export default function CalendarOverlay({ launch = null }) {
   // on every route, before anyone tapped Calendar.
   const freshOwner = async (generation = openGeneration.current, read) => {
     let id = null;
-    try { id = (await withTimeout(base44.auth.me({ fresh: true }), CALENDAR_READ_TIMEOUT_MS))?.id || null; } catch { /* anonymous or unavailable */ }
+    try {
+      const account = await withTimeout(base44.auth.me({ fresh: true }), CALENDAR_READ_TIMEOUT_MS);
+      if (!account?.error && account?.ok !== false && account?.success !== false) id = account?.id || null;
+    } catch { /* anonymous or unavailable */ }
     if (generation !== openGeneration.current || (read != null && read !== readGeneration.current)) return null;
     if (id && id !== authOwner.current) id = null;
     if (id !== userId) {
@@ -368,6 +397,7 @@ export default function CalendarOverlay({ launch = null }) {
     if (commitBusy.current) { setSaveError("A previous save is still finishing. Wait a moment before trying again."); return; }
     if (blockedSignature.current) { setSaveError("A save was not confirmed. Check this day before trying again."); return; }
     commitBusy.current = true;
+    setCommitting(true);
     const generation = openGeneration.current;
     setSaveError("");
     try {
@@ -384,7 +414,7 @@ export default function CalendarOverlay({ launch = null }) {
       flash(type === "PeriodStart" ? (savedPeriod.anchorUpdated ? "Period logged — cycle updated" : "Earlier period logged — current cycle kept") : type === "PeriodEnd" ? "Period end logged" : "Spotting logged");
       closeAll();
     } catch { if (generation === openGeneration.current) { blockedSignature.current = true; setSaveError("This period save was not confirmed. Check the day before trying again."); } }
-    finally { commitBusy.current = false; }
+    finally { commitBusy.current = false; setCommitting(false); }
   };
 
   const refreshCalendar = async generation => {
@@ -399,6 +429,11 @@ export default function CalendarOverlay({ launch = null }) {
   // the top-bar calendar icon (in Layout) opens the calendar via this event
   const lastLaunch = useRef(null);
   useEffect(() => {
+    if (!launch || lastLaunch.current !== launch || visible || toast || !onDismiss) return;
+    const frame = requestAnimationFrame(onDismiss);
+    return () => cancelAnimationFrame(frame);
+  }, [launch, visible, toast, onDismiss]);
+  useEffect(() => {
     const open = async event => {
       const generation = ++openGeneration.current;
       if (localTodayKey() !== TODAY_STR) {
@@ -411,6 +446,10 @@ export default function CalendarOverlay({ launch = null }) {
         ? document.querySelector('[aria-label="Open calendar — log or plan"]')
         : focused;
       setReturnDate(null);
+      setReturnAction(null);
+      setReturnMonthAction(null);
+      setFreeEntry("");
+      setToast("");
       setSaveError(""); blockedSignature.current = null;
       setEntries({}); setLiveProfile(null); setPhaseTick((t) => t + 1);
       const logToday = event.detail?.logToday === true;
@@ -429,13 +468,23 @@ export default function CalendarOverlay({ launch = null }) {
     return () => window.removeEventListener("fw_open_calendar", open);
   }, [userId, launch]);
 
-  const openDay = (date, isFuture) => { setCalOpen(false); setSheet({ stage: "day", mode: isFuture ? "plan" : "log", date }); };
+  const openDay = (date, isFuture, from = null) => {
+    setReturnMonthAction(from);
+    setReturnAction(null);
+    setFreeEntry("");
+    setCalOpen(false);
+    setSheet({ stage: "day", mode: isFuture ? "plan" : "log", date });
+  };
   const backToCalendar = () => {
-    setReturnDate(sheet.date);
+    setReturnDate(returnMonthAction ? null : sheet.date);
     setMonth(startOfMonth(parseISO(sheet.date)));
     setSaveError("");
     setSheet(null);
     setCalOpen(true);
+  };
+  const returnToDay = () => {
+    setSaveError("");
+    setSheet({ stage: "day", mode: sheet.mode, date: sheet.date });
   };
   const closeAll = () => {
     const generation = ++openGeneration.current;
@@ -449,11 +498,14 @@ export default function CalendarOverlay({ launch = null }) {
     });
   };
 
+  const dismiss = () => { if (!commitBusy.current) closeAll(); };
+
   // REAL batch commit → base44, then refresh dots.
   const commitAndReload = async (list, label) => {
     if (commitBusy.current) { setSaveError("A previous save is still finishing. Wait a moment before trying again."); return; }
     if (blockedSignature.current) { setSaveError("A save was not confirmed. Check this day before trying again."); return; }
     commitBusy.current = true;
+    setCommitting(true);
     const generation = openGeneration.current;
     setSaveError("");
     try {
@@ -477,7 +529,7 @@ export default function CalendarOverlay({ launch = null }) {
       if (generation !== openGeneration.current) return;
       flash(label); closeAll();
     } catch { if (generation === openGeneration.current) { blockedSignature.current = true; setSaveError("This save was not confirmed. Check the day before trying again."); } }
-    finally { commitBusy.current = false; }
+    finally { commitBusy.current = false; setCommitting(false); }
   };
 
   const status = readStatus && (
@@ -498,12 +550,12 @@ export default function CalendarOverlay({ launch = null }) {
       {/* ── the calendar SHEET (opened via the top-bar icon) ── */}
       {calOpen && (
         <Backdrop onClose={closeAll}>
-          <Sheet onClose={closeAll} label="Calendar" returnDate={returnDate}>
+          <Sheet onClose={closeAll} label="Calendar" returnDate={returnDate} returnAction={returnMonthAction}>
             <SheetHead title="Calendar" onClose={closeAll} />
             {status}
             <FwCalendar
               month={month}
-              onMonthChange={(m) => { setReturnDate(null); setMonth(startOfMonth(m)); }}
+              onMonthChange={(m) => { setReturnDate(null); setReturnMonthAction(null); setMonth(startOfMonth(m)); }}
               onSelectDate={openDay}
               entries={entries}
             />
@@ -523,10 +575,10 @@ export default function CalendarOverlay({ launch = null }) {
                 <span><b style={{ color: OX }}>{PHASE_LABEL[ph]}</b> phase{cd ? ` · cycle day ${cd}` : ""}</span>
               </div>
             ) : null; })()}
-            <button onClick={() => openDay(TODAY_STR, false)} style={{ ...solidBtn, marginTop: 12 }}>
+            <button data-calendar-action="today" onClick={() => openDay(TODAY_STR, false, "today")} style={{ ...solidBtn, marginTop: 12 }}>
               <Clock size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Log for today
             </button>
-            <button onClick={() => { setSheet({ stage: "cycle", mode: "log", date: TODAY_STR }); setCalOpen(false); }} style={{ ...ghostBtn, width: "100%", marginTop: 8, borderColor: T.crimson, color: T.crimson }}>
+            <button data-calendar-action="period" onClick={() => { setReturnMonthAction("period"); setSheet({ stage: "cycle", mode: "log", date: TODAY_STR }); setCalOpen(false); }} style={{ ...ghostBtn, width: "100%", marginTop: 8, borderColor: T.crimson, color: T.crimson }}>
               <Droplets size={14} style={{ marginRight: 7, verticalAlign: -2 }} />Log a period
             </button>
             <p style={{ fontFamily: SERIF, fontSize: 13, fontStyle: "italic", color: T.muted, textAlign: "center", marginTop: 8 }}>
@@ -538,27 +590,30 @@ export default function CalendarOverlay({ launch = null }) {
 
       {/* ── the DAY sheet + rich flows ── */}
       {sheet && (
-        <Backdrop onClose={closeAll}>
-          <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={closeAll} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`}>
-            {saveError && <div role="alert" style={{ padding: "10px 13px", marginBottom: 12, borderRadius: 14, background: "#FFF5ED", border: `1px solid ${T.crimson}55`, color: OX, fontFamily: UI, fontSize: 13, lineHeight: 1.45 }}>{saveError}</div>}
-            {sheet.stage === "day" && <DaySheet sheet={sheet} entries={entries} status={status} onBack={backToCalendar}
-              onPick={(type) => type === "meal"
-                ? setSheet({ stage: "food", mode: sheet.mode, date: sheet.date })
-                : setSheet({ stage: "quick", mode: sheet.mode, date: sheet.date, type })}
-              onRunDay={() => setSheet({ stage: "dayrun", mode: sheet.mode, date: sheet.date })}
-              onSmartShot={() => setSheet({ stage: "smartshot", mode: sheet.mode, date: sheet.date })}
-              onCycle={() => setSheet({ stage: "cycle", mode: sheet.mode, date: sheet.date })}
-              onFreeEntry={(value) => setSheet({ stage: "quick", mode: sheet.mode, date: sheet.date, type: sheet.mode === "plan" ? "event" : "note", initialTitle: value, initialText: value })}
-              onJumpToday={() => setSheet({ stage: "day", mode: "log", date: TODAY_STR })}
-              onClose={closeAll} />}
+        <Backdrop onClose={dismiss}>
+          <Sheet key={`${sheet.stage}-${sheet.date}`} onClose={dismiss} returnAction={sheet.stage === "day" ? returnAction : null} saving={committing} error={saveError} label={`${sheet.mode === "plan" ? "Plan" : "Log"} ${sheet.date}`}>
+            {committing && <p role="status">Saving your entry…</p>}
+            {saveError && <div role="alert" tabIndex={-1} style={{ padding: "10px 13px", marginBottom: 12, borderRadius: 14, background: "#FFF5ED", border: `1px solid ${T.crimson}55`, color: OX, fontFamily: UI, fontSize: 13, lineHeight: 1.45 }}>{saveError}</div>}
+            <fieldset disabled={committing} style={{ display: "contents" }}>
+            {sheet.stage === "day" && <DaySheet sheet={sheet} free={freeEntry} setFree={setFreeEntry} entries={entries} status={status} onBack={backToCalendar}
+              onPick={type => {
+                setReturnAction(type);
+                setSheet({ stage: type === "meal" ? "food" : "quick", mode: sheet.mode, date: sheet.date, type });
+              }}
+              onRunDay={() => { setReturnAction("dayrun"); setSheet({ stage: "dayrun", mode: sheet.mode, date: sheet.date }); }}
+              onSmartShot={() => { setReturnAction("smartshot"); setSheet({ stage: "smartshot", mode: sheet.mode, date: sheet.date }); }}
+              onCycle={() => { setReturnAction("cycle"); setSheet({ stage: "cycle", mode: sheet.mode, date: sheet.date }); }}
+              onFreeEntry={(value) => { setReturnAction("free"); setSheet({ stage: "quick", mode: sheet.mode, date: sheet.date, type: sheet.mode === "plan" ? "event" : "note", initialTitle: value, initialText: value }); }}
+              onJumpToday={() => { setReturnAction(null); setFreeEntry(""); setSheet({ stage: "day", mode: "log", date: TODAY_STR }); }}
+              onClose={dismiss} />}
 
             {sheet.stage === "cycle" && <CycleSheet sheet={sheet}
-              onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
-              onClose={closeAll} onSave={commitPeriod} />}
+              onBack={returnMonthAction === "period" ? backToCalendar : returnToDay}
+              onClose={dismiss} onSave={commitPeriod} />}
 
-            {sheet.stage === "food" && <FoodLogSheet sheet={sheet}
-              onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
-              onClose={closeAll}
+            {sheet.stage === "food" && <FoodLogSheet sheet={sheet} ownerId={owner}
+              onBack={returnToDay}
+              onClose={dismiss}
               onConfirm={async (p) => {
                 const raw = (p.items || []).map((i) => i.portion && i.portion !== "Medium" ? `${i.name} (${i.portion})` : i.name).join(", ") || "Meal";
                 const notes = [p.notes, p.feeling ? `felt ${p.feeling}` : "", p.kcal ? `kcal:${p.kcal}` : "", p.protein ? `protein:${p.protein}g` : ""].filter(Boolean).join(" · ");
@@ -568,23 +623,24 @@ export default function CalendarOverlay({ launch = null }) {
               }} />}
 
             {sheet.stage === "quick" && <QuickForm sheet={sheet}
-              onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
-              onClose={closeAll}
+              onBack={draft => { if (returnAction === "free") setFreeEntry(draft); returnToDay(); }}
+              onClose={dismiss}
               onSave={async (list, label) => { await commitAndReload(list, label); }} />}
 
             {sheet.stage === "dayrun" && <DayRunSheet sheet={sheet}
-              onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
-              onClose={closeAll}
+              onBack={returnToDay}
+              onClose={dismiss}
               onSave={async (list) => { await commitAndReload(list, `${sheet.mode === "plan" ? "Planned" : "Logged"} your day — ${list.length} ${list.length === 1 ? "thing" : "things"}`); }}
-              onSmartShot={() => setSheet({ stage: "smartshot", mode: sheet.mode, date: sheet.date })} />}
+              onSmartShot={draft => setSheet({ stage: "smartshot", mode: sheet.mode, date: sheet.date, draft })} />}
 
-            {sheet.stage === "smartshot" && <SmartShotSheet sheet={sheet}
-              onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
-              onClose={closeAll}
+            {sheet.stage === "smartshot" && <SmartShotSheet sheet={sheet} ownerId={owner}
+              onBack={sheet.draft ? () => setSheet({ ...sheet, stage: "dayrun" }) : returnToDay}
+              onClose={dismiss}
               onFood={({ date, meal, photoUrl, reviewedTitle, initialWords }) => setSheet({ stage: "food", mode: date > TODAY_STR ? "plan" : "log", date, initialMeal: meal, photoUrl, suggested: reviewedTitle && !/^(a meal|food)$/i.test(reviewedTitle) ? reviewedTitle : "", initialWords })}
               onConfirm={async (list) => { const planned = list.length > 0 && list.every((x) => x.plan); await commitAndReload(list, `${planned ? "Added" : "Logged"} ${list.length} ${planned ? "to your plan" : list.length === 1 ? "thing" : "things"}`); }} />}
 
-            {sheet.stage === "done" && <DoneSheet sheet={sheet} onClose={closeAll} onAnother={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })} />}
+            {sheet.stage === "done" && <DoneSheet sheet={sheet} onClose={dismiss} onAnother={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })} />}
+            </fieldset>
           </Sheet>
         </Backdrop>
       )}
@@ -632,13 +688,14 @@ function QuickForm({ sheet, onBack, onClose, onSave }) {
     onSave(list, label);
   };
 
-  const canSave = type === "symptom" ? syms.length > 0 : type === "note" ? text.trim().length > 0 : true;
+  const canSave = type === "symptom" ? syms.length > 0 : type === "note" ? text.trim().length > 0 :
+    type === "event" || type === "reminder" ? !!time : true;
 
   return (
     <>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <button onClick={onBack} style={iconBtn} aria-label="Back"><ArrowLeft size={15} /></button>
+          <button onClick={() => onBack(type === "note" ? text : title)} style={iconBtn} aria-label="Back"><ArrowLeft size={15} /></button>
           <span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 21, color: CALM_FORM.ink }}>{isFuture ? "Plan" : "Log"} {t.label.toLowerCase()}</span>
         </div>
         <button onClick={onClose} style={iconBtn} aria-label="Close"><X size={15} /></button>
@@ -748,7 +805,7 @@ export function CycleSheet({ sheet, onBack, onClose, onSave }) {
 }
 
 // ── DAY sheet — the log/plan gate lives here ────────────────────────────────────
-function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onBack, onClose }) {
+function DaySheet({ sheet, free, setFree, entries, status, onPick, onRunDay, onSmartShot, onCycle, onFreeEntry, onJumpToday, onBack, onClose }) {
   const { date, mode } = sheet;
   const d = parseISO(date);
   const isTod = date === TODAY_STR;
@@ -758,7 +815,7 @@ function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCyc
   const isFuture = date > TODAY_STR;
   const available = TYPES.filter((t) => (isFuture ? t.plan : t.log));
   const blocked = isFuture ? TYPES.filter((t) => t.log && !t.plan) : [];
-  const [free, setFree] = useState("");
+
   const submitFree = () => { const v = free.trim(); if (!v) return; onFreeEntry(v); };
 
   return (
@@ -796,7 +853,7 @@ function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCyc
       <div style={{ ...eyebrow, marginTop: 18, marginBottom: 9 }}>Choose one thing</div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2,minmax(0,1fr))", gap: 8 }}>
         {available.map((t) => (
-          <button key={t.id} onClick={() => onPick(t.id)} style={{ ...typeCard, minHeight: 54 }}>
+          <button key={t.id} data-calendar-action={t.id} onClick={() => onPick(t.id)} style={{ ...typeCard, minHeight: 54 }}>
             <span style={{ ...typeChip, background: `${t.tone}22`, color: C.ink }}><t.Icon size={16} /></span>
             <span style={{ fontFamily: UI, fontWeight: 700, fontSize: 13, lineHeight: 1.4, color: C.ink }}>{isFuture ? (t.planLabel || t.label) : t.label}</span>
           </button>
@@ -804,15 +861,15 @@ function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCyc
       </div>
 
       <div style={{ display: "flex", gap: 8, marginTop: 15 }}>
-        <button onClick={onRunDay} style={{ ...ghostBtn, flex: 1, color: OX, background: "#FFFFFF", padding: "12px 8px" }}>
+        <button data-calendar-action="dayrun" onClick={onRunDay} style={{ ...ghostBtn, flex: 1, color: OX, background: "#FFFFFF", padding: "12px 8px" }}>
           <ListChecks size={16} style={{ marginRight: 6 }} />{mode === "plan" ? "Plan the day" : "Log the day"}
         </button>
-        <button onClick={onSmartShot} style={{ ...ghostBtn, flex: 1, color: OX, background: "#FFFFFF", padding: "12px 8px" }}>
+        <button data-calendar-action="smartshot" onClick={onSmartShot} style={{ ...ghostBtn, flex: 1, color: OX, background: "#FFFFFF", padding: "12px 8px" }}>
           <WandSparkles size={15} style={{ marginRight: 6, color: T.gold }} />Use a photo
         </button>
       </div>
       {!isFuture && onCycle && (
-        <button onClick={onCycle} style={{ ...ghostBtn, width: "100%", marginTop: 8, color: T.crimson, background: "#FFFFFF" }}>
+        <button data-calendar-action="cycle" onClick={onCycle} style={{ ...ghostBtn, width: "100%", marginTop: 8, color: T.crimson, background: "#FFFFFF" }}>
           <Droplets size={14} style={{ marginRight: 7 }} />Period &amp; cycle
         </button>
       )}
@@ -822,7 +879,7 @@ function DaySheet({ sheet, entries, status, onPick, onRunDay, onSmartShot, onCyc
         <div style={{ marginTop: 16 }}>
           <div style={{ ...eyebrow, marginBottom: 6 }}>{isFuture ? "Say what you're planning" : "Say it in your words"}</div>
           <div style={{ display: "flex", gap: 8 }}>
-            <input value={free} aria-label={isFuture ? "What are you planning?" : "What do you want to note?"} onChange={(e) => setFree(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFree(); } }}
+            <input data-calendar-action="free" value={free} aria-label={isFuture ? "What are you planning?" : "What do you want to note?"} onChange={(e) => setFree(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitFree(); } }}
               placeholder={isFuture ? "What are you planning?" : "What do you want to note?"}
               style={{ flex: 1, minWidth: 0, boxSizing: "border-box", padding: "12px 13px", borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, fontFamily: SERIF, fontSize: 16 }} />
             <button onClick={submitFree} disabled={!free.trim()} aria-label="Continue" style={{ ...solidBtn, width: 48, flexShrink: 0, padding: 0, background: isFuture ? C.ink : C.crimson, opacity: free.trim() ? 1 : 0.4, cursor: free.trim() ? "pointer" : "default" }}>
@@ -1011,7 +1068,7 @@ const FEELINGS = ["Light", "Satisfied", "Full", "Energised", "Sluggish", "Still 
 const PORTIONS = ["Small", "Medium", "Large"];
 const MEALS = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"], ["snack", "Snack"]];
 
-export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
+export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
   const FOOD = {surface: "#fff", tint: "#f7f9f7", line: "#dfe6e1", ink: "#51444e", muted: "#665d63", plum: "#51444e"};
   const foodInset = {...inset, background: FOOD.tint, borderColor: FOOD.line, borderRadius: 16};
   const foodSolidBtn = {...solidBtn, borderRadius: 14, color: "#fff"};
@@ -1033,6 +1090,7 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
   const [water, setWater] = useState(0);
   const [showFoodIdeas, setShowFoodIdeas] = useState(false);
   const [photoError, setPhotoError] = useState("");
+  const [photoReviewed, setPhotoReviewed] = useState(false);
   const fileRef = useRef(null);
   const foodPhotoGeneration = useRef(0);
 
@@ -1041,27 +1099,24 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
   const removeItem = (i) => setItems((p) => p.filter((_, j) => j !== i));
   const matches = query.trim() ? FOOD_SUGGESTIONS.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase())) : [];
 
-  // photo path INTEGRATED — pick a food photo → the app's existing meal vision names the
-  // items and adds them (8s-timeout + downscale, same safety as everywhere; unauth/slow →
-  // just attaches the photo and you type). This is the photo+intent path inside the logger.
   const readFoodPhoto = async (url, generation) => {
     if (generation !== foodPhotoGeneration.current) return;
     setPhotoUrl(url); setReading(true); setPhotoError("");
     try {
-      const small = await downscaleDataUrl(url);
-      if (generation !== foodPhotoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { image_base64: small, mode: "meal" }), VISION_TIMEOUT_MS);
+      const res = await readPhoto(ownerId, url, { mode: "meal" }, () => generation === foodPhotoGeneration.current);
       if (generation !== foodPhotoGeneration.current) return;
       const d = res?.data || res;
-      const names = Array.isArray(d?.items) ? d.items.map((it) => it?.name).filter(Boolean) : [];
+      if (!Array.isArray(d.items) || !d.items.length ||
+        d.items.some(item => typeof item?.name !== "string" || !item.name.trim())) throw new Error("No foods found");
+      const names = [...new Set(d.items.map(it => it.name.trim()))];
+      setPhotoReviewed(true);
       if (names.length) setItems((p) => { const have = new Set(p.map((x) => x.name.toLowerCase())); return [...p, ...names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ name: n, portion: "Medium" }))]; });
-    } catch { if (generation === foodPhotoGeneration.current) setPhotoError("Couldn't read the foods. You can still add them below."); }
+    } catch { if (generation === foodPhotoGeneration.current) setPhotoError("Photo analysis is unavailable. Check AI insights in Settings or add foods below."); }
     finally { if (generation === foodPhotoGeneration.current) setReading(false); }
   };
-  useEffect(() => {
-    if (sheet.photoUrl) readFoodPhoto(sheet.photoUrl, ++foodPhotoGeneration.current);
+  useLayoutEffect(() => {
     return () => { foodPhotoGeneration.current++; };
-  }, [sheet.photoUrl]);
+  }, [sheet.photoUrl, ownerId]);
   const onFile = (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     e.target.value = "";
@@ -1069,7 +1124,12 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
     const generation = ++foodPhotoGeneration.current;
     setPhotoError(""); setReading(true);
     const reader = new FileReader();
-    reader.onload = () => { if (generation === foodPhotoGeneration.current) readFoodPhoto(reader.result, generation); };
+    reader.onload = () => {
+      if (generation !== foodPhotoGeneration.current) return;
+      setPhotoUrl(reader.result);
+      setPhotoReviewed(false);
+      setReading(false);
+    };
     reader.onerror = () => { if (generation === foodPhotoGeneration.current) { setReading(false); setPhotoError("That photo didn't open. Try another image."); } };
     reader.readAsDataURL(f);
   };
@@ -1112,12 +1172,19 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
       {photoUrl ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10, ...foodInset, padding: 8, marginBottom: 12 }}>
           <img src={photoUrl} alt="" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 10, border: `1px solid ${FOOD.line}` }} />
-          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Reading your plate…</span> : "Photo used to suggest foods; it won't be saved."}</div>
+          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Checking your photo…</span> : photoReviewed ? "Suggestions added. Review the foods below." : "Photo preview. Your image won’t be saved."}</div>
           <button onClick={removePhoto} aria-label="Remove food photo" style={{ ...iconBtn, width: 44, height: 44 }}><X size={17} /></button>
         </div>
       ) : (
         <button onClick={() => fileRef.current?.click()} style={{ ...foodGhostBtn, width: "100%", marginBottom: 12, borderColor: T.gold, color: FOOD.plum }}>
           <Camera size={14} style={{ marginRight: 7, verticalAlign: -2, color: T.gold }} />Add a photo of your plate
+        </button>
+      )}
+
+      {photoUrl && !reading && !photoReviewed && (
+        <button onClick={() => readFoodPhoto(photoUrl, ++foodPhotoGeneration.current)}
+          style={{ ...foodGhostBtn, width: "100%", minHeight: 44, marginBottom: 12 }}>
+          {photoError ? "Retry AI photo analysis" : "Analyse photo with AI"}
         </button>
       )}
 
@@ -1237,8 +1304,11 @@ function DayRunSheet({ sheet, onBack, onClose, onSave, onSmartShot }) {
         { id: "event",   label: "Events",   Icon: CalendarClock,tone: "#A6862B",       kind: "multi", opts: ["Work shift", "Gym", "Dinner out"] },
       ];
 
-  const [data, setData] = useState({});
-  const [draft, setDraft] = useState({}); // per-section "add your own" text
+  const [data, setData] = useState(sheet.draft?.data || {});
+  const [draft, setDraft] = useState(sheet.draft?.draft || {}); // per-section "add your own" text
+  useLayoutEffect(() => {
+    if (sheet.draft) document.querySelector('[data-calendar-action="shifts"]')?.focus();
+  }, [sheet.draft]);
   const set = (id, v) => setData((p) => ({ ...p, [id]: v }));
   const addCustom = (id) => { const val = (draft[id] || "").trim(); if (!val) return; setData((p) => ({ ...p, [id]: (p[id] || []).some((x) => x.toLowerCase() === val.toLowerCase()) ? p[id] : [...(p[id] || []), val] })); setDraft((p) => ({ ...p, [id]: "" })); };
 
@@ -1248,7 +1318,13 @@ function DayRunSheet({ sheet, onBack, onClose, onSave, onSmartShot }) {
     return v ? 1 : 0; // count / scale
   };
   const total = SECTIONS.reduce((n, s) => n + countFor(s), 0);
-  const scrollTo = (id) => document.getElementById(`dr-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const scrollTo = id => {
+    const section = document.getElementById(`dr-${id}`);
+    if (!section) return;
+    section.focus({ preventScroll: true });
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    section.scrollIntoView?.({ behavior: reduce ? "instant" : "smooth", block: "start" });
+  };
 
   const save = () => {
     const list = [];
@@ -1294,7 +1370,7 @@ function DayRunSheet({ sheet, onBack, onClose, onSave, onSmartShot }) {
         {SECTIONS.map((s) => {
           const n = countFor(s);
           return (
-            <div key={s.id} id={`dr-${s.id}`} style={{ ...quietInset, padding: "12px 14px 14px", background: CALM_FORM.surface, border: `1px solid ${CALM_FORM.line}`, borderRadius: 18 }}>
+            <div key={s.id} id={`dr-${s.id}`} tabIndex={-1} role="group" aria-label={s.label} style={{ ...quietInset, padding: "12px 14px 14px", background: CALM_FORM.surface, border: `1px solid ${CALM_FORM.line}`, borderRadius: 18 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                 <span style={{ ...typeChip, width: 26, height: 26, background: `${s.tone}22`, color: s.tone }}><s.Icon size={13} /></span>
                 <span style={{ fontFamily: UI, fontWeight: 700, fontSize: 13.5, color: CALM_FORM.ink }}>{s.label}</span>
@@ -1344,7 +1420,7 @@ function DayRunSheet({ sheet, onBack, onClose, onSave, onSmartShot }) {
               )}
 
               {s.smart && (
-                <button onClick={onSmartShot} style={{ ...quietPill, cursor: "pointer", marginTop: 8, background: "rgba(168,137,63,0.14)", borderColor: T.gold, color: CALM_FORM.ink }}>
+                <button data-calendar-action="shifts" onClick={() => onSmartShot({ data, draft })} style={{ ...quietPill, cursor: "pointer", marginTop: 8, background: "rgba(168,137,63,0.14)", borderColor: T.gold, color: CALM_FORM.ink }}>
                   <WandSparkles size={12} style={{ verticalAlign: -2, marginRight: 5, color: T.gold }} />Read a photo → add shifts/events
                 </button>
               )}
@@ -1504,7 +1580,7 @@ function fallbackRotaEntries() {
 // Always a review/confirm step before saving. (Component keeps the SmartShotSheet name so
 // the render branch is unchanged.)
 // ════════════════════════════════════════════════════════════════════════════════
-function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
+function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) {
   const PHOTO = {paper: "#fff", paperHi: "#f7f9f7", paperDeep: "#dfe6e1", muted: "#51444e", ink: "#51444e"};
   const photoInset = {...inset, background: PHOTO.paperHi, borderColor: PHOTO.paperDeep, borderRadius: 16};
   const photoSolidBtn = {...solidBtn, borderRadius: 14, color: "#fff"};
@@ -1534,7 +1610,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   const [fileError, setFileError] = useState("");
   const fileRef = useRef(null);
   const photoGeneration = useRef(0);
-  useEffect(() => () => { photoGeneration.current++; }, []);
+  useLayoutEffect(() => () => { photoGeneration.current++; }, [ownerId]);
   const leavePhoto = () => { photoGeneration.current++; if (stage === "pick") onBack(); else setStage("pick"); };
   const closePhoto = () => { photoGeneration.current++; onClose(); };
 
@@ -1560,29 +1636,26 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   // The photo read must NEVER hang. Race the vision call against an 8s timeout; on ANY
   // timeout / error / 503 / unusable payload, fall back to the word classifier and advance.
   // A `finally`-guaranteed route means we always leave the "reading" spinner.
-  async function classify() {
+  async function classify(useAI) {
     const generation = ++photoGeneration.current;
     setStage("reading");
     setDegraded(false);
-    if (sampleKind) {
-      const example = classifyByText(intentText, sampleKind);
+    if (sampleKind || !useAI) {
+      const example = { ...classifyByText(intentText, sampleKind), localOnly: true };
       setCls(example); routeFrom(example); return;
     }
     let c = null, ok = false;
     try {
-      const small = await downscaleDataUrl(imageUrl);
-      if (generation !== photoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", {
+      const res = await readPhoto(ownerId, imageUrl, {
         mode: "intent", reference_date: TODAY_STR, intent_text: intentText,
         time_of_day: new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening",
-        image_base64: small,
-      }), VISION_TIMEOUT_MS);
+      }, () => generation === photoGeneration.current);
       if (generation !== photoGeneration.current) return;
       const d = res?.data || res;
       if (d && d.kind === "intent" && !d.analysis_unavailable && d.detected) { c = d; ok = true; }
     } catch { /* timeout / network / auth — fall through to the words */ }
     if (generation !== photoGeneration.current) return;
-    if (!c) c = { ...classifyByText(intentText, sampleKind), notes: "" }; // resilient: user's words drive it
+    if (!c) c = { ...classifyByText(intentText, sampleKind), notes: "", localOnly: true }; // resilient: user's words drive it
     setDegraded(!ok);
     setCls(c);
     routeFrom(c); // always advances (guard or a route) — the spinner can never persist
@@ -1616,7 +1689,11 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   async function proceed(c, t) {
     setCls(c);
     setTarget(t);
-    if (c.detected === "schedule") { await loadSchedule(photoGeneration.current); return; }
+    if (c.detected === "schedule") {
+      if (c.localOnly && sampleKind !== "rota") { setStage("error"); return; }
+      await loadSchedule(photoGeneration.current);
+      return;
+    }
     // set up the follow-up with the most-probable answer pre-selected
     const fu = FOLLOWUPS[c.detected];
     if (fu) {
@@ -1632,9 +1709,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
     let entries = null, loc = null;
     if (sampleKind === "rota") { entries = fallbackRotaEntries(); loc = ROTA_LOCATION; }
     else try {
-      const small = await downscaleDataUrl(imageUrl);
-      if (generation !== photoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { mode: "schedule", reference_date: TODAY_STR, image_base64: small }), VISION_TIMEOUT_MS);
+      const res = await readPhoto(ownerId, imageUrl, { mode: "schedule", reference_date: TODAY_STR },
+        () => generation === photoGeneration.current);
       if (generation !== photoGeneration.current) return;
       const d = res?.data || res;
       if (Array.isArray(d?.entries) && d.entries.length && !d.analysis_unavailable) {
@@ -1714,7 +1790,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "pick" && (
         <>
           <p style={{ fontFamily: SERIF, fontSize: 15, color: PHOTO.muted, lineHeight: 1.5, marginTop: 0 }}>
-            A meal, a rota or a moment? Choose a photo, then tell us what matters.
+            A meal, a rota or a moment? Choose a photo, then tell us what matters. Photo analysis needs AI insights in Settings.
           </p>
           <button onClick={() => fileRef.current?.click()} style={{ ...photoSolidBtn, marginBottom: 8 }}>
             <ImageIcon size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Choose a photo from library
@@ -1741,7 +1817,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
               <button key={lab} onClick={() => setIntentText(val)} style={{ ...photoPill, cursor: "pointer", background: PHOTO.paperHi, borderColor: PHOTO.paperDeep, color: PHOTO.muted }}>{lab}</button>
             ))}
           </div>
-          <button onClick={classify} style={photoSolidBtn}><WandSparkles size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Continue</button>
+          <button onClick={() => classify(true)} style={photoSolidBtn}><WandSparkles size={15} style={{ marginRight: 7, verticalAlign: -2 }} />{sampleKind ? "Continue" : "Analyse photo with AI"}</button>
+          {!sampleKind && <button onClick={() => classify(false)} style={{ ...photoGhostBtn, minHeight: 44 }}>Continue with my words</button>}
         </>
       )}
 
@@ -1918,7 +1995,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "error" && (
         <div style={{ ...photoInset, padding: 18, textAlign: "center" }}>
           <div style={{ fontFamily: SERIF, fontSize: 15, color: PHOTO.ink, marginBottom: 4 }}>Couldn't read that one</div>
-          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: PHOTO.muted, marginBottom: 6 }}>Try a clearer, upright photo — or tell it what this is and we'll go from your words.</div>
+          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: PHOTO.muted, marginBottom: 6 }}>Check AI insights in Settings or add your plans by hand.</div>
+          <button onClick={onBack} style={photoGhostBtn}>Add plans by hand</button>
           <button onClick={() => setStage("pick")} style={{ ...photoSolidBtn, marginTop: 6 }}>Try another photo</button>
         </div>
       )}
@@ -1933,16 +2011,20 @@ function Backdrop({ children, onClose }) {
     </div>
   );
 }
-function Sheet({ children, onClose, label, returnDate }) {
+function Sheet({ children, onClose, label, returnDate, returnAction, saving, error }) {
   const dialog = useRef(null);
   useLayoutEffect(() => {
     const node = dialog.current;
-    const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
+    const selected = returnAction ? node?.querySelector(`[data-calendar-action="${returnAction}"]`) : returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);
     if (selected) selected.focus();
     else if (!node?.contains(document.activeElement)) node?.querySelector('button:not([disabled]), input, textarea, select')?.focus();
-  }, [returnDate]);
+  }, [returnDate, returnAction]);
+  useLayoutEffect(() => {
+    if (error) dialog.current?.querySelector('[role="alert"]')?.focus();
+    else if (saving) dialog.current?.focus({ preventScroll: true });
+  }, [error, saving]);
   const onKeys = (event) => {
-    if (event.key === "Escape") { event.preventDefault(); onClose(); return; }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
     if (event.key !== "Tab") return;
     const focusable = [...(dialog.current?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, a[href], [tabindex="0"]') || [])]
       .filter((element) => !element.closest("[inert]") && element.getClientRects().length);
@@ -1951,7 +2033,7 @@ function Sheet({ children, onClose, label, returnDate }) {
     else if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus(); }
   };
   return (
-    <div ref={dialog} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={onKeys} onClick={(e) => e.stopPropagation()} className="fw-sheet-safe fw-clean fw-calendar-sheet" style={{
+    <div ref={dialog} role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-label={label} tabIndex={-1} onKeyDown={onKeys} onClick={(e) => e.stopPropagation()} className="fw-sheet-safe fw-clean fw-calendar-sheet" style={{
       width: "100%", maxWidth: 460, ...CLEAN_BG, borderRadius: "26px 26px 0 0", padding: "16px clamp(8px, 3vw, 18px) 22px",
       boxShadow: CLEAN_SHADOW, maxHeight: "88dvh", overflowY: "auto", overscrollBehavior: "contain",
       border: `1px solid ${C.hair}`, borderBottom: "none",
@@ -1959,7 +2041,8 @@ function Sheet({ children, onClose, label, returnDate }) {
       <style>{CLEAN_CSS}{`
         .fw-calendar-sheet :focus-visible { outline: 2px solid ${C.ink} !important; outline-offset: 2px; }
         .fw-calendar-sheet :is(input, textarea, select) { min-width: 0; max-width: 100%; font-size: 16px !important; }
-        .fw-calendar-sheet button { overflow-wrap: anywhere; }
+        .fw-calendar-sheet button { overflow-wrap: anywhere; min-height: 44px; }
+        .fw-calendar-sheet fieldset { min-width: 0; }
       `}</style>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
         <div style={{ width: 34, height: 4, borderRadius: 999, background: C.hair }} />

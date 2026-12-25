@@ -1,102 +1,79 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, Check } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// OneShotThankYou — landing page after Paid Shelf checkout.
-//
-// Two states (driven by the `simulated` query param):
-//   - simulated=1  → "Thanks for the interest" (env price ID missing,
-//                     OneShotPurchases row status=simulated)
-//   - paid path     → "Payment confirmed" (real Stripe checkout completed)
-//
-// Reads `product` query param to label the message (year_ahead, chart_atelier,
-// choose_the_day).
-//
-// Linked from PaidShelf.jsx via createOneShotCheckout's thank_you_url +
-// Stripe's success_url. See H2d-2 in mnt/femwell/base44_mps/2026-05-13_h2/.
-// ─────────────────────────────────────────────────────────────────────────────
-
-const PRODUCT_LABEL = {
-  year_ahead: "Year Ahead PDF",
-  chart_atelier: "Birth Chart Atelier",
-  choose_the_day: "Choose The Day reading",
-};
-
-const PRODUCT_TURNAROUND = {
-  year_ahead: "24 hours",
-  chart_atelier: "48 hours",
-  choose_the_day: "7 days",
-};
-
-function readQuery() {
-  if (typeof window === "undefined") return {};
-  const sp = new URLSearchParams(window.location.search);
-  return {
-    product: sp.get("product") || "",
-    simulated: sp.get("simulated") === "1",
-    sessionId: sp.get("session_id") || "",
-  };
-}
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { ArrowLeft, Check, Clock3 } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { oneShotReceiptRequest, readOneShotReceipt } from "@/lib/oneShotCheckout";
+import { CLEAN_BG, CLEAN_CSS, C } from "@/components/brand/cleanTokens";
 
 export default function OneShotThankYou() {
-  const [{ product, simulated, sessionId }] = useState(readQuery);
-  const [email, setEmail] = useState("");
+  const { search } = useLocation();
+  const { user, isAuthenticated } = useAuth();
+  const ownerId = isAuthenticated ? user?.id : null;
+  return <Receipt key={JSON.stringify([search, ownerId])} search={search} ownerId={ownerId} />;
+}
+
+function Receipt({ search, ownerId }) {
+  const navigate = useNavigate();
+  const request = useMemo(() => oneShotReceiptRequest(search), [search]);
+  const [receipt, setReceipt] = useState({ state: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const heading = useRef(null);
 
   useEffect(() => {
-    base44.auth.me().then((u) => {
-      if (u?.email) setEmail(u.email);
-    }).catch(() => { /* anonymous OK */ });
-  }, []);
+    if (!request || !ownerId) return;
+    let active = true;
+    readOneShotReceipt(ownerId, request)
+      .then(result => { if (active) setReceipt(result); })
+      .catch(() => { if (active) setReceipt({ state: "error" }); });
+    return () => { active = false; };
+  }, [ownerId, request, attempt]);
 
-  const label = PRODUCT_LABEL[product] || "commission";
-  const turnaround = PRODUCT_TURNAROUND[product] || "shortly";
+  const state = !request ? "invalid" : !ownerId ? "signedOut" : receipt.state;
+  useLayoutEffect(() => {
+    if (state !== "loading") heading.current?.focus({ preventScroll: true });
+  }, [state]);
+
+  const back = () => navigate("/Lifestyle?section=sky", { replace: true });
+  const retry = () => {
+    setReceipt({ state: "loading" });
+    setAttempt(value => value + 1);
+  };
+  const confirmed = state === "paid" || state === "simulated";
+  const copy = {
+    loading: ["Checking your receipt", "This will only take a moment."],
+    invalid: ["We couldn’t identify this checkout", "Open the full link from your checkout."],
+    signedOut: ["Sign in to check your receipt", "Use the account you opened checkout with."],
+    error: ["We couldn’t verify this receipt", "Check again for the latest status."],
+    missing: ["No matching receipt yet", "We couldn’t find this checkout for your account."],
+    pending: ["Payment pending", "We’re waiting for confirmation of your payment for " + receipt.label + "."],
+    simulated: ["Interest recorded", "We’ve logged your interest in " + receipt.label + ". No payment was taken."],
+    paid: [receipt.test ? "Test payment confirmed" : "Payment confirmed",
+      receipt.test ? "This was a test checkout for " + receipt.label + "."
+        : "Your payment of £" + receipt.price / 100 + " for " + receipt.label + " is confirmed."],
+  };
+  const [title, message] = copy[state];
 
   return (
-    <div style={pageStyle}>
+    <div className="fw-clean" style={pageStyle}>
+      <style>{CLEAN_CSS}</style>
       <div style={containerStyle}>
-        <button
-          type="button"
-          onClick={() => window.history.length > 1 ? window.history.back() : window.location.assign("/Horoscope")}
-          style={backBtnStyle}
-          aria-label="Back"
-        >
-          <ArrowLeft size={16} style={{ color: "var(--plum, #4a2e3b)" }} />
+        <button type="button" onClick={back} style={backBtnStyle} aria-label="Back">
+          <ArrowLeft size={18} aria-hidden="true" />
         </button>
-
         <div style={iconBubbleStyle}>
-          <Check size={22} style={{ color: "var(--rose-dust, #b65b66)" }} aria-hidden="true" />
+          {confirmed ? <Check size={22} aria-hidden="true" /> : <Clock3 size={22} aria-hidden="true" />}
         </div>
-
-        {simulated ? (
-          <>
-            <h1 style={titleStyle}>Thanks for the interest.</h1>
-            <p style={bodyStyle}>
-              Astra will email you when the {label} opens. Your spot is logged.
-            </p>
-            {email && (
-              <p style={metaStyle}>
-                We&rsquo;ll write to <strong>{email}</strong>.
-              </p>
-            )}
-          </>
-        ) : (
-          <>
-            <h1 style={titleStyle}>Payment confirmed.</h1>
-            <p style={bodyStyle}>
-              Astra will send your {label} {email ? (
-                <>to <strong>{email}</strong> </>
-              ) : null}within {turnaround}.
-            </p>
-            {sessionId && (
-              <p style={metaStyle}>Reference: {sessionId.slice(-12)}</p>
-            )}
-          </>
+        <div role={state === "error" ? "alert" : "status"}>
+          <h1 ref={heading} tabIndex={-1} style={titleStyle}>{title}</h1>
+          <p style={bodyStyle}>{message}</p>
+          {state === "paid" && <p style={metaStyle}>Receipt {receipt.reference}</p>}
+        </div>
+        {["error", "pending", "missing"].includes(state) && (
+          <button type="button" onClick={retry} style={{ ...returnLinkStyle, background: C.ink, color: C.surface }}>
+            Check again
+          </button>
         )}
-
-        <a href="/Horoscope" style={returnLinkStyle}>
-          Return to the sky
-        </a>
+        <button type="button" onClick={back} style={returnLinkStyle}>Return to the sky</button>
       </div>
     </div>
   );
@@ -104,16 +81,17 @@ export default function OneShotThankYou() {
 
 const pageStyle = {
   minHeight: "100vh",
-  background: "var(--ivory, #faf6ef)",
+  ...CLEAN_BG,
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "40px 20px",
+  padding: "40px 20px calc(110px + env(safe-area-inset-bottom))",
 };
 const containerStyle = {
   width: "100%",
   maxWidth: 480,
-  background: "var(--surface, #ffffff)",
+  background: C.surface,
+  overflowWrap: "anywhere",
   borderRadius: 22,
   padding: "28px 26px 24px",
   position: "relative",
@@ -123,11 +101,11 @@ const backBtnStyle = {
   position: "absolute",
   top: 14,
   left: 14,
-  width: 36,
-  height: 36,
+  width: 44,
+  height: 44,
   borderRadius: 9999,
   border: "1px solid var(--border, #e3d8c8)",
-  background: "var(--ivory, #faf6ef)",
+  ...CLEAN_BG,
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -148,20 +126,20 @@ const titleStyle = {
   fontWeight: 400,
   fontSize: 26,
   letterSpacing: "-0.005em",
-  color: "var(--plum, #4a2e3b)",
+  color: C.ink,
   textAlign: "center",
   margin: "0 0 10px",
 };
 const bodyStyle = {
   fontSize: 14,
   lineHeight: 1.6,
-  color: "var(--mauve, #7a5d6a)",
+  color: C.slate,
   textAlign: "center",
   margin: "0 0 12px",
 };
 const metaStyle = {
   fontSize: 12,
-  color: "var(--mauve, #7a5d6a)",
+  color: C.slate,
   textAlign: "center",
   margin: "0 0 18px",
 };
@@ -170,7 +148,12 @@ const returnLinkStyle = {
   textAlign: "center",
   fontWeight: 600,
   fontSize: 13,
-  color: "var(--rose-dust, #b65b66)",
+  width: "100%",
+  minHeight: 44,
+  border: "none",
+  borderRadius: 14,
+  cursor: "pointer",
+  color: C.crimson,
   textDecoration: "none",
   padding: "10px 0",
   marginTop: 12,

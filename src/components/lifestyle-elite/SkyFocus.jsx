@@ -289,7 +289,7 @@ function SkyFocusBody({ userProfile, chartState, presentMoon, actionRequest, onA
   // The shell's animated ancestor creates a containing block for fixed children.
   // In the review build the chart sheet must belong to the viewport, not the long page.
   const birthSheet = (initial) => {
-    const sheet = <BirthDataSheet open={sheetOpen && routeActive} onClose={() => setSheetOpen(false)} userId={user?.id} initial={initial} userProfile={prof} onSaved={(saved) => { setAstro(saved); setSheetOpen(false); }} />;
+    const sheet = <BirthDataSheet open={sheetOpen && routeActive} onClose={() => setSheetOpen(false)} userId={user?.id} initial={initial} userProfile={prof} onSaved={(saved) => { setAstro(saved); setSheetOpen(false); refresh?.(); }} />;
     return portalChart ? createPortal(<div className="fw-clean" style={{ position: "relative", zIndex: 10020, "--cream": C.surface, "--cream-2": C.sunk }}>{sheet}</div>, document.body) : sheet;
   };
 
@@ -363,6 +363,15 @@ function SkyFocusBody({ userProfile, chartState, presentMoon, actionRequest, onA
       {exactReadingNote}
       {complete && chartState.newDay && <p className="daily-sky-status">A new day is here. Your open reading stays put. <button className="daily-sky-link" type="button" disabled={chartState.refreshing} onClick={refresh}>{chartState.refreshing ? "Checking…" : "Check today’s sky"}</button></p>}
       {complete && chartState.refreshing && !chartState.newDay && <p role="status" className="daily-sky-status">Checking your sky…</p>}
+      {chartState.canRequestReading && !reading && !chartState.newDay && (
+        <div style={{ marginBottom: 16 }}>
+          <p className="sky-note">Astra uses your chart to write this reading with AI.</p>
+          <button type="button" className="fw-focused-button" disabled={chartState.refreshing || generatingReading}
+            onClick={chartState.requestReading}>
+            {generatingReading ? "Preparing your reading…" : "Request today’s reading"}
+          </button>
+        </div>
+      )}
 
       {/* I · TONIGHT — the masthead (the page's ONE header sits above this) */}
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>

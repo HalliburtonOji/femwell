@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { generateMeal, generationError, mealRestrictions, mealScope, useMealOwner } from "./mealGeneration";
 import { motion, AnimatePresence } from "framer-motion";
 import { Loader2, X, ChefHat, Plus, CheckCircle, Copy, BookmarkPlus, ChevronDown, ChevronUp, Shuffle, Star } from "lucide-react";
 import { toast } from "sonner";
@@ -262,7 +263,12 @@ function RecipeCard({ recipe, onSaveAsTemplate }) {
   );
 }
 
-export default function RecipeGeneratorTab({ user }) {
+export default function RecipeGeneratorTab(props) {
+  return <OwnerForm key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function OwnerForm({ user, nutritionProfile, preferencesReady = true }) {
+  const activeOwner = useMealOwner(user?.id);
   const [goal, setGoal]               = useState("");
   const [ingredients, setIngredients] = useState([]);
   const [usualMeals, setUsualMeals]   = useState([]);
@@ -274,24 +280,28 @@ export default function RecipeGeneratorTab({ user }) {
 
   const toggleDietary = (d) => setDietary(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d]);
 
+  const request = (surpriseMe = false) => ({
+    mode: "recipe", wellness_goal: goal || undefined,
+    ingredients: surpriseMe ? [] : ingredients, usual_meals: surpriseMe ? [] : usualMeals,
+    dietary_preferences: mealRestrictions(nutritionProfile, dietary), cuisine_preference: cuisine !== "Any" ? cuisine : undefined, surprise_me: surpriseMe,
+  });
   const generate = async (surpriseMe = false) => {
-    setGenerating(true); setResult(null); setError(null);
-    try {
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "recipe", wellness_goal: goal || undefined,
-        ingredients: surpriseMe ? [] : ingredients,
-        usual_meals: surpriseMe ? [] : usualMeals,
-        dietary_preferences: dietary,
-        cuisine_preference: cuisine !== "Any" ? cuisine : undefined,
-        surprise_me: surpriseMe,
-      }), 18000, "recipe");
-      if (res.data?.error) setError(res.data.error);
-      else setResult(res.data);
-    } catch (e) {
-      console.error(e);
-      setError("Couldn't generate your recipe just now. Please try again.");
+    if (generating || !activeOwner()) return;
+    if (!preferencesReady || (nutritionProfile && nutritionProfile.user_id !== user.id)) {
+      setError("Check your food preferences before generating.");
+      return;
     }
-    setGenerating(false);
+    setGenerating(true);
+    setResult(null);
+    setError(null);
+    try {
+      const receipt = await generateMeal(user.id, request(surpriseMe), activeOwner);
+      if (activeOwner()) setResult(receipt);
+    } catch (error) {
+      if (activeOwner()) setError(generationError(error));
+    } finally {
+      if (activeOwner()) setGenerating(false);
+    }
   };
 
   const handleSaveTemplate = async (name) => {
@@ -398,6 +408,8 @@ export default function RecipeGeneratorTab({ user }) {
           <TagInput tags={usualMeals} setTags={setUsualMeals} placeholder="e.g. jollof rice, pasta…" />
         </div>
 
+        <p className="text-sm break-words">{mealScope(request())}</p>
+        <p className="text-xs">Surprise Me skips ingredients and usual meals.</p>
         {/* Buttons */}
         <div className="flex gap-2 pt-1">
           <button onClick={() => generate(true)} disabled={generating}

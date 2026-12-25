@@ -11,6 +11,7 @@ import { Bloom } from "./Bloom";
 // Brand: cream/plum, Ephesis/Cormorant, Lucide/SVG, no emoji.
 
 import { useEffect, useMemo, useState, useRef } from "react";
+import { checkGardenOwner, ownedGardenRows } from "@/components/garden-elite/gardenRecords";
 import { base44 } from "@/api/base44Client";
 import GardenSheet from "@/components/garden-elite/GardenSheet";
 import { format, differenceInCalendarDays } from "date-fns";
@@ -105,25 +106,31 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       if (!alive) return;
       if (!id) { setOwnerError(true); return; }
       setOwnerError(false);
+      if (garden) {
+        try {
+          await checkGardenOwner(id);
+        } catch {
+          if (alive) garden.invalidate();
+          return;
+        }
+        if (!alive) return;
+      }
       // hydrate her cross-device choices (name/form/tend) from the entity, then re-resolve.
       // Fire-and-forget + fail-open: the local cache already renders instantly.
       if (id && !garden) loadCompanionState(id).then((changed) => { if (changed && alive) setVersion((v) => v + 1); }).catch(() => {});
       const last7 = daysBack(7);
-      // ALL-APP signals (guarded, capped, fail-open to []). The companion is nourished by
-      // genuine engagement everywhere: journal, nutrition, check-ins, cycle, PROGRAMS &
-      // practice, the PLANNER, and the COMMUNITY (owned QOTD answers, echoes and circles).
-      // load the milestone cache instantly (renders before any network), then hydrate it
+      // A standalone view hydrates the local milestone cache independently of the activity batch.
       if (id && !garden) { setMilestoneKeys(localMilestones(id)); loadMilestones(id).then((changed) => { if (changed && alive) setMilestoneKeys(localMilestones(id)); }).catch(() => {}); }
       if (id && !garden) {
         loadShareTier(id).then(choice => { if (alive) setLocalTier(choice); })
           .catch(() => { if (alive) setShareError("Sharing details couldn’t load."); });
       }
-      let complete = !!id && !garden?.failed?.some(key => ["profile", "companion", "chapters"].includes(key));
+      // All sources must be verified before calculating the live bloom or archiving a month.
+      let complete = !garden?.failed?.some(key => ["profile", "companion", "chapters"].includes(key));
       const read = async (entity, sort, limit) => {
-        if (!id) return [];
         try {
           const rows = await withTimeout(base44.entities[entity].filter({ user_id: id }, sort, limit), 7000, entity);
-          if (!Array.isArray(rows) || rows.some(row => row?.user_id !== id || !row.id)) throw new Error("Unavailable");
+          if (!ownedGardenRows(rows, id, limit)) throw new Error("Unavailable");
           return rows;
         } catch {
           complete = false;
@@ -143,8 +150,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
         read("PlannerItems", "-created_date", 120),
         read("UserTaskCompletions", "-created_date", 150),
         garden ? [garden.profile].filter(Boolean) : read("UserProfile", "-created_date", 50),
-        // Phase 3 — two cheap extra reads ONLY for rare-bloom detection (guarded, fail-open):
-        // opened sealed letters + period-starts (a full cycle observed). Both light.
+        // Opened sealed letters and period starts feed rare-bloom detection.
         read("SealedLetters", "-created_date", 60),
         read("CycleEvents", "-created_date", 40),
       ]);
@@ -153,12 +159,19 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       // Do not render or archive the previous owner's Garden in that session.
       const currentOwner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       if (!alive) return;
-      if ((currentOwner?.id || null) !== id) {
+      if (currentOwner?.id !== id || currentOwner.error || currentOwner.ok === false || currentOwner.success === false) {
         if (garden) {
           garden.invalidate();
           return;
         }
         setUid(null); setProfile(null); setData(null); setOwnerError(true);
+        return;
+      }
+      if (!complete) {
+        setUid(id);
+        setProfile(garden?.profile || null);
+        setData({});
+        setActivityError(true);
         return;
       }
       const dayOf = (x) => x.day_key || x.date || (x.created_date ? String(x.created_date).slice(0, 10) : (x.created_at ? String(x.created_at).slice(0, 10) : null));
@@ -212,7 +225,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       const lifeStage = ownProfile?.life_stage || "";
       const pastKeys = Object.keys(grouped).filter((k) => k < curKey);
       const writes = [];
-      if (id && comp && complete) {
+      if (comp) {
         const pending = new Set(pendingChapters(id));
         const existing = localChapters(id);
         for (const chapter of existing) {
@@ -241,30 +254,28 @@ export default function NurtureGarden({ compact = false, garden = null }) {
       // the real data we already loaded + the two cheap extra reads. Account age comes from the
       // signed-in user's created_date. detectMilestones only ADDS newly-earned keys (never
       // removes), persists them (local-first + guarded fire-and-forget), and reports what's new. ──
-      if (id && complete) {
-        const lettersOpened = Sl.filter(l => l.unseal_seen_at || l.unsealed_at).length;
-        const cycleStarts = new Set(Ce.filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
-          .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))).size;
-        const accountAgeDays = me?.created_date ? Math.max(0, differenceInCalendarDays(new Date(), new Date(me.created_date))) : 0;
-        const { keys, newlyEarned, saved } = detectMilestones(id, {
-          journalCount: areas.journal,
-          communityActs: areas.community,
-          readingDayCount: readingSet.size,
-          activeDayCount: allDays.size,
-          accountAgeDays,
-          lettersOpened,
-          cycleStarts,
-        });
-        if (garden && (newlyEarned.length || writes.length)) garden.refresh();
-        writes.push(saved);
-        if (!garden) setMilestoneKeys(keys);
-        if (newlyEarned.length) setNewRare(newlyEarned);
-      }
+      const lettersOpened = Sl.filter(l => l.unseal_seen_at || l.unsealed_at).length;
+      const cycleStarts = new Set(Ce.filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
+        .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))).size;
+      const accountAgeDays = me?.created_date ? Math.max(0, differenceInCalendarDays(new Date(), new Date(me.created_date))) : 0;
+      const { keys, newlyEarned, saved } = detectMilestones(id, {
+        journalCount: areas.journal,
+        communityActs: areas.community,
+        readingDayCount: readingSet.size,
+        activeDayCount: allDays.size,
+        accountAgeDays,
+        lettersOpened,
+        cycleStarts,
+      });
+      if (garden && (newlyEarned.length || writes.length)) garden.refresh();
+      writes.push(saved);
+      if (!garden) setMilestoneKeys(keys);
+      if (newlyEarned.length) setNewRare(newlyEarned);
 
-      if (complete) Promise.all(writes).then(results => {
+      Promise.all(writes).then(results => {
         if (alive) setArchiveError(results.some(ok => !ok));
       });
-      setActivityError(!complete);
+      setActivityError(false);
       setUid(id);
       setProfile(ownProfile);
       setData({
@@ -316,6 +327,9 @@ export default function NurtureGarden({ compact = false, garden = null }) {
     }), [visibleMilestones, companion]);
   if (ownerError) return <p role="alert">We couldn’t open your garden. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button></p>;
   if (data === null || !companion) {
+    if (sharing) return <GardenSheet title="Share your companion" eyebrow="FemWell · my companion" onClose={() => setSharing(false)} opener={garden?.shareOpener || opener}>
+      <p role="status">Checking your garden activity…</p>
+    </GardenSheet>;
     return <div style={{ display: "flex", justifyContent: "center", padding: compact ? "24px 0" : "60px 0" }}>
       <div className="w-7 h-7 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: T.paperDeep, borderTopColor: T.gold }} /></div>;
   }
@@ -327,7 +341,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
   const stageIdx = STAGES.findIndex((s) => s.key === stage.key);
   // Phase 2: the current chapter's plant form branches from the life-area she tended most this
   // chapter — unless she explicitly reshaped it, in which case her choice wins.
-  const currentForm = companion.formChosen
+  const currentForm = activityError || companion.formChosen
     ? companion.form
     : (FORM_LIST.find((f) => f.key === formKeyForChapter(data.chapterTopArea, data.chapterActiveDays)) || companion.form);
   const resting = (data.gapDays == null) || (data.gapDays >= 5);
@@ -360,7 +374,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
     season: seasonOf(data.chapterKey), display_name: includeName ? companion.name : "",
   });
   const toggleShare = async (on, withName) => {
-    if (!uid || busy) return;
+    if (!uid || busy || (on && activityError)) return;
     setShareError("");
     setBusy(true);
     try {
@@ -486,7 +500,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
         <Eyebrow color={T.muted}>{phase ? `${companion.name} · ${PHASE_LABEL[phase]} phase` : companion.name}</Eyebrow>
       </div>
 
-      <GardenArt width={compact ? 118 : 190}><Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={resting && !returning} bright={justTended} size={compact ? 118 : 190} /></GardenArt>
+      {!activityError && <GardenArt width={compact ? 118 : 190}><Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={resting && !returning} bright={justTended} size={compact ? 118 : 190} /></GardenArt>}
 
       <Script size={compact ? 24 : 32} color={T.ink} style={{ marginTop: compact ? 8 : 14 }}>{stateName}</Script>
       <Hand size={compact ? 15 : 17} color={T.muted} style={{ marginTop: 6, maxWidth: 360, lineHeight: 1.5 }}>{stateLine}</Hand>
@@ -520,7 +534,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
                 ? <>Today, <strong style={{ fontWeight: 600 }}>{joinNouns(fedToday)}</strong> fed it.</>
                 : activityError ? <>Today’s activity is unavailable.</> : <>Nothing today — and that&apos;s allowed. Rest is part of how it grows.</>}
             </div>
-            {fedWeek.length > 0 && (
+            {!activityError && fedWeek.length > 0 && (
               <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginTop: 8, lineHeight: 1.5 }}>
                 This week: {joinNouns(fedWeek)} · {data.tended7} {data.tended7 === 1 ? "day" : "days"} you showed up
               </div>
@@ -661,7 +675,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
             {/* the opt-in toggle — explicit, off by default */}
             <div style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.gold}`, borderRadius: 14, padding: "13px 15px" }}>
               {tier && <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer" }}>
-                <input type="checkbox" checked={shared} disabled={busy || !tier} onChange={(e) => toggleShare(e.target.checked, tier === "named")}
+                <input type="checkbox" checked={shared} disabled={busy || !tier || (activityError && !shared)} onChange={(e) => toggleShare(e.target.checked, tier === "named")}
                   style={{ marginTop: 3, width: 16, height: 16, accentColor: T.crimson, cursor: "pointer", flexShrink: 0 }} />
                 <span style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.45 }}>
                   Add my companion to the shared garden
@@ -672,7 +686,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
               </label>}
               {shared && (
                 <label style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", marginTop: 11, paddingTop: 11, borderTop: `1px solid ${T.paperDeep}` }}>
-                  <input type="checkbox" checked={tier === "named"} disabled={busy || !tier} onChange={(e) => toggleShare(true, e.target.checked)}
+                  <input type="checkbox" checked={tier === "named"} disabled={busy || !tier || activityError} onChange={(e) => toggleShare(true, e.target.checked)}
                     style={{ width: 15, height: 15, accentColor: T.crimson, cursor: "pointer", flexShrink: 0 }} />
                   <span style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, lineHeight: 1.4 }}>
                     Include the name “{companion.name}” (optional)
@@ -728,6 +742,8 @@ export default function NurtureGarden({ compact = false, garden = null }) {
           (Web Share where supported, else download). */}
       {sharing && (
         <GardenSheet title="Share your companion" eyebrow="FemWell · my companion" onClose={() => setSharing(false)} opener={garden?.shareOpener || opener}>
+          {activityError ? <div role="alert">We couldn’t confirm your bloom. <button onClick={garden?.failed?.some(key => key !== "sharing")
+            ? garden.retry : () => { setData(null); setActivityAttempt(n => n + 1); }}>Try again</button></div> :
           <div style={{ textAlign: "center", overflowWrap: "anywhere" }}>
             <div ref={shareBloomRef} style={{ display: "flex", justifyContent: "center" }}>
               <Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={false} bright={false} size={160} />
@@ -745,7 +761,7 @@ export default function NurtureGarden({ compact = false, garden = null }) {
             <div style={{ marginTop: 12, fontFamily: UI, fontSize: 10.5, color: T.muted, letterSpacing: 0.3, lineHeight: 1.5 }}>
               The image includes your companion’s name, flower and stage. Your note stays private.
             </div>
-          </div>
+          </div>}
         </GardenSheet>
       )}
 

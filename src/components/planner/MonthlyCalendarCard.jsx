@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
+import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
 import { phaseForDay } from "@/hooks/useCycleDay";
 import {
   addDays, format, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
-  isSameMonth, isSameDay, parseISO, differenceInDays, differenceInCalendarMonths, addMonths
+  isSameMonth, isSameDay, parseISO, differenceInDays, addMonths
 } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import SwipeMonths from "@/components/calendar/SwipeMonths";
@@ -23,6 +24,33 @@ function getCyclePhase(date, lastPeriodDate, cycleLen = 28, periodLen = 5) {
   if (diff < 0) return null;
   const day = (diff % cycleLen) + 1;
   return phaseForDay(day, periodLen, cycleLen);
+}
+
+const emptyMarkers = { checkins: {}, symptoms: {}, cycleEvents: {} };
+const monthKey = date => format(date, "yyyy-MM");
+
+async function readMarkers(entity, userId, from, to, active) {
+  const rows = new Map();
+  const limit = 200;
+  const query = { user_id: userId, date: { $gte: from, $lte: to } };
+  for (let skip = 0; skip < 2000; skip += limit) {
+    const page = await withTimeout(base44.entities[entity].filter(query, "-date", limit, skip), 6000, "Calendar");
+    if (!active() || !Array.isArray(page) || page.length > limit || page.error || page.partial ||
+        page.failed || page.truncated || page.ok === false || page.success === false ||
+        (page.length < limit && (page.has_more || page.hasMore || page.total > skip + page.length))) {
+      throw new Error("Calendar unavailable.");
+    }
+    for (const row of page) {
+      if (!row?.id || row.user_id !== userId || row.error || row.partial || row.failed || row.truncated ||
+          row.ok === false || row.success === false || rows.has(row.id) ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(row.date) || row.date < from || row.date > to) {
+        throw new Error("Calendar unavailable.");
+      }
+      rows.set(row.id, row);
+    }
+    if (page.length < limit) return [...rows.values()];
+  }
+  throw new Error("Calendar incomplete.");
 }
 
 function MonthView({ month, today, data, profile, onDayPress }) {
@@ -73,7 +101,7 @@ function MonthView({ month, today, data, profile, onDayPress }) {
             const isToday = isSameDay(day, today);
             const phase = getCyclePhase(day, profile?.last_period_start_date, profile?.cycle_avg_length || 28, profile?.period_length || 5);
             const phaseColor = phase ? PHASE_COLORS[phase] : null;
-            const hasPeriod = data.cycleEvents[ds]?.some(e => e.type === "PeriodStart");
+            const hasPeriod = data.cycleEvents[ds]?.some(e => (e.type || e.event_type) === "PeriodStart");
             const hasCheckin = !!data.checkins[ds];
             const checkinMood = data.checkins[ds]?.mood;
             const hasSymptoms = (data.symptoms[ds]?.length || 0) > 0;
@@ -81,12 +109,15 @@ function MonthView({ month, today, data, profile, onDayPress }) {
             const moodColor = checkinMood ? (checkinMood >= 4 ? "#8FAF8F" : checkinMood >= 3 ? "#A8893F" : "#BC2E27") : T.sage;
 
             return (
-              <button key={i} data-planner-date={inMonth ? ds : undefined} disabled={!inMonth} aria-label={format(day, "d MMMM yyyy")} onClick={() => inMonth && onDayPress(day, { ds, checkin: data.checkins[ds] || null, symptoms: data.symptoms[ds] || [], habitLogs: data.habitLogs[ds] || [], tasks: data.tasks[ds] || [], meds: data.meds[ds] || [], cycleEvents: data.cycleEvents[ds] || [] })}
+              <button key={i} data-planner-date={inMonth ? ds : undefined} disabled={!inMonth} aria-label={format(day, "d MMMM yyyy")} onClick={() => inMonth && onDayPress(day, {
+                ds, checkin: data.checkins[ds] || null, symptoms: data.symptoms[ds] || [],
+                cycleEvents: data.cycleEvents[ds] || [], habitLogs: [], tasks: [], meds: [],
+              })}
                 style={{ minHeight: 48, padding: "4px 2px 3px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", cursor: inMonth ? "pointer" : "default", borderRadius: 11,
                   background: isToday ? "rgba(122,26,18,0.06)" : phaseColor && inMonth ? `${phaseColor}20` : "transparent",
                   border: isToday ? `1.8px solid ${OX}` : "1px solid transparent",
                   boxShadow: isToday ? "0 1px 5px rgba(122,26,18,0.14)" : "none",
-                  opacity: inMonth ? 1 : 0.14, outline: "none" }}>
+                  opacity: inMonth ? 1 : 0.14 }}>
                 <span style={{ fontFamily: SERIF, fontSize: 15, fontWeight: isToday ? 700 : 500, color: isToday ? OX : T.ink, lineHeight: 1 }}>{format(day, "d")}</span>
                 <div style={{ display: "flex", gap: 2, marginTop: 3, flexWrap: "wrap", justifyContent: "center", minHeight: 7 }}>
                   {hasPeriod && <div style={{ width: 4.5, height: 4.5, borderRadius: "50%", backgroundColor: "#BC2E27" }} />}
@@ -112,69 +143,71 @@ function MonthView({ month, today, data, profile, onDayPress }) {
   );
 }
 
-export default function MonthlyCalendarCard({ userId, profile, onDayPress, refreshKey, initialDate }) {
+export default function MonthlyCalendarCard(props) {
+  if (!props.userId) return <p role="status">Sign in to view the calendar.</p>;
+  return <AccountCalendar key={props.userId} {...props} />;
+}
+
+function AccountCalendar({ userId, profile, onDayPress, refreshKey, initialDate }) {
   const today = new Date();
-  const [currentOffset, setCurrentOffset] = useState(() => initialDate ? differenceInCalendarMonths(initialDate, today) : 0); // 0 = current month
-  const [data, setData] = useState({ checkins: {}, symptoms: {}, habitLogs: {}, tasks: {}, cycleEvents: {}, meds: {} });
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [month, setMonth] = useState(() => monthKey(initialDate || today));
+  const [markers, setMarkers] = useState(null);
   const [retry, setRetry] = useState(0);
   const ctlRef = useRef(null); // SwipeMonths controls (arrows trigger the same slide)
 
-  const currentMonth = addMonths(startOfMonth(today), currentOffset);
+  // Stable identity keeps a marker refresh from resetting a swipe in progress.
+  const currentMonth = useMemo(() => parseISO(month + "-01"), [month]);
   const prevMonth = addMonths(currentMonth, -1);
   const nextMonth = addMonths(currentMonth, 1);
+  const activeMarkers = markers?.month === month && markers.refreshKey === refreshKey &&
+    markers.retry === retry ? markers : null;
+  const data = activeMarkers?.data || emptyMarkers;
 
   useEffect(() => {
-    if (!userId) return;
     let active = true;
-    setFailed(false);
-    setLoaded(false);
-    (async () => {
-      const groups = await withTimeout(Promise.all([
-        base44.entities.DailyCheckins.filter({ user_id: userId }, "-date", 600),
-        base44.entities.SymptomLogs.filter({ user_id: userId }, "-date", 600),
-        base44.entities.CycleEvents.filter({ user_id: userId }, "-date", 400),
-        base44.entities.HabitLogs.filter({ user_id: userId }, "-date", 600),
-        base44.entities.PersonalTasks.filter({ user_id: userId }, "-date", 400),
-        base44.entities.MedicationLogs.filter({ user_id: userId }, "-date", 400),
-      ]), 6000, "Calendar");
+    setMarkers(null);
+    async function load() {
+      await checkPlannerOwner(userId);
       if (!active) return;
-      const [checkins, symptoms, cycleEvents, habits, tasks, meds] = groups.map(rows =>
-        rows.filter(row => row.user_id === userId));
-      const toMap = (arr, dateKey = "date") => {
+      const from = format(currentMonth, "yyyy-MM-dd");
+      const to = format(endOfMonth(currentMonth), "yyyy-MM-dd");
+      const read = entity => readMarkers(entity, userId, from, to, () => active);
+      const [checkins, symptoms, cycleEvents] = await Promise.all([
+        read("DailyCheckins"), read("SymptomLogs"), read("CycleEvents"),
+      ]);
+      if (!active) return;
+      await checkPlannerOwner(userId);
+      if (!active) return;
+      const toMap = arr => {
         const map = {};
-        arr.forEach(item => { const d = item[dateKey]; if (!map[d]) map[d] = []; map[d].push(item); });
+        arr.forEach(item => { if (!map[item.date]) map[item.date] = []; map[item.date].push(item); });
         return map;
       };
-      setData({
-        checkins: Object.fromEntries(checkins.map(c => [c.date, c])),
-        symptoms: toMap(symptoms), habitLogs: toMap(habits), tasks: toMap(tasks), cycleEvents: toMap(cycleEvents), meds: toMap(meds),
+      setMarkers({
+        month, refreshKey, retry,
+        data: {
+          checkins: Object.fromEntries(checkins.map(c => [c.date, c])),
+          symptoms: toMap(symptoms), cycleEvents: toMap(cycleEvents),
+        },
       });
-      setLoaded(true);
-    })().catch(() => { if (active) setFailed(true); });
+    }
+    load().catch(() => { if (active) setMarkers({ month, refreshKey, retry, failed: true }); });
     return () => { active = false; };
-  }, [userId, refreshKey, retry]);
+  }, [userId, currentMonth, month, refreshKey, retry]);
 
   // arrows + preview strip trigger the SAME smooth carousel slide
   const goNext = () => ctlRef.current?.next?.();
   const goPrev = () => ctlRef.current?.prev?.();
-  const goToday = () => setCurrentOffset(0);
-
-  if (failed) return <p role="alert">Day logs couldn’t load. <button onClick={() => setRetry(value => value + 1)}>Try again</button></p>;
-  if (!loaded) return (
-    <div style={{ textAlign: "center", padding: "48px 0" }}>
-      <div style={{ width: 24, height: 24, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-    </div>
-  );
-
+  const goToday = () => setMonth(monthKey(today));
 
   return (
     <div>
+      {activeMarkers?.failed && <p role="alert">Day logs couldn’t load. <button type="button"
+        style={{ minHeight: 44 }} onClick={() => setRetry(value => value + 1)}>Try again</button></p>}
+      {!activeMarkers && <p role="status" className="sr-only">Checking this month’s logs…</p>}
       {/* Navigation controls */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16, padding: "0 4px" }}>
-        <button onClick={goPrev} style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "var(--surface)", border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+        <button aria-label="Previous month" onClick={goPrev} style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: "var(--surface)", border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
           <ChevronLeft style={{ width: 16, height: 16, color: "var(--plum)" }} />
         </button>
 
@@ -186,12 +219,12 @@ export default function MonthlyCalendarCard({ userId, profile, onDayPress, refre
         </div>
 
         <div style={{ display: "flex", gap: 6 }}>
-          {currentOffset !== 0 && (
+          {!isSameMonth(currentMonth, today) && (
             <button onClick={goToday} style={{ fontSize: 11, fontWeight: 600, color: "var(--rose-dust)", backgroundColor: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)", borderRadius: 9999, padding: "4px 10px", cursor: "pointer", }}>
               Today
             </button>
           )}
-          <button onClick={goNext} style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "var(--surface)", border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+          <button aria-label="Next month" onClick={goNext} style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: "var(--surface)", border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
             <ChevronRight style={{ width: 16, height: 16, color: "var(--plum)" }} />
           </button>
         </div>
@@ -208,9 +241,10 @@ export default function MonthlyCalendarCard({ userId, profile, onDayPress, refre
           <SwipeMonths
             month={currentMonth}
             controlsRef={ctlRef}
-            onChange={(m) => setCurrentOffset((o) => (m.getTime() > currentMonth.getTime() ? o + 1 : o - 1))}
+            onChange={m => setMonth(monthKey(m))}
             render={(m) => (
-              <MonthView month={m} today={today} data={data} profile={profile} onDayPress={onDayPress} />
+              <MonthView month={m} today={today} data={data}
+                profile={activeMarkers?.data && profile?.user_id === userId ? profile : null} onDayPress={onDayPress} />
             )}
           />
         </div>

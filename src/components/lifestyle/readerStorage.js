@@ -6,6 +6,7 @@ const prefixes = {
   schedule: "fw_dailyread_start_v2_",
   activity: "fw_read_v2_",
   chapter: "fw_read_chapter_v2_",
+  warning: "fw_read_warn_v2_",
 };
 
 function encode(value) {

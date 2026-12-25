@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { useAuth } from "@/lib/AuthContext";
 import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
@@ -1136,6 +1137,12 @@ function ClubCheckpointThread({ pickKey, cp, user, onCrisis }) {
 export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const fromBooks = location.pathname === "/Community" && location.state?.lifestyleSource === "/Lifestyle";
+  const stepsToBooks = () => (location.state?.lifestyleSteps || 1) + (window.history.state?.__fwCommunity === 1 ? 1 : 0);
+  const back = () => {
+    if (!fromBooks) return onBack?.();
+    returnToLifestyleSource(navigate, { lifestyleSource: "/Lifestyle", lifestyleSteps: stepsToBooks() }, "/Lifestyle?section=books");
+  };
   const [pick, setPick] = useState(null);
   const [checkpoints, setCheckpoints] = useState([]);
   const [reached, setReached] = useState(-1);
@@ -1169,47 +1176,51 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
     }
   };
   return (
-    <div style={{ padding: "26px 18px 60px", color: CLUB_CLEAN.ink }}>
-      <button onClick={onBack} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
-      <Eyebrow color={T.gold} mb={8}>Book club · Jess hosts</Eyebrow>
+    <div className="fw-clean fw-book-club" style={{ ...CLEAN_BG, color: C.ink, maxWidth: 560, margin: "0 auto", padding: "26px 18px calc(112px + env(safe-area-inset-bottom))", overflowWrap: "anywhere" }}>
+      <style>{CLEAN_CSS}{".fw-book-club :is(button,input,textarea){min-height:44px}.fw-book-club :is(button,input,textarea):focus-visible{outline:2px solid #527364;outline-offset:3px}"}</style>
+      <button onClick={back} style={{ ...ghostBtn, background: C.surface, color: C.ink, borderColor: C.hair, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> {fromBooks ? "Back to Books" : "Community"}</button>
+      <Eyebrow color={C.slate} mb={8}>Book club · Jess hosts</Eyebrow>
       {(loading || loadedRequest !== requestedPickKey && !error) && <div role="status"><Hand size={17} color={T.muted}>Finding the club book…</Hand></div>}
       {error && <div role="alert"><Hand size={17} color={T.muted}>{error}</Hand><button onClick={load} style={{...ghostBtn,minHeight:44,minWidth:44}}>Try again</button></div>}
       {!loading && !error && loadedRequest === requestedPickKey && !pick && <div role="status"><Hand size={17} color={T.muted}>This club edition isn’t available. Your plan still keeps its reference.</Hand></div>}
       {pick && loadedRequest === requestedPickKey && <>
-      <Script size={32} color={OXBLOOD} style={{ marginBottom: 2 }}>{pick.title}</Script>
-      <div style={{ fontFamily: UI, fontSize: 12.5, color: T.muted, marginBottom: 12 }}>{pick.author}{pick.cadence ? ` · ${pick.cadence}` : ""}</div>
-      <Hand size={17} color={T.inkSoft} style={{ marginBottom: 14 }}>{pick.host_intro}</Hand>
+      <h1 style={{ fontFamily: SERIF, fontSize: 34, lineHeight: 1.12, fontWeight: 600, margin: "0 0 8px", textShadow: "none" }}>{pick.title}</h1>
+      <div style={{ fontFamily: UI, fontSize: 14, color: C.slate, lineHeight: 1.5, marginBottom: 12 }}>{pick.author}{pick.cadence ? ` · ${pick.cadence}` : ""}</div>
+      <p style={{ fontFamily: SERIF, fontSize: 19, lineHeight: 1.65, color: C.ink, margin: "0 0 14px" }}>{pick.host_intro}</p>
 
       {Array.isArray(pick.trigger_warnings) && pick.trigger_warnings.length > 0 && (
-        <div style={{ background: CLUB_CLEAN.tint, border: `1px solid ${CLUB_CLEAN.line}`, borderRadius: 16, padding: "11px 13px", marginBottom: 14 }}>
-          <Eyebrow color={T.muted} mb={5}>A gentle heads-up</Eyebrow>
-          {pick.trigger_warnings.map((w, i) => <div key={i} style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>· {w}</div>)}
+        <div style={{ background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 16, padding: "14px 16px", marginBottom: 14 }}>
+          <Eyebrow color={C.slate} mb={5}>A gentle heads-up</Eyebrow>
+          {pick.trigger_warnings.map((w, i) => <div key={i} style={{ fontFamily: UI, fontSize: 14, color: C.ink, lineHeight: 1.5 }}>· {w}</div>)}
         </div>
       )}
 
       {pick.gutenberg_id && (
         <button onClick={() => navigate(createPageUrl(`BookReader?gutenberg_id=${encodeURIComponent(pick.gutenberg_id)}&appearance=calm&from=community-bookclub&club_pick=${encodeURIComponent(pick.pick_key)}`), {
-          state: { communityReturn: { ownerId: user?.id, source: location.pathname === "/CommunityHub" ? "CommunityHub" : "Community" } },
-        })} style={{ ...primaryBtn, background: CLUB_CLEAN.plum, color: CLUB_CLEAN.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
-          <MessageCircle size={14} /> Read it in the Library
+          state: {
+            communityReturn: { ownerId: user?.id, source: location.pathname === "/CommunityHub" ? "CommunityHub" : "Community" },
+            ...(fromBooks ? { lifestyleSource: "/Lifestyle", lifestyleSteps: stepsToBooks() + 1 } : {}),
+          },
+        })} style={{ ...primaryBtn, background: C.ink, color: C.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
+          <BookOpen size={14} /> Read it in the Library
         </button>
       )}
 
-      <Eyebrow color={T.gold} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
+      <Eyebrow color={C.slate} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
       {progressError && <p role="alert">{progressError}</p>}
       {checkpoints.length === 0 && <Hand size={17} color={T.muted}>This book’s checkpoints haven’t been published yet.</Hand>}
       {checkpoints.map((cp) => {
         const unlocked = reached >= cp.index;
         return (
-          <div key={`${pick.pick_key}:${cp.index}`} style={{ background: CLUB_CLEAN.surface, border: `1px solid ${unlocked ? T.gold : CLUB_CLEAN.line}`, borderRadius: 18, padding: "13px 14px", marginBottom: 12 }}>
+          <div key={`${pick.pick_key}:${cp.index}`} style={{ background: C.surface, border: `1px solid ${unlocked ? C.goldHair : C.hair}`, borderRadius: 18, padding: "16px", marginBottom: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {unlocked ? <MessageCircle size={14} style={{ color: T.gold }} /> : <Lock size={14} style={{ color: T.muted }} />}
-              <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontWeight: 700, fontSize: 17, color: unlocked ? T.ink : T.muted }}>{cp.label}</div>
+              <h2 style={{ fontFamily: SERIF, fontWeight: 600, fontSize: 21, lineHeight: 1.25, color: C.ink, margin: 0 }}>{cp.label}</h2>
             </div>
             {unlocked
               ? <ClubCheckpointThread key={user?.id} pickKey={pick.pick_key} cp={cp} user={user} onCrisis={onCrisis} />
               : <div style={{ marginTop: 8 }}>
-                  <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginBottom: 8 }}>Spoiler-safe: the discussion opens once you've read this far.</div>
+                  <div style={{ fontFamily: UI, fontSize: 14, lineHeight: 1.5, color: C.slate, marginBottom: 10 }}>Spoiler-safe: the discussion opens once you've read this far.</div>
                   <button onClick={() => attest(cp.index)} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44 }}>I've read this far — open it</button>
                 </div>}
           </div>

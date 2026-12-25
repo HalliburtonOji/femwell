@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
 import { base44 } from "@/api/base44Client";
 import SupportMetricSlider from "../lifestages/SupportMetricSlider";
 import { useScrollLock } from "@/utils/useScrollLock";
@@ -111,6 +113,8 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   // ── Nutrition tab state ────────────────────────────────────────────────────
   const [mealType, setMealType]   = useState("lunch");
   const [mealText, setMealText]   = useState("");
+  const mealPending = useRef(false);
+  const [mealSaving, setMealSaving] = useState(false);
   const [mealSaved, setMealSaved] = useState(false);
   const [mealError, setMealError] = useState(false);
   const [waterError, setWaterError] = useState(false);
@@ -204,9 +208,10 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   }, [activeTab, userId, drinkLoaded, todayDs]);
 
   // ── Save checkin ───────────────────────────────────────────────────────────
-  const handleSave = async () => {
-    setSaving(true);
-    setSaveError(false);
+  const savingNow = useRef(false);
+  const content = useRef(null);
+  const original = useRef(null);
+  const collectCheckin = () => {
     const exerciseDone = activityTags.length > 0 && !activityTags.includes("Didn't exercise");
     const exerciseType = activityTags.filter(t => t !== "Didn't exercise").join(", ");
     const hairSheddingMap = { "Normal shedding": "Normal", "More than usual": "More than usual", "A lot of shedding": "A lot" };
@@ -215,9 +220,8 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
     const headache = symptoms.includes("Headache") ? 3 : init.headache ?? 1;
     const breastTenderness = symptoms.includes("Tender breasts") ? 3 : init.breast_tenderness ?? 1;
 
-    try {
-      await onSave({
-        mood, energy, stress, sleep_hours: sleep, sleep_quality: init.sleep_quality ?? 3,
+    return {
+      mood, energy, stress, sleep_hours: sleep, sleep_quality: init.sleep_quality ?? 3,
         focus, pain, cramps, bloating, headache, breast_tenderness: breastTenderness,
         digestion: init.digestion ?? 3, skin: init.skin ?? 3,
         libido: sexTags.includes("High sex drive") ? 5 : sexTags.includes("Low sex drive") ? 1 : init.libido ?? 3,
@@ -232,10 +236,29 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
         symptoms, discharge, sex_tags: sexTags, activity_tags: activityTags,
         sleep_quality_tag: sleepQualityTag, digestion_tags: digestionTags,
         meds_tags: medsTags, other_tags: otherTags,
-      });
+    };
+  };
+  if (!original.current) original.current = collectCheckin();
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [activeTab]);
+
+  const close = () => { if (!savingNow.current) onClose(); };
+  const handleSave = async () => {
+    if (savingNow.current) return;
+    savingNow.current = true;
+    setSaving(true);
+    setSaveError(false);
+    const payload = collectCheckin();
+    const patch = Object.fromEntries(Object.entries(payload).filter(([key, value]) =>
+      value !== undefined && JSON.stringify(original.current[key]) !== JSON.stringify(value)));
+    try {
+      await onSave(payload, patch);
+      savingNow.current = false;
       setSaving(false);
       onClose();
     } catch {
+      savingNow.current = false;
       setSaving(false);
       setSaveError(true);
     }
@@ -243,19 +266,29 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
 
   // ── Nutrition helpers ──────────────────────────────────────────────────────
   const logMeal = async () => {
-    if (!mealText.trim() || !userId) return;
+    const raw_text = mealText.trim();
+    if (!raw_text || !userId || mealPending.current) return;
+    mealPending.current = true;
+    setMealSaving(true);
+    setMealSaved(false);
     setMealError(false);
     try {
-      const log = await base44.entities.MealLog.create({
+      await settingsAccount(userId);
+      const log = await withTimeout(base44.entities.MealLog.create({
         user_id: userId, day_key: todayDs, logged_at: new Date().toISOString(),
-        meal_type: mealType, method: "text", raw_text: mealText.trim(), portion_size: "medium",
-      });
-      base44.functions.invoke("analyzeMeal", { raw_text: log.raw_text }).catch(() => {});
+        meal_type: mealType, method: "text", raw_text, portion_size: "medium",
+      }), 6000, "Meal");
+      await settingsAccount(userId);
+      if (!log?.id || log.user_id !== userId || log.day_key !== todayDs || log.raw_text !== raw_text ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
       setMealText("");
       setMealSaved(true);
       setTimeout(() => setMealSaved(false), 2500);
     } catch {
       setMealError(true);
+    } finally {
+      mealPending.current = false;
+      setMealSaving(false);
     }
   };
 
@@ -358,6 +391,10 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   return (
     <>
       <style>{`
+        .checkin-sheet :is(input, textarea) { min-width: 0; max-width: 100%; font-size: 16px !important; }
+        .checkin-sheet button { min-height: 44px; overflow-wrap: anywhere; }
+        .checkin-sheet :focus-visible { outline: 2px solid var(--plum) !important; outline-offset: 2px; }
+        @media (prefers-reduced-motion: reduce) { .checkin-sheet { animation: none !important; } }
         .checkin-sheet { animation: sheet-up 0.3s cubic-bezier(0.32,0.72,0,1) forwards; }
         @keyframes sheet-up { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
         .checkin-content::-webkit-scrollbar { display: none; }
@@ -367,11 +404,21 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
         @keyframes spin { to { transform: rotate(360deg); } }
       `}</style>
 
-      <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 50, backgroundColor: "rgba(42,32,53,0.4)", backdropFilter: "blur(4px)" }} />
+      <div onClick={close} style={{ position: "fixed", inset: 0, zIndex: 100, backgroundColor: "rgba(42,32,53,0.4)" }} />
 
-      <div role="dialog" aria-label="Log your day" className="checkin-sheet"
-        onKeyDown={event => { if (event.key === "Escape" && !saving) onClose(); }}
-        style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 51, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
+      <div role="dialog" aria-modal="true" aria-label="Log your day" className="checkin-sheet"
+        onKeyDown={event => {
+          if (event.key === "Escape") { event.preventDefault(); close(); return; }
+          if (event.key !== "Tab") return;
+          const controls = [...event.currentTarget.querySelectorAll("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], select:not(:disabled)")]
+            .filter(control => control.getClientRects().length);
+          const first = controls[0], last = controls.at(-1);
+          if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first)?.focus();
+          }
+        }}
+        style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 101, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
 
         {/* Header */}
         <div style={{ flexShrink: 0, padding: "12px 20px 0" }}>
@@ -381,7 +428,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               <h2 style={{ fontSize: "18px", color: "var(--plum)", fontWeight: 600, margin: 0 }}>Log your day</h2>
               <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: 4 }}>Tap a section to log.</p>
             </div>
-            <button autoFocus aria-label="Close log" onClick={onClose} style={{ width: 44, height: 44, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
+            <button autoFocus aria-label="Close log" onClick={close} disabled={saving} style={{ width: 44, height: 44, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
           </div>
           <div style={{ height: 1, backgroundColor: "var(--border-subtle)" }} />
         </div>
@@ -392,15 +439,15 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
           {/* Vertical tab rail */}
           <div className="checkin-rail" style={{ flexShrink: 0, width: 72, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "10px 5px", display: "flex", flexDirection: "column", gap: 2, borderRight: "1px solid var(--border-subtle)" }}>
             {TABS.map(t => (
-              <button key={t.id} type="button" onClick={() => setActiveTab(t.id)}
-                style={{ width: "100%", padding: "9px 3px", borderRadius: 10, border: "none", backgroundColor: activeTab === t.id ? "var(--plum)" : "transparent", color: activeTab === t.id ? "white" : "var(--mauve)", fontSize: 10, fontWeight: 600, textAlign: "center", cursor: "pointer", lineHeight: 1.3, wordBreak: "break-word", transition: "all 0.15s" }}>
+              <button key={t.id} type="button" onClick={() => setActiveTab(t.id)} aria-pressed={activeTab === t.id} disabled={saving}
+                style={{ width: "100%", padding: "9px 3px", borderRadius: 10, border: "none", backgroundColor: activeTab === t.id ? "var(--plum)" : "transparent", color: activeTab === t.id ? "white" : "var(--mauve)", fontSize: 12, fontWeight: 600, textAlign: "center", cursor: "pointer", lineHeight: 1.3, wordBreak: "break-word", transition: "all 0.15s" }}>
                 {t.label}
               </button>
             ))}
           </div>
 
           {/* Scrollable content */}
-          <div className="checkin-content" style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "16px 16px 8px" }}>
+          <div ref={content} className="checkin-content" style={{ minWidth: 0, flex: 1, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "16px 16px 8px" }}>
 
             {/* CYCLE */}
             {activeTab === "cycle" && (<>
@@ -493,12 +540,12 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                       </button>
                     ))}
                   </div>
-                  <textarea value={mealText} onChange={e => setMealText(e.target.value)}
+                  <textarea value={mealText} disabled={mealSaving} onChange={e => { setMealSaved(false); setMealText(e.target.value); }}
                     placeholder="e.g. oats with banana and almond milk..."
                     rows={2} style={{ ...inp, resize: "none", marginBottom: 8 }} />
-                  <button onClick={logMeal} disabled={!mealText.trim()}
+                  <button onClick={logMeal} disabled={!mealText.trim() || mealSaving}
                     style={{ padding: "9px 18px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 12, fontWeight: 600, cursor: !mealText.trim() ? "default" : "pointer", opacity: !mealText.trim() ? 0.5 : 1, }}>
-                    {mealSaved ? "Logged" : "Log meal"}
+                    {mealSaving ? "Saving…" : mealSaved ? "Logged" : "Log meal"}
                   </button>
                   {mealError && <p style={{ fontSize: 11, color: "var(--rose-dust)", marginTop: 6 }}>Couldn't log meal. Please try again.</p>}
                 </div>
@@ -671,8 +718,8 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
           {isCheckinTab ? (
             <>
               {saveError && (
-                <p style={{ fontSize: 12, color: "var(--rose-dust)", textAlign: "center", marginBottom: 8 }}>
-                  Couldn't save your check-in. Please try again.
+                <p role="alert" style={{ fontSize: 12, color: "var(--rose-dust)", textAlign: "center", marginBottom: 8 }}>
+                  We couldn’t confirm your check-in. Check today’s log before retrying.
                 </p>
               )}
               <button onClick={handleSave} disabled={saving}
@@ -682,7 +729,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               </button>
             </>
           ) : (
-            <button onClick={onClose}
+            <button onClick={close}
               style={{ width: "100%", height: 52, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", color: "var(--plum)", border: "1.5px solid var(--border)", fontSize: "15px", fontWeight: 600, cursor: "pointer" }}>
               Done
             </button>

@@ -16,6 +16,8 @@ import { EXTERNAL_PODCASTS } from "@/components/lifestyle/listen/ExternalPodcast
 import { LIFESTYLE_VIDEOS } from "@/data/lifestyleVideos";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import { episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
+import { useAuth } from "@/lib/AuthContext";
+import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 
 // real third-party titles carry emoji + hashtag tails; strip them so the grid reads as OURS
 // (brand: no emoji), keeping the actual words.
@@ -70,10 +72,13 @@ function Chip({ on, onClick, children }) {
     style={{ ...chip, ...(on && { color: C.surface, background: "#42634c" }) }}>{children}</button>;
 }
 
-function MediaTile({ item, details, selected, targetRef, remember }) {
+function MediaTile({ item, details, selected, targetRef, remember, rememberVideo }) {
   const audio = item.kind === "audio";
   const accent = audio ? "#42634c" : "#51444e";
-  return <article style={tile} ref={selected ? targetRef : undefined}>
+  return <article style={tile} ref={selected ? targetRef : undefined}
+    onClickCapture={audio ? undefined : event => {
+      if (event.target.closest("button")?.getAttribute("aria-label") === `Play ${item.title}`) rememberVideo(item.id);
+    }}>
     {audio ? item.audioSrc ? <div style={{ padding: 11 }}>
       <FloraAudio presentation="focused" src={item.audioSrc} label={item.title} accent={accent}
         initialDuration={item.seconds} item={{ id: item.id, title: item.title, sourceName: item.source, _raw: item.raw }} />
@@ -152,8 +157,14 @@ const sources = [
 ];
 
 export default function WatchListen() {
+  const { user } = useAuth();
+  return <Directory key={user?.id} ownerId={user?.id} />;
+}
+
+function Directory({ ownerId }) {
   const navigate = useNavigate();
   const { state } = useLocation();
+  const transport = usePodcastPlayer({ live: false });
   const [params, setParams] = useSearchParams();
   const fromPreview = params.get("origin") === "ideas" || params.get("from") === "lifestyle-ideas"
     || (!params.has("from") && params.get("appearance") === "calm");
@@ -164,12 +175,15 @@ export default function WatchListen() {
   const visibleCount = Number(directory.get("limit")) || 6;
   const shows = params.get("tab") === "shows";
   const savedItem = directory.get("item");
+  const initialItem = useRef(savedItem);
   const target = useRef(null);
+  const savedLink = useRef(null);
   const confirmedWindows = useRef([]);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [lastVideo, setLastVideo] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -184,10 +198,24 @@ export default function WatchListen() {
         result.status === "fulfilled" && Array.isArray(result.value)
           ? result.value : confirmedWindows.current[index] || []);
       const rows = windows.flat();
+      // A saved episode may have moved beyond the catalogue's first pages.
+      const requested = initialItem.current;
+      if (requested && !rows.some(row => row?.id === requested)) {
+        try {
+          const exact = await withTimeout(base44.entities.LifestyleItems.filter(
+            { id: requested, status: "PUBLISHED" }, "-created_date", 2,
+          ), 8000, "Episode");
+          if (!alive) return;
+          if (!Array.isArray(exact) || exact.length > 1 ||
+              exact.some(row => row?.id !== requested || row.status !== "PUBLISHED")) throw new Error("Invalid source");
+          rows.unshift(...exact);
+        } catch { failed = true; }
+      }
       let owner = null;
       if (rows.some(row => episodeOwner(row))) {
         try {
           owner = (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id || null;
+          if (owner !== ownerId) { owner = null; failed = true; }
         } catch { failed = true; }
         if (!alive) return;
       }
@@ -195,7 +223,7 @@ export default function WatchListen() {
         const requiredOwner = episodeOwner(row);
         return requiredOwner === null || requiredOwner === owner;
       }));
-      const available = mediaRows(confirmedWindows.current.flat(), false, owner);
+      const available = mediaRows(rows, false, owner);
       const curated = mediaRows(LIFESTYLE_VIDEOS, true);
       const seen = new Set();
       setItems([...available, ...curated].filter(item => {
@@ -209,39 +237,42 @@ export default function WatchListen() {
     };
     load();
     return () => { alive = false; };
-  }, [loadAttempt]);
+  }, [loadAttempt, ownerId]);
 
   useEffect(() => {
-    if (loading || !savedItem || !target.current) return;
+    if (loading) return;
+    const fromSaved = state?.watchReturn?.ownerId === ownerId && state?.watchReturn?.focus === "saved";
+    if (!fromSaved && (!savedItem || !target.current)) return;
     const frame = requestAnimationFrame(() => {
-      const link = target.current?.querySelector("a[href^='/LifestyleDetail']");
+      const link = fromSaved ? savedLink.current : target.current?.querySelector("a[href^='/LifestyleDetail']");
       if (!link || document.activeElement !== document.body) return;
       link.focus({ preventScroll:true });
-      link.scrollIntoView({ block:"center", behavior:"auto" });
+      link.scrollIntoView?.({ block:"center", behavior:"auto" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [loading, savedItem]);
+  }, [loading, savedItem, ownerId, state?.watchReturn]);
 
   const changeFilter = (key, value) => {
+    setLastVideo(null);
     const next = new URLSearchParams(params);
     next.delete("item");
     next.delete("limit");
     if (key === "mode") next.delete("length");
     if (value === "all" || value === "media") next.delete(key);
     else next.set(key, value);
-    setParams(next, { replace:true, state });
+    setParams(next, { replace:true, state: { ...state, watchReturn: null } });
   };
   const showMore = () => {
     const next = new URLSearchParams(params);
-    next.set("limit", String(visibleCount + 6));
+    next.set("limit", String(displayCount + 6));
     next.delete("item");
-    setParams(next, { replace:true, state });
+    setParams(next, { replace:true, state: { ...state, watchReturn: null } });
   };
   const rememberItem = (event, item) => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     const next = new URLSearchParams(params);
     next.set("item", item.id);
-    setParams(next, { replace:true, state });
+    setParams(next, { replace:true, state: { ...state, watchReturn: null } });
   };
   const detailHref = item => {
     const query = new URLSearchParams(directory);
@@ -254,16 +285,37 @@ export default function WatchListen() {
   const shown = timed ? byKind.filter(item => selectedLength.test(item.seconds > 0 ? item.seconds / 60 : item.mins)) : byKind;
   const count = shows ? EXTERNAL_PODCASTS.length : shown.length;
   const unavailable = shown.filter(item => item.kind === "audio" && !item.audioSrc).length;
-  const remaining = Math.max(0, count - visibleCount);
+  const targetIndex = shown.findIndex(item => item.id === savedItem);
+  const displayCount = Math.max(visibleCount, Math.ceil((targetIndex + 1) / 6) * 6);
+  const visible = shown.slice(0, displayCount);
+  const remaining = Math.max(0, count - displayCount);
+  const currentAudio = visible.find(item => item.audioSrc && item.id === transport?.currentEpisode?.id &&
+    item.audioSrc === transport.currentEpisode.audio_url);
+  const currentVideo = visible.find(item => item.raw && item.youtubeId && item.id === lastVideo);
+  const current = transport?.isPlaying ? currentAudio : currentVideo || currentAudio;
+  const canOpenSaved = ownerId && !shows && visible.some(item => item.raw && (item.audioSrc || item.youtubeId));
+  const savedParams = new URLSearchParams(directory);
+  if (current) savedParams.set("item", current.id);
+  const rememberSaved = event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const next = new URLSearchParams(params);
+    if (current) next.set("item", current.id);
+    setParams(next, { replace: true, state: { ...state, watchReturn: { ownerId, focus: "saved" } } });
+  };
   const directoryLabel = mode === "watch" ? "watches" : mode === "listen" ? "listens" : "to hear & watch";
 
   return (
     <div className="fw-calm-media-directory" style={{ backgroundColor:C.ground, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
       <style>{`.fw-calm-media-directory .fw-calm-media-hero{position:relative;overflow:hidden;min-height:220px;padding:105px 8px 24px;border-bottom:1px solid #b9cabe}.fw-calm-media-directory .fw-calm-media-hero:before{content:"";position:absolute;top:-12px;right:-10px;width:195px;height:175px;background:url('/images/flora-dream/specimen-bluebell-v2.webp') right top/contain no-repeat;opacity:.5;mask-image:linear-gradient(180deg,#000 10%,transparent 100%);pointer-events:none}.fw-calm-media-directory .fw-calm-media-hero>*{position:relative}.fw-calm-media-directory .fw-calm-media-hero h1{font:400 clamp(44px,11vw,58px)/.98 Ephesis,cursive;color:#7a1a12;margin:0 0 12px}.fw-calm-media-directory .fw-calm-media-hero p{font:500 15px/1.4 system-ui;color:#51444e;margin:0;max-width:290px}.fw-calm-media-directory .fw-calm-media-hero small{display:block;font:700 12px/1.3 system-ui;letter-spacing:.13em;text-transform:uppercase;color:#42634c;margin-bottom:10px}.fw-calm-media-directory .fw-wl-filters{flex-wrap:wrap;overflow:visible!important}.fw-calm-media-directory :is(button,a):focus-visible{outline:3px solid #6f8f77;outline-offset:3px}`}</style>
-      <div style={{ maxWidth: 480, margin: "0 auto", padding: "12px 16px 0" }}>
-        <button type="button" onClick={() => returnToLifestyleSource(navigate, state, `${fromPreview ? "/CalmLifestyleDemo" : "/Lifestyle"}?section=listen`)} aria-label="Back" style={chip}>
-          <ArrowLeft size={18}/> Back to Listen
-        </button>
+      <div style={{ maxWidth: 480, margin: "0 auto", padding: "calc(64px + env(safe-area-inset-top)) 16px 0" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <button type="button" onClick={() => returnToLifestyleSource(navigate, state, `${fromPreview ? "/CalmLifestyleDemo" : "/Lifestyle"}?section=listen`)} aria-label="Back" style={chip}>
+            <ArrowLeft size={18}/> Back to Listen
+          </button>
+          {canOpenSaved && <Link ref={savedLink} style={chip} onClick={rememberSaved}
+            to={`/Saved?tab=LIFESTYLE&from=watch-listen&${savedParams}`}
+            state={{ lifestyleSource: "/WatchListen", watchOwner: ownerId }}>Saved</Link>}
+        </div>
         <header className="fw-calm-media-hero"><small>Lifestyle / Listen</small><h1>Listen &amp; watch</h1><p>Good company for your ears. Something for your eyes.</p></header>
         <div role="group" aria-label="Library" style={{ ...filters, marginTop:14 }}>
           <Chip on={!shows} onClick={() => changeFilter("tab", "media")}>Watch &amp; listen</Chip>
@@ -289,14 +341,18 @@ export default function WatchListen() {
               onClick={() => { setLoading(true); setLoadAttempt(value => value + 1); }}>Try again</button>
           </div>}
           {loading && <p role="status">Opening the library…</p>}
+          {!loading && savedItem && targetIndex < 0 && !loadError && <p role="status">
+            This episode is unavailable in the current selection.
+          </p>}
           {!loading && !loadError && !shown.length && <p role="status">
             {timed && length !== "all" ? "Nothing at that length yet. Try another filter." : mode === "listen" ? "No episodes here yet. Try Shows to follow." : "No watches here yet."}
           </p>}
           {shown.length > 0 && <>
             <p style={meta}>{shown.length - unavailable} {mode === "watch" ? "to watch" : mode === "listen" ? "to hear" : "to watch & hear"}{unavailable ? ` · ${unavailable} unavailable` : ""}</p>
             <div style={{ display:"grid", gap:14, gridTemplateColumns:"minmax(0, 1fr)" }}>
-              {shown.slice(0, visibleCount).map(item =>
-                <MediaTile key={item.id} item={item} selected={item.id === savedItem} targetRef={target} details={detailHref(item)} remember={event => rememberItem(event, item)}/>)}
+              {visible.map(item =>
+                <MediaTile key={item.id} item={item} selected={item.id === savedItem} targetRef={target}
+                  details={detailHref(item)} remember={event => rememberItem(event, item)} rememberVideo={setLastVideo}/>)}
             </div>
           </>}
         </>}

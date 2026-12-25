@@ -163,14 +163,14 @@ function ChapterEndCardContent({
           background: CREAM, width: "100%", maxWidth: 480, borderRadius: "18px 18px 0 0",
           padding: "20px 20px 26px", maxHeight: "86vh", overflowY: "auto",
           overscrollBehavior: "contain", WebkitOverflowScrolling: "touch",
-          boxShadow: "0 -8px 32px rgba(36,26,38,0.22)",
+          boxShadow: cleanPreview ? "0 -8px 32px rgba(25,21,16,0.12)" : "0 -8px 32px rgba(36,26,38,0.22)",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.7, textTransform: "uppercase", color: GOLD }}>
             <BookOpen size={13} /> {cleanPreview ? "Your note" : anytime ? "A moment to reflect · Jess" : `After chapter ${chapterHuman} · Jess`}
           </span>
-          <button type="button" onClick={close} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: MUTED, padding: 4, display: "inline-flex" }}>
+          <button type="button" onClick={close} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: MUTED, padding: 4, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
             <X size={18} />
           </button>
         </div>
@@ -194,7 +194,7 @@ function ChapterEndCardContent({
         />
         {cleanPreview && <p id={`${fieldId}-device`} style={{ fontFamily: UI, fontSize: 12, color: MUTED, margin: "8px 0 0" }}>On this device</p>}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 9 }}>
-          <button type="button" onClick={saveSolo} disabled={!reflection.trim()} style={{ ...ghostBtn, ...(cleanPreview ? { background: "var(--plum-accent)", borderColor: "var(--plum-accent)", color: CREAM_HI, fontSize: 14, fontWeight: 700 } : {}), opacity: reflection.trim() ? 1 : 0.5 }}>
+          <button type="button" onClick={saveSolo} disabled={!reflection.trim()} style={{ ...ghostBtn, ...(cleanPreview ? { background: reflection.trim() ? INK : "#F5F4F1", borderColor: RULE, color: reflection.trim() ? CREAM_HI : MUTED, fontSize: 14, fontWeight: 700 } : {}), opacity: cleanPreview || reflection.trim() ? 1 : 0.5 }}>
             {cleanPreview ? "Keep my note" : "Keep this for me"}
           </button>
           {inClub && (
