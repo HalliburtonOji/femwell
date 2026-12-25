@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X, Bell, Droplets, Flame, Heart, CalendarDays } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -47,7 +48,10 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
     let cancelled = false;
     async function loadNotifications() {
       try {
-        const notes = await base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50);
+        const account = await withTimeout(base44.auth.me(), 4000, "Account");
+        if (cancelled || !active.current) return;
+        if (account?.id !== userId) throw new Error("Account changed");
+        const notes = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50));
         if (cancelled || !active.current) return;
         setNotifications(notes.filter(note => belongsToUser(note, userId)));
         setStatus("ready");
@@ -64,9 +68,12 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
     if (notif.is_read !== true) {
       pending.current.add(notif.id);
       try {
-        const saved = await base44.entities.NotificationLog.update(notif.id, {
+        const account = await withTimeout(base44.auth.me(), 4000, "Account");
+        if (!active.current) return;
+        if (account?.id !== userId) throw new Error("Account changed");
+        const saved = await withTimeout(base44.entities.NotificationLog.update(notif.id, {
           is_read: true, opened_at: new Date().toISOString(),
-        });
+        }));
         if (!active.current) return;
         if (!belongsToUser(saved, userId) || saved.id !== notif.id ||
             saved.is_read !== true || saved.error || saved.success === false) {

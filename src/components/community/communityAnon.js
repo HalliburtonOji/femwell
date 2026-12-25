@@ -72,5 +72,5 @@ export function botanicalAlias(hash) {
   if (!s) return "A friend";
   let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   h = h >>> 0;
-  return `${ALIAS_ADJ[h % ALIAS_ADJ.length]} ${ALIAS_NOUN[(h >> 5) % ALIAS_NOUN.length]}`;
+  return `${ALIAS_ADJ[h % ALIAS_ADJ.length]} ${ALIAS_NOUN[(h >>> 5) % ALIAS_NOUN.length]}`;
 }

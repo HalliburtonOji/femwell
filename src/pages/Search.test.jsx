@@ -25,7 +25,7 @@ const sources = [
     dateField: "session_date", field: "text", title: "Walk in the rain",
   },
   {
-    entity: "SymptomLogs", kind: "symptoms", label: "Symptoms", path: "/Today",
+    entity: "SymptomLogs", kind: "symptoms", label: "Symptoms", path: "/Track",
     dateField: "date", field: "symptom_name", title: "Tired after a walk",
   },
   {

@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import Settings from "./Settings";
 
 const api = vi.hoisted(() => {
-  const names = ["UserProfile", "CycleEvents", "DailyCheckins", "SymptomLogs", "HabitLogs", "MedicationLogs"];
+  const names = ["UserProfile", "CycleEvents", "DailyCheckins", "SymptomLogs", "HabitLogs", "MedicationLogs", "NotificationLog"];
   return {
     auth: { me: vi.fn() },
     entities: Object.fromEntries(names.map(name => [name, { filter: vi.fn(), update: vi.fn() }])),
@@ -95,6 +95,17 @@ describe("Settings exports and saved choices", () => {
     await screen.findByRole("alert");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByText("Saved")).toBeNull();
+  });
+
+  it("opens notifications only on request and restores the launcher", async () => {
+    open("notifications");
+    const opener = await screen.findByRole("button", { name: "View notifications" });
+    expect(api.entities.NotificationLog.filter).not.toHaveBeenCalled();
+    fireEvent.click(opener);
+    const sheet = await screen.findByRole("dialog", { name: "Notifications" });
+    await waitFor(() => expect(api.entities.NotificationLog.filter).toHaveBeenCalledWith({ user_id: "owner" }, "-sent_at", 50));
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it("keeps notification changes editable after failure and confirms a successful retry", async () => {

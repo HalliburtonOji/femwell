@@ -14,7 +14,7 @@ const SOURCES = {
     date: "session_date", fields: ["text", "content", "prompt"], fallback: "Journal entry",
   },
   symptoms: {
-    label: "Symptoms", Icon: Stethoscope, route: "/Today", entity: "SymptomLogs",
+    label: "Symptoms", Icon: Stethoscope, route: "/Track", entity: "SymptomLogs",
     date: "date", fields: ["symptom_type", "symptom_name", "notes"], fallback: "Symptom",
   },
   meals: {

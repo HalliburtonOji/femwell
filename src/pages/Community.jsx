@@ -35,7 +35,7 @@ import {
 import AgeGate from "@/components/safety/AgeGate";
 import {
   communityHash, hasReacted, markReacted, unmarkReacted,
-  hasReported, markReported, answeredQotd, markQotd,
+  hasReported, markReported, answeredQotd, markQotd, botanicalAlias,
 } from "@/components/community/communityAnon";
 import {
   MASTHEAD, ROOMS, REACTIONS, POST_MAX, COMMENT_KINDNESS,
@@ -140,16 +140,6 @@ function closesInLabel(closesAt) {
 // the anonymous author_hash (no PII, deterministic). Gives a thread coherence +
 // accountability brake without ever exposing a real identity (Peanut/Elpha lesson;
 // random-per-post like Yik Yak loses the thread). "You" for your own posts.
-const ALIAS_ADJ = ["Wild", "Quiet", "Golden", "Soft", "Bright", "Gentle", "Bold", "Still", "Sunny", "Velvet", "Little", "Brave", "Wandering", "Calm", "Amber", "Silver"];
-const ALIAS_NOUN = ["Poppy", "Fern", "Willow", "Rose", "Sage", "Ivy", "Bluebell", "Daisy", "Heather", "Marigold", "Clover", "Fox", "Wren", "Robin", "Lark", "Thistle", "Meadow", "Hazel", "Juniper", "Primrose"];
-function botanicalAlias(hash) {
-  const s = String(hash || "");
-  if (!s) return "A friend";
-  let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
-  h = h >>> 0;
-  return `${ALIAS_ADJ[h % ALIAS_ADJ.length]} ${ALIAS_NOUN[(h >> 5) % ALIAS_NOUN.length]}`;
-}
-
 // (2) SAFETY — anonymous-layer "hide a voice" (block by author_hash) + "mute a word"
 // (keyword filter). Both device-local, instant, no read needed — the research's
 // high-impact anti-pile-on / trust mechanics that work WITHOUT exposing identity.

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import SettingsCard from "../components/settings/SettingsCard";
 import SettingsToggle from "../components/settings/SettingsToggle";
+import NotificationSheet from "@/components/notifications/NotificationSheet";
 import {
   downloadBlob, todayStamp, toCsv, cycleDayFor, withinLastMonths,
 } from "@/lib/settingsExport";
@@ -269,6 +270,8 @@ function AccountSection({ user, profile, onProfileChange }) {
 
 // ── Notifications section ────────────────────────────────────────────────────
 function NotificationsSection({ user, profile, onProfileChange }) {
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxButton = useRef(null);
   const existing = profile?.notification_preferences || {};
   const [prefs, setPrefs] = useState({ ...DEFAULT_NOTIFS, ...existing });
 
@@ -290,6 +293,12 @@ function NotificationsSection({ user, profile, onProfileChange }) {
       description="Choose what you want to hear from us."
       footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={{ notification_preferences: prefs }} />}
     >
+      <button ref={inboxButton} type="button" onClick={() => setInboxOpen(true)}
+        aria-haspopup="dialog" aria-expanded={inboxOpen} style={{ ...primaryBtn, minHeight: 44, marginBottom: 16 }}>
+        <Bell size={16} aria-hidden /> View notifications
+      </button>
+      <NotificationSheet open={inboxOpen} userId={user?.id} opener={inboxButton.current}
+        onClose={() => setInboxOpen(false)} />
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {toggles.map(([key, label, desc]) => (
           <SettingsToggle
