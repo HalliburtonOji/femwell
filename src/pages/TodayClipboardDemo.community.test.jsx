@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import TodayClipboardDemo, { TodayCommunityActions, TodayStoryLink } from "./TodayClipboardDemo";
@@ -7,6 +7,7 @@ import DailyStoryReel from "@/components/planner/today/DailyStoryReel";
 import { isChapterRead, markChapterRead } from "@/components/lifestyle/dailyStory";
 import Community from "./Community";
 import { base44 } from "@/api/base44Client";
+import { closeLogger, getLoggerState } from "@/components/loggerState";
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
 vi.mock("@/components/community/communityAnon", async original => ({
@@ -88,6 +89,49 @@ it("takes the owner’s next chapter from the reel without marking it on preview
   expect(isChapterRead("one/two", "owner")).toBe(false);
   expect(localStorage.getItem("fw_read_chapter_one/two")).toBeNull();
   expect(await screen.findByRole("button", { name: /Daily Story:/ })).toHaveFocus();
+});
+
+function TrackJourney() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const active = location.pathname !== "/Track";
+  return <>
+    <div hidden={!active}><TodayClipboardDemo routeActive={active} /></div>
+    <button onClick={() => navigate(-1)}>{location.pathname + location.search}</button>
+  </>;
+}
+
+it("restores the calendar month and period link after returning from Track", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
+  render(<MemoryRouter initialEntries={["/Today"]}><TrackJourney /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open your cycle calendar" }));
+  fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+  const month = screen.getByRole("region", { name: /Cycle ribbon/ }).getAttribute("aria-label");
+  fireEvent.click(screen.getByRole("link", { name: /Log a period/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "/Track?focus=cycle" }));
+  const opener = await screen.findByRole("link", { name: /Log a period/ });
+  expect(screen.getByRole("region", { name: /Cycle ribbon/ })).toHaveAttribute("aria-label", month);
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
+it("resolves the legacy Track alias only on live Today", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
+  const path = "?tab=track&focus=symptoms&date=2025-03-29";
+  const live = render(<MemoryRouter initialEntries={["/Today" + path]}><TrackJourney /></MemoryRouter>);
+  expect(await screen.findByText("/Track?focus=symptoms&date=2025-03-29")).toBeVisible();
+  live.unmount();
+  render(<MemoryRouter initialEntries={["/TodayClipboardDemo" + path]}><TrackJourney /></MemoryRouter>);
+  expect(await screen.findByRole("button", { name: "Open your cycle calendar" })).toBeVisible();
+  expect(screen.getByText("/TodayClipboardDemo" + path)).toBeVisible();
+});
+
+it("consumes the old check-in handoff once, preserving the rest of the URL", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
+  render(<MemoryRouter initialEntries={["/Today?open_log=1&source=reminder"]}><TrackJourney /></MemoryRouter>);
+  await screen.findByText("/Today?source=reminder");
+  expect(getLoggerState().open).toBe(true);
+  closeLogger();
+  expect(getLoggerState().open).toBe(false);
 });
 
 // Today stays mounted while the gated Community page owns the destination.

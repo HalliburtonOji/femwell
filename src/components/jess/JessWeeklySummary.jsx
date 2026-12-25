@@ -18,6 +18,9 @@
 import { useEffect, useRef, useState } from "react";
 import { X, ScrollText } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { allowsJessMemory, readJessPrivacy } from "@/services/jessMemoryService";
+import useSecondaryJess, { useSecondaryProfile } from "./useSecondaryJess";
 import {
   callJessAgent,
   loadDailyCache,
@@ -49,16 +52,20 @@ function weekWindow() {
   return { startKey: ymd(start), endKey: ymd(today) };
 }
 
-const FALLBACK =
-  "This week had its rhythm — some bright spots, some heavier days. " +
-  "Whatever sticks with you most, that's worth noticing.";
+export default function JessWeeklySummary({ user }) {
+  return user?.id ? <WeeklyCard key={user.id} user={user} /> : null;
+}
 
-export default function JessWeeklySummary({ user, profile }) {
+function WeeklyCard({ user }) {
+  const profile = useSecondaryProfile(user.id);
+  const { permission, guard, active } = useSecondaryJess(user.id);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const [text, setText]       = useState("");
   const [visible, setVisible] = useState(true);
   const [dismiss, setDismiss] = useState(false);
   const [counts, setCounts]   = useState(null);
-  const ranRef               = useRef(false);
+  const busy = useRef(false);
 
   // Sunday only. Use the LOCAL date for the day-of-week so we don't fire
   // on a Saturday-night Z-shifted client. getDay() returns 0 = Sunday.
@@ -72,40 +79,35 @@ export default function JessWeeklySummary({ user, profile }) {
     try { return window.localStorage?.getItem("jess_weekly_force") === "true"; }
     catch { return false; }
   })();
-  const isSunday = new Date().getDay() === 0 || forceFlag;
+  const isSunday = new Date().getDay() === 0 || (import.meta.env.DEV && forceFlag);
 
   const cacheKey = user?.id ? `jess_weekly_summary_${user.id}_${weekKey()}` : null;
 
   useEffect(() => {
-    if (!cacheKey || ranRef.current) return;
-    if (!isSunday) { setVisible(false); ranRef.current = true; return; }
-    ranRef.current = true;
-
+    if (!profile || !isSunday) return;
     const cached = loadDailyCache(cacheKey);
-    if (cached?.dismissed) { setVisible(false); return; }
-    if (cached?.text) {
-      setText(cached.text);
-      setCounts(cached.counts || null);
-      saveDailyCache(cacheKey, { ...cached, shown: true });
-      return;
-    }
+    if (cached?.dismissed) setVisible(false);
+    if (allowsJessMemory(profile) && typeof cached?.text === "string" && cached.text.trim()) setText(cached.text);
+  }, [profile, isSunday, cacheKey]);
 
-    (async () => {
+  async function generate() {
+    if (busy.current || !profile) return;
+    busy.current = true;
+    setLoading(true);
+    setError("");
+    try {
+      const currentProfile = await permission();
       const { startKey, endKey } = weekWindow();
-      const C2 = base44?.entities || {};
-      const safeFilter = async (Ent, q) => {
-        if (!Ent) return [];
-        try { return await Ent.filter(q).catch(() => []); }
-        catch { return []; }
+      const read = async name => {
+        const rows = await withTimeout(base44.entities[name].filter({ user_id: user.id }, "-created_date", 100), 6000, "Weekly summary");
+        if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== user.id)) throw new Error("Records unavailable");
+        return rows;
       };
-
       const [checkins, habits, symptoms, journals] = await Promise.all([
-        safeFilter(C2.DailyCheckins, { user_id: user.id }),
-        safeFilter(C2.HabitLogs,     { user_id: user.id }),
-        safeFilter(C2.SymptomLogs,   { user_id: user.id }),
-        safeFilter(C2.JournalEntries, { user_id: user.id }),
+        read("DailyCheckins"), read("HabitLogs"), read("SymptomLogs"),
+        readJessPrivacy(currentProfile).read_journal ? read("JournalEntries") : [],
       ]);
-
+      await guard();
       const wci = checkins.filter((c) => c.date >= startKey && c.date <= endKey);
       const wh  = habits.filter((h) => h.date >= startKey && h.date <= endKey && h.completed);
       const ws  = symptoms.filter((s) => s.date >= startKey && s.date <= endKey);
@@ -124,7 +126,7 @@ export default function JessWeeklySummary({ user, profile }) {
 
       // Aggregate metrics.
       const avg = (arr, k) => {
-        const xs = arr.map((x) => Number(x?.[k])).filter((n) => Number.isFinite(n));
+        const xs = arr.map((x) => Number(x?.[k])).filter((n) => Number.isFinite(n) && n > 0);
         if (!xs.length) return null;
         return Number((xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1));
       };
@@ -150,7 +152,7 @@ export default function JessWeeklySummary({ user, profile }) {
         topSymptoms,
       };
 
-      const lifeStage = profile?.life_stage || "reproductive";
+      const lifeStage = currentProfile?.life_stage || "reproductive";
       const system =
         "You are Jess, a warm UK-based women's health companion. " +
         "Write ONE short 3-sentence reflection on the user's last 7 days. " +
@@ -167,25 +169,26 @@ export default function JessWeeklySummary({ user, profile }) {
         `Habits completed: ${aggregated.habitCount}\n` +
         `Symptoms logged: ${aggregated.symptomCount}` +
           (topSymptoms.length ? ` (top: ${topSymptoms.join(", ")})` : "") + `\n` +
-        `Journal entries: ${aggregated.journalCount}\n\n` +
+        (readJessPrivacy(currentProfile).read_journal ? `Journal entries: ${aggregated.journalCount}\n\n` : "") +
         `Write the reflection.`;
 
-      try {
-        const { text: raw } = await callJessAgent({ system, user: userPrompt });
-        const cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
-        const final = cleaned && cleaned.length > 24 ? cleaned : FALLBACK;
-        setText(final);
-        setCounts(aggregated);
-        saveDailyCache(cacheKey, { text: final, counts: aggregated, shown: true });
-      } catch {
-        setText(FALLBACK);
-        setCounts(aggregated);
-        saveDailyCache(cacheKey, { text: FALLBACK, counts: aggregated, shown: true });
-      }
-    })();
-  }, [cacheKey, isSunday, user?.id, profile?.life_stage]);
+      const { text: raw, error: failure } = await callJessAgent({ system, user: userPrompt, guard });
+      await permission();
+      const cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
+      if (failure || !cleaned) throw new Error("Summary unavailable");
+      setText(cleaned);
+      setCounts(aggregated);
+      if (allowsJessMemory(currentProfile)) saveDailyCache(cacheKey, { text: cleaned, shown: true });
+    } catch {
+      if (active()) setError("We couldn’t confirm your weekly summary. Please try again.");
+    } finally {
+      busy.current = false;
+      if (active()) setLoading(false);
+    }
+  }
 
   function close() {
+    if (loading) return;
     setDismiss(true);
     setTimeout(() => setVisible(false), 320);
     if (cacheKey) {
@@ -194,7 +197,7 @@ export default function JessWeeklySummary({ user, profile }) {
     }
   }
 
-  if (!visible || !text) return null;
+  if (!profile || !isSunday || !visible) return null;
 
   return (
     <article style={{
@@ -227,6 +230,10 @@ export default function JessWeeklySummary({ user, profile }) {
           margin: "4px 0 0", fontSize: 14,
           color: C.espresso, lineHeight: 1.5,
         }}>{text}</p>
+        {error && <p role="alert">{error}</p>}
+        {!text && <button type="button" onClick={generate} disabled={loading}>
+          {loading ? "Preparing your summary…" : "Ask Jess for a weekly summary"}
+        </button>}
         {counts && (counts.checkinCount > 0 || counts.habitCount > 0) && (
           <p style={{
             margin: "6px 0 0", fontSize: 11, color: C.muted,
@@ -243,7 +250,7 @@ export default function JessWeeklySummary({ user, profile }) {
       <button
         type="button"
         onClick={close}
-        aria-label="Dismiss weekly summary"
+        aria-label="Dismiss weekly summary" disabled={loading}
         style={{
           width: 26, height: 26, borderRadius: 9999,
           background: "rgba(58,44,26,0.06)", border: "none",

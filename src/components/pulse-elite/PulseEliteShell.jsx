@@ -12,11 +12,11 @@
 //   PatternInsightCards · ConditionPulseCards · WearableWeekCard · HealthOverviewSection · AIHealthSummaryCard ·
 //   ContentActionBar. Over-time charts (metric-by-phase · time-series · habit completion · sleep/mood) ported.
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { base44 } from "@/api/base44Client";
+import { loadPulse } from "@/components/pulse/pulseData";
 import { pickProfile } from "@/utils/userProfile";
 import { useAuth } from "@/lib/AuthContext";
-import { readTrendRows, validDate, verifyOwner } from "@/components/trends/trendData";
-import { subMonths, subDays, addDays, parseISO, differenceInDays, format } from "date-fns";
+import { validDate } from "@/components/trends/trendData";
+import { subMonths, parseISO, differenceInDays, format } from "date-fns";
 import {
   ResponsiveContainer, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, LineChart, Line,
 } from "recharts";
@@ -25,9 +25,8 @@ import {
   ChevronRight, Gauge, FileDown,
 } from "lucide-react";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
-import { createPageUrl } from "@/utils";
+import { openPulseLog, pulseView } from "@/components/pulse/pulseLinks";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
-import { withTimeout } from "@/utils/safeEntity";
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
@@ -97,73 +96,6 @@ const BOARDS = [
   { t: "Over time", sub: "3–6 month trends" },
 ];
 
-// For weekly counts, the oldest entries may have only a creation date.
-// Query both the recorded date and the timestamp, then count each row once.
-async function readPulseRows(owner, name, sort, query = {}) {
-  const records = new Map();
-  const pageSize = 100;
-  for (;;) {
-    const page = await withTimeout(base44.entities[name].filter(
-      { user_id: owner, ...query }, sort, pageSize, records.size,
-    ), 7000, name);
-    if (!Array.isArray(page) || page.length > pageSize) throw new Error("Pulse unavailable");
-    for (const row of page) {
-      if (!row?.id || row.user_id !== owner || records.has(row.id)) throw new Error("Invalid Pulse record");
-      records.set(row.id, row);
-    }
-    if (page.length < pageSize) return [...records.values()];
-    await verifyOwner(owner);
-  }
-}
-
-async function countWeek(owner, name, from, to, tomorrow) {
-  const journal = name === "JournalEntries";
-  const dateKey = journal ? "session_date" : "day_key";
-  const range = { $gte: from, $lte: to };
-  const timestamps = { $gte: from, $lt: tomorrow };
-  const alternatives = [{ [dateKey]: range }, { created_date: timestamps }];
-  if (!journal) alternatives.push({ logged_at: timestamps });
-  const rows = await readPulseRows(owner, name, "-created_date", { $or: alternatives });
-  return rows.filter(row => {
-    const value = row[dateKey] || (!journal && row.logged_at) || row.created_date;
-    const date = typeof value === "string" ? value.slice(0, 10) : "";
-    if (!validDate(date)) throw new Error("Invalid weekly entry date");
-    return date >= from && date <= to;
-  }).length;
-}
-
-async function loadPulse(owner) {
-  await verifyOwner(owner);
-  const now = new Date();
-  const today = format(now, "yyyy-MM-dd");
-  const tomorrow = format(addDays(now, 1), "yyyy-MM-dd");
-  const week = format(subDays(now, 6), "yyyy-MM-dd");
-  const from = format(subMonths(now, 6), "yyyy-MM-dd");
-  const sources = {
-    profiles: readPulseRows(owner, "UserProfile", "-created_date"),
-    events: readPulseRows(owner, "CycleEvents", "-date").then(rows => {
-      if (rows.some(row => !validDate(row.date))) throw new Error("Invalid cycle date");
-      return rows.filter(row => row.date <= today);
-    }),
-    checkins: readTrendRows("DailyCheckins", owner, from, today),
-    symptoms: readTrendRows("SymptomLogs", owner, from, today),
-    habits: readTrendRows("HabitLogs", owner, from, today),
-    journals: countWeek(owner, "JournalEntries", week, today, tomorrow),
-    meals: countWeek(owner, "MealLog", week, today, tomorrow),
-    weekly: withTimeout(base44.entities.WeeklyInsights.filter({ user_id: owner }, "-week_start", 1))
-      .then(rows => {
-        if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !row?.id || row.user_id !== owner)) {
-          throw new Error("Invalid weekly summary");
-        }
-        return rows;
-      }),
-  };
-  const results = await Promise.allSettled(Object.values(sources));
-  await verifyOwner(owner);
-  const data = Object.fromEntries(Object.keys(sources).map((key, index) => [key, results[index].value ?? null]));
-  return { ...data, week };
-}
-
 export default function PulseEliteShell() {
   const { user, isAuthenticated } = useAuth();
   if (!isAuthenticated || !user?.id) return <p role="status">Sign in to see your Pulse.</p>;
@@ -175,43 +107,51 @@ function PulseReport({ user }) {
   const location = useLocation();
   const isReturn = useNavigationType() === "POP";
   const previous = location.state?.pulseTrackerReturn;
+  const view = useRef(pulseView(location.search, location.hash));
   const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
   const [data, setData] = useState(null);
   const [failedAccount, setFailedAccount] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // over-time controls
   const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
-  const [dataSource, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
-  const [selectedMetric, setSelectedMetric] = useState(returning.current?.metric || "cramps");
+  const [source, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
+  const [selection, setSelectedMetric] = useState(returning.current?.metric || view.current?.metric || "cramps");
   // chrome
   const [jumpOpen, setJumpOpen] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const sliderRef = useRef(null);
   const trackerRef = useRef(null);
 
-  function openTracker() {
-    const tracks = sliderRef.current.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+  function openDestination(event, destination) {
+    const trigger = event.currentTarget.dataset.pulseTrigger;
+    const tracks = sliderRef.current.querySelectorAll(".fw-clipboard-track, .fw-deck-track, .fw-pulse-metrics");
     navigate(location.pathname + location.search + location.hash, {
       replace: true, preventScrollReset: true,
       state: { ...location.state, pulseTrackerReturn: {
         owner: user.id, months: timeRange, source: dataSource, metric: selectedMetric,
-        scroll: window.scrollY, rails: Array.from(tracks, track => track.scrollLeft),
+        trigger, scroll: window.scrollY, rails: Array.from(tracks, track => track.scrollLeft),
       } },
     });
-    navigate("/SkinHairLegacy", { state: { lifestyleSource: "/Pulse" } });
+    navigate(destination, { state: { lifestyleSource: location.pathname } });
   }
 
   useLayoutEffect(() => {
     const entry = returning.current;
-    if (!data || !entry || !trackerRef.current) return;
+    if (!data || (!entry && !view.current)) return;
     const frame = requestAnimationFrame(() => {
       returning.current = null;
       if (document.activeElement !== document.body) return;
-      const tracks = sliderRef.current?.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+      if (!entry) {
+        jumpTo(view.current.board, true);
+        return;
+      }
+      const tracks = sliderRef.current?.querySelectorAll(".fw-clipboard-track, .fw-deck-track, .fw-pulse-metrics");
       tracks?.forEach((track, index) => {
         if (Number.isFinite(entry.rails?.[index])) track.scrollLeft = entry.rails[index];
       });
-      trackerRef.current?.focus({ preventScroll: true });
+      const trigger = Array.from(sliderRef.current?.querySelectorAll("[data-pulse-trigger]") || [])
+        .find(element => element.dataset.pulseTrigger === entry.trigger);
+      (trigger || trackerRef.current)?.focus({ preventScroll: true });
       if (Number.isFinite(entry.scroll) && window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
     });
     return () => cancelAnimationFrame(frame);
@@ -250,6 +190,10 @@ function PulseReport({ user }) {
     .filter(value => typeof value === "string" && value.trim()))], [symptomLogs]);
   const habitNames = useMemo(() => [...new Set(habitLogs.map(row => row.habit_type || row.habit_name)
     .filter(value => typeof value === "string" && value.trim()))], [habitLogs]);
+  const dataSource = source === "symptoms" && symptomTypes.length ? "symptoms" : "checkins";
+  const selectedMetric = dataSource === "symptoms"
+    ? (symptomTypes.includes(selection) ? selection : symptomTypes[0] || "")
+    : (CHECKIN_METRICS.some(metric => metric.id === selection) ? selection : "cramps");
   const missingMetrics = dataSource === "checkins" ? !data?.checkins : !data?.symptoms;
   const missingOverview = !data?.checkins || !data?.symptoms || !data?.habits;
 
@@ -311,7 +255,7 @@ function PulseReport({ user }) {
     if (withData.length < 2) return null;
     const highest = [...withData].sort((a, b) => b.avg - a.avg)[0];
     const lowest = [...withData].sort((a, b) => a.avg - b.avg)[0];
-    return highest === lowest ? null : { highest, lowest };
+    return highest.avg === lowest.avg ? null : { highest, lowest };
   }, [phaseData]);
 
   const habitData = useMemo(() => habitNames.map((name) => {
@@ -336,7 +280,7 @@ function PulseReport({ user }) {
   const gold = T.gold, sage = cwOf("sage").petal, plum = cwOf("plum").petal, crim = T.crimson;
   const metricList = dataSource === "checkins" ? CHECKIN_METRICS : symptomTypes.map((t) => ({ id: t, label: t.replace(/_/g, " ") }));
 
-  function jumpTo(i) {
+  function jumpTo(i, immediate = false) {
     const wrap = sliderRef.current;
     const track = wrap?.querySelector(".fw-clipboard-track"); if (!track) { setJumpOpen(false); return; }
     // The track also holds a leading <style> node and a trailing spacer; filter to real boards so the
@@ -345,7 +289,13 @@ function PulseReport({ user }) {
     const boards = [...track.children].filter((c) => c.offsetWidth > 40);
     const card = boards[i];
     if (card) track.scrollLeft = card.offsetLeft - track.offsetLeft;
-    wrap?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    if (immediate && card) {
+      const trigger = card.querySelector('[data-pulse-metric][aria-pressed="true"]') || card;
+      if (trigger === card) card.tabIndex = -1;
+      trigger.focus({ preventScroll: true });
+      if (trigger !== card) trigger.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+    wrap?.scrollIntoView?.({ behavior: immediate || window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     setJumpOpen(false);
   }
 
@@ -364,8 +314,9 @@ function PulseReport({ user }) {
   return (
     <div className="fw-clean fw-pulse" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
       <style>{floraKeyframes}{ELITE_MOTION}{CLEAN_CSS}{`
-        .fw-pulse button { min-height: 44px; }
-        .fw-pulse button:focus-visible { outline: 3px solid #51444e; outline-offset: 2px; }
+        .fw-pulse button { min-height: 44px; min-width: 44px; }
+        .fw-pulse :is(a,button) { scroll-margin: 16px 0 110px; }
+        .fw-pulse :is(a,button):focus-visible { outline: 3px solid #51444e; outline-offset: 2px; }
         .fw-pulse .fw-clipboard-track section { background: ${C.surface}; border-color: ${C.hair}; }
         .fw-pulse .recharts-wrapper { max-width: 100%; }
       `}</style>
@@ -418,8 +369,8 @@ function PulseReport({ user }) {
                     <Panel key="aisum" label="Health summary" Icon={Sparkles} accent={gold}><AIHealthSummaryCard unavailable={failed} timeRange={timeRange} checkins={checkins} symptomLogs={symptomLogs} habitLogs={habitLogs} cutoffDate={cutoffDate} /></Panel>,
                   ]}
                   bottom={[
-                    <Panel key="weekly" label="Your week, read back" Icon={Sparkles} accent={gold}>{data.weekly ? <WeeklyLens weekly={weekly} navigate={navigate} /> : <Unavailable />}</Panel>,
-                    <Panel key="glance" label="This week at a glance" Icon={TrendingUp} accent={sage}><GlanceLens weekStats={weekStats} weekCheckins={data.checkins ? weekCheckins : null} navigate={navigate} /></Panel>,
+                    <Panel key="weekly" label="Your week, read back" Icon={Sparkles} accent={gold}>{data.weekly ? <WeeklyLens weekly={weekly} onOpen={openDestination} /> : <Unavailable />}</Panel>,
+                    <Panel key="glance" label="This week at a glance" Icon={TrendingUp} accent={sage}><GlanceLens weekStats={weekStats} weekCheckins={data.checkins ? weekCheckins : null} onOpen={openDestination} /></Panel>,
                     <Panel key="reflect" label="What now" Icon={Heart} accent={plum}>
                       <ContentActionBar label="What now" reflect={{ seed: "A pattern I noticed in myself lately — ", type: "reflection" }} belong="Others in your season" jess="my health patterns lately" />
                     </Panel>,
@@ -456,7 +407,7 @@ function PulseReport({ user }) {
                   bottom={[
                     <Panel key="habits" label="Habit completion" Icon={Activity} accent={sage}>{data.habits ? <HabitLens habitData={habitData} timeRange={timeRange} /> : <Unavailable />}</Panel>,
                     <Panel key="sleepmood" label="Sleep · mood · energy" Icon={Moon} accent={plum}>{data.checkins ? <SleepMoodChart data={sleepMood} /> : <Unavailable />}</Panel>,
-                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens onOpen={openTracker} triggerRef={trackerRef} /></Panel>,
+                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens onOpen={openDestination} triggerRef={trackerRef} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -479,11 +430,11 @@ function Unavailable() {
   return <p role="status">These readings are unavailable. Try again above.</p>;
 }
 
-function WeeklyLens({ weekly, navigate }) {
+function WeeklyLens({ weekly, onOpen }) {
   if (!weekly) return <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14.5, color: T.muted, lineHeight: 1.55 }}>Your first weekly read appears once you've logged a few days. Generated automatically every Sunday.</p>;
   return (
     <div>
-      {weekly.ai_summary && <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.55, margin: "0 0 10px", whiteSpace: "pre-line" }}>{String(weekly.ai_summary).replace(/[#*]/g, "").slice(0, 320)}</p>}
+      {(weekly.ai_summary || weekly.insight_text) && <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.55, margin: "0 0 10px", whiteSpace: "pre-line" }}>{String(weekly.ai_summary || weekly.insight_text).replace(/[#*]/g, "").slice(0, 320)}</p>}
       {weekly.ai_suggestion && (
         <div style={{ ...subCard(T.gold), marginBottom: 10 }}>
           <span style={{ ...lbl, color: T.gold }}>This week, try</span>
@@ -491,14 +442,14 @@ function WeeklyLens({ weekly, navigate }) {
         </div>
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-        {[["Find a book", "Lifestyle"], ["Browse lifestyle", "Lifestyle"], ["Log today", "Today"]].map(([l, p]) => (
-          <button key={l} onClick={() => navigate(createPageUrl(p))} className="fw-elite-press" style={{ background: C.ground, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.ink }}>{l}</button>
+        {[["Find a book", "/Lifestyle?section=books"], ["Browse lifestyle", "/Lifestyle"], ["Log today", null]].map(([l, p]) => (
+          <button key={l} data-pulse-trigger={p} onClick={p ? event => onOpen(event, p) : openPulseLog} className="fw-elite-press" style={{ background: C.ground, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.ink }}>{l}</button>
         ))}
       </div>
     </div>
   );
 }
-function GlanceLens({ weekStats, weekCheckins, navigate }) {
+function GlanceLens({ weekStats, weekCheckins, onOpen }) {
   const skinMode = mode((weekCheckins || []).map((c) => c.skin_condition));
   const hairMode = mode((weekCheckins || []).map((c) => c.hair_shedding));
   const cells = [
@@ -521,7 +472,7 @@ function GlanceLens({ weekStats, weekCheckins, navigate }) {
           {hairMode && <span style={{ ...subCard(cwOf("sage").petal), flex: 1, fontFamily: UI, fontSize: 11, color: T.muted }}>Hair · <b style={{ color: T.ink }}>{hairMode}</b></span>}
         </div>
       )}
-      <button onClick={() => navigate(createPageUrl("SkinHair"))} className="fw-elite-press" style={{ marginTop: 9, display: "inline-flex", alignItems: "center", gap: 5, background: "transparent", border: "none", cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: T.gold }}>Full skin & hair trends <ChevronRight size={13} /></button>
+      <button data-pulse-trigger="glance" onClick={event => onOpen(event, "/SkinHairLegacy")} className="fw-elite-press" style={{ marginTop: 9, display: "inline-flex", alignItems: "center", gap: 5, background: "transparent", border: "none", cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: T.gold }}>Full skin & hair trends <ChevronRight size={13} /></button>
     </div>
   );
 }
@@ -533,11 +484,11 @@ function MetricControls({ dataSource, setDataSource, setSelectedMetric, metricLi
   return (
     <div style={{ marginBottom: 10 }}>
       <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-        <button onClick={() => { setDataSource("checkins"); setSelectedMetric("cramps"); }} style={toggleBtn(dataSource === "checkins")}>Check-ins</button>
-        <button onClick={() => { if (symptomTypes.length) { setDataSource("symptoms"); setSelectedMetric(symptomTypes[0]); } }} disabled={!symptomTypes.length} style={{ ...toggleBtn(dataSource === "symptoms"), opacity: symptomTypes.length ? 1 : 0.5 }}>Symptoms</button>
+        <button aria-pressed={dataSource === "checkins"} onClick={() => { setDataSource("checkins"); setSelectedMetric("cramps"); }} style={toggleBtn(dataSource === "checkins")}>Check-ins</button>
+        <button aria-pressed={dataSource === "symptoms"} onClick={() => { if (symptomTypes.length) { setDataSource("symptoms"); setSelectedMetric(symptomTypes[0]); } }} disabled={!symptomTypes.length} style={{ ...toggleBtn(dataSource === "symptoms"), opacity: symptomTypes.length ? 1 : 0.5 }}>Symptoms</button>
       </div>
-      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 3 }}>
-        {metricList.map((m) => <button key={m.id} aria-pressed={selectedMetric === m.id} onClick={() => setSelectedMetric(m.id)} style={{ flexShrink: 0, cursor: "pointer", fontFamily: UI, fontSize: 11, fontWeight: 600, textTransform: "capitalize", padding: "6px 11px", borderRadius: 999, border: "none", background: selectedMetric === m.id ? cwOf("plum").petal : C.hair, color: selectedMetric === m.id ? "#fff" : T.muted }}>{m.label}</button>)}
+      <div className="fw-pulse-metrics" style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 3 }}>
+        {metricList.map((m) => <button key={m.id} data-pulse-metric={m.id} aria-pressed={selectedMetric === m.id} onClick={() => setSelectedMetric(m.id)} style={{ flexShrink: 0, cursor: "pointer", fontFamily: UI, fontSize: 11, fontWeight: 600, textTransform: "capitalize", padding: "6px 11px", borderRadius: 999, border: "none", background: selectedMetric === m.id ? cwOf("plum").petal : C.hair, color: selectedMetric === m.id ? "#fff" : T.muted }}>{m.label}</button>)}
       </div>
     </div>
   );
@@ -556,7 +507,7 @@ function PhaseChart({ phaseData, hasPhaseData, hasCycleData, timeRange, patternI
           <XAxis dataKey="phase" tick={{ fontSize: 10, fill: "#8C7B66" }} />
           <YAxis tick={{ fontSize: 10, fill: "#8C7B66" }} domain={[0, 10]} />
           <Tooltip contentStyle={{ borderRadius: 12, border: "1px solid #D8CFBC", fontSize: 12 }} />
-          <Bar dataKey="avg" radius={[6, 6, 0, 0]}>{phaseData.map((e, i) => <Cell key={i} fill={e.color} />)}</Bar>
+          <Bar isAnimationActive={false} dataKey="avg" radius={[6, 6, 0, 0]}>{phaseData.map((e, i) => <Cell key={i} fill={e.color} />)}</Bar>
         </BarChart>
       </ResponsiveContainer>
       {patternInsight && (
@@ -578,7 +529,7 @@ function SeriesChart({ data, color, timeRange }) {
           <XAxis dataKey="label" tick={{ fontSize: 9, fill: "#8C7B66" }} interval="preserveStartEnd" />
           <YAxis tick={{ fontSize: 10, fill: "#8C7B66" }} domain={[0, 10]} />
           <Tooltip contentStyle={{ borderRadius: 12, border: "1px solid #D8CFBC", fontSize: 12 }} />
-          <Line type="monotone" dataKey="value" stroke={color} strokeWidth={2.5} dot={{ r: 2.5, fill: color, strokeWidth: 0 }} activeDot={{ r: 5 }} />
+          <Line isAnimationActive={false} type="monotone" dataKey="value" stroke={color} strokeWidth={2.5} dot={{ r: 2.5, fill: color, strokeWidth: 0 }} activeDot={{ r: 5 }} />
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -611,9 +562,9 @@ function SleepMoodChart({ data }) {
           <XAxis dataKey="label" tick={{ fontSize: 9, fill: "#8C7B66" }} interval="preserveStartEnd" />
           <YAxis tick={{ fontSize: 10, fill: "#8C7B66" }} domain={[0, 10]} />
           <Tooltip contentStyle={{ borderRadius: 12, border: "1px solid #D8CFBC", fontSize: 12 }} />
-          <Line type="monotone" dataKey="sleep" stroke={cwOf("plum").petal} strokeWidth={2} dot={false} name="Sleep" />
-          <Line type="monotone" dataKey="mood" stroke={T.ink} strokeWidth={2} dot={false} name="Mood" />
-          <Line type="monotone" dataKey="energy" stroke={T.gold} strokeWidth={2} dot={false} name="Energy" />
+          <Line isAnimationActive={false} type="monotone" dataKey="sleep" stroke={cwOf("plum").petal} strokeWidth={2} dot={false} name="Sleep" />
+          <Line isAnimationActive={false} type="monotone" dataKey="mood" stroke={T.ink} strokeWidth={2} dot={false} name="Mood" />
+          <Line isAnimationActive={false} type="monotone" dataKey="energy" stroke={T.gold} strokeWidth={2} dot={false} name="Energy" />
         </LineChart>
       </ResponsiveContainer>
       <div style={{ display: "flex", gap: 12, justifyContent: "center", marginTop: 4 }}>
@@ -626,7 +577,7 @@ function SkinHairLens({ onOpen, triggerRef }) {
   return (
     <div>
       <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.muted, lineHeight: 1.55, margin: "0 0 12px" }}>A dedicated tracker for phase-by-phase breakouts, shedding patterns and more.</p>
-      <button ref={triggerRef} onClick={onOpen} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
+      <button ref={triggerRef} data-pulse-trigger="tracker" onClick={event => onOpen(event, "/SkinHairLegacy")} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
     </div>
   );
 }

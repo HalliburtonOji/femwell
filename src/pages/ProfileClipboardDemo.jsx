@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useNavigate, Link, useLocation, useNavigationType } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
+import { daysSincePeriodStart } from "@/hooks/useCycleDay";
 import { base44 } from "@/api/base44Client";
 import { createPageUrl } from "@/utils";
 import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
@@ -68,10 +69,8 @@ const STAGE_LABEL = {
 
 function getCyclePhase(lastPeriodDate, cycleLen = 28, periodLen = 5) {
   if (!lastPeriodDate || !Number.isFinite(Number(cycleLen)) || Number(cycleLen) <= 0) return null;
-  const today = new Date();
-  const last = new Date(lastPeriodDate);
-  const diff = Math.floor((today - last) / (1000 * 60 * 60 * 24));
-  if (!Number.isFinite(diff) || diff < 0) return null;
+  const diff = daysSincePeriodStart(lastPeriodDate);
+  if (diff === null) return null;
   const cycleDay = (diff % cycleLen) + 1;
   let phase;
   if (cycleDay <= periodLen) phase = 'menstrual';
@@ -458,7 +457,10 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
     results.forEach((result, index) => {
       const [key, , apply] = sources[index];
       if (result.status === "fulfilled") apply(result.value);
-      else errors.push(key);
+      else {
+        if (key === "profile") setProfile(null);
+        errors.push(key);
+      }
     });
     setFailed(previous => [...previous.filter(key => !sources.some(([name]) => name === key)), ...errors]);
     setRetrying(false);
@@ -490,6 +492,12 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   };
 
   const refreshOnReturn = useRef(false);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    const invalidate = () => { if (!routeActive) refreshOnReturn.current = true; };
+    window.addEventListener("femwell:profile-updated", invalidate);
+    return () => window.removeEventListener("femwell:profile-updated", invalidate);
+  }, [routeActive]);
   useLayoutEffect(() => {
     if (routeActive) return;
     setNeedsVerification(true);
@@ -506,8 +514,15 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   useEffect(() => {
     if (!routeActive || !needsVerification || !user || loading) return;
     let active = true;
-    settingsAccount(ownerId).then(() => {
-      if (active) setNeedsVerification(false);
+    settingsAccount(ownerId).then(async () => {
+      if (!active) return;
+      if (refreshOnReturn.current) {
+        await read(user, ["profile", "preferences"]);
+        if (!active) return;
+        refreshOnReturn.current = false;
+        restoreFocus.current = true;
+      }
+      setNeedsVerification(false);
     }).catch(() => {
       if (active) {
         request.current++;
@@ -515,18 +530,17 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       }
     });
     return () => { active = false; };
-  }, [routeActive, needsVerification, ownerId, user, loading]);
+  }, [routeActive, needsVerification, ownerId, user, loading, read]);
 
   useEffect(() => {
-    if (!verifiedActive || !user || !refreshOnReturn.current) return;
-    refreshOnReturn.current = false;
-    read(user, ["profile", "preferences"]);
+    if (!verifiedActive || !user || !restoreFocus.current) return;
+    restoreFocus.current = false;
     if (navigation === "POP" && lastLink.current?.key === location.key) {
       const element = lastLink.current.element;
       requestAnimationFrame(() => element?.focus({ preventScroll: true }));
     }
     lastLink.current = null;
-  }, [verifiedActive, location.key, navigation, user, read]);
+  }, [verifiedActive, location.key, navigation, user]);
 
   const saveProfilePatch = async (patch, mirror = false) => {
     if (!profile || !user || writeLock.current || profile.user_id !== user.id) return false;

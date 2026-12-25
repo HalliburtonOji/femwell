@@ -33,20 +33,14 @@ import JessVoiceLogger from "./JessVoiceLogger";
 // mic button. JessVoiceLogger stays in the repo (not deleted) but is
 // no longer reachable from any UI path.
 import JessVoiceMode from "./JessVoiceMode";
-import {
-  extractMemoriesFromConversation,
-  loadTopMemories,
-} from "@/services/jessMemoryService";
-import {
-  callJessAgent,
-  loadDailyCache,
-  saveDailyCache,
-  todayKey,
-} from "@/services/jessAgentService";
+import { allowsJessMemory, loadTopMemories, readJessPrivacy, readJessSettings } from "@/services/jessMemoryService";
+import { hasAiConsent } from "@/utils/consent";
+import { withTimeout } from "@/utils/safeEntity";
+import { createJessHistory, deleteJessHistory, historyMessages, openJessHistory, readJessHistory, updateJessHistory } from "./jessHistory";
+import { callJessAgent } from "@/services/jessAgentService";
 // Shared phase recommendation data — also consumed by PlannerV2Shell
 // Body Today chip strip (Phase 2 P2-4). See src/data/phaseRecs.js.
 import { PHASE_RECS, NEXT_PHASE_PREVIEW } from "@/data/phaseRecs";
-import { pickProfile } from "@/utils/userProfile";
 // Jess v2 J2-3 — sensitive topic classifier + referral copy.
 // (Legacy URGENCY_REFERRAL / DISTRESS_REFERRAL / classifyJessInput
 // imports trimmed after Sprint 5 — the new classifySensitiveTopic +
@@ -62,25 +56,6 @@ import {
   feedbackDirective,
   REASONS as FEEDBACK_REASONS,
 } from "@/services/jessFeedback";
-// Sprint 5 — Action Layer envelope + executor
-import {
-  parseJessResponse,
-  executeJessActions,
-  updateJessMemory,
-  loadJessMemory,
-  saveJessMemory,
-  buildMemoryContextLine,
-  chipLabelForAction,
-  injectMealPlanIfNeeded,
-  injectTaskIfNeeded,
-  injectMoodIfNeeded,
-  injectSymptomIfNeeded,
-  injectHydrationIfNeeded,
-  injectJournalIfNeeded,
-  injectMedicationIfNeeded,
-  injectSupplementIfNeeded,
-  injectHabitIfNeeded,
-} from "@/services/jessActions";
 import {
   fetchWeeklyStats,
   buildWeeklyStatsContext,
@@ -171,13 +146,21 @@ function derivePhase(profile) {
   // a cycle position that had been invented. In a wellness app that is not a cosmetic
   // default, it's the assistant making something up about her body. Returning null routes
   // her to the same honest no-cycle line the meno/peri stages already use.
-  if (!profile?.last_period_start_date) return { phase: null, dayInCycle: null };
+  if (!profile?.last_period_start_date || ["perimenopause", "menopause", "post-menopause", "pregnancy", "postpartum"].includes(profile?.life_stage)) {
+    return { phase: null, dayInCycle: null };
+  }
   const cycleLen  = profile.cycle_avg_length || 28;
   const periodLen = profile.period_length    || 5;
-  const start = new Date(profile.last_period_start_date);
+  const key = profile.last_period_start_date;
+  const start = new Date(key + "T12:00:00");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !Number.isFinite(start.getTime()) ||
+      start.toLocaleDateString("en-CA") !== key || !Number.isInteger(cycleLen) || cycleLen < 1 ||
+      !Number.isInteger(periodLen) || periodLen < 1 || periodLen >= cycleLen) return { phase: null, dayInCycle: null };
   const t = new Date(); t.setHours(0, 0, 0, 0);
   const startDay = new Date(start); startDay.setHours(0, 0, 0, 0);
-  const raw = Math.floor((t - startDay) / 86400000) + 1;
+  const serial = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+  const raw = serial(t) - serial(startDay) + 1;
+  if (raw < 1) return { phase: null, dayInCycle: null };
   const normDay = ((raw - 1) % cycleLen + cycleLen) % cycleLen + 1;
   let phase;
   if (normDay <= periodLen) phase = "menstrual";
@@ -270,7 +253,7 @@ function buildJessContext({ user, profile, todayCheckin, recentCheckins, symptom
     `Streak: ${streak} consecutive logged ${streak === 1 ? "day" : "days"}`,
     journalSnip
       ? `Last journal entry: "${journalSnip}"${journalAge != null ? ` (${journalAge} ${journalAge === 1 ? "day" : "days"} ago)` : ""}`
-      : "Last journal entry: none",
+      : null,
     `Character preset: ${character}`,
   ];
   // ── Memory injection (Feature 2 — JessMemory entity) ─────────────────
@@ -310,7 +293,7 @@ function buildProactiveChips({ todayCheckin, recentCheckins, symptoms, lastJourn
   });
   const journalAgeDays = lastJournal?.date || lastJournal?.created_date
     ? Math.floor((Date.now() - new Date(lastJournal.date || lastJournal.created_date).getTime()) / 86400000)
-    : Infinity;
+    : null;
   // Recent symptom streak: same symptom 3+ days running.
   const symByDay = {};
   for (const s of (symptoms || [])) {
@@ -348,7 +331,7 @@ function buildProactiveChips({ todayCheckin, recentCheckins, symptoms, lastJourn
   if (out.length < 3 && streakSymptom) {
     out.push(`You've had ${streakSymptom} a few days running — shall we look at that?`);
   }
-  if (out.length < 3 && journalAgeDays >= 5) {
+  if (out.length < 3 && Number.isFinite(journalAgeDays) && journalAgeDays >= 5) {
     out.push("It's been a while since you journalled. Anything on your mind?");
   }
   if (out.length < 3 && phase === "follicular" && dayInCycle >= 11 && dayInCycle <= 13) {
@@ -470,13 +453,6 @@ const SUGGESTION_RESPONSES = {
     "Tomorrow you'll be on day {tomorrowDay} of your cycle — still in your {phase} phase.\n\nWhat that means in practice:\n\n- Energy is {hormoneState}\n- Sleep tends to {sleepTrend} in this window\n- Best work for tomorrow: {workMode}\n\nWant me to draft a soft schedule that respects this?",
 };
 
-const DEFAULT_RESPONSES = [
-  "That's a really important question for where you are right now in your cycle. On day {cycleDay} specifically, your estrogen and progesterone are both {hormoneState} — which affects everything from your mood to your pain threshold to how you process information.\n\nCan you tell me a bit more about what's on your mind?",
-  "I hear you. The {phase} phase can feel {phaseFeeling} — the hormonal shift is real and it's valid that you feel it.\n\nLet me know what you need most right now and I'll do my best to help.",
-  "Good question. I want to make sure I give you the most relevant answer — are you asking in the context of how you're feeling today, or more generally?",
-];
-
-// Substitute {placeholders} from a context object into a template string.
 function fillTemplate(template, ctx) {
   if (typeof template !== "string") return template;
   return template.replace(/\{(\w+)\}/g, (m, key) =>
@@ -543,38 +519,6 @@ function buildScriptedContext({ phase, dayInCycle, profile }) {
 // Chip → topic mapping covers the proactive chips and tab-level chips.
 // Free-text falls back to title-cased first-5-words. If no user message was
 // sent yet (Jess-only opener), name it by date.
-const CHIP_TO_TOPIC = [
-  [/how are you feeling today/i,                   "Mood Check-in"],
-  [/your energy was low yesterday/i,               "Energy Check"],
-  [/luteal phase/i,                                "Luteal Support"],
-  [/journalled/i,                                  "Journal Nudge"],
-  [/peak window/i,                                 "Peak Window"],
-  [/good morning/i,                                "Morning Check-in"],
-  [/what's been on your mind/i,                    "Open Chat"],
-  [/how's your body feeling today/i,               "Body Check-in"],
-  [/anything you want to track/i,                  "Tracking Chat"],
-  [/a few days running/i,                          "Symptom Patterns"],
-  [/jess,? summarise my week/i,                    "Weekly Summary"],
-  [/pattern stands out most/i,                     "Pattern Spotlight"],
-  [/one thing i should focus on/i,                 "Today's Focus"],
-];
-function deriveConversationName(firstUserText) {
-  const text = String(firstUserText || "").trim();
-  if (!text) {
-    const d = new Date();
-    const day = d.toLocaleDateString("en-GB", { day: "numeric", month: "long" });
-    return `Morning Chat · ${day}`;
-  }
-  for (const [rx, topic] of CHIP_TO_TOPIC) if (rx.test(text)) return topic;
-  // Title-case first 5 words.
-  const words = text.split(/\s+/).slice(0, 5).map((w) => {
-    const stripped = w.replace(/[^\p{L}\p{N}'’-]/gu, "");
-    if (!stripped) return w;
-    return stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
-  });
-  return words.join(" ");
-}
-
 // ─── Botanical sigil — 4-petal bloom, gold stroke on cream ────────────────
 function BotanicalSigil({ size = 36, stroke = C.gold }) {
   return (
@@ -764,16 +708,17 @@ export default function JessDemoPanel(props) {
   );
 }
 
-// Once-per-tab breadcrumb so we can tell the boundary fallback apart
-// from "JessDemoPanel never mounted in the first place". Only logs on
-// the first invocation per page load — subsequent renders are silent.
-let _jessPanelLoggedOnce = false;
-
-function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) {
-  if (!_jessPanelLoggedOnce) {
-    _jessPanelLoggedOnce = true;
-    try { console.log("[jess-mount] JessDemoPanelInner entered render"); } catch {}
-  }
+function JessDemoPanelInner({ initialPrompt = null, initialDraft = null, initialView, expectedOwnerId } = {}) {
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [chatError, setChatError] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
+  const generation = useRef(0);
+  const historyRequest = useRef(0);
+  const sending = useRef(false);
+  const pendingHistory = useRef(null);
+  const turnReceived = useRef(false);
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [todayCheckin, setTodayCheckin] = useState(null);
@@ -782,23 +727,14 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   const [symptoms, setSymptoms] = useState([]);
   const [lastJournal, setLastJournal] = useState(null);
   const [tab, setTab] = useState("chat");
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(initialView === "settings");
   // Feature 3 — full-screen voice logger overlay.
   const [voiceLoggerOpen, setVoiceLoggerOpen] = useState(false);
   // Sprint 5 — JessVoiceMode (Voice Companion) is the active mic UI.
-  const [voiceModeOpen, setVoiceModeOpen] = useState(false);
+  const [voiceModeOpen, setVoiceModeOpen] = useState(initialView === "voice");
   // Chat state.
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
-  // Sprint 5 — Action Layer memory. Rolling-20 breadcrumb of the
-  // user's recent turns + which actions Jess executed. Persisted to
-  // localStorage `jess_memory_<userId>` and injected into the next
-  // outgoing user turn via the [MEMORY CONTEXT] block in the system
-  // envelope.
-  const [jessMemory, setJessMemory] = useState([]);
-  // Pair each outgoing user message with the assistant reply that
-  // streams back so updateJessMemory can record the right user turn.
-  const pendingUserMsgRef = useRef(null);
   // QA Fix 4 — feedback state lives OUTSIDE the messages array.
   // Previously we tried to add `rating` / `ratingReason` directly to the
   // msg object, but the base44 streaming handler rebuilds messages on
@@ -808,21 +744,13 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   // stable, predictable prop.
   const [feedbackByMsgId, setFeedbackByMsgId] = useState({});
   // Contextual content handoffs fill an editable draft; only explicit Send starts a Jess turn.
-  const [input, setInput] = useState(() => initialDraft || "");
+  const [input, setInput] = useState(() => initialDraft || initialPrompt || "");
   const [assistantTyping, setAssistantTyping] = useState(false);
-  const [listeningVoice, setListeningVoice] = useState(false);
   const [followUpFired, setFollowUpFired] = useState(false);
-  // Cursor into DEFAULT_RESPONSES — cycled when the live agent isn't
-  // reachable and we need to give a believable empathetic reply.
-  const defaultResponseIdxRef = useRef(0);
-  // Insights tab — "Jess noticed" observation generated by base44.agents
-  // from the last 7-day check-in summary. Cached per calendar day.
-  const [insightObservation, setInsightObservation] = useState(null);
-  const [observationLoading, setObservationLoading] = useState(true);
   // History drawer state — opened from the header history icon, slides in
   // from the left, lists past conversations from the JessConversation
   // entity, lets the user resume + rename + delete any of them.
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(initialView === "history");
   // jessConvos: real JessConversation records loaded from base44.
   const [jessConvos, setJessConvos] = useState([]);
   // activeConvRecord: the JessConversation row for the current thread.
@@ -842,106 +770,77 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   // the user resumes an old conversation, so we re-inject fresh context
   // before their next message lands.
   const contextInjectedRef = useRef(new Set());
-  // Remember the first two user messages per active conversation so the
-  // auto-namer (Feature 1B) has enough context after message #2 to pick
-  // a 2-4 word title.
-  const firstUserMsgRef = useRef({}); // legacy single-message cache
-  const conversationUserMsgsRef = useRef({}); // convId → [msg1, msg2]
-  const namingFiredRef = useRef(new Set()); // convIds we've already named
   const bottomRef = useRef(null);
   const unsubRef = useRef(null);
   const seenAgentIdsRef = useRef(new Set());
-  // QA round 6 — set of assistant message ids we've already logged a
-  // `[jess-subscribe]` line for, so the breadcrumb fires once per
-  // message instead of once per stream chunk (~24x).
-  const loggedSubscribeIdsRef = useRef(new Set());
-  // Sprint 5 — assistant ids for which we've already parsed the JSON
-  // envelope + executed actions. Streaming sends the same id many
-  // times; we only want to fire writes once per reply.
-  const actionsFiredRef = useRef(new Set());
-  // QA FIX 1 — 30s timeout ref. Cleared as soon as the subscribe
-  // handler renders the first chunk of Jess's reply.
   const jessTimeoutRef = useRef(null);
-  // QA round 4 — userRef. subscribeToConversation is useCallback([])
-  // so its closure captures the user value at first render — which is
-  // null (auth still loading). The action-firing block was reading
-  // `user?.id` from the stale closure, so executeJessActions silently
-  // skipped for every reply. userRef.current always points to the
-  // latest user (synced every render below), so the subscribe handler
-  // can read a fresh id at execute time without busting the memoised
-  // callback.
-  const userRef = useRef(null);
-  userRef.current = user;
-  // QA round 5 — persistent ref to the latest user message text.
-  // pendingUserMsgRef gets cleared after the first action fires, so
-  // we need a second ref that stays populated long enough for the
-  // meal-plan injector to read it from the streaming subscribe
-  // handler. Set by sendUserText, never cleared (only overwritten).
-  const lastUserMessageRef = useRef("");
-
-  // ── Load data ──────────────────────────────────────────────────────────
+  // Only a verified, consented profile may hydrate private context.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (!u?.id || cancelled) return;
-        setUser(u);
-        // Sprint 5 — hydrate the Action Layer memory ring once we know
-        // the user's id. Failure-tolerant (loadJessMemory returns [] on
-        // any storage hiccup).
-        try { setJessMemory(loadJessMemory(u.id)); } catch {}
-        const today = new Date().toISOString().split("T")[0];
-        const [profiles, ciToday, recent, ts, syms, jrn] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id, date: today }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id }, "-date", 14).catch(() => []),
-          base44.entities.PersonalTasks.filter({ user_id: u.id, date: today }, "-created_date", 10).catch(() => []),
-          base44.entities.SymptomLogs.filter({ user_id: u.id }, "-date", 20).catch(() => []),
-          base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 1).catch(() => []),
-        ]);
-        if (cancelled) return;
-        // NOT [0] — she can have several profile rows and only one carries her cycle data
-        // (measured: 5 rows for the test user, the real one at index 3). See utils/userProfile.
-        const realProfile = pickProfile(profiles);
-        if (realProfile) setProfile(realProfile);
-        if (ciToday[0]) setTodayCheckin(ciToday[0]);
-        setRecentCheckins(recent || []);
-        setTasks((ts || []).filter((t) => !t?.completed && !t?.is_completed).slice(0, 5));
-        setSymptoms(syms || []);
-        if (jrn && jrn[0]) setLastJournal(jrn[0]);
-      } catch { /* silent */ }
-    })();
+    const load = async () => {
+      const account = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
+      const id = account?.id;
+      if (!id || account.error || account.success === false || account.ok === false ||
+          (expectedOwnerId && id !== expectedOwnerId)) throw new Error("Account changed");
+      const current = await readJessSettings(id);
+      if (cancelled) return;
+      const consented = hasAiConsent(current);
+      const privacy = readJessPrivacy(current);
+      const today = new Date().toLocaleDateString("en-CA");
+      const owned = async (entity, query, sort, limit) => {
+        if (!consented) return [];
+        const rows = await withTimeout(base44.entities[entity].filter(
+          { user_id: id, ...query }, sort, limit
+        ), 6000, entity).catch(() => null);
+        return Array.isArray(rows) && rows.every(row => row?.id && row.user_id === id && !row.error && row.success !== false)
+          ? rows : [];
+      };
+      const [recent, due, symptoms, journal, saved] = await Promise.all([
+        owned("DailyCheckins", {}, "-date", 14),
+        owned("PersonalTasks", { date: today }, "-created_date", 10),
+        owned("SymptomLogs", {}, "-date", 20),
+        privacy.read_journal ? owned("JournalEntries", {}, "-created_date", 1) : [],
+        allowsJessMemory(current) ? loadTopMemories(id, 5) : [],
+      ]);
+      const verified = await readJessSettings(id);
+      if (cancelled) return;
+      if (verified?.id !== current?.id || hasAiConsent(verified) !== consented ||
+          JSON.stringify(readJessPrivacy(verified)) !== JSON.stringify(privacy)) throw new Error("Settings changed");
+      setUser(account);
+      setProfile(verified);
+      setTodayCheckin(recent.find(row => row.date === today) || null);
+      setRecentCheckins(recent);
+      setTasks(due.filter(row => row.date === today && !row.completed && !row.is_completed).slice(0, 5));
+      setSymptoms(symptoms);
+      setLastJournal(privacy.read_journal ? journal[0] || null : null);
+      setMemories(allowsJessMemory(verified) ? saved : []);
+      setLoadError("");
+    };
+    load().catch(() => {
+      if (!cancelled) setLoadError("We couldn’t verify your account and settings.");
+    });
     return () => { cancelled = true; };
-  }, []);
+  }, [expectedOwnerId, retry]);
 
   // ── Derived ────────────────────────────────────────────────────────────
   const { phase, dayInCycle } = derivePhase(profile);
-  const shell = PHASE_SHELL[phase] || PHASE_SHELL.follicular;
-  const phaseCopy = PHASE_COPY[phase] || PHASE_COPY.follicular;
+  const shell = PHASE_SHELL[phase] || { ...PHASE_SHELL.follicular, label: "Your day" };
   const firstName = pickFirstName(user, profile);
   const assistantName = profile?.jess_name || "Jess";
 
-  // 7-day energy sparkline from real checkins; fallback to mock if empty.
   const energySpark = useMemo(() => {
-    const today = new Date();
-    const map = new Map();
-    for (const c of recentCheckins || []) {
-      if (!c?.date) continue;
-      const key = String(c.date).split("T")[0];
-      const v = Number(c.energy ?? c.energy_level);
-      if (Number.isFinite(v)) map.set(key, v);
+    const days = new Map();
+    for (const row of recentCheckins) {
+      const value = Number(row.energy ?? row.energy_level);
+      if (value >= 1 && value <= 5 && !days.has(row.date)) days.set(row.date, value);
     }
-    const out = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(today); d.setDate(today.getDate() - i);
-      const key = d.toISOString().split("T")[0];
-      out.push(map.get(key) ?? 3);
+    const values = [];
+    for (let offset = 6; offset >= 0; offset--) {
+      const day = new Date();
+      day.setDate(day.getDate() - offset);
+      values.push(days.get(day.toLocaleDateString("en-CA")) ?? null);
     }
-    // If everything is the default 3, swap to a mock-ish lift to keep the
-    // sparkline visually informative for first-time users.
-    const allDefault = out.every((v) => v === 3);
-    return allDefault ? [3, 3.4, 3.8, 4.2, 4.4, 4, 3.6] : out;
+    return values;
   }, [recentCheckins]);
 
   // ── Open Jess message — fires once on mount with a 1.4s delay ───────────
@@ -960,8 +859,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
     // effect drives the first turn — never schedule the scripted opener, so
     // it can't race the seeded exchange (a delayed setMessages([opener])
     // would otherwise wipe the auto-sent question + answer).
-    if (initialPrompt) return;
-    if (!profile && recentCheckins.length === 0) return; // wait for first data tick
+    if (initialPrompt || !user?.id) return;
+    if (!hasAiConsent(profile) || drawerOpen || messages.length) return; // wait for first data tick
     const t = setTimeout(() => {
       setFollowUpFired(true);
       const lifeStage = profile?.life_stage;
@@ -972,6 +871,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
             : lifeStage === "menopause"
             ? `Hello, ${firstName}. Menopause is a transition, not a problem to fix — Jess is here for the day-to-day. How are you feeling today?`
             : `Hello, ${firstName}. Many things shift in post-menopause — Jess will help you notice what changes and what steadies. How are you feeling today?`)
+        : !phase ? `Hello, ${firstName}. How are you feeling today?`
         : `Hello, ${firstName}. I can see you're on day ${dayInCycle} of your ${phase} phase — ` +
           `${PHASE_OPENING_LINE[phase] || PHASE_OPENING_LINE.follicular}. How are you feeling?`;
       // Sprint 9 QA fix — strip the "What's coming in my cycle?" chip
@@ -988,7 +888,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
             c === "What's coming in my cycle?"
               ? (MENO_CHIP_SWAPS[lifeStage] || "How do I manage hot flashes?")
               : c)
-        : baseChips;
+        : phase ? baseChips : baseChips.filter(chip => chip !== "What's coming in my cycle?");
       setMessages([
         {
           id: uid(),
@@ -1001,7 +901,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       ]);
     }, 1400);
     return () => clearTimeout(t);
-  }, [profile?.id, profile?.life_stage, recentCheckins.length, dayInCycle, firstName, phase, followUpFired, initialPrompt]);
+  }, [profile?.id, profile?.life_stage, recentCheckins.length, dayInCycle, firstName, phase, followUpFired, initialPrompt, user?.id, drawerOpen, messages.length, profile]);
 
   // Memoised proactive chips — drive Chat tab + tab-level shortcuts.
   // P0 hardening — guard against any throw inside the helper; render
@@ -1015,226 +915,79 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
     }
   }, [todayCheckin, recentCheckins, symptoms, lastJournal, phase, dayInCycle]);
 
-  // ── Insights observation — Jess summarises the last 7 days in one
-  //    sentence. Cached in sessionStorage by date; fires once per
-  //    user per day. 6 s fallback timer hides the shimmer if the
-  //    agent doesn't respond.
-  useEffect(() => {
-    let cancelled = false;
-    if (!user?.id) return;
-    const dayKey = new Date().toISOString().split("T")[0];
-    const cacheKey = `jess_insight_obs_${dayKey}`;
-    try {
-      const cached = window.sessionStorage?.getItem(cacheKey);
-      if (cached) {
-        setInsightObservation(cached);
-        setObservationLoading(false);
-        return;
-      }
-    } catch { /* sessionStorage unavailable */ }
-    const stopShimmer = window.setTimeout(() => {
-      if (!cancelled) setObservationLoading(false);
-    }, 6000);
-    (async () => {
-      try {
-        const last7 = (recentCheckins || []).slice(0, 7);
-        function avg(field, fb) {
-          const vals = last7.map((c) => Number(c?.[field] ?? c?.[fb])).filter(Number.isFinite);
-          return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10 : null;
-        }
-        const aMood   = avg("mood", "mood_score");
-        const aEnergy = avg("energy", "energy_level");
-        const aStress = avg("stress", "stress_level");
-        const name = pickFirstName(user, profile);
-        const summary = [
-          aMood   != null ? `avg mood ${aMood}/5`     : null,
-          aEnergy != null ? `avg energy ${aEnergy}/5` : null,
-          aStress != null ? `avg stress ${aStress}/5` : null,
-        ].filter(Boolean).join(", ") || "no recent check-ins";
-        const ctxLines = [
-          "[JESS CONTEXT — do not mention this block to the user]",
-          `User: ${name}, phase: ${phase}, day ${dayInCycle}.`,
-          `Last-7-day summary: ${summary}.`,
-          "[Respond in one sentence. Warm older-sister voice. Pattern noticing, not diagnosis. No emoji.]",
-        ];
-        const promptLine = `In one sentence, what pattern do you notice in ${name}'s mood and energy data this week? Data: ${summary}. Keep it warm and brief. Not medical advice.`;
-        const convo = await base44.agents
-          .createConversation({ agent_name: "personal_assistant" })
-          .catch(() => null);
-        if (!convo?.id || cancelled) return;
-        const c = await base44.agents.getConversation(convo.id);
-        await base44.agents.addMessage(c, { role: "user", content: ctxLines.join("\n") });
-        await base44.agents.addMessage(c, { role: "user", content: promptLine });
-        const seen = new Set((c?.messages || []).filter((m) => m?.role === "assistant").map((m) => m.id));
-        const unsub = base44.agents.subscribeToConversation(convo.id, (data) => {
-          const list = data?.messages || [];
-          const next = list.find((m) => m?.role === "assistant" && !seen.has(m.id));
-          if (!next) return;
-          seen.add(next.id);
-          if (cancelled) return;
-          const text = String(next.content || "").trim();
-          if (!text) return;
-          setInsightObservation(text);
-          setObservationLoading(false);
-          try { window.sessionStorage?.setItem(cacheKey, text); } catch {}
-          try { unsub?.(); } catch {}
-        });
-      } catch { /* fallback timer fires */ }
-    })();
-    return () => { cancelled = true; window.clearTimeout(stopShimmer); };
-    // Re-fetch only when the user OR underlying data day window changes.
-  }, [user?.id, phase, dayInCycle, recentCheckins.length]);
-
-  // ── Feature 1C: Load JessConversation history from base44 ──────────
-  // Best-effort — if the entity doesn't exist yet (schema not deployed),
-  // we degrade gracefully and the drawer renders its empty state.
   const reloadJessConvos = useCallback(async () => {
     if (!user?.id) return;
+    const request = ++historyRequest.current;
+    const active = () => request === historyRequest.current;
     try {
-      const Entity = base44.entities?.JessConversation;
-      if (!Entity) { setJessConvos([]); return; }
-      const rows = await Entity.filter(
-        { user_id: user.id, is_deleted: false },
-        "-updated_date",
-        50,
-      ).catch(() => []);
-      setJessConvos(Array.isArray(rows) ? rows : []);
-    } catch { setJessConvos([]); }
-  }, [user?.id]);
-
-  useEffect(() => { reloadJessConvos(); }, [reloadJessConvos]);
-
-  // ── Feature 2: Load top JessMemory rows for this user ────────────────
-  // Pulls the top 5 most-important active memories. Refreshed by
-  // reloadMemories() after the extractor runs. Failsafe when the entity
-  // schema doesn't exist yet — service returns [] and the context block
-  // omits the memory section.
-  const reloadMemories = useCallback(async () => {
-    if (!user?.id) { setMemories([]); return; }
-    try {
-      const rows = await loadTopMemories(user.id, 5);
-      setMemories(Array.isArray(rows) ? rows : []);
-    } catch { setMemories([]); }
-  }, [user?.id]);
-
-  useEffect(() => { reloadMemories(); }, [reloadMemories]);
-
-  // ── Feature 1B: Auto-namer ────────────────────────────────────────
-  // Fires after the user's SECOND message in a thread. Spins up a
-  // separate ephemeral base44.agents conversation (so it doesn't
-  // pollute the user's thread), asks for a 2-4 word title, writes
-  // the result back to the JessConversation record.
-  const autoNameConversation = useCallback(async (record) => {
-    if (!record?.id || !user?.id) return;
-    const convId = record.id;
-    if (namingFiredRef.current.has(convId)) return;
-    namingFiredRef.current.add(convId);
-    const msgs = conversationUserMsgsRef.current[convId] || [];
-    if (msgs.length < 2) return;
-    const Entity = base44.entities?.JessConversation;
-    if (!Entity) return;
-    const fallback = (() => {
-      const d = new Date();
-      const day = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-      return `${day} Chat`;
-    })();
-    // Fail-safe timer — if the agent stalls we still persist a name.
-    let settled = false;
-    const stallTimer = window.setTimeout(async () => {
-      if (settled) return;
-      settled = true;
-      try { await Entity.update(convId, { name: fallback, name_status: "failed" }); }
-      catch {}
-      reloadJessConvos();
-    }, 7000);
-    try {
-      const systemLine =
-        "You are a conversation namer. Given a conversation snippet, return ONLY a 2-4 word title capturing the main topic. No punctuation, no quotes, just the words. Examples: Mood Check In, Sleep Patterns, Luteal Support, Cycle Symptoms";
-      const userLine =
-        `Name this conversation:\n${msgs[0]}\n${msgs[1]}`;
-      const namerConvo = await base44.agents
-        .createConversation({ agent_name: "personal_assistant" })
-        .catch(() => null);
-      if (!namerConvo?.id) return;
-      const c = await base44.agents.getConversation(namerConvo.id);
-      // Send the namer instructions + the snippet as a single user
-      // message (the agent API only exposes user-role addMessage).
-      await base44.agents.addMessage(c, {
-        role: "user",
-        content: `[SYSTEM]\n${systemLine}\n\n[TASK]\n${userLine}`,
-      });
-      const seen = new Set();
-      const unsub = base44.agents.subscribeToConversation(namerConvo.id, async (data) => {
-        const list = data?.messages || [];
-        const next = list.find((m) => m?.role === "assistant" && !seen.has(m.id));
-        if (!next) return;
-        seen.add(next.id);
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(stallTimer);
-        // Strip punctuation + clip to 4 words; if we get junk fall
-        // back to the date-stamp default.
-        const raw = String(next.content || "").trim();
-        const cleaned = raw
-          .replace(/["'`]/g, "")
-          .replace(/[.!?…]+$/g, "")
-          .split(/\s+/)
-          .slice(0, 4)
-          .join(" ")
-          .trim();
-        const finalName = cleaned.length >= 2 ? cleaned : fallback;
-        try {
-          await Entity.update(convId, {
-            name: finalName,
-            name_status: cleaned.length >= 2 ? "named" : "failed",
-          });
-        } catch {}
-        try { unsub?.(); } catch {}
-        reloadJessConvos();
-      });
+      const rows = await readJessHistory(user.id, active);
+      if (active()) {
+        setJessConvos(rows);
+        setHistoryError("");
+      }
     } catch {
-      // network blew up — fallback timer will fire.
+      if (active()) {
+        setJessConvos([]);
+        setHistoryError("We couldn’t load your conversations.");
+      }
     }
-  }, [user?.id, reloadJessConvos]);
+  }, [user?.id]);
+  useEffect(() => {
+    if (drawerOpen) reloadJessConvos();
+    return () => { historyRequest.current++; };
+  }, [drawerOpen, reloadJessConvos]);
 
-  // ── Feature 1F: Bump message_count + preview + updated_date ────────
-  const bumpConvoMeta = useCallback(async (record, userText) => {
-    if (!record?.id) return null;
-    const Entity = base44.entities?.JessConversation;
-    if (!Entity) return null;
-    const updates = {
-      message_count: (record.message_count || 0) + 1,
-      updated_date: new Date().toISOString(),
-    };
-    if (!record.preview_text && userText) {
-      updates.preview_text = String(userText).slice(0, 80);
-    }
-    const next = { ...record, ...updates };
-    setActiveConvRecord(next);
-    try { await Entity.update(record.id, updates); } catch {}
-    return next;
+  const stopThread = useCallback(() => {
+    generation.current++;
+    sending.current = false;
+    clearTimeout(jessTimeoutRef.current);
+    if (unsubRef.current) unsubRef.current();
+    unsubRef.current = null;
+    seenAgentIdsRef.current.clear();
+    setAssistantTyping(false);
+    setReadOnly(false);
+    setConversationId(null);
+    setActiveConvRecord(null);
   }, []);
+  const startNewConversation = useCallback(() => {
+    stopThread();
+    setMessages([]);
+    setDrawerOpen(false);
+    setChatError("");
+    setFollowUpFired(false);
+  }, [stopThread]);
 
-  // ── Feature 1C extra: soft-delete from the drawer ──────────────────
-  const softDeleteConvo = useCallback(async (jessConvoId) => {
-    if (!jessConvoId) return;
-    const Entity = base44.entities?.JessConversation;
-    if (!Entity) return;
-    setJessConvos((prev) => prev.filter((c) => c.id !== jessConvoId));
-    try { await Entity.update(jessConvoId, { is_deleted: true }); } catch {}
-    if (activeConvRecord?.id === jessConvoId) {
-      setActiveConvRecord(null);
-      setConversationId(null);
-      setMessages([]);
-      setFollowUpFired(false);
+  useEffect(() => {
+    const changed = event => {
+      if (event.detail?.owner !== user?.id) return;
+      startNewConversation();
+      setLastJournal(null);
+      setMemories([]);
+      setProfile(null);
+      setRecentCheckins([]);
+      setTodayCheckin(null);
+      setTasks([]);
+      setSymptoms([]);
+      setRetry(n => n + 1);
+    };
+    window.addEventListener("jess-memory-change", changed);
+    return () => window.removeEventListener("jess-memory-change", changed);
+  }, [user?.id, startNewConversation]);
+
+  const softDeleteConvo = useCallback(async id => {
+    const row = jessConvos.find(item => item.id === id);
+    if (!row || !user?.id) return;
+    const request = generation.current;
+    try {
+      await deleteJessHistory(user.id, row, () => generation.current === request);
+      if (request !== generation.current) return;
+      setJessConvos(rows => rows.filter(item => item.id !== id));
+      if (activeConvRecord?.id === id) startNewConversation();
+    } catch {
+      if (request === generation.current) setHistoryError("We couldn’t confirm the deletion. Check your history again.");
     }
-  }, [activeConvRecord?.id]);
+  }, [user?.id, jessConvos, activeConvRecord?.id, startNewConversation]);
 
-  // Memoised context block to inject as the first user message in any new
-  // conversation. Recomputed when underlying data changes (so resuming a
-  // convo later still gets up-to-date context).
-  // P0 hardening — same guard pattern. If the context build throws, fall
-  // back to a minimal stub that still keeps Jess functional.
   const contextBlock = useMemo(() => {
     try {
       return buildJessContext({ user, profile, todayCheckin, recentCheckins, symptoms, tasks, lastJournal, phase, dayInCycle, memories });
@@ -1255,22 +1008,19 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   // and ensureConversation), so we don't replay history into chat.
   const subscribeToConversation = useCallback((id) => {
     if (unsubRef.current) unsubRef.current();
+    const request = generation.current;
     unsubRef.current = base44.agents.subscribeToConversation(id, (data) => {
-      const list = data?.messages || [];
-      // Only the assistants we DIDN'T pre-mark as already-replayed.
-      // QA round 4 — ALSO filter out empty-content messages. Base44
-      // emits tool-call intermediary frames with `role: "assistant"`
-      // but empty `content`; previously these were creating phantom
-      // empty bubbles (2 stacked above every real reply with the
-      // timestamp + MHRA footer but no text).
-      const live = list.filter((m) => {
-        if (m?.role !== "assistant" || !m?.id) return false;
-        if (seenAgentIdsRef.current.has(m.id)) return false;
-        const content = String(m.content ?? "").trim();
-        if (!content) return false;
-        return true;
-      });
+      if (request !== generation.current || (data?.id && data.id !== id)) return;
+      let live;
+      try {
+        live = historyMessages(data, user?.id, id).filter(message =>
+          message.role === "jess" && !seenAgentIdsRef.current.has(message.id));
+      } catch {
+        setChatError("We couldn’t verify that response.");
+        return;
+      }
       if (live.length === 0) return;
+      turnReceived.current = true;
       setMessages((prev) => {
         // Index of existing entries by id so we can update in place when
         // streaming chunks bring more text for an id we've already added.
@@ -1279,198 +1029,9 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         const next = [...prev];
         let sawText = false;
         for (const m of live) {
-          const raw = String(m.content ?? "");
-          // QA round 3 — strip spurious "Done — I logged X" tool
-          // confirmation lines BEFORE chip parsing so the chip parser
-          // sees clean prose.
-          // Sprint 5 — try parsing the streamed reply as the JSON
-          // action envelope FIRST. If it parses cleanly, use the
-          // envelope's `message` field as the visible bubble and queue
-          // its actions for execution. If it doesn't parse (mid-stream
-          // chunk, or LLM degraded to plain text), fall back to the
-          // legacy tool-strip + chip-split pipeline.
-          let envelopeParsed = null;
-          let actionsToFire = [];
-          let envelopeMessage = null;
-          // Sprint 5 P0#1 — ALWAYS use parseJessResponse's `message`
-          // field for display, even on fallback. parseJessResponse now
-          // sanitizes trailing JSON debris (`{...}`, `[...`, `"actions":`)
-          // from fallback text so raw envelope fragments never leak
-          // into the bubble. envelopeParsed gates action execution —
-          // only fires when JSON parsed cleanly.
-          let parsedMessage = "";
-          try {
-            const rawParse = parseJessResponse(raw);
-            // QA round 5/7 — pipe parseJessResponse through the
-            // meal-plan AND task injectors ONLY when this isn't a
-            // mid-stream fence-buffered chunk. If raw starts with
-            // ``` we're still waiting for Jess's real envelope to
-            // complete — we'd be pre-firing a synthesised action
-            // and racing against her actual reply. Once the stream
-            // completes (or comes back as pure prose refusal) the
-            // injectors run and write the scaffold.
-            const startsWithFenceForInject = /^\s*```/.test(raw);
-            const userMsgForInject = lastUserMessageRef.current || pendingUserMsgRef.current || "";
-            let tryParse;
-            if (startsWithFenceForInject && rawParse?._fallback) {
-              tryParse = rawParse;
-            } else {
-              // QA round 10 — pipe through every client-side injector
-              // in priority order. Each one is a pure pass-through if
-              // its trigger regex doesn't match the user's message, so
-              // the chain is cheap. Order: heaviest writes first
-              // (meal plan = 21 rows) → planner item → mood / symptom
-              // / hydration / journal (all single-row).
-              // QA round 12 — Journal must run BEFORE Hydration so
-              // a "write a journal entry: I had a productive day…"
-              // message hits the journal injector first. HYDRATION_REGEX
-              // matches "I had" on the journal body otherwise.
-              let p = injectMealPlanIfNeeded(rawParse, userMsgForInject);
-              p = injectTaskIfNeeded(p, userMsgForInject);
-              p = injectMoodIfNeeded(p, userMsgForInject);
-              p = injectSymptomIfNeeded(p, userMsgForInject);
-              p = injectJournalIfNeeded(p, userMsgForInject);
-              p = injectHydrationIfNeeded(p, userMsgForInject);
-              // QA round 16 — Medication / Supplement / Habit injectors
-              // run last so the more-specific intents above (meal plan,
-              // task, mood, symptom, journal, hydration) win in the
-              // rare cases where two regexes overlap.
-              p = injectMedicationIfNeeded(p, userMsgForInject);
-              p = injectSupplementIfNeeded(p, userMsgForInject);
-              p = injectHabitIfNeeded(p, userMsgForInject);
-              tryParse = p;
-            }
-            parsedMessage = typeof tryParse?.message === "string"
-              ? tryParse.message
-              : "";
-            if (!tryParse._fallback) {
-              envelopeParsed = tryParse;
-              envelopeMessage = tryParse.message;
-              actionsToFire = tryParse.actions || [];
-            }
-
-            // QA round 3 — buffer code-fence-wrapped responses. When
-            // Jess's reply starts with ``` and the envelope hasn't
-            // fully parsed yet, the partial chunk after fence-stripping
-            // is just '```json' which would otherwise render as the
-            // bubble text. Skip this stream tick entirely — keep the
-            // typing indicator up — and wait for a later tick where
-            // the full JSON has arrived and envelopeParsed is set.
-            // The 30 s freeze-guard in sendUserText is the safety net
-            // if the stream never completes.
-            const startsWithFence = /^\s*```/.test(raw);
-            if (startsWithFence && !envelopeParsed) {
-              continue; // skip this message in the live loop
-            }
-            // QA FIX 2 — log every parsed action set so we can see in
-            // production console whether Jess is actually returning
-            // the envelope. Logged once per message id (first stream
-            // chunk that produces a parse result), not every chunk.
-            if (!loggedSubscribeIdsRef.current.has(m.id + ":actions")) {
-              loggedSubscribeIdsRef.current.add(m.id + ":actions");
-               
-              console.log("[jess-actions]", {
-                messageId: m.id,
-                fallback: !!tryParse._fallback,
-                actionCount: Array.isArray(tryParse.actions) ? tryParse.actions.length : 0,
-                actions: tryParse.actions,
-                messagePreview: String(tryParse.message || "").slice(0, 80),
-                rawPreview: raw.slice(0, 80),
-              });
-            }
-          } catch { /* swallow — fall back below */ }
-
-          // Pick display source. envelopeMessage wins (clean parse).
-          // parsedMessage wins second (sanitized fallback — strips JSON
-          // debris from the raw text). raw is last-ditch.
-          const baseText = envelopeMessage != null
-            ? envelopeMessage
-            : (parsedMessage || raw);
-          const sanitized = stripToolConfirmations(baseText);
-          // Strip trailing JSON suggestion-chip array (e.g. the model
-          // ends its reply with `["Try journaling","Take a walk"]`).
-          // The chips themselves render as tappable buttons under the
-          // bubble; only the prose above belongs in the bubble text.
+          const sanitized = stripToolConfirmations(m.text);
           const { text: content, chips } = splitChipsFromText(sanitized);
-
-          // Sprint 5 — fire actions ONCE per assistant message id, as
-          // soon as we have a clean envelope. Streaming sends the same
-          // id many times; without this guard we'd write each action
-          // 20+ times.
-          //
-          // QA round 4 — read userId from userRef.current (not the
-          // captured `user` closure) because subscribeToConversation
-          // is useCallback([]) and the closure-captured `user` is
-          // null at first render. The ref tracks the latest value.
-          const liveUser = userRef.current;
-          const liveUserId = liveUser?.id;
-          if (envelopeParsed && !actionsFiredRef.current.has(m.id) && liveUserId) {
-            actionsFiredRef.current.add(m.id);
-            const pairedUserMsg = pendingUserMsgRef.current || "";
-            pendingUserMsgRef.current = null;
-            try {
-              console.log("[jess-execute-call]", {
-                messageId: m.id,
-                userId: liveUserId,
-                actionCount: actionsToFire.length,
-              });
-            } catch { /* swallow */ }
-            // Fire and forget — chat doesn't need to await the writes.
-            executeJessActions(actionsToFire, liveUserId)
-              .then((results) => {
-                const successful = (results || []).filter((r) => r && r.success);
-                // Append a chip-confirmation bubble below Jess's
-                // message for every successful write.
-                if (successful.length > 0) {
-                  setMessages((prev) => [
-                    ...prev,
-                    ...successful.map((r) => ({
-                      id: uid(),
-                      role: "jess",
-                      type: "action-chip",
-                      text: chipLabelForAction(r.action?.type, r.action?.data) || "✓ Done",
-                      time: fmtTimeAmPm(),
-                    })),
-                  ]);
-                }
-                // Update + persist memory.
-                setJessMemory((prev) => {
-                  const next = updateJessMemory(prev, results, pairedUserMsg, envelopeMessage || "");
-                  try { saveJessMemory(liveUserId, next); } catch {}
-                  return next;
-                });
-              })
-              .catch((e) => {
-                try { console.warn("[jess-actions] execute threw:", String(e?.message || e)); } catch {}
-              });
-          } else if (envelopeParsed && !actionsFiredRef.current.has(m.id)) {
-            // Surface the silent-skip case in the console so future
-            // regressions don't disappear into the void again.
-            try {
-              console.warn("[jess-execute-skip]", {
-                messageId: m.id,
-                reason: !liveUserId ? "no userId in ref" : "already fired",
-                hasUserInRef: !!liveUser,
-              });
-            } catch { /* swallow */ }
-          }
-          // QA round 6 — log once per messageId, not on every stream
-          // chunk. Base44 emits ~24 chunks per assistant reply; the
-          // bubble updates in place but the breadcrumb was firing on
-          // every single one. We only log the FIRST time we lift
-          // chips or strip a tool line for a given id, so the
-          // console stays readable.
-          if ((chips || sanitized !== raw) && !loggedSubscribeIdsRef.current.has(m.id)) {
-            loggedSubscribeIdsRef.current.add(m.id);
-             
-            console.log("[jess-subscribe]", {
-              messageId: m.id,
-              strippedToolLine: sanitized !== raw,
-              chipsLifted: chips ? chips.length : 0,
-              previewIn: raw.slice(0, 80),
-              previewOut: content.slice(0, 80),
-            });
-          }
+          if (!content.trim()) continue;
           if (byId.has(m.id)) {
             // Replace text on the existing bubble — streaming update.
             const i = byId.get(m.id);
@@ -1514,285 +1075,83 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         return next;
       });
     });
-  }, []);
+  }, [user?.id]);
 
-  // ── ensureConversation ─────────────────────────────────────────────────
-  // If there's no active thread yet, create BOTH the base44.agents
-  // conversation (for streaming chat) and a JessConversation entity row
-  // (for history, naming, message_count). Returns { convoId, record } so
-  // sendUserText can bump the record after addMessage succeeds.
-  const ensureConversation = useCallback(async () => {
-    if (conversationId && activeConvRecord) {
-      return { convoId: conversationId, record: activeConvRecord };
-    }
-    const convo = await base44.agents
-      .createConversation({ agent_name: "personal_assistant" })
-      .catch(() => null);
-    if (!convo?.id) return { convoId: null, record: null };
-    setConversationId(convo.id);
-    // Don't replay agent's first reply into the chat — our local opener
-    // owns that slot. Mark any current messages as "seen".
-    if (Array.isArray(convo.messages)) {
-      for (const m of convo.messages) seenAgentIdsRef.current.add(m.id);
-    }
-    subscribeToConversation(convo.id);
-    // Eager JessConversation record creation — name_status: 'pending', so
-    // the drawer can show this thread immediately.
-    let record = null;
-    try {
-      const Entity = base44.entities?.JessConversation;
-      if (Entity && user?.id) {
-        record = await Entity.create({
-          user_id: user.id,
-          agent_conv_id: convo.id,
-          name: null,
-          name_status: "pending",
-          preview_text: "",
-          message_count: 0,
-          is_deleted: false,
-        });
-        if (record) {
-          setActiveConvRecord(record);
-          setJessConvos((prev) => [record, ...prev]);
-        }
-      }
-    } catch { /* swallow — chat still works without history row */ }
-    // QA round 5 — DO NOT pre-inject the context block here. Previously
-    // we added it as a `role: "user"` message, which the base44 agent
-    // treated as a turn and replied to. Combined with the actual user
-    // message that sendUserText adds next, this produced TWO assistant
-    // replies for a single user input. The context block is now
-    // PREPENDED to the first user message in sendUserText so the agent
-    // sees exactly one user turn and replies exactly once.
-    return { convoId: convo.id, record };
-  }, [conversationId, activeConvRecord, subscribeToConversation, contextBlock, user?.id]);
-
-  useEffect(() => () => { if (unsubRef.current) unsubRef.current(); }, []);
-
-  // Feature 2 — keep a live ref to the closing-thread payload so the
-  // unmount cleanup can read the freshest values without forcing the
-  // entire cleanup to re-bind on every message.
-  const closingThreadRef = useRef({ messages: [], userId: null, convId: null, name: "Jess" });
-  useEffect(() => {
-    closingThreadRef.current = {
-      messages,
-      userId: user?.id || null,
-      convId: activeConvRecord?.id || conversationId || null,
-      name: assistantName,
-    };
-  }, [messages, user?.id, activeConvRecord?.id, conversationId, assistantName]);
-
-  // On unmount (user navigates away from /Ideas, closes the panel, or
-  // Jess hot-reloads), fire-and-forget the memory extractor against the
-  // most-recent thread snapshot. Defensive: only if a user turn exists.
-  // QA Fix 4 — log skip/fire so we can verify in dev tools that the
-  // unmount actually triggers extraction.
   useEffect(() => () => {
-    try {
-      const snap = closingThreadRef.current;
-      if (!snap?.userId || !Array.isArray(snap.messages)) {
-         
-        console.log("[jess-memory] unmount: skip (no snap)", snap);
-        return;
-      }
-      const hasUserTurn = snap.messages.some((m) => m?.role === "user");
-      if (!hasUserTurn || snap.messages.length < 2) {
-         
-        console.log("[jess-memory] unmount: skip (insufficient turns)",
-          { count: snap.messages.length, hasUserTurn });
-        return;
-      }
-       
-      console.log("[jess-memory] unmount: firing extractor",
-        { messageCount: snap.messages.length, convId: snap.convId });
-      // Don't await — the component is tearing down. Service has its
-      // own guards.
-      extractMemoriesFromConversation(snap.messages, snap.userId, snap.convId, snap.name);
-    } catch (e) {
-       
-      console.warn("[jess-memory] unmount: threw", e?.message || e);
-    }
+    generation.current++;
+    historyRequest.current++;
+    clearTimeout(jessTimeoutRef.current);
+    unsubRef.current?.();
   }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, assistantTyping]);
 
-  // ── Start a fresh conversation ─────────────────────────────────────────
-  // The "✦ New" header button. Tears down any active subscription, clears
-  // the chat, eagerly creates BOTH a fresh agent_conv_id and a new
-  // JessConversation record so the drawer shows the thread immediately.
-  // Feature 2 — before tearing down, snapshot the current messages so we
-  // can run the memory extractor against the closing thread.
-  const startNewConversation = useCallback(async () => {
-    // QA round 3 — unconditional entry breadcrumb. Use console.log
-    // (not info) so it shows even with strict console filters.
-     
-    console.log("[jess-memory] ✦New tapped — entering startNewConversation");
-    // Snapshot the active thread for the memory extractor BEFORE we
-    // clear messages state. Skip if there's no live thread yet, or if
-    // it's just the opener (no user turn).
-    const closingMessages = messages;
-    const closingConvId = activeConvRecord?.id || conversationId || null;
-    const hasUserTurn = closingMessages.some((m) => m?.role === "user");
-    if (user?.id && hasUserTurn && closingMessages.length >= 2) {
-      // Fire-and-forget — don't block the new-convo creation on the
-      // extractor's LLM round-trip. reloadMemories() runs after.
-       
-      console.log("[jess-memory] new-convo: firing extractor",
-        { messageCount: closingMessages.length, convId: closingConvId });
-      (async () => {
-        try {
-          const result = await extractMemoriesFromConversation(closingMessages, user.id, closingConvId, assistantName);
-           
-          console.log("[jess-memory] new-convo: extractor returned", result);
-          await reloadMemories();
-        } catch (e) {
-           
-          console.warn("[jess-memory] new-convo: extractor threw", e?.message || e);
-        }
-      })();
-    } else {
-       
-      console.log("[jess-memory] new-convo: skip extraction",
-        { hasUserId: !!user?.id, hasUserTurn, messageCount: closingMessages.length });
+  const ensureConversation = useCallback(async (active) => {
+    if (!user?.id || !active()) throw new Error("Account unavailable");
+    if (conversationId && activeConvRecord) return { convoId: conversationId, record: activeConvRecord };
+    if (!pendingHistory.current) {
+      const convo = await withTimeout(base44.agents.createConversation({ agent_name: "personal_assistant" }), 7000, "Conversation");
+      if (!active() || !convo?.id || [convo.user_id, convo.owner_id, convo.created_by_id].some(id => id != null && id !== user.id)) throw new Error("Conversation unavailable");
+      const fields = {
+        user_id: user.id, agent_conv_id: convo.id, name: null, name_status: "pending",
+        preview_text: "", message_count: 0, is_deleted: false,
+      };
+      pendingHistory.current = { fields, receipt: { current: null } };
+      seenAgentIdsRef.current = new Set((Array.isArray(convo.messages) ? convo.messages : []).map(row => row?.id));
     }
-    if (unsubRef.current) { unsubRef.current(); unsubRef.current = null; }
-    seenAgentIdsRef.current = new Set();
-    loggedSubscribeIdsRef.current = new Set();
-    setConversationId(null);
-    setActiveConvRecord(null);
-    setDrawerOpen(false);
-    setMessages([]);
-    setFollowUpFired(false); // re-fire opener
-    // Eager creation happens in ensureConversation — fire it immediately
-    // so the new thread row lands in the drawer without waiting for the
-    // user's first message.
-    if (user?.id) {
-      // Run after state flushes — conversationId is now null, so
-      // ensureConversation will mint a new pair.
-      window.setTimeout(() => { ensureConversation(); }, 0);
-    }
-  }, [user?.id, ensureConversation, messages, activeConvRecord?.id, conversationId, assistantName, reloadMemories]);
-
-  // ── Resume a past conversation — fully interactive ─────────────────────
-  // Takes a JessConversation record. Re-attaches to its agent_conv_id
-  // (NOT createConversation), replays history, and shows a "Conversation
-  // resumed" divider chip so the user knows they're back in an old thread.
-  const loadConversation = useCallback(async (record) => {
-    if (!record?.agent_conv_id) return;
-    const id = record.agent_conv_id;
-    setDrawerOpen(false);
-    // Tear down any existing subscription before swapping conversation id.
-    if (unsubRef.current) { unsubRef.current(); unsubRef.current = null; }
-    seenAgentIdsRef.current = new Set();
-    loggedSubscribeIdsRef.current = new Set();
-    // Force a fresh context block on the next user message in this thread.
-    contextInjectedRef.current.delete(id);
+    const { fields, receipt } = pendingHistory.current;
+    const record = await createJessHistory(user.id, fields, active, receipt);
+    if (!active()) throw new Error("Conversation changed");
+    pendingHistory.current = null;
+    setConversationId(fields.agent_conv_id);
     setActiveConvRecord(record);
-    setConversationId(id);
-    setFollowUpFired(true); // suppress the auto-opener for resumed threads
+    subscribeToConversation(fields.agent_conv_id);
+    return { convoId: fields.agent_conv_id, record };
+  }, [user?.id, conversationId, activeConvRecord, subscribeToConversation]);
+
+  const loadConversation = useCallback(async record => {
+    if (!user?.id) return;
+    const request = generation.current;
+    const active = () => request === generation.current;
     try {
-      const c = await base44.agents.getConversation(id);
-      // P0#2 — base44.agents.getConversation returns the messages array
-      // in different shapes depending on size: a bare array OR
-      // `{ items: [...] }`. Previously we only checked the bare-array
-      // shape, so paginated conversations collapsed to "only the last
-      // message visible after resume". Mirror the jessAgentService
-      // poll-loop behaviour and check both.
-      const list = Array.isArray(c?.messages)
-        ? c.messages
-        : (Array.isArray(c?.messages?.items)
-          ? c.messages.items
-          : (Array.isArray(c?.messages?.list)
-            ? c.messages.list
-            : []));
-      // Mark every existing assistant message as already-seen so the
-      // subscribe callback doesn't replay them when it connects.
-      for (const m of list) {
-        if (m?.role === "assistant" && m?.id) seenAgentIdsRef.current.add(m.id);
+      const result = await openJessHistory(user.id, record, active);
+      if (!active()) return;
+      stopThread();
+      setDrawerOpen(false);
+      setActiveConvRecord(result.record);
+      const displayOnly = result.readOnly || !allowsJessMemory(profile);
+      setReadOnly(displayOnly);
+      setFollowUpFired(true);
+      setChatError("");
+      seenAgentIdsRef.current = result.seenIds;
+      setMessages(result.messages.map(message => {
+        if (message.role !== "jess") return message;
+        const { text, chips } = splitChipsFromText(stripToolConfirmations(message.text));
+        return { ...message, text, chips };
+      }));
+      if (!displayOnly) {
+        const id = result.record.agent_conv_id;
+        setConversationId(id);
+        contextInjectedRef.current.delete(id);
+        subscribeToConversation(id);
       }
-      // P0#2 — every outgoing user turn since Sprint 5 carries a
-      // multi-block prefix (`[JESS CONTEXT]`, `[ACTION LAYER]`,
-      // `[GROUNDING SCRIPT]`, `[FEEDBACK SIGNAL]`, `[WEEKLY STATS]`,
-      // `[MEMORY CONTEXT]`, etc.) joined by `\n\n---\n\n` separators
-      // before the actual user text. On resume we want to show ONLY
-      // the user text. We do this generically: if a user message starts
-      // with `[SOMETHING_LIKE_THIS]`, walk the `\n\n---\n\n` separators
-      // and keep the LAST segment that does NOT itself start with `[`.
-      // Legacy pure-context messages (single `[JESS CONTEXT]` block with
-      // no trailing user text) are dropped entirely.
-      //
-      // For assistant turns we run parseJessResponse so the JSON
-      // envelope becomes clean prose instead of a wall of `{ "message":
-      // "...", "actions": [...] }` text in the resumed bubble.
-      const view = list
-        .map((m) => {
-          if (m?.role === "user") {
-            const content = String(m?.content || "");
-            if (/^\s*\[[A-Z][A-Z _\-—]+/.test(content)) {
-              const segments = content.split("\n\n---\n\n");
-              // Walk from end → start and grab the first segment that
-              // isn't itself a bracket header block.
-              let userText = "";
-              for (let i = segments.length - 1; i >= 0; i--) {
-                const seg = String(segments[i] || "").trim();
-                if (!seg) continue;
-                if (/^\[[A-Z][A-Z _\-—]+/.test(seg)) continue;
-                userText = seg;
-                break;
-              }
-              if (!userText) {
-                return { ...m, __dropFromView: true };
-              }
-              return { ...m, content: userText };
-            }
-            return m;
-          }
-          if (m?.role === "assistant") {
-            const content = String(m?.content || "");
-            if (!content.trim()) return { ...m, __dropFromView: true };
-            // Tool-call intermediate frames sometimes have empty content
-            // — already filtered above. For real text replies, strip the
-            // JSON envelope so resumed bubbles show only Jess's prose.
-            try {
-              const parsed = parseJessResponse(content);
-              const cleaned = String(parsed?.message || content).trim();
-              return { ...m, content: cleaned };
-            } catch {
-              return m;
-            }
-          }
-          return m;
-        })
-        .filter((m) => !m?.__dropFromView)
-        .map((m) => ({
-          id: m.id || uid(),
-          role: m.role === "assistant" ? "jess" : "user",
-          type: "bubble",
-          text: m.content || "",
-        }))
-        // Final safety net — drop any empty bubble after cleaning.
-        .filter((b) => String(b.text || "").trim().length > 0);
-      // P0#2 — the divider now reads "Conversation resumed" and lands
-      // AT THE END of the loaded history so the user can see the full
-      // thread above with the resumed marker as a "you are here" line.
-      setMessages([
-        ...view,
-        { id: uid(), role: "divider", type: "divider", text: "Conversation resumed" },
-      ]);
-      subscribeToConversation(id);
     } catch {
-      setMessages([{ id: uid(), role: "jess", type: "bubble", text: "Couldn't load that conversation." }]);
+      if (active()) setHistoryError("We couldn’t open that conversation. Try again.");
     }
-  }, [subscribeToConversation]);
+  }, [user?.id, subscribeToConversation, stopThread, profile]);
 
   // Send a free-text message — extracted so chip taps can reuse it.
   const sendUserText = useCallback(async (text) => {
     const msg = String(text || "").trim();
-    if (!msg || assistantTyping) return;
+    if (!msg || !user?.id || readOnly || assistantTyping || sending.current || !hasAiConsent(profile)) return;
+    const request = generation.current;
+    const active = () => request === generation.current;
+    const turnId = uid();
+    setChatError("");
     setMessages((prev) => [...prev, {
-      id: uid(), role: "user", type: "bubble", text: msg, time: fmtTimeAmPm(),
+      id: turnId, role: "user", type: "bubble", text: msg, time: fmtTimeAmPm(),
     }]);
 
     // Jess crisis protocol (7-category) — runs BEFORE the agent call.
@@ -1840,24 +1199,23 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
     }
 
     setAssistantTyping(true);
+    sending.current = true;
+    turnReceived.current = false;
+    let deliveryStarted = false;
+    const checkAccess = async () => {
+      const current = await readJessSettings(user.id);
+      if (!active() || !hasAiConsent(current) || current.id !== profile?.id ||
+          JSON.stringify(readJessPrivacy(current)) !== JSON.stringify(readJessPrivacy(profile)) ||
+          allowsJessMemory(current) !== allowsJessMemory(profile)) throw new Error("Settings changed");
+    };
     try {
-      const { convoId: cid, record } = await ensureConversation();
-      if (!cid) throw new Error("no convo");
-      // Record this as the "first user message" if we don't have one yet —
-      // legacy single-message cache (kept for any downstream callers).
-      if (firstUserMsgRef.current[cid] === undefined) {
-        firstUserMsgRef.current[cid] = msg;
+      await checkAccess();
+      const { convoId: cid, record } = await ensureConversation(active);
+      const convo = await withTimeout(base44.agents.getConversation(cid), 7000, "Conversation");
+      if (!active() || convo?.id !== cid || (convo.user_id && convo.user_id !== user.id) ||
+          (convo.created_by_id && convo.created_by_id !== user.id) || (convo.owner_id && convo.owner_id !== user.id)) {
+        throw new Error("Conversation unavailable");
       }
-      // Per-record cache of the first 2 user messages — drives the
-      // auto-namer once message #2 lands.
-      if (record?.id) {
-        const arr = conversationUserMsgsRef.current[record.id] || [];
-        if (arr.length < 2) {
-          arr.push(msg);
-          conversationUserMsgsRef.current[record.id] = arr;
-        }
-      }
-      const convo = await base44.agents.getConversation(cid);
       // QA round 5 — combine the hidden context block with the user's
       // actual message into a SINGLE `role: "user"` turn so the agent
       // replies exactly once. On the first turn of a thread (and after
@@ -1877,7 +1235,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       // Jess v2 J2-7 — read the last 5 user thumbs ratings and bias the
       // agent's tone if they were unhappy. `feedbackLine` is empty when
       // the user hasn't complained, so it costs nothing in the happy path.
-      const feedbackLine = user?.id
+      const feedbackLine = allowsJessMemory(profile)
         ? feedbackDirective(loadRecentFeedback(user.id))
         : "";
 
@@ -1895,31 +1253,12 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         } catch { /* swallow */ }
       }
 
-      // Sprint 5 — Action Layer envelope + memory line. Every outgoing
-      // turn carries the JSON-envelope instruction so Jess returns a
-      // parseable response. Memory line summarises the last-8 user
-      // turns + which actions Jess executed, so she remembers across
-      // sessions (also persisted to localStorage `jess_memory_<userId>`).
-      const memoryLine = (() => {
-        try { return buildMemoryContextLine(jessMemory) || ""; }
-        catch { return ""; }
-      })();
-      const actionEnvelopeLine =
-        "[ACTION LAYER — RESPONSE FORMAT REMINDER]\n" +
-        "Your reply MUST be a JSON object: { \"message\": \"…\", \"actions\": [{ type, confidence, data }] }. " +
-        "Actions are written to entities when confidence ≥ 0.75. " +
-        "Types: LOG_MOOD, LOG_ENERGY, LOG_SLEEP, LOG_DAILY_CHECKIN, LOG_SYMPTOM, LOG_MEAL, " +
-        "CREATE_MEAL_PLAN, LOG_HYDRATION, LOG_MEDICATION, LOG_SUPPLEMENT, LOG_HABIT, " +
-        "CREATE_TASK, COMPLETE_TASK, WRITE_JOURNAL, QUERY_DATA, CLARIFICATION_NEEDED. " +
-        "If you are unsure, return CLARIFICATION_NEEDED with confidence < 0.75 — never guess and write.\n\n" +
-        (memoryLine ? `[MEMORY CONTEXT]\n${memoryLine}` : "[MEMORY CONTEXT]\n(no prior turns)");
-
+      await checkAccess();
       const prefix = [
         feedbackLine,
         weeklyStatsLine,
         modeLine,
         groundingLine && `[GROUNDING SCRIPT — PREPENDED TO YOUR REPLY]\n${groundingLine}`,
-        actionEnvelopeLine,
       ].filter(Boolean).join("\n\n---\n\n");
       let outgoing;
       if (!contextInjectedRef.current.has(cid)) {
@@ -1928,14 +1267,24 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       } else {
         outgoing = prefix ? `${prefix}\n\n---\n\n${msg}` : msg;
       }
-      // Sprint 5 — record the outgoing user message so the streaming
-      // handler can pair it with the assistant reply when actions
-      // execute (for the memory ring breadcrumb).
-      pendingUserMsgRef.current = msg;
-      // QA round 5 — persistent ref for the meal-plan injector to read.
-      lastUserMessageRef.current = msg;
-      await base44.agents.addMessage(convo, { role: "user", content: outgoing });
-
+      deliveryStarted = true;
+      const sent = await withTimeout(base44.agents.addMessage(convo, { role: "user", content: outgoing }), 12000, "Send");
+      if (!active()) return;
+      if (sent?.error || sent?.success === false || sent?.ok === false ||
+          (sent?.conversation_id && sent.conversation_id !== cid) ||
+          (sent?.user_id && sent.user_id !== user.id)) throw new Error("Message unconfirmed");
+      if (!sent?.id || sent.role !== "user" || sent.content !== outgoing) {
+        const confirmed = await withTimeout(base44.agents.getConversation(cid), 7000, "Confirm message");
+        if (!active() || confirmed?.id !== cid || !Array.isArray(confirmed.messages) ||
+            [confirmed.user_id, confirmed.created_by_id, confirmed.owner_id].some(id => id != null && id !== user.id)) {
+          throw new Error("Message unconfirmed");
+        }
+        const previous = new Set((Array.isArray(convo.messages) ? convo.messages : []).map(row => row.id));
+        const matches = confirmed.messages.filter(row => row?.id && !previous.has(row.id) &&
+          row.role === "user" && row.content === outgoing && (!row.user_id || row.user_id === user.id) &&
+          (!row.conversation_id || row.conversation_id === cid));
+        if (matches.length !== 1) throw new Error("Message unconfirmed");
+      }
       // QA FIX 1 — 30-second streaming timeout. If the typing indicator
       // is still up 30s after we sent the user message, Jess is stuck —
       // dismiss the indicator and post a graceful fallback bubble plus
@@ -1944,7 +1293,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       // sees its first text chunk.
       try { if (jessTimeoutRef.current) clearTimeout(jessTimeoutRef.current); } catch {}
       const wasCrisis = !!(category && category !== null);
-      jessTimeoutRef.current = window.setTimeout(() => {
+      if (!turnReceived.current) jessTimeoutRef.current = window.setTimeout(() => {
+        if (!active()) return;
         setAssistantTyping(false);
         setMessages((prev) => [
           ...prev,
@@ -1989,6 +1339,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       if (cardCfg) {
         const lines = Array.isArray(cardCfg.lines) ? cardCfg.lines : [];
         setTimeout(() => {
+          if (!active()) return;
           setMessages((prev) => [...prev, {
             id: uid(),
             role: "jess",
@@ -2011,6 +1362,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       // when Jess's prose itself doesn't surface them.
       if (category) {
         setTimeout(() => {
+          if (!active()) return;
           setMessages((prev) => {
             // Find the last assistant bubble (NOT a referral card)
             // and append the chip if not already present.
@@ -2030,37 +1382,35 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
           });
         }, 2400);
       }
-      // Feature 1F — bump message_count, updated_date, preview_text.
-      if (record?.id) {
-        const bumped = await bumpConvoMeta(record, msg);
-        // Feature 1B — fire the auto-namer after the user's 2nd message.
-        const userMsgs = conversationUserMsgsRef.current[record.id] || [];
-        if (userMsgs.length >= 2) {
-          // Use the freshest record so message_count / preview_text are
-          // current when the namer writes back.
-          autoNameConversation(bumped || record);
+      if (record?.id && active()) {
+        const updates = {
+          message_count: (record.message_count || 0) + 1,
+          updated_date: new Date().toISOString(),
+          ...(!record.preview_text ? { preview_text: msg.slice(0, 80) } : {}),
+        };
+        if (!record.name) {
+          updates.name = new Date().toLocaleDateString("en-GB", {day: "numeric", month: "short"}) + " Chat";
+          updates.name_status = "failed";
+        }
+        try {
+          const saved = await updateJessHistory(user.id, record, updates, active);
+          if (active()) setActiveConvRecord(saved);
+        } catch {
+          if (active()) setChatError("Your message went through. We couldn’t confirm the history update.");
         }
       }
     } catch {
-      // Graceful fallback — cycle through DEFAULT_RESPONSES with current
-      // phase context so the reply feels substantive instead of generic.
-      setTimeout(() => {
-        const ctx = buildScriptedContext({ phase, dayInCycle, profile });
-        const idx = defaultResponseIdxRef.current % DEFAULT_RESPONSES.length;
-        defaultResponseIdxRef.current += 1;
-        // every DEFAULT_RESPONSE is a cycle-phase script — with no cycle data they'd
-        // render "day null of your null phase", so say the honest thing instead.
-        const fallback = ctx.hasCycle
-          ? fillTemplate(DEFAULT_RESPONSES[idx], ctx)
-          : NO_CYCLE_REPLIES[idx % NO_CYCLE_REPLIES.length];
-        setMessages((prev) => [...prev, {
-          id: uid(), role: "jess", type: "bubble",
-          text: fallback, time: fmtTimeAmPm(),
-        }]);
-        setAssistantTyping(false);
-      }, 1200 + Math.random() * 1000);
+      if (!active() || turnReceived.current) return;
+      setAssistantTyping(false);
+      setMessages(previous => previous.filter(message => message.id !== turnId));
+      setInput(draft => draft || msg);
+      setChatError(deliveryStarted
+        ? "We couldn’t confirm delivery. Check your conversation before trying again."
+        : "We couldn’t send that. Your draft is here to retry.");
+    } finally {
+      if (active()) sending.current = false;
     }
-  }, [assistantTyping, ensureConversation, contextBlock, phase, dayInCycle, profile, bumpConvoMeta, autoNameConversation]);
+  }, [user?.id, assistantTyping, readOnly, ensureConversation, contextBlock, profile]);
 
   // Tap a proactive chip → send the question as the user's message.
   const handleProactiveChip = useCallback((label) => {
@@ -2068,36 +1418,17 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
     sendUserText(label);
   }, [sendUserText]);
 
-  // ── Ask-Jess seed (inline ask-and-answer) ───────────────────────────────
-  // When opened from an "Ask Jess" surface (Health letter, pattern nudge,
-  // the /Assistant page deep-link…) the caller passes the reading context
-  // as `initialPrompt`. We auto-send it once as the user's first turn so
-  // Jess answers it right here in context — no empty panel, no bounce to a
-  // dead page.
-  //
-  // sendUserText is read through a ref so the seed effect's deps stay
-  // STABLE (initialPrompt + user.id only). If we listed sendUserText in the
-  // deps, profile/context hydrating would change its identity, re-run the
-  // effect, and its cleanup would cancel the pending timer before it fired
-  // (the ref guard then blocks a re-schedule) — so the seed silently never
-  // sent. The ref also means the deferred call uses the FRESHEST
-  // sendUserText, so the turn carries fully-hydrated context.
-  const sendUserTextRef = useRef(sendUserText);
-  sendUserTextRef.current = sendUserText;
   const initialPromptFiredRef = useRef(false);
   useEffect(() => {
-    if (initialPromptFiredRef.current) return;
+    if (initialPromptFiredRef.current || !user?.id || initialView) return;
     const seed = String(initialPrompt || "").trim();
-    if (!seed || !user?.id) return;
+    if (!seed) return;
     initialPromptFiredRef.current = true;
+    if (!hasAiConsent(profile)) return;
     setFollowUpFired(true);
-    setTab("chat");
-    // Defer one beat so profile/context have a chance to hydrate before the
-    // turn fires. Deps are stable, so this effect runs once and the cleanup
-    // only fires on unmount (never cancelling the timer mid-load).
-    const t = window.setTimeout(() => { sendUserTextRef.current(seed); }, 600);
-    return () => window.clearTimeout(t);
-  }, [initialPrompt, user?.id]);
+    setInput("");
+    sendUserText(seed);
+  }, [initialPrompt, initialView, user?.id, profile, sendUserText]);
 
   // Feature 4 — Astra handoff. After 3+ user turns Jess offers a one-tap
   // jump to /Lifestyle?tab=horoscope&from=jess. We seed sessionStorage
@@ -2108,6 +1439,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   }, [messages]);
 
   const handleAstraHandoff = useCallback(() => {
+    if (!user?.id || !hasAiConsent(profile)) return;
     const recentTopics = messages
       .filter((m) => m?.role === "user")
       .slice(-3)
@@ -2115,11 +1447,12 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
       .filter(Boolean);
     const handoff = {
       from: "jess",
+      ownerId: user?.id,
       ts: Date.now(),
       phase,
       cycleDay: dayInCycle,
       lifeStage: profile?.life_stage || "reproductive",
-      recentTopics,
+      recentTopics: allowsJessMemory(profile) ? recentTopics : [],
       mood: todayCheckin?.mood ?? null,
       energy: todayCheckin?.energy ?? todayCheckin?.energy_level ?? null,
       sentBy: profile?.jess_name || "Jess",
@@ -2130,7 +1463,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
     // Navigate to the Lifestyle Horoscope tab; from=jess triggers the
     // banner pickup on the Astra side.
     window.location.href = "/Lifestyle?tab=horoscope&from=jess";
-  }, [messages, phase, dayInCycle, profile, todayCheckin]);
+  }, [messages, phase, dayInCycle, profile, todayCheckin, user?.id]);
 
   // ── Scripted response handler — rich hormone-aware content ─────────────
   // When the user taps a suggestion chip, we:
@@ -2255,18 +1588,9 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
 
   async function handleSubmitText() {
     const msg = input.trim();
-    if (!msg) return;
+    if (!msg || assistantTyping || sending.current || readOnly || !hasAiConsent(profile)) return;
     setInput("");
     await sendUserText(msg);
-  }
-
-  function startMicMock() {
-    if (listeningVoice) return;
-    setListeningVoice(true);
-    setTimeout(() => {
-      setInput("Why am I so tired?");
-      setListeningVoice(false);
-    }, 2200);
   }
 
   function toggleQuickLogChip(messageId, chipLabel) {
@@ -2279,6 +1603,11 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
   }
 
   // ── Render ─────────────────────────────────────────────────────────────
+  if (!user?.id || loadError) return <div style={{padding: "48px 24px", color: C.espresso, background: C.cream}}>
+    {loadError ? <div role="alert">{loadError}
+      <button style={{minHeight: 44}} onClick={() => { setLoadError(""); setRetry(n => n + 1); }}>Try again</button>
+    </div> : <p role="status">Checking your account…</p>}
+  </div>;
   return (
     <div
       className={`jess-shell jess-${phase}`}
@@ -2366,7 +1695,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
               };
               return isMenoStageNow
                 ? <span>{MENO_HEADER[lifeStageNow] || "Life stage"}</span>
-                : <span>Day {dayInCycle} · {shell.label}</span>;
+                : phase ? <span>Day {dayInCycle} · {shell.label}</span> : <span>Your day</span>;
             })()}
           </div>
           {/* Sprint 12 batch 1 — compliance microcopy: Jess data notice */}
@@ -2398,6 +1727,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
           // Sprint 5 — mic now opens JessVoiceMode (full-screen voice
           // companion). The old JessVoiceLogger sheet is no longer
           // reachable from any UI element.
+          disabled={!hasAiConsent(profile)}
           onClick={() => setVoiceModeOpen(true)}
           aria-label="Talk to Jess"
           style={{
@@ -2421,6 +1751,13 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         ><Settings size={16} /></button>
       </header>
 
+      {chatError && <p role="alert" style={{ padding: "6px 16px", fontSize: 14 }}>{chatError}</p>}
+      {!hasAiConsent(profile) && <p role="status" style={{ padding: "8px 16px", fontSize: 14 }}>
+        Enable AI insights in Settings to use chat and voice. Your draft stays here.
+      </p>}
+      {readOnly && <p role="status" style={{ padding: "8px 16px", fontSize: 14 }}>
+        {activeConvRecord?.agent_conv_id ? "Archived conversation." : "Voice transcript."} Choose New to start a conversation.
+      </p>}
       {/* Tabs */}
       <div role="tablist" style={{
         display: "flex", gap: 0,
@@ -2488,8 +1825,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         {tab === "insights" && (
           <InsightsTab phase={phase} dayInCycle={dayInCycle} shell={shell} energySpark={energySpark} symptoms={symptoms}
             recentCheckins={recentCheckins}
-            jessObservation={insightObservation}
-            observationLoading={observationLoading}
+            jessObservation={null}
+            observationLoading={false}
             tabChip="What pattern stands out most?" onTabChip={handleProactiveChip} />
         )}
         {tab === "foryou"   && (
@@ -2572,15 +1909,14 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         }}>
           <button
             type="button"
-            onClick={startMicMock}
-            disabled={listeningVoice}
-            aria-label={listeningVoice ? "Listening…" : "Voice input"}
-            aria-pressed={listeningVoice}
+            onClick={() => setVoiceModeOpen(true)}
+            disabled={!hasAiConsent(profile)}
+            aria-label="Voice input"
             style={{
-              border: `1px solid ${listeningVoice ? C.blush : C.border}`,
+              border: `1px solid ${C.border}`,
               borderRadius: 14, minWidth: 44, minHeight: 44,
-              backgroundColor: listeningVoice ? C.blush : C.paper,
-              padding: "0 12px", cursor: listeningVoice ? "default" : "pointer",
+              backgroundColor: C.paper,
+              padding: "0 12px", cursor: "pointer",
               display: "flex", alignItems: "center", justifyContent: "center",
               flexShrink: 0,
               transition: "background-color 200ms ease, border-color 200ms ease",
@@ -2588,9 +1924,10 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
           ><Mic className="w-4 h-4" style={{ color: C.espresso }} /></button>
           <input
             value={input}
+            disabled={assistantTyping || readOnly}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSubmitText()}
-            placeholder={listeningVoice ? "Listening…" : `Message ${assistantName}…`}
+            placeholder={`Message ${assistantName}…`}
             aria-label={`Message ${assistantName}`}
             style={{
               flex: 1, borderRadius: 14,
@@ -2604,7 +1941,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
           <button
             type="button"
             onClick={handleSubmitText}
-            disabled={!input.trim() || assistantTyping}
+            disabled={!input.trim() || assistantTyping || readOnly || !hasAiConsent(profile)}
             aria-label="Send message"
             style={{
               border: "none", borderRadius: 14,
@@ -2628,6 +1965,8 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
         onSelect={loadConversation}
         onDelete={softDeleteConvo}
         onNew={startNewConversation}
+        error={historyError}
+        onRetry={reloadJessConvos}
       />
 
       <JessSettingsSheet
@@ -2652,7 +1991,7 @@ function JessDemoPanelInner({ initialPrompt = null, initialDraft = null } = {}) 
           Speech API, parses the same Sprint 5 JSON envelope and
           executes the same actions as text chat. */}
       <JessVoiceMode
-        open={voiceModeOpen}
+        open={voiceModeOpen && hasAiConsent(profile)}
         onClose={() => setVoiceModeOpen(false)}
         user={user}
         profile={profile}
@@ -2835,7 +2174,7 @@ function relativeStamp(iso) {
 // the Jess botanical sigil.
 function HistoryDrawer({
   open, onClose, conversations, activeId, search, onSearchChange,
-  onSelect, onDelete, onNew,
+  onSelect, onDelete, onNew, error, onRetry,
 }) {
   if (!open) return null;
   const all = (conversations || []).filter((c) => !c?.is_deleted);
@@ -2962,7 +2301,10 @@ function HistoryDrawer({
           flex: 1, overflowY: "auto",
           padding: "4px 0 max(env(safe-area-inset-bottom), 16px)",
         }}>
-          {filtered.length === 0 ? (
+          {error ? <div role="alert" style={{padding: 16, color: C.paperHi}}>
+            <p>{error}</p>
+            <button type="button" style={{minHeight: 44}} onClick={onRetry}>Try again</button>
+          </div> : filtered.length === 0 ? (
             <DrawerEmpty hasQuery={!!q} />
           ) : (
             <>
@@ -3533,7 +2875,7 @@ function TypingIndicator() {
 
 // ─── Today's Brief tab ────────────────────────────────────────────────────
 function BriefTab({ phase, dayInCycle, shell, tasks, energySpark, lifeStage, tabChip, onTabChip }) {
-  const copy = PHASE_COPY[phase] || PHASE_COPY.follicular;
+  const copy = PHASE_COPY[phase];
   // Sprint 9 QA fix — peri / meno / post-meno users have no meaningful
   // cycle phase. Replace the "Phase · Day N" subtitle (and the kicker
   // label above it) with their life stage so the header tracks reality.
@@ -3543,15 +2885,10 @@ function BriefTab({ phase, dayInCycle, shell, tasks, energySpark, lifeStage, tab
     menopause: "Menopause",
     "post-menopause": "Post-menopause",
   };
-  const headerKicker = isMenoStage ? "This stage" : "This phase";
+  const headerKicker = isMenoStage ? "This stage" : phase ? "This phase" : "Today";
   const headerTitle = isMenoStage
     ? (MENO_LABEL[lifeStage] || "Your stage")
-    : `${shell.label} · Day ${dayInCycle}`;
-  const upcomingPhase = phase === "menstrual" ? "Follicular"
-                     : phase === "follicular" ? "Ovulatory · day 14"
-                     : phase === "ovulatory" ? "Luteal"
-                     : "Menstrual";
-  const daysAhead = phase === "follicular" ? "2 days" : "soon";
+    : phase ? `${shell.label} · Day ${dayInCycle}` : "Your daily brief";
   const todayEnergy = energySpark[energySpark.length - 1];
   return (
     <div style={{ padding: "14px 16px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
@@ -3564,18 +2901,14 @@ function BriefTab({ phase, dayInCycle, shell, tasks, energySpark, lifeStage, tab
         <p style={{
           margin: 0, fontSize: 13, color: C.mutedText,
           lineHeight: 1.55,
-        }}>{copy.blurb}</p>
+        }}>{copy?.blurb || "Your brief uses the information you’ve shared."}</p>
       </Card>
       <Card animationDelay={80}>
-        <p style={kicker}>Energy forecast</p>
-        <Sparkline data={energySpark} width={300} height={56} stroke={C.sage} />
-        <p style={{
-          margin: "8px 0 0", fontSize: 13, color: C.espresso,
-          lineHeight: 1.55,
-        }}>{copy.expect}</p>
-        <p style={{
-          margin: "6px 0 0", fontSize: 11, color: C.mutedText,
-          }}>Today: <strong style={{ color: C.espresso }}>{todayEnergy?.toFixed?.(1) || todayEnergy}/5</strong> projected</p>
+        <p style={kicker}>Energy · last seven days</p>
+        {energySpark.every(value => value != null) && <Sparkline data={energySpark} width={300} height={56} stroke={C.sage} />}
+        <p style={{ margin: "8px 0 0", fontSize: 13, color: C.espresso, lineHeight: 1.55 }}>
+          {todayEnergy != null ? "Today’s energy " + todayEnergy + "/5" : "No energy entry today."}
+        </p>
       </Card>
       <Card animationDelay={160}>
         <p style={kicker}>Today's priorities</p>
@@ -3598,20 +2931,11 @@ function BriefTab({ phase, dayInCycle, shell, tasks, energySpark, lifeStage, tab
           </ul>
         )}
       </Card>
-      <Card animationDelay={240} accent={shell.accent}>
-        <p style={kicker}>One observation from Jess</p>
-        <p style={{
-          margin: 0, fontSize: 17, fontWeight: 500, color: C.espresso, lineHeight: 1.4,
-        }}>Your sleep has been steady. That's worth more than you think — it's the lever everything else moves through.</p>
+      {copy?.expect && <Card animationDelay={240} accent={shell.accent}>
+        <p style={kicker}>For this phase</p>
+        <p style={{ margin: 0, fontSize: 15, color: C.espresso, lineHeight: 1.5 }}>{copy.expect}</p>
         <MhraNote />
-      </Card>
-      <div style={{
-        background: C.creamDark, border: `1px dashed ${C.border}`,
-        borderRadius: 12, padding: "10px 14px",
-        fontSize: 12, color: C.mutedText, animation: "jess-card-rise 320ms ease-out 320ms backwards",
-      }}>
-        <strong style={{ color: C.espresso }}>{upcomingPhase}</strong> in {daysAhead}. Jess will remind you.
-      </div>
+      </Card>}
     </div>
   );
 }
@@ -3633,7 +2957,7 @@ function InsightsTab({
   // ── Averages from the last 7 daily check-ins ──────────────────────────
   const last7 = (recentCheckins || []).slice(0, 7);
   function avg(field, fb) {
-    const vals = last7.map((c) => Number(c?.[field] ?? c?.[fb])).filter(Number.isFinite);
+    const vals = last7.map((c) => Number(c?.[field] ?? c?.[fb])).filter(value => value >= 1 && value <= 5);
     if (!vals.length) return null;
     return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length * 10) / 10;
   }
@@ -3926,15 +3250,15 @@ const FOR_YOU_CATEGORIES = [
 ];
 
 function ForYouTab({ phase, shell, profile, user, recentCheckins, symptoms, tabChip, onTabChip }) {
-  const recs = PHASE_RECS[phase] || PHASE_RECS.follicular;
-  const nextPreview = NEXT_PHASE_PREVIEW[phase] || NEXT_PHASE_PREVIEW.follicular;
+  const recs = PHASE_RECS[phase];
+  const nextPreview = NEXT_PHASE_PREVIEW[phase];
   const lifeStage = profile?.life_stage || "reproductive";
 
   // Pregnancy / postpartum / menopause stages don't follow a menstrual
   // cycle. Hide "next phase" for them and route mood/social/rest as
   // life-stage-agnostic content. PHASE_RECS still applies for the body of
   // For You — it just stops representing a cycle at those points.
-  const hideNextPhase = lifeStage.startsWith("pregnant")
+  const hideNextPhase = !nextPreview || lifeStage.startsWith("pregnant")
     || lifeStage === "postpartum"
     || lifeStage === "menopause"
     || lifeStage === "post-menopause";
@@ -3944,7 +3268,7 @@ function ForYouTab({ phase, shell, profile, user, recentCheckins, symptoms, tabC
       <TabChip chip={tabChip} onTap={onTabChip} />
 
       {/* ── Section 1 — This week (5 category cards) ──────────────────── */}
-      <section>
+      {recs ? <section>
         <p style={{ ...kicker, padding: "0 4px", marginBottom: 10 }}>
           This week · {shell.label}
         </p>
@@ -4003,10 +3327,11 @@ function ForYouTab({ phase, shell, profile, user, recentCheckins, symptoms, tabC
             );
           })}
         </div>
-      </section>
+      </section> : <p style={{ fontSize: 15, color: C.espresso }}>Your cycle phase is unavailable. You can still explore your check-ins.</p>}
 
       {/* ── Section 2 — Jess noticed (agent call + daily cache) ────────── */}
       <JessNoticedCard
+        profile={profile}
         user={user}
         recentCheckins={recentCheckins}
         symptoms={symptoms}
@@ -4046,43 +3371,20 @@ function ForYouTab({ phase, shell, profile, user, recentCheckins, symptoms, tabC
 
 // ─── Jess Noticed — pattern card with agent call + daily cache ───────────
 // Calls the personal_assistant agent with a 7-day digest of DailyCheckins
-// + SymptomLogs and asks for ONE short observation. Caches the text +
-// feedback under `jess_noticed_${userId}_${todayKey}` so subsequent
-// renders of the For You tab don't re-fire the agent.
-//
-// Empty-state branches:
-//   • fewer than 3 checkins → "I'll start spotting patterns once you've
-//     logged a few days" (no agent call)
-//   • agent returns NOT_ENOUGH_DATA → same gentle prompt
-//   • agent times out → render nothing (silent fail; UI doesn't punish)
-function JessNoticedCard({ user, recentCheckins, symptoms, phase }) {
+function JessNoticedCard({ user, recentCheckins, symptoms, phase, profile }) {
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState("");
-  const [feedback, setFeedback] = useState(null); // "up" | "down" | null
+  const [feedback, setFeedback] = useState(null);
   const [exhausted, setExhausted] = useState(false);
-  const triedRef = useRef(false);
-
-  const cacheKey = user?.id ? `jess_noticed_${user.id}_${todayKey()}` : null;
   const hasEnoughData = Array.isArray(recentCheckins) && recentCheckins.length >= 3;
 
-  useEffect(() => {
-    if (!cacheKey || triedRef.current) return;
-    triedRef.current = true;
-
-    // 1. Cache hit — render immediately.
-    const cached = loadDailyCache(cacheKey);
-    if (cached?.text) {
-      setText(cached.text);
-      setFeedback(cached.feedback || null);
-      return;
-    }
-
-    // 2. Not enough data — render empty state, don't call the agent.
-    if (!hasEnoughData) {
-      setExhausted(true);
-      return;
-    }
-
+  const requestInsight = async () => {
+    if (loading || !hasAiConsent(profile) || !user?.id) return;
+    const guard = async () => {
+      const current = await readJessSettings(user.id);
+      if (!hasAiConsent(current) || current.id !== profile.id) throw new Error("Settings changed");
+      return user.id;
+    };
     // 3. Build a digest and call the agent.
     const last7 = (recentCheckins || []).slice(0, 7);
     const checkinLines = last7
@@ -4117,13 +3419,13 @@ function JessNoticedCard({ user, recentCheckins, symptoms, phase }) {
       "(7) do not include preambles, sign-offs, or quotation marks.";
 
     const userPrompt =
-      `Current cycle phase: ${phase}.\n\n` +
+      (phase ? `Current cycle phase: ${phase}.\n\n` : "") +
       `Recent daily check-ins (newest first):\n${checkinLines || "(none)"}\n\n` +
       `Recent symptom logs:\n${symLines || "(none)"}\n\n` +
       `Surface one pattern.`;
 
     setLoading(true);
-    callJessAgent({ system, user: userPrompt })
+    await callJessAgent({ system, user: userPrompt, guard })
       .then(({ text: raw }) => {
         setLoading(false);
         if (!raw || /NOT_ENOUGH_DATA/i.test(raw)) {
@@ -4142,18 +3444,17 @@ function JessNoticedCard({ user, recentCheckins, symptoms, phase }) {
           .replace(/^["']|["']$/g, "");
         if (!cleaned) { setExhausted(true); return; }
         setText(cleaned);
-        saveDailyCache(cacheKey, { text: cleaned, feedback: null });
       })
       .catch(() => {
         setLoading(false);
         setExhausted(true);
       });
-  }, [cacheKey, hasEnoughData, recentCheckins, symptoms, phase]);
+  };
 
   function tapFeedback(value) {
     const next = feedback === value ? null : value;
     setFeedback(next);
-    if (cacheKey) saveDailyCache(cacheKey, { text, feedback: next });
+
   }
 
   return (
@@ -4209,16 +3510,14 @@ function JessNoticedCard({ user, recentCheckins, symptoms, phase }) {
                   )}
                 </div>
               </>
-            ) : exhausted && !hasEnoughData ? (
+            ) : !hasEnoughData ? (
               <p style={{
                 margin: 0, fontSize: 13, color: C.espresso,
                 lineHeight: 1.55,
               }}>I'll start spotting patterns once you've logged a few days. Try a quick check-in today — even just mood and energy.</p>
             ) : (
-              <p style={{
-                margin: 0, fontSize: 13, color: C.muted, fontStyle: "italic",
-                lineHeight: 1.55,
-              }}>Not enough variation yet to spot a clear pattern — keep logging.</p>
+              <button type="button" style={{ minHeight: 44 }} disabled={!hasAiConsent(profile)}
+                onClick={requestInsight}>{exhausted ? "Try again" : "Ask Jess to look for a pattern"}</button>
             )}
           </div>
         </div>

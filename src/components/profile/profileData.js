@@ -30,7 +30,8 @@ export async function recentCheckins(userId) {
 
 export async function settingsAccount(expectedId) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
-  if (!user?.id || (expectedId !== undefined && user.id !== expectedId)) throw new Error("Account changed");
+  if (!user?.id || user.error || user.success === false || user.ok === false ||
+      (expectedId !== undefined && user.id !== expectedId)) throw new Error("Account changed");
   return user;
 }
 

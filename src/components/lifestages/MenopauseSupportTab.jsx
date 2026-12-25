@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { format, parseISO } from "date-fns";
-import { base44 } from "@/api/base44Client";
+import { careInsight, useStageAction } from "./stageData";
+import useCareForms from "./useCareForms";
+import StageTools from "./StageTools";
+import { hasAiConsent } from "@/utils/consent";
 import SupportMetricSlider from "./SupportMetricSlider";
 import SupportInsightCard from "./SupportInsightCard";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import SymptomDiarySection from "./SymptomDiarySection";
 import MenopauseReportCard from "./MenopauseReportCard";
 import HotFlashTracker from "./HotFlashTracker";
@@ -13,7 +15,6 @@ import MenopauseRatingScale from "../lifeStage/MenopauseRatingScale";
 import HrtTodayCard from "../lifeStage/HrtTodayCard";
 
 const FOCUSES = ["Sleep", "Hot flashes", "Mood", "Energy", "Brain fog", "Joint comfort", "Weight balance", "Libido", "Vaginal health", "Bone health"];
-const todayStr = new Date().toISOString().split("T")[0];
 const inp = { width: "100%", padding: 12, borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--ivory)", color: "var(--plum)", fontSize: 13, outline: "none", resize: "none", boxSizing: "border-box" };
 const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, padding: 16, boxShadow: "var(--shadow-sm)" };
 
@@ -143,57 +144,22 @@ function PatternChart({ logs }) {
   );
 }
 
-export default function MenopauseSupportTab({ user, profile, setProfile, logs, setLogs }) {
-  const [profileForm, setProfileForm] = useState({ stage: "perimenopause", care_focus: [], cycle_changes: "", current_supports: "", notes: "" });
-  const [logForm, setLogForm] = useState({ date: todayStr, hot_flashes: 1, night_sweats: 1, sleep_quality: 3, mood: 3, energy: 3, brain_fog: 1, joint_pain: 1, vaginal_dryness: 1, libido: 3, notes: "" });
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [savingLog, setSavingLog] = useState(false);
-  const [activeSection, setActiveSection] = useState("overview");
+export default function MenopauseSupportTab({ user, accountProfile, initial, section, onSection }) {
+  const { profile, profileForm, setProfileForm, logForm, setLogForm, logs, setup, daily,
+    toggleFocus, saveProfile, saveTodayLog } = useCareForms(user, initial, "Menopause",
+    { stage: "perimenopause", care_focus: [], cycle_changes: "", current_supports: "", notes: "" },
+    { hot_flashes: 1, night_sweats: 1, sleep_quality: 3, mood: 3, energy: 3, brain_fog: 1, joint_pain: 1, vaginal_dryness: 1, libido: 3, notes: "" });
   const [aiInsight, setAiInsight] = useState(null);
-  const [loadingAi, setLoadingAi] = useState(false);
-
-  useEffect(() => {
-    if (profile) setProfileForm({ stage: profile.stage || "perimenopause", care_focus: profile.care_focus || [], cycle_changes: profile.cycle_changes || "", current_supports: profile.current_supports || "", notes: profile.notes || "" });
-  }, [profile]);
-
-  useEffect(() => {
-    const todayLog = logs.find(l => l.date === todayStr);
-    if (todayLog) setLogForm({ date: todayStr, hot_flashes: todayLog.hot_flashes || 1, night_sweats: todayLog.night_sweats || 1, sleep_quality: todayLog.sleep_quality || 3, mood: todayLog.mood || 3, energy: todayLog.energy || 3, brain_fog: todayLog.brain_fog || 1, joint_pain: todayLog.joint_pain || 1, vaginal_dryness: todayLog.vaginal_dryness || 1, libido: todayLog.libido || 3, notes: todayLog.notes || "" });
-  }, [logs]);
-
-  const toggleFocus = (v) => setProfileForm(c => ({ ...c, care_focus: c.care_focus.includes(v) ? c.care_focus.filter(i => i !== v) : [...c.care_focus, v] }));
-
-  const saveProfile = async () => {
-    setSavingProfile(true);
-    const payload = { user_id: user.id, stage: profileForm.stage, care_focus: profileForm.care_focus, cycle_changes: profileForm.cycle_changes || undefined, current_supports: profileForm.current_supports || undefined, notes: profileForm.notes || undefined };
-    const saved = profile ? await base44.entities.MenopauseProfile.update(profile.id, payload) : await base44.entities.MenopauseProfile.create(payload);
-    setProfile(saved);
-    toast.success("Menopause setup saved");
-    setSavingProfile(false);
-  };
-
-  const saveTodayLog = async () => {
-    setSavingLog(true);
-    const todayLog = logs.find(l => l.date === todayStr);
-    const payload = { user_id: user.id, ...logForm };
-    const saved = todayLog ? await base44.entities.MenopauseDailyLog.update(todayLog.id, payload) : await base44.entities.MenopauseDailyLog.create(payload);
-    setLogs([saved, ...logs.filter(l => l.id !== saved.id)].sort((a, b) => b.date.localeCompare(a.date)));
-    toast.success("Today's log saved");
-    setSavingLog(false);
-  };
+  const insight = useStageAction(user.id, "We couldn’t confirm your AI settings or load this update. Please try again.");
+  const loadingAi = insight.saving;
+  const canGenerate = hasAiConsent(accountProfile);
 
   const getAiInsight = async () => {
-    setLoadingAi(true);
     const recent = logs.slice(0, 7);
     const avgHotFlashes = recent.length ? (recent.reduce((a, l) => a + (l.hot_flashes || 0), 0) / recent.length).toFixed(1) : "unknown";
     const avgSleep = recent.length ? (recent.reduce((a, l) => a + (l.sleep_quality || 0), 0) / recent.length).toFixed(1) : "unknown";
-    try {
-      const res = await base44.integrations.Core.InvokeLLM({
-        prompt: `I'm in ${profile?.stage || "perimenopause"} and my recent symptoms over 7 days show: hot flashes avg ${avgHotFlashes}/5, sleep quality avg ${avgSleep}/5. My care focus is: ${profile?.care_focus?.join(", ") || "general support"}. Give me 3 personalised, warm, practical tips tailored to my current patterns. Be specific — not generic. No medical claims, say "may help" etc. 3 short paragraphs.`,
-      });
-      setAiInsight(res);
-    } catch {}
-    setLoadingAi(false);
+    const prompt = `I'm in ${profile?.stage || "perimenopause"} and my recent symptoms over 7 days show: hot flashes avg ${avgHotFlashes}/5, sleep quality avg ${avgSleep}/5. My care focus is: ${profile?.care_focus?.join(", ") || "general support"}. Give me 3 personalised, warm, practical tips tailored to my current patterns. Be specific — not generic. No medical claims, say "may help" etc. 3 short paragraphs.`;
+    insight.run(check => careInsight(user.id, prompt, check), setAiInsight);
   };
 
   const stageInfo = STAGE_INFO[profile?.stage || "perimenopause"];
@@ -213,20 +179,23 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
     { id: "setup", label: "Setup" },
   ];
 
+  const activeSection = SECTIONS.some(item => item.id === section) ? section : "overview";
   return (
     <div className="space-y-4">
+      <StageTools sections={SECTIONS} active={activeSection} onSelect={onSection} />
       {/* Hero */}
-      <div style={{ backgroundColor: stageInfo.bg, border: `1px solid ${stageInfo.color}30`, borderRadius: 16, padding: "16px 20px" }}>
+      {activeSection === "overview" && <div style={{ backgroundColor: stageInfo.bg, border: `1px solid ${stageInfo.color}30`, borderRadius: 16, padding: "16px 20px" }}>
         <p style={{ fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.14em", color: stageInfo.color, marginBottom: 4, }}>Your stage</p>
-        <p style={{ fontSize: 20, fontWeight: 700, color: "var(--plum)", }}>{stageInfo.label}</p>
-        <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: 4, lineHeight: 1.6 }}>{stageInfo.description}</p>
-      </div>
+        <p style={{ fontSize: 20, fontWeight: 700, color: "var(--plum)", }}>{profile?.stage ? stageInfo.label : "Choose your stage in Setup"}</p>
+        <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: 4, lineHeight: 1.6 }}>{profile?.stage && stageInfo.description}</p>
+      </div>}
 
       {/* Sprint 9 — HRT today (above the AI tips) + MRS monthly
           check-in card. Visible for every peri/meno/post-meno user
           who lands on this tab. */}
-      <HrtTodayCard user={user} profile={profile} />
-      <MenopauseRatingScale user={user} profile={profile} />
+      {activeSection === "overview" && <>
+      <HrtTodayCard user={user} profile={accountProfile} />
+      <MenopauseRatingScale user={user} profile={accountProfile} />
 
       {/* Stats strip */}
       <div className="grid grid-cols-3 gap-3">
@@ -242,32 +211,22 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
         ))}
       </div>
 
-      {/* Section tabs */}
-      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2, scrollbarWidth: "none" }}>
-        {SECTIONS.map(s => (
-          <button key={s.id} onClick={() => setActiveSection(s.id)}
-            style={{ flexShrink: 0, padding: "7px 14px", borderRadius: 9999, fontSize: 11, fontWeight: 600, cursor: "pointer", border: "none",
-              backgroundColor: activeSection === s.id ? stageInfo.color : "var(--ivory-dark)",
-              color: activeSection === s.id ? "white" : "var(--mauve)" }}>
-            {s.label}
-          </button>
-        ))}
-      </div>
-
+      </>}
       {/* Overview */}
       {activeSection === "overview" && (
         <div className="space-y-4">
-          <SupportInsightCard mode="menopause" profile={profile} logs={logs} />
+          <SupportInsightCard user={user} accountProfile={accountProfile} mode="menopause" profile={profile} logs={logs} />
           <div style={card}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>AI personal tips</p>
-              <button onClick={getAiInsight} disabled={loadingAi}
+              <button onClick={getAiInsight} disabled={loadingAi || !canGenerate}
                 style={{ fontSize: 11, fontWeight: 600, backgroundColor: stageInfo.color, color: "white", border: "none", borderRadius: 9999, padding: "5px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 5 }}>
                 {loadingAi ? <Loader2 style={{ width: 11, height: 11, animation: "spin 0.7s linear infinite" }} /> : null}
                 {loadingAi ? "Generating…" : "Get tips"}
               </button>
             </div>
-            {aiInsight ? (
+            {insight.error && <p role="alert">{insight.error}</p>}
+            {!canGenerate ? <p>Enable AI insights in Settings to use this tool.</p> : aiInsight ? (
               <p style={{ fontSize: 13, color: "var(--plum)", lineHeight: 1.7, whiteSpace: "pre-line" }}>{aiInsight}</p>
             ) : (
               <p style={{ fontSize: 12, color: "var(--mauve)" }}>Tap "Get tips" for personalised advice based on your recent logs.</p>
@@ -295,7 +254,7 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
 
       {/* Daily log */}
       {activeSection === "checkin" && (
-        <div style={{ ...card, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={daily.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Today's symptom check-in</p>
           <SupportMetricSlider label="Hot flashes (1=none, 5=severe)" value={logForm.hot_flashes} onChange={v => setLogForm(c => ({ ...c, hot_flashes: v }))} />
           <SupportMetricSlider label="Night sweats" value={logForm.night_sweats} onChange={v => setLogForm(c => ({ ...c, night_sweats: v }))} />
@@ -307,15 +266,16 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
           <SupportMetricSlider label="Vaginal dryness (1=none)" value={logForm.vaginal_dryness} onChange={v => setLogForm(c => ({ ...c, vaginal_dryness: v }))} />
           <SupportMetricSlider label="Libido (1=very low, 5=normal)" value={logForm.libido} onChange={v => setLogForm(c => ({ ...c, libido: v }))} />
           <textarea rows={3} placeholder="Notes from today" value={logForm.notes} onChange={e => setLogForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
-          <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{savingLog ? "Saving..." : "Save today's log"}</button>
-        </div>
+          {daily.error && <p role="alert">{daily.error}</p>}
+          <button onClick={saveTodayLog} className="btn-primary w-full py-3 text-sm">{daily.saving ? "Saving..." : "Save today's log"}</button>
+        </fieldset>
       )}
 
       {/* Symptom diary */}
       {activeSection === "diary" && <SymptomDiarySection user={user} />}
 
       {/* Weekly report */}
-      {activeSection === "report" && <MenopauseReportCard user={user} />}
+      {activeSection === "report" && <MenopauseReportCard user={user} accountProfile={accountProfile} />}
 
       {/* Patterns chart */}
       {activeSection === "patterns" && (
@@ -391,11 +351,11 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
 
       {/* Setup */}
       {activeSection === "setup" && (
-        <div style={{ ...card, display: "flex", flexDirection: "column", gap: 14 }}>
+        <fieldset disabled={setup.saving} style={{ ...card, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <p style={{ fontSize: 14, fontWeight: 700, color: "var(--plum)" }}>Menopause setup</p>
           <div>
             <p style={{ fontSize: 11, color: "var(--mauve)", marginBottom: 4 }}>Stage</p>
-            <select value={profileForm.stage} onChange={e => setProfileForm(c => ({ ...c, stage: e.target.value }))} style={{ ...inp, resize: undefined }}>
+            <select aria-label="Stage" value={profileForm.stage} onChange={e => setProfileForm(c => ({ ...c, stage: e.target.value }))} style={{ ...inp, resize: undefined }}>
               <option value="perimenopause">Perimenopause</option>
               <option value="menopause">Menopause</option>
               <option value="postmenopause">Postmenopause</option>
@@ -405,7 +365,7 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
             <p style={{ fontSize: 11, color: "var(--mauve)", marginBottom: 8 }}>Care focus areas</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {FOCUSES.map(f => (
-                <button key={f} onClick={() => toggleFocus(f)}
+                <button key={f} aria-pressed={profileForm.care_focus.includes(f)} onClick={() => toggleFocus(f)}
                   style={{ padding: "6px 14px", borderRadius: 9999, fontSize: 12, fontWeight: 600, cursor: "pointer", border: "none",
                     backgroundColor: profileForm.care_focus.includes(f) ? stageInfo.color : "var(--ivory-dark)",
                     color: profileForm.care_focus.includes(f) ? "white" : "var(--mauve)" }}>
@@ -417,8 +377,9 @@ export default function MenopauseSupportTab({ user, profile, setProfile, logs, s
           <textarea rows={2} placeholder="Cycle changes or patterns you've noticed" value={profileForm.cycle_changes} onChange={e => setProfileForm(c => ({ ...c, cycle_changes: e.target.value }))} style={inp} />
           <textarea rows={2} placeholder="Current support (HRT, supplements, other)" value={profileForm.current_supports} onChange={e => setProfileForm(c => ({ ...c, current_supports: e.target.value }))} style={inp} />
           <textarea rows={2} placeholder="Important notes" value={profileForm.notes} onChange={e => setProfileForm(c => ({ ...c, notes: e.target.value }))} style={{ ...inp, backgroundColor: "var(--rose-dust-subtle)" }} />
-          <button onClick={saveProfile} className="btn-primary w-full py-3 text-sm">{savingProfile ? "Saving..." : "Save setup"}</button>
-        </div>
+          {setup.error && <p role="alert">{setup.error}</p>}
+          <button onClick={() => saveProfile(profileForm)} className="btn-primary w-full py-3 text-sm">{setup.saving ? "Saving..." : "Save setup"}</button>
+        </fieldset>
       )}
     </div>
   );

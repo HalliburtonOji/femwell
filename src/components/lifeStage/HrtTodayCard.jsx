@@ -16,8 +16,9 @@
 // profile.conditions metadata. Falls back to "Your HRT" if neither
 // is set.
 
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { useCallback } from "react";
+import { stageRows, useStageRead, useStageWriter } from "../lifestages/stageData";
+import StageStatus from "../lifestages/StageStatus";
 import { Pill, Check, X as XIcon } from "lucide-react";
 
 const C = {
@@ -58,81 +59,31 @@ function hrtNameFromProfile(profile) {
 }
 
 export default function HrtTodayCard({ user, profile }) {
-  const [todayTaken, setTodayTaken] = useState(null); // boolean | null
-  const [todayId, setTodayId] = useState(null);
-  const [weekRows, setWeekRows] = useState([]); // [{day_key, taken}]
-  const [saving, setSaving] = useState(false);
   const today = todayKey();
   const weekKeys = last7Keys();
   const hrtName = hrtNameFromProfile(profile) || "Your HRT";
-
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        // Pull a generous slice; client-side filter for medication_type.
-        const rows = await base44.entities.MedicationLogs
-          .filter({ user_id: user.id }, "-date", 60)
-          .catch(() => []);
-        if (cancelled) return;
-        const hrtRows = (Array.isArray(rows) ? rows : []).filter((r) => {
-          const t = (r?.medication_type || r?.med_type || "").toLowerCase();
-          if (t === "hrt") return true;
-          // Loose match by item_name if the row predates the flag.
-          const name = String(r?.item_name || r?.medication_name || "").toLowerCase();
-          return /hrt|estradiol|oestradiol|progesterone|tibolone/.test(name);
-        });
-        setWeekRows(hrtRows);
-        const todayRow = hrtRows.find((r) => (r?.date || r?.day_key) === today);
-        if (todayRow) {
-          setTodayId(todayRow.id);
-          setTodayTaken(todayRow.taken === true || todayRow.taken === "true");
-        } else {
-          setTodayId(null);
-          setTodayTaken(null);
-        }
-      } catch { /* swallow */ }
-    })();
-    return () => { cancelled = true; };
-  }, [user?.id, today]);
-
-  async function logHrt(taken) {
-    if (!user?.id || saving) return;
-    setSaving(true);
-    const rich = {
-      user_id: user.id,
-      created_by: user.id,
-      item_name: hrtName,
-      medication_name: hrtName,
-      medication_type: "hrt",
-      taken: !!taken,
-      date: today,
-      notes: taken ? "HRT taken" : "HRT not yet",
-    };
-    try {
-      if (todayId) {
-        const ok = await base44.entities.MedicationLogs.update(todayId, rich).catch(async () => {
-          const minimal = { taken: !!taken, date: today, item_name: hrtName, medication_type: "hrt" };
-          return await base44.entities.MedicationLogs.update(todayId, minimal);
-        });
-        if (ok) {
-          setTodayTaken(!!taken);
-          setWeekRows((prev) => prev.map((r) => (r.id === todayId ? { ...r, taken: !!taken } : r)));
-        }
-      } else {
-        const created = await base44.entities.MedicationLogs.create(rich).catch(async () => {
-          const minimal = { user_id: user.id, item_name: hrtName, medication_type: "hrt", taken: !!taken, date: today };
-          return await base44.entities.MedicationLogs.create(minimal);
-        });
-        if (created?.id) {
-          setTodayId(created.id);
-          setTodayTaken(!!taken);
-          setWeekRows((prev) => [...prev, created]);
-        }
-      }
-    } catch { /* swallow */ }
-    finally { setSaving(false); }
+  const { saving, error, save } = useStageWriter(user.id);
+  const load = useCallback(async () => {
+    const rows = await stageRows("MedicationLogs", user.id, {}, "-date", 60);
+    return rows.filter(row => {
+      const type = String(row.medication_type || row.med_type || "").toLowerCase();
+      const name = String(row.item_name || row.medication_name || "");
+      return type === "hrt" || /hrt|estradiol|oestradiol|progesterone|tibolone/i.test(name)
+        || /^HRT (taken|not yet)$/.test(row.notes || "");
+    });
+  }, [user.id]);
+  const history = useStageRead(user.id, load);
+  const weekRows = history.data || [];
+  const todayRows = weekRows.filter(row => (row.date || row.day_key) === today);
+  const todayRow = todayRows[0];
+  const todayTaken = todayRow?.taken === true || todayRow?.taken === "true" ? true
+    : todayRow?.taken === false || todayRow?.taken === "false" ? false : null;
+  const unavailable = !history.data || todayRows.length > 1;
+  function logHrt(taken) {
+    if (unavailable || saving || todayTaken === taken) return;
+    const item_name = todayRow?.item_name || hrtName;
+    const fields = { item_name, date: today, taken, notes: taken ? "HRT taken" : "HRT not yet" };
+    save("MedicationLogs", fields, history.retry, todayRow, { date: today, item_name });
   }
 
   const takenSet = new Set(
@@ -168,11 +119,14 @@ export default function HrtTodayCard({ user, profile }) {
         </div>
       </header>
 
+      <StageStatus state={history} label="HRT history" />
+      {todayRows.length > 1 && <p role="alert">More than one HRT entry was found for today.</p>}
+      {error && <p role="alert">{error}</p>}
       <div style={{ display: "flex", gap: 8 }}>
         <button
           type="button"
-          onClick={() => logHrt(true)}
-          disabled={saving}
+          onClick={() => logHrt(true)} aria-pressed={todayTaken === true}
+          disabled={saving || unavailable}
           style={{
             flex: 1,
             padding: "11px 12px", borderRadius: 12,
@@ -188,8 +142,8 @@ export default function HrtTodayCard({ user, profile }) {
         </button>
         <button
           type="button"
-          onClick={() => logHrt(false)}
-          disabled={saving}
+          onClick={() => logHrt(false)} aria-pressed={todayTaken === false}
+          disabled={saving || unavailable}
           style={{
             flex: 1,
             padding: "11px 12px", borderRadius: 12,
@@ -205,7 +159,7 @@ export default function HrtTodayCard({ user, profile }) {
         </button>
       </div>
 
-      <div>
+      {history.data && <div>
         <p style={{
           margin: "0 0 6px",
           fontSize: 10, fontWeight: 700,
@@ -218,7 +172,7 @@ export default function HrtTodayCard({ user, profile }) {
             return (
               <span
                 key={k}
-                title={k + (on ? " · taken" : " · missed")}
+                title={k + (on ? " · taken" : weekRows.some(row => (row.date || row.day_key) === k) ? " · not yet" : " · no entry")}
                 style={{
                   width: 16, height: 16, borderRadius: 999,
                   background: on ? C.sage : C.cream,
@@ -231,7 +185,7 @@ export default function HrtTodayCard({ user, profile }) {
             );
           })}
         </div>
-      </div>
+      </div>}
     </article>
   );
 }

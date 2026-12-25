@@ -12,6 +12,8 @@ import { MilestoneEventListener } from "./components/programs/MilestoneCelebrati
 import { PodcastPlayerProvider } from "./components/lifestyle/listen/PodcastPlayerProvider";
 import { PAPER_BG, InkFilter, Heart as BrandHeart } from "./components/journal/Editorial";
 import { C, CLEAN_BG } from "./components/brand/cleanTokens";
+import { useAuth } from "@/lib/AuthContext";
+import { resolveJessHandoff } from "@/components/assistant/jessHandoff";
 import MiniPlayer from "./components/lifestyle/listen/MiniPlayer";
 import ExpandedPlayer from "./components/lifestyle/listen/ExpandedPlayer";
 
@@ -28,7 +30,7 @@ export default function Layout({ children, currentPageName }) {
     "Events", "Deals", "PartnerSync", "ProgramsHubClassic",
     "DoctorExport", "Trends", "Insights", "WeeklyInsights", "Onboarding",
     "SkinHair",
-    "Today", "TodayClipboardDemo", "Planner", "PlannerElite", "PlannerLiveTest", "Health", "Pulse", "PulseElite", "Nutrition", "NutritionElite",
+    "Today", "TodayClipboardDemo", "Planner", "PlannerElite", "PlannerLiveTest", "Health", "Pulse", "PulseElite", "PulseHub", "Nutrition", "NutritionElite",
     "Lifestyle", "LifestyleElite", "LifestyleDetail", "Saved", "WatchListen",
     "BookReader", "FictionReader", "FocusedLifestyleDemo", "CalmLifestyleDemo", "HouseWorldDemo",
     "Becoming", "Mirror", "Move", "Kindred", "Curious", "Delight", "Nest", "Tonight", "Make", "Outside", "Money",
@@ -42,28 +44,30 @@ export default function Layout({ children, currentPageName }) {
 
   const [showQuickLog, setShowQuickLog] = useState(false);
   const [quickLogTab, setQuickLogTab] = useState("cycle");
-  const [assistantOpen, setAssistantOpen] = useState(false);
-  const [assistantPrompt, setAssistantPrompt] = useState(null);
-  const [assistantDraft, setAssistantDraft] = useState(null);
+  const { user } = useAuth();
+  const [assistant, setAssistant] = useState(null);
 
   useEffect(() => {
-    const openHandler = (e) => {
-      // Ask-Jess surfaces send the seed under either `prompt` (AssistantOrb)
-      // or `initialPrompt` (Health letter, JessPatternNudge, etc.) — accept
-      // both so the user's question actually reaches Jess.
-      setAssistantPrompt(e.detail?.prompt || e.detail?.initialPrompt || null);
-      const context = typeof e.detail?.context === "string" ? e.detail.context.trim() : "";
-      setAssistantDraft(context ? `Can we talk about “${context}”?` : null);
-      setAssistantOpen(true);
+    let sequence = 0;
+    const openHandler = async event => {
+      const request = ++sequence;
+      setAssistant(null);
+      try {
+        const handoff = await resolveJessHandoff(user?.id, event.detail);
+        if (request === sequence) setAssistant(handoff);
+      } catch {
+        if (request === sequence) setAssistant({ error: true });
+      }
     };
-    const closeHandler = () => setAssistantOpen(false);
+    const closeHandler = () => { sequence++; setAssistant(null); };
     window.addEventListener("fw_open_assistant", openHandler);
     window.addEventListener("fw_close_assistant", closeHandler);
     return () => {
+      sequence++;
       window.removeEventListener("fw_open_assistant", openHandler);
       window.removeEventListener("fw_close_assistant", closeHandler);
     };
-  }, []);
+  }, [user?.id]);
   const [quickLogUserId, setQuickLogUserId] = useState(null);
 
   const openQuickLog = (tabId = "cycle") => {
@@ -142,7 +146,7 @@ export default function Layout({ children, currentPageName }) {
           <a href="/Terms" style={{ color: "#9B8B7A", textDecoration: "none", fontSize: 12 }}>Terms</a>
         </footer>
       )}
-      {showNav && currentPageName !== "Ideas" && currentPageName !== "HouseWorldDemo" && (
+      {showNav && !["Ideas", "HouseWorldDemo", "AssistantClassic"].includes(currentPageName) && (
         <Link
           to="/Ideas"
           aria-label="Open Ideas (Design Lab — dev only)"
@@ -168,15 +172,20 @@ export default function Layout({ children, currentPageName }) {
         </Link>
       )}
       {showNav && <MobileBottomNav currentPageName={navPageName} />}
+      {assistant?.error && <div role="alert" className="fixed inset-x-4 bottom-28 z-[300] rounded-2xl bg-white p-4 shadow-lg">
+        We couldn’t verify your account. Open Jess again to retry.
+        <button className="ml-3 min-h-11" onClick={() => window.dispatchEvent(new CustomEvent("fw_close_assistant"))}>Dismiss</button>
+      </div>}
       <AssistantOverlay
-        open={assistantOpen}
+        open={!!assistant && assistant.expectedOwnerId === user?.id && !assistant.error}
         onClose={() => {
-          setAssistantOpen(false);
           // Broadcast so the bottom nav clears the Jess active-pill on close.
           window.dispatchEvent(new CustomEvent("fw_close_assistant"));
         }}
-        initialPrompt={assistantPrompt}
-        initialDraft={assistantDraft}
+        expectedOwnerId={assistant?.expectedOwnerId}
+        initialPrompt={assistant?.initialPrompt}
+        initialDraft={assistant?.initialDraft}
+        initialView={assistant?.initialView}
       />
       <MilestoneEventListener />
       {showQuickLog && (

@@ -1,21 +1,13 @@
-// JessSettingsSheet — slide-up modal triggered by the gear icon on the
-// Jess home base. Lets the user rename their companion, pick a character
-// preset, dial proactivity, manage Jess's memory, and set privacy toggles.
-//
-// All preferences persist to UserProfile fields:
-//   jess_name        (string)
-//   jess_character   ("nurturing" | "coach" | "clinical" | "friend")
-//   jess_proactivity (json: { enabled, level })
-//   jess_privacy     (json: { read_journal, reference_past, share_anon })
-//
-// Memory delete + Clear all are local UI for now — real wiring lands in a
-// follow-up when the JessMemory entity exists.
-
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X, Check, Trash2, AlertTriangle, Pencil, Plus, Leaf, Zap, FlaskConical, Sun } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { C as palette, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { useAuth } from "@/lib/AuthContext";
+import { hasAiConsent } from "@/utils/consent";
 import {
-  loadTopMemories,
+  allowsJessMemory,
+  readJessPrivacy,
+  loadManagedMemories,
+  saveJessPreferences,
   deactivateMemory,
   deactivateAllMemories,
   createUserMemory,
@@ -24,20 +16,12 @@ import {
 } from "@/services/jessMemoryService";
 import { useScrollLock } from "@/utils/useScrollLock";
 
-// FemWell design tokens — locked to spec.
 const C = {
-  cream:        "#F4EDDB",
-  creamDark:    "#EDE6D5",
-  paper:        "#FBF6E6",
-  paperHi:      "#EDE6D5", // was pure white — now spec card surface
-  espresso:     "#3A2C1A",
-  espressoDeep: "#2A1E0E",
-  blush:        "#E8B4B8",
-  sage:         "#8FAF8F",
-  muted:        "#9B8B7A",
-  mutedText:    "#9B8B7A", // alias for muted per spec
-  gold:         "#D4AF37",
-  border:       "#D4C9B4",
+  cream: palette.ground, creamDark: palette.surface,
+  paper: palette.surface, paperHi: palette.sunk,
+  espresso: palette.ink, sage: "#486849",
+  muted: palette.slate, mutedText: palette.slate,
+  gold: palette.crimson, border: palette.hair,
 };
 
 const CHARACTERS = [
@@ -53,135 +37,173 @@ const PROACTIVITY_LEVELS = [
   { value: 3, label: "Active coaching" },
 ];
 
-// Memory rows now come from base44.entities.JessMemory via
-// jessMemoryService.loadTopMemories(). Feature 2 — Jess Memory System.
+export default function JessSettingsSheet({ open, onClose, user, onProfileChange }) {
+  const auth = useAuth();
+  useScrollLock(open);
+  if (!open) return null;
+  const verified = auth.isAuthenticated && user?.id && auth.user?.id === user.id;
+  return <SettingsDialog key={verified ? user.id : "signed-out"} user={verified ? user : null}
+    onClose={onClose} onProfileChange={onProfileChange} />;
+}
 
-export default function JessSettingsSheet({ open, onClose, user, profile, onProfileChange }) {
-  useScrollLock(open);   // lock the background page while the settings sheet is open
+function SettingsDialog({ user, onClose, onProfileChange }) {
+  const [profile, setProfile] = useState(null);
   const [jessName, setJessName] = useState("");
   const [character, setCharacter] = useState("nurturing");
   const [proEnabled, setProEnabled] = useState(true);
   const [proLevel, setProLevel] = useState(2);
-  const [privacy, setPrivacy] = useState({ read_journal: false, reference_past: true, share_anon: false });
-  // Feature 2 — JessMemory rows for this user, sorted by importance.
-  // [] = no rows yet (either no schema or no extractions). Updated on
-  // every settings sheet open + after each delete / clear action.
+  const [privacy, setPrivacy] = useState({});
   const [memories, setMemories] = useState([]);
-  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [visible, setVisible] = useState(10);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  // J2-5 — inline edit + add. editId tracks which row is in edit mode;
-  // editDraft holds the unsaved text. addDraft is the new-memory input.
   const [editId, setEditId] = useState(null);
   const [editDraft, setEditDraft] = useState("");
   const [addDraft, setAddDraft] = useState("");
-  const [adding, setAdding] = useState(false);
-
-  const reloadMemories = useCallback(async () => {
-    if (!user?.id) { setMemories([]); return; }
-    setMemoriesLoading(true);
-    try {
-      const rows = await loadTopMemories(user.id, 10);
-      setMemories(Array.isArray(rows) ? rows : []);
-    } finally { setMemoriesLoading(false); }
-  }, [user?.id]);
-
-  // J2-5 — create a user-authored memory from the add-input.
-  const addMemoryNow = useCallback(async () => {
-    if (!user?.id) return;
-    const draft = addDraft.trim();
-    if (draft.length < 4 || adding) return;
-    setAdding(true);
-    try {
-      const row = await createUserMemory(user.id, draft);
-      if (row) {
-        // Prepend optimistically — newest user-added memory at the top.
-        setMemories((prev) => [row, ...prev]);
-        setAddDraft("");
-      }
-    } finally { setAdding(false); }
-  }, [user?.id, addDraft, adding]);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(!!user);
+  const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const active = useRef(false);
+  const busy = useRef(false);
+  const root = useRef(null);
+  const close = useRef(null);
+  const feedback = useRef(null);
+  const enabled = hasAiConsent(profile) && readJessPrivacy(profile).reference_past && privacy.reference_past;
+  const unavailable = loading || !ready || saving;
 
-  // Sync local state from profile when opening.
-  useEffect(() => {
-    if (!open) return;
-    setJessName(profile?.jess_name || "Jess");
-    setCharacter(profile?.jess_character || "nurturing");
-    const pro = typeof profile?.jess_proactivity === "string"
-      ? safeParse(profile.jess_proactivity)
-      : profile?.jess_proactivity;
-    setProEnabled(pro?.enabled ?? true);
-    setProLevel(pro?.level ?? 2);
-    const priv = typeof profile?.jess_privacy === "string"
-      ? safeParse(profile.jess_privacy)
-      : profile?.jess_privacy;
-    setPrivacy({
-      read_journal:   priv?.read_journal   ?? false,
-      reference_past: priv?.reference_past ?? true,
-      share_anon:     priv?.share_anon     ?? false,
-    });
-    setShowClearConfirm(false);
-    setSaved(false);
-    // J2-5 — reset transient edit + add state every time the sheet opens.
-    setEditId(null);
-    setEditDraft("");
-    setAddDraft("");
-    setAdding(false);
-    // Feature 2 — pull fresh JessMemory rows when the sheet opens.
-    reloadMemories();
-  }, [open, profile?.id, reloadMemories]);
-
-  // ESC to close.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  async function handleSave() {
-    if (!user || saving) return;
-    setSaving(true);
-    const payload = {
-      jess_name:        jessName.trim() || "Jess",
-      jess_character:   character,
-      jess_proactivity: { enabled: proEnabled, level: proLevel },
-      jess_privacy:     privacy,
-    };
-    try {
-      let updated;
-      if (profile?.id) {
-        updated = await base44.entities.UserProfile.update(profile.id, payload);
-      } else {
-        updated = await base44.entities.UserProfile.create({
-          user_id: user.id,
-          user_email: user.email,
-          ...payload,
-        });
+  useLayoutEffect(() => {
+    active.current = true;
+    const previous = document.activeElement;
+    close.current?.focus({ preventScroll: true });
+    return () => {
+      active.current = false;
+      if (previous?.isConnected && (document.activeElement === document.body || root.current?.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true });
       }
-      onProfileChange?.({ ...(profile || {}), ...updated, ...payload });
-      setSaved(true);
-      setTimeout(() => {
-        setSaved(false);
-        onClose?.();
-      }, 700);
-    } catch { /* silent */ }
-    setSaving(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    setLoading(true);
+    setReady(false);
+    setError("");
+    loadManagedMemories(user.id).then(({ profile: fresh, rows }) => {
+      if (cancelled) return;
+      const pro = typeof fresh?.jess_proactivity === "string" ? safeParse(fresh.jess_proactivity) : fresh?.jess_proactivity;
+      setProfile(fresh);
+      setJessName(typeof fresh?.jess_name === "string" ? fresh.jess_name : "Jess");
+      setCharacter(CHARACTERS.some(c => c.id === fresh?.jess_character) ? fresh.jess_character : "nurturing");
+      setProEnabled(pro?.enabled !== false);
+      setProLevel([1, 2, 3].includes(pro?.level) ? pro.level : 2);
+      setPrivacy(readJessPrivacy(fresh));
+      setMemories(rows);
+      setReady(true);
+    }).catch(() => {
+      if (!cancelled) setError("We couldn’t verify your Jess settings.");
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [user?.id, attempt]);
+
+  function dismiss() {
+    if (!busy.current) onClose?.();
   }
 
-  if (!open) return null;
+  useEffect(() => {
+    function handleKey(event) {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape" && !event.repeat) {
+        event.preventDefault();
+        if (showClearConfirm) setShowClearConfirm(false);
+        else dismiss();
+      }
+      if (event.key !== "Tab") return;
+      const controls = [...root.current.querySelectorAll("button:not(:disabled),input:not(:disabled),textarea:not(:disabled)")];
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (!controls.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose, showClearConfirm]);
+
+  useLayoutEffect(() => {
+    if (notice || error) feedback.current?.focus({ preventScroll: true });
+  }, [notice, error]);
+
+  async function commit(task, message, after) {
+    if (busy.current || !ready) return;
+    busy.current = true;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await task();
+      if (!active.current) return;
+      after(result);
+      setNotice(message);
+    } catch {
+      if (active.current) setError("We couldn’t confirm the change. Check your settings before trying again.");
+    } finally {
+      busy.current = false;
+      if (active.current) setSaving(false);
+    }
+  }
+
+  function addMemoryNow() {
+    if (!enabled || addDraft.trim().length < 4) return;
+    commit(() => createUserMemory(user.id, addDraft), "Memory saved.", row => {
+      setMemories(old => [row, ...old.filter(item => item.id !== row.id)]);
+      setAddDraft("");
+    });
+  }
+
+  function handleSave() {
+    const patch = {
+      jess_name: jessName.trim() || "Jess",
+      jess_character: character,
+      jess_proactivity: { enabled: proEnabled, level: proLevel },
+      jess_privacy: privacy,
+    };
+    commit(() => saveJessPreferences(user, profile, patch), "Preferences saved.", saved => {
+      setProfile(saved);
+      onProfileChange?.(saved);
+      if (!allowsJessMemory(saved)) {
+        setMemories([]);
+        setEditId(null);
+        setEditDraft("");
+        setAddDraft("");
+      } else if (!allowsJessMemory(profile)) {
+        setAttempt(n => n + 1);
+      }
+    });
+  }
 
   return (
     <>
-      <style>{`
+      <style>{CLEAN_CSS + `
+        .fw-jess-settings :is(button, input, textarea) { min-height: 44px; min-width: 44px; }
+        .fw-jess-settings :focus-visible { outline: 3px solid ${C.gold} !important; outline-offset: 2px; }
+        .fw-jess-settings { overflow-wrap: anywhere; }
+        .fw-jess-settings fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+        .fw-jess-settings .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+        .fw-jess-overlay .fw-jess-settings .settings-footer { padding-bottom: 14px !important; }
+        @media (prefers-reduced-motion: reduce) { .fw-jess-settings { animation: none !important; } }
         @keyframes jess-sheet-slide {
           from { transform: translateY(8%); opacity: 0.6; }
           to   { transform: translateY(0);  opacity: 1; }
         }
       `}</style>
       <div
-        onClick={onClose}
+        onClick={dismiss}
         style={{
           position: "fixed", inset: 0, zIndex: 200,
           background: "rgba(42,30,14,0.45)",
@@ -189,19 +211,21 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
         }}
       />
       <div
+        ref={root}
+        className="fw-clean fw-jess-settings"
         role="dialog"
         aria-label="Jess settings"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         style={{
           position: "fixed",
-          left: "50%", bottom: 0,
+          left: "50%", bottom: "var(--jess-bottom, 0px)",
           transform: "translateX(-50%)",
           width: "min(100vw, 460px)",
-          maxHeight: "92vh",
+          maxHeight: "min(92dvh, var(--jess-height, 92vh))",
           background: C.cream,
           borderRadius: "20px 20px 0 0",
-          boxShadow: "0 -12px 36px rgba(58,44,26,0.20)",
+          boxShadow: CLEAN_SHADOW,
           zIndex: 201,
           display: "flex", flexDirection: "column",
           overflow: "hidden",
@@ -227,8 +251,10 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
           }}>Settings</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismiss}
+            ref={close}
             aria-label="Close settings"
+            disabled={saving}
             style={{
               width: 36, height: 36, borderRadius: 9999, border: "none",
               background: C.paper, color: C.espresso,
@@ -238,15 +264,18 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
           ><X size={16} /></button>
         </div>
 
+        {!user && <p className="p-5" role="status">Sign in to manage Jess settings.</p>}
+        {loading && <p className="p-5" role="status">Opening Jess settings…</p>}
         {/* Body */}
-        <div style={{
-          flex: 1, overflowY: "auto",
-          padding: "0 18px 16px",
-          display: "flex", flexDirection: "column", gap: 18,
-        }}>
+        {ready && <div className="settings-scroll">
+          <fieldset disabled={saving} style={{
+            padding: "0 18px 16px",
+            display: "flex", flexDirection: "column", gap: 18,
+          }}>
           {/* Rename */}
           <Section title="Rename Jess">
             <input
+              aria-label="Name for Jess"
               type="text"
               value={jessName}
               onChange={(e) => setJessName(e.target.value)}
@@ -256,8 +285,8 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                 width: "100%", boxSizing: "border-box",
                 padding: "12px 14px", minHeight: 44, borderRadius: 12,
                 border: `1px solid ${C.border}`, background: C.paperHi,
-                fontSize: 14,
-                color: C.espresso, outline: "none",
+                fontSize: 16,
+                color: C.espresso,
               }}
             />
             <p style={{
@@ -268,7 +297,7 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
 
           {/* Character preset */}
           <Section title="Character preset" hint="Character affects Jess's tone and how she frames insights.">
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div role="radiogroup" aria-label="Character preset" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               {CHARACTERS.map((c) => {
                 const active = character === c.id;
                 return (
@@ -304,7 +333,7 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
               onChange={() => setProEnabled((v) => !v)}
             />
             <div style={{ opacity: proEnabled ? 1 : 0.45, pointerEvents: proEnabled ? "auto" : "none", marginTop: 8 }}>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div role="radiogroup" aria-label="Proactivity level" style={{ display: "flex", gap: 6 }}>
                 {PROACTIVITY_LEVELS.map((lvl) => {
                   const active = proLevel === lvl.value;
                   return (
@@ -313,6 +342,7 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      disabled={!proEnabled}
                       onClick={() => setProLevel(lvl.value)}
                       style={{
                         flex: 1, minHeight: 44,
@@ -331,8 +361,15 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
 
           {/* WHAT JESS KNOWS — J2-5 (editable, addable memory cards) */}
           <Section title="What Jess knows" hint="Edit, remove, or add things you want Jess to remember.">
-            <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-              {memories.map((m) => {
+            {!enabled && <p role="status" style={{ fontSize: 14, color: C.muted }}>
+              {!hasAiConsent(profile) ? "Enable AI insights in Settings to use memories." :
+                "Turn on past conversations and save your preferences to use memories."}
+            </p>}
+            {enabled && !memories && <div role="alert">
+              Memories are unavailable. <button type="button" onClick={() => setAttempt(n => n + 1)}>Reload settings</button>
+            </div>}
+            {enabled && memories && <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+              {memories.slice(0, visible).map((m) => {
                 const badge = memoryTypeBadge(m.memory_type);
                 const isEditing = editId === m.id;
                 return (
@@ -355,13 +392,15 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                           value={editDraft}
                           onChange={(e) => setEditDraft(e.target.value)}
                           rows={2}
+                          aria-label="Edit memory"
+                          maxLength={240}
                           autoFocus
                           style={{
                             width: "100%", boxSizing: "border-box",
                             padding: "8px 10px", borderRadius: 8,
                             border: `1px solid ${C.border}`, background: C.paperHi,
-                            fontSize: 13,
-                            color: C.espresso, outline: "none", resize: "vertical",
+                            fontSize: 16,
+                            color: C.espresso, resize: "vertical",
                             lineHeight: 1.45,
                           }}
                         />
@@ -374,15 +413,14 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                         <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
                           <button
                             type="button"
-                            onClick={async () => {
+                            disabled={editDraft.trim().length < 4}
+                            onClick={() => {
                               const draft = editDraft.trim();
-                              if (draft.length < 4) { setEditId(null); return; }
-                              // Optimistic
-                              setMemories((prev) => prev.map((row) =>
-                                row.id === m.id ? { ...row, content: draft } : row,
-                              ));
-                              setEditId(null);
-                              await updateMemoryContent(m.id, draft);
+                              commit(() => updateMemoryContent(m.id, draft, user.id), "Memory updated.", () => {
+                                setMemories(old => old.map(row => row.id === m.id ? { ...row, content: draft } : row));
+                                setEditId(null);
+                                setEditDraft("");
+                              });
                             }}
                             style={{
                               padding: "6px 12px", minHeight: 32,
@@ -421,11 +459,9 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                         <button
                           type="button"
                           aria-label={`Forget: ${m.content}`}
-                          onClick={async () => {
-                            // Optimistic — drop locally, then soft-delete.
-                            setMemories((prev) => prev.filter((row) => row.id !== m.id));
-                            await deactivateMemory(m.id);
-                          }}
+                          onClick={() => commit(() => deactivateMemory(m.id, user.id), "Memory removed.", () => {
+                            setMemories(old => old.filter(row => row.id !== m.id));
+                          })}
                           style={{
                             width: 32, height: 32, borderRadius: 9999, border: "none",
                             background: "transparent", color: C.muted, cursor: "pointer",
@@ -438,75 +474,69 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                   </li>
                 );
               })}
-              {!memoriesLoading && memories.length === 0 && (
+              {memories.length === 0 && (
                 <li style={{
                   padding: "12px 14px", borderRadius: 12,
                   background: C.paper, border: `1px dashed ${C.border}`,
                   fontSize: 12, color: C.mutedText, fontStyle: "italic",
                   textAlign: "center",
-                }}>Jess hasn't formed memories yet — keep chatting, or add one below.</li>
+                }}>Add something you’d like Jess to remember.</li>
               )}
-              {memoriesLoading && (
-                <li style={{
-                  padding: "12px 14px", borderRadius: 12,
-                  background: C.paper, border: `1px dashed ${C.border}`,
-                  fontSize: 12, color: C.mutedText, textAlign: "center",
-                }}>Loading memories…</li>
-              )}
-            </ul>
-
+            </ul>}
+            {enabled && visible < memories?.length && <button type="button" onClick={() => setVisible(n => n + 10)}>
+              Show more memories
+            </button>}
             {/* J2-5 — add-a-memory input. Saves as user-authored. */}
-            <div style={{
+            {enabled && memories && <div style={{
               display: "flex", gap: 8, marginTop: 10,
               alignItems: "stretch",
             }}>
               <input
                 type="text"
+                aria-label="New memory"
                 value={addDraft}
                 onChange={(e) => setAddDraft(e.target.value)}
                 placeholder="Add something for Jess to remember…"
                 maxLength={240}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && addDraft.trim().length >= 4 && !adding) {
+                  if (e.key === "Enter" && addDraft.trim().length >= 4 && !saving) {
                     e.preventDefault();
                     addMemoryNow();
                   }
                 }}
                 style={{
-                  flex: 1, boxSizing: "border-box",
+                  flex: 1, minWidth: 0, boxSizing: "border-box",
                   padding: "10px 12px", minHeight: 40, borderRadius: 12,
                   border: `1px solid ${C.border}`, background: C.paperHi,
-                  fontSize: 13,
-                  color: C.espresso, outline: "none",
+                  fontSize: 16,
+                  color: C.espresso,
                 }}
               />
               <button
                 type="button"
                 onClick={addMemoryNow}
-                disabled={adding || addDraft.trim().length < 4}
+                disabled={saving || addDraft.trim().length < 4}
                 aria-label="Add memory"
                 style={{
                   minWidth: 44, minHeight: 40, borderRadius: 12,
                   background: C.espresso, color: C.cream, border: "none",
                   display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4,
-                  cursor: (adding || addDraft.trim().length < 4) ? "not-allowed" : "pointer",
-                  opacity: (adding || addDraft.trim().length < 4) ? 0.45 : 1,
+                  cursor: (saving || addDraft.trim().length < 4) ? "not-allowed" : "pointer",
+                  opacity: (saving || addDraft.trim().length < 4) ? 0.45 : 1,
                   fontSize: 13, fontWeight: 700,
                   padding: "0 12px",
                 }}
               ><Plus size={14} /> Add</button>
-            </div>
+            </div>}
             <button
               type="button"
               onClick={() => setShowClearConfirm(true)}
-              disabled={memories.length === 0}
               style={{
                 marginTop: 10, padding: "10px 14px", minHeight: 44,
                 background: "white", color: "#B91C1C",
                 border: "1.5px solid #FCA5A5", borderRadius: 9999,
                 display: "inline-flex", alignItems: "center", gap: 6,
-                cursor: memories.length === 0 ? "not-allowed" : "pointer",
-                opacity: memories.length === 0 ? 0.5 : 1,
+                cursor: "pointer",
                 fontSize: 13, fontWeight: 700,
               }}
             ><Trash2 size={14} /> Clear all memory</button>
@@ -518,19 +548,19 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
                 <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
                   <AlertTriangle size={16} style={{ color: "#B91C1C", flexShrink: 0, marginTop: 2 }} />
                   <p style={{ margin: 0, fontSize: 13, color: "#7A1B1B", lineHeight: 1.5 }}>
-                    Clear everything Jess has remembered about you? She'll start fresh next time.
+                    Clear saved memories and this device’s recent turns? Your conversation history stays available.
                   </p>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     type="button"
-                    onClick={async () => {
-                      // Optimistic local clear, then soft-delete every
-                      // active JessMemory row server-side.
+                    onClick={() => commit(() => deactivateAllMemories(user.id), "Memory cleared.", () => {
                       setMemories([]);
                       setShowClearConfirm(false);
-                      if (user?.id) await deactivateAllMemories(user.id);
-                    }}
+                      setEditId(null);
+                      setEditDraft("");
+                      setAddDraft("");
+                    })}
                     style={{
                       flex: 1, minHeight: 40, padding: "8px 14px",
                       background: "#B91C1C", color: "white", border: "none",
@@ -571,26 +601,25 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
               onChange={() => setPrivacy((p) => ({ ...p, share_anon: !p.share_anon }))}
             />
           </Section>
-        </div>
+          </fieldset>
+        </div>}
 
         {/* Save footer */}
-        <div style={{
+        <div className="settings-footer" style={{
           padding: "12px 18px var(--fw-sheet-safe)",
           borderTop: `1px solid ${C.border}`,
           background: C.cream,
-          display: "flex", alignItems: "center", gap: 10,
+          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
         }}>
-          {saved && (
-            <span style={{
-              fontSize: 12, color: "#3D6B3D",
-              display: "inline-flex", alignItems: "center", gap: 4,
-              fontWeight: 600,
-            }}><Check size={14} /> Saved</span>
-          )}
-          <button
+          {error && <span ref={feedback} tabIndex={-1} role="alert" style={{ fontSize: 13, color: C.gold }}>{error}</span>}
+          {error && !ready && <button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button>}
+          {notice && <span ref={feedback} tabIndex={-1} role="status" style={{ fontSize: 13, color: C.sage }}>
+            <Check size={14} aria-hidden /> {notice}
+          </span>}
+          {ready && <button
             type="button"
             onClick={handleSave}
-            disabled={saving}
+            disabled={unavailable}
             style={{
               flex: 1, minHeight: 48,
               padding: "12px 18px", borderRadius: 14,
@@ -599,7 +628,7 @@ export default function JessSettingsSheet({ open, onClose, user, profile, onProf
               cursor: saving ? "default" : "pointer",
               opacity: saving ? 0.6 : 1,
             }}
-          >{saving ? "Saving…" : "Save preferences"}</button>
+          >{saving ? "Saving…" : "Save preferences"}</button>}
         </div>
       </div>
     </>
@@ -643,15 +672,15 @@ function ToggleRow({ label, checked, onChange }) {
         onClick={onChange}
         style={{
           flexShrink: 0,
-          width: 44, height: 24, borderRadius: 9999,
-          background: checked ? C.sage : "#E5E7EB",
+          width: 44, height: 44, borderRadius: 9999,
+          background: checked ? C.sage : "#D1D5DB",
           border: "none", cursor: "pointer",
           position: "relative",
           transition: "background 180ms ease",
         }}
       >
         <span aria-hidden style={{
-          position: "absolute", top: 2,
+          position: "absolute", top: 12,
           left: checked ? 22 : 2,
           width: 20, height: 20, borderRadius: 9999,
           background: "white",

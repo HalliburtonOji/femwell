@@ -17,8 +17,9 @@
 // reduced-motion-safe. Reuses brand/PageTop, brand/Card, brand/ClipboardSlider, brand/flora. Does
 // NOT touch flora.jsx / BRAND_IDENTITY.md.
 
-import { useState } from "react";
-import { Sparkles, Mic, Heart as HeartIcon, Compass, Send, MessageCircle } from "lucide-react";
+import { ArrowLeft, Sparkles, Mic, Heart as HeartIcon, Compass, Send, MessageCircle } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { useJessLaunch } from "@/components/jess-elite/useJessLaunch";
 import {
   PAPER_BG, T, SERIF, UI, Eyebrow, Heart, Script, InkFilter, EditorialFooter, useEditorialFonts,
 } from "@/components/journal/Editorial";
@@ -87,14 +88,21 @@ function Cap({ Icon, title, line, accent }) {
 }
 
 export default function JessClipboardDemo() {
+  const { user } = useAuth();
+  return <JessPreview key={user?.id} ownerId={user?.id} />;
+}
+
+function JessPreview({ ownerId }) {
   useEditorialFonts();
-  const [openLive, setOpenLive] = useState(false);
-  const [draft, setDraft] = useState("");
+  const { draft, setDraft, launch, opening, failed, open, close, send, back } = useJessLaunch(ownerId);
 
   return (
     <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative", overflowX: "clip" }}>
       <InkFilter />
       <div style={{ maxWidth: 460, margin: "0 auto", padding: "26px 20px 50px", position: "relative" }}>
+        <button type="button" aria-label="Back" onClick={back} style={{ width: 44, height: 44, display: "grid", placeItems: "center" }}>
+          <ArrowLeft size={20} aria-hidden />
+        </button>
 
         <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
           <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: T.gold, border: `1px solid ${T.gold}`, borderRadius: 999, padding: "4px 12px" }}>
@@ -117,7 +125,7 @@ export default function JessClipboardDemo() {
             rows={[
               { Icon: Sparkles, label: "Today's brief", text: "A gentle read on your day — mood, energy, where you are in your cycle." },
               { Icon: Compass,  label: "Ask anything", text: "Your day, a hard conversation, what to cook — life, not just health." },
-              { Icon: Mic,      label: "Voice note", text: "Say it out loud; Jess logs it for you, hands-free." },
+              { Icon: Mic,      label: "Voice mode", text: "Talk through what’s on your mind." },
             ]}
           />
         </div>
@@ -145,17 +153,19 @@ export default function JessClipboardDemo() {
           {/* suggestion chips */}
           <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 14 }}>
             {["How's my week looking?", "Help me wind down", "What should I eat tonight?"].map((c) => (
-              <button key={c} onClick={() => setOpenLive(true)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "7px 13px", cursor: "pointer" }}>{c}</button>
+              <button key={c} disabled={opening} onClick={event => open({ initialPrompt: c }, event.currentTarget)} style={{ minHeight: 44, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "7px 13px", cursor: "pointer" }}>{c}</button>
             ))}
           </div>
 
           {/* composer (demo — opens the live panel) */}
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "6px 6px 6px 14px" }}>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") setOpenLive(true); }} placeholder="Tell Jess how you are…"
-              style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none", fontFamily: SERIF, fontSize: 16, color: T.ink }} />
-            <button onClick={() => setOpenLive(true)} aria-label="Voice" style={{ width: 38, height: 38, borderRadius: 999, background: "transparent", border: `1px solid ${T.paperDeep}`, color: T.muted, display: "grid", placeItems: "center", cursor: "pointer" }}><Mic size={16} /></button>
-            <button onClick={() => setOpenLive(true)} aria-label="Send" style={{ width: 38, height: 38, borderRadius: 999, background: T.crimson, border: "none", color: T.paper, display: "grid", placeItems: "center", cursor: "pointer" }}><Send size={16} /></button>
+            <input aria-label="Message for Jess" readOnly={opening} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === "Enter") send(e); }} placeholder="Tell Jess how you are…"
+              style={{ flex: 1, minWidth: 0, minHeight: 44, background: "transparent", border: "none", fontFamily: SERIF, fontSize: 16, color: T.ink }} />
+            <button disabled={opening} onClick={event => open({ initialView: "voice" }, event.currentTarget)} aria-label="Voice" style={{ width: 44, height: 44, borderRadius: 999, background: "transparent", border: `1px solid ${T.paperDeep}`, color: T.muted, display: "grid", placeItems: "center", cursor: "pointer" }}><Mic size={16} /></button>
+            <button disabled={opening || !draft.trim()} onClick={send} aria-label="Send" style={{ width: 44, height: 44, borderRadius: 999, background: T.crimson, border: "none", color: T.paper, display: "grid", placeItems: "center", cursor: "pointer", opacity: draft.trim() ? 1 : 0.5 }}><Send size={16} /></button>
           </div>
+          {opening && <p role="status">Opening Jess…</p>}
+          {failed && <p role="alert">We couldn’t verify your account. Try again.</p>}
           <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "10px 2px 0", lineHeight: 1.5 }}>
             Demo surface — the real conversation, history, settings and voice mode are the preserved panel below.
           </p>
@@ -170,7 +180,7 @@ export default function JessClipboardDemo() {
             <Cap Icon={MessageCircle} accent={T.crimson} title="Memory" line="What you've told her carries over — vegetarian, low-energy in luteal, TTC since March." />
           </Clipboard>
           <Clipboard title="Does things for you" sub="The action layer" accent={T.gold} flower="sunflower" idx="cb-jess-2">
-            <Cap Icon={Mic} accent={T.gold} title="Voice logging" line="Speak it; Jess writes the symptom, meal or mood for you, hands-free." />
+            <Cap Icon={Mic} accent={T.gold} title="Voice mode" line="Speak to Jess when you’d rather talk than type." />
             <Cap Icon={Compass} accent={T.gold} title="Ask anything, life-wide" line="A hard conversation, what to cook, a money worry — she holds the whole of life, not just health." />
             <Cap Icon={Send} accent={T.gold} title="For you" line="A pick that fits today — a read, a recipe, a wind-down — with the reason why." />
           </Clipboard>
@@ -182,7 +192,7 @@ export default function JessClipboardDemo() {
           <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.5, margin: "0 0 14px" }}>
             Nothing is removed. The full Jess — live chat, conversation history, settings &amp; memory, voice mode, and the Today's-brief / Insights / For-you tabs — is one tap away.
           </p>
-          <button onClick={() => setOpenLive(true)} style={{
+          <button disabled={opening} onClick={event => open({ initialDraft: draft }, event.currentTarget)} style={{
             display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: T.paper, border: "none",
             borderRadius: 999, padding: "13px 22px", cursor: "pointer", fontFamily: UI, fontSize: 14, fontWeight: 700, letterSpacing: 0.4,
           }}>
@@ -194,7 +204,7 @@ export default function JessClipboardDemo() {
       </div>
 
       {/* the REAL working assistant overlay (preserved verbatim) */}
-      <AssistantOverlay open={openLive} onClose={() => setOpenLive(false)} initialPrompt={draft.trim() || null} />
+      <AssistantOverlay open={!!launch} onClose={close} {...launch} />
     </div>
   );
 }

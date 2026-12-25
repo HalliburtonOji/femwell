@@ -65,6 +65,78 @@ afterEach(() => {
 });
 
 describe("Care Bridge", () => {
+  it("preserves a dated diary handoff and the exact owner question across review and copy", async () => {
+    const question = "Can we discuss the pain on 1 February?\nWhat should I ask next?";
+    sessionStorage.setItem("gp_draft_questions:owner", JSON.stringify([question]));
+    open("/DoctorExport?preset=diary&day=2025-02-01");
+    await ready();
+    expect(screen.getByLabelText("From")).toHaveValue("2025-02-01");
+    expect(screen.getByLabelText("To")).toHaveValue("2025-02-01");
+    expect(api.filter).toHaveBeenCalledWith("DailyCheckins", {
+      user_id: "owner", date: { $gte: "2025-02-01", $lte: "2025-02-01" },
+    }, "date", 100, 0);
+    expect(api.nutrition).not.toHaveBeenCalled();
+    click("Organise");
+    expect(screen.getByLabelText("Question 1")).toHaveValue(question);
+    click("Generate");
+    expect(screen.getByText("Custom · 1 February 2025")).toBeVisible();
+    checkConsent();
+    click("Copy as text");
+    await screen.findByText("Copied to your clipboard.");
+    expect(clipboard.mock.calls[0][0]).toContain(question);
+  });
+
+  it.each(["day=2999-01-01", "day=2025-02-30", "day=2025-02-01&day=2025-02-02", "from=2025-02-01"])(
+    "does not substitute a broader window for an invalid handoff %s", async query => {
+      open("/DoctorExport?preset=full&" + query);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Choose both dates");
+      expect(button("Organise")).toBeDisabled();
+      expect(api.nutrition).not.toHaveBeenCalled();
+      expect(api.filter.mock.calls.map(([name]) => name)).toEqual(["UserProfile"]);
+    },
+  );
+
+  it("leaves an empty report unexportable until the user adds actual content", async () => {
+    api.filter.mockResolvedValue([]);
+    open("/DoctorExport?preset=diary");
+    await ready();
+    click("3 Generate");
+    expect(screen.getByText("Your summary is empty")).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    click("2 Organise");
+    click("Add a question");
+    fireEvent.change(screen.getByLabelText("Question 1"), { target: { value: "A question for my GP" } });
+    click("Generate");
+    expect(screen.getByText("1. A question for my GP")).toBeVisible();
+    expect(button("Copy as text")).toBeDisabled();
+    checkConsent();
+    expect(button("Copy as text")).toBeEnabled();
+  });
+
+  it("keeps inactive reminders and unconfirmed doses out of the taken list", async () => {
+    const dose = { id: "dose", user_id: "owner", date: "2025-02-01", item_name: "Sample", taken: false };
+    api.filter.mockImplementation(async name => ({
+      MedicationLogs: [dose],
+      MedicationReminders: [{ id: "r", user_id: "owner", medication_name: "Stopped", is_active: false }],
+    })[name] || []);
+    open("/DoctorExport?preset=diary&day=2025-02-01");
+    await ready();
+    click("3 Generate");
+    expect(screen.getByText("Logged · Sample (not taken)")).toBeVisible();
+    expect(screen.queryByText(/Stopped/)).toBeNull();
+  });
+
+  it("leaves the draft blank if Jess fails or returns an action instead of a summary", async () => {
+    api.draft.mockResolvedValueOnce({ text: JSON.stringify({ message: "Saved", actions: [{ type: "LOG" }] }) });
+    open();
+    await ready();
+    click("Organise");
+    click("Let Jess draft my brief");
+    await screen.findByText(/Jess couldn’t prepare/);
+    expect(screen.getByLabelText("What I want to discuss")).toHaveValue("");
+    expect(screen.queryByLabelText("Question 1")).toBeNull();
+  });
+
   it("keeps settings and GP draft questions owner scoped, with explicit presets taking priority", async () => {
     localStorage.setItem("femwell_doctor_export_cfg_v1", JSON.stringify({ timeframe: "90d", sections: ["journal"] }));
     localStorage.setItem("femwell_doctor_export_cfg_v2:owner", JSON.stringify({ timeframe: "90d", sections: ["journal"], focus: [] }));

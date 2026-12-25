@@ -593,7 +593,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                 {!lsLoading && !pregProfile && (
                   <div style={{ textAlign: "center", padding: "24px 0" }}>
                     <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up pregnancy support to log here.</p>
-                    <a href="/LifeStageCare" onClick={onClose}
+                    <a href="/LifeStageCare?tab=pregnancy&section=setup" onClick={onClose}
                       style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
                       Set up pregnancy support
                     </a>
@@ -633,7 +633,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                 {!lsLoading && !menoProfile && (
                   <div style={{ textAlign: "center", padding: "24px 0" }}>
                     <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up menopause support to log here.</p>
-                    <a href="/LifeStageCare" onClick={onClose}
+                    <a href="/LifeStageCare?tab=menopause&section=setup" onClick={onClose}
                       style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
                       Set up menopause support
                     </a>

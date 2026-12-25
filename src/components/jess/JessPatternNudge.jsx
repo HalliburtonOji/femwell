@@ -21,10 +21,13 @@
 // cover the surface area. This is a wellness nudge, not advice.
 
 import { useEffect, useRef, useState } from "react";
+import { useSecondaryProfile } from "./useSecondaryJess";
 import { X, HeartPulse, MessageCircle, Check } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import useSecondaryJess from "./useSecondaryJess";
+import { format, subDays } from "date-fns";
 import {
-  callJessAgent,
   loadDailyCache,
   saveDailyCache,
   todayKey,
@@ -70,16 +73,16 @@ function detectPattern(checkins) {
 
   // Sort newest-first, take the last 7 calendar days.
   const sorted = [...checkins]
-    .filter((c) => c && c.date)
+    .filter(c => c?.date >= format(subDays(new Date(), 6), "yyyy-MM-dd") && c.date <= todayKey())
     .sort((a, b) => (a.date < b.date ? 1 : -1))
     .slice(0, 7);
-  if (sorted.length < 3) return null;
+  if (sorted.length < 3 || new Set(sorted.map(row => row.date)).size !== sorted.length) return null;
 
   // 1. mood-drop — today vs. average of previous 3 days
   const todays = sorted[0];
   const baseline = sorted.slice(1, 4);
-  if (todays?.mood != null && baseline.length >= 2) {
-    const baseMoods = baseline.map((c) => Number(c.mood)).filter((n) => Number.isFinite(n));
+  if (todays.date === todayKey() && Number(todays.mood) > 0 && baseline.length >= 2) {
+    const baseMoods = baseline.map((c) => Number(c.mood)).filter((n) => Number.isFinite(n) && n > 0);
     if (baseMoods.length >= 2) {
       const avg = baseMoods.reduce((a, b) => a + b, 0) / baseMoods.length;
       const drop = avg - Number(todays.mood);
@@ -90,17 +93,17 @@ function detectPattern(checkins) {
   }
 
   // 2. low-mood — 3+ consecutive days mood ≤ 2
-  if (consecutive(sorted, (c) => Number(c.mood) <= 2, 3)) {
+  if (consecutive(sorted, (c) => Number(c.mood) > 0 && Number(c.mood) <= 2, 3)) {
     return { pattern: "low-mood", detail: { days: 3 } };
   }
 
   // 3. low-energy — 3+ consecutive days energy ≤ 2
-  if (consecutive(sorted, (c) => Number(c.energy) <= 2, 3)) {
+  if (consecutive(sorted, (c) => Number(c.energy) > 0 && Number(c.energy) <= 2, 3)) {
     return { pattern: "low-energy", detail: { days: 3 } };
   }
 
   // 4. low-sleep — 3+ consecutive nights sleep_hours < 5
-  if (consecutive(sorted, (c) => Number(c.sleep_hours) < 5 && c.sleep_hours != null, 3)) {
+  if (consecutive(sorted, (c) => Number(c.sleep_hours) > 0 && Number(c.sleep_hours) < 5, 3)) {
     return { pattern: "low-sleep", detail: { days: 3 } };
   }
 
@@ -109,7 +112,10 @@ function detectPattern(checkins) {
 
 function consecutive(rows, pred, run) {
   let count = 0;
+  let previous;
   for (const r of rows) {
+    if (previous && r.date !== format(subDays(new Date(previous + "T12:00:00"), 1), "yyyy-MM-dd")) count = 0;
+    previous = r.date;
     if (pred(r)) {
       count += 1;
       if (count >= run) return true;
@@ -138,92 +144,46 @@ const FALLBACK = {
   "low-sleep":  "Sleep has been short for a few nights. Tonight, even 30 extra minutes can help reset things.",
 };
 
-export default function JessPatternNudge({ user, profile }) {
+export default function JessPatternNudge({ user }) {
+  return user?.id ? <VerifiedCard key={user.id} user={user} /> : null;
+}
+
+function VerifiedCard({ user }) {
+  const profile = useSecondaryProfile(user.id);
+  const { guard, permission } = useSecondaryJess(user.id);
   const [hit, setHit]         = useState(null);   // { pattern, detail }
   const [text, setText]       = useState("");
   const [visible, setVisible] = useState(true);
   const [dismiss, setDismiss] = useState(false);
-  const ranRef               = useRef(false);
+  const timer = useRef(null);
 
   const cacheKey = user?.id ? `jess_pattern_nudge_${user.id}_${todayKey()}` : null;
 
   useEffect(() => {
-    if (!cacheKey || ranRef.current) return;
-    ranRef.current = true;
-
-    // QA Fix 3 — 48h "I'm okay" suppression beats every other check.
-    if (isOkSuppressed(user?.id)) { setVisible(false); return; }
-
-    // Already shown today?
+    if (!profile || !cacheKey || isOkSuppressed(user.id)) return;
     const cached = loadDailyCache(cacheKey);
-    if (cached?.shown) { setVisible(false); return; }
-    if (cached?.suppress) { setVisible(false); return; }
-
-    // Re-use text if we already generated it earlier today but didn't
-    // mark `shown` (rare — happens if React unmounted mid-render).
-    if (cached?.text && cached?.hit) {
-      setHit(cached.hit);
-      setText(cached.text);
-      saveDailyCache(cacheKey, { ...cached, shown: true });
-      return;
-    }
-
-    const Entity = base44?.entities?.DailyCheckins;
-    if (!Entity) { setVisible(false); return; }
-
+    if (cached?.shown || cached?.suppress) return;
+    let live = true;
     (async () => {
-      let rows = [];
-      try {
-        rows = await Entity.filter({ user_id: user.id }, "-date", 14).catch(() => []);
-      } catch { rows = []; }
-
+      const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 14), 6000, "Check-ins");
+      if (!live || !Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== user.id)) return;
+      await guard();
+      if (!live) return;
       const detected = detectPattern(rows);
       if (!detected) {
-        // Suppress for the rest of today so we don't re-fetch on every
-        // re-render — pattern detection is the same all day.
         saveDailyCache(cacheKey, { suppress: true });
-        setVisible(false);
         return;
       }
-
-      const summary = patternSummary(detected);
-      const lifeStage = profile?.life_stage || "reproductive";
-      const fallback = FALLBACK[detected.pattern];
-
-      const system =
-        "You are Jess, a warm UK-based women's health companion. " +
-        "Acknowledge a pattern from the user's recent check-ins. " +
-        "ONE short paragraph (2 sentences, max 200 chars). " +
-        "Be specific to the pattern, NOT generic. Do not diagnose. " +
-        "No medical advice — gentle, practical comfort only. " +
-        "No sign-off, no quotation marks, no greeting.";
-
-      const userPrompt =
-        `Pattern: ${summary}.\n` +
-        `Life stage: ${lifeStage}.\n` +
-        (detected.pattern === "mood-drop"
-          ? `Mood was around ${detected.detail.from}/5, today is ${detected.detail.to}/5.\n`
-          : `Run length: ${detected.detail.days} consecutive days.\n`) +
-        `Write one warm, specific 2-sentence acknowledgement.`;
-
-      try {
-        const { text: raw } = await callJessAgent({ system, user: userPrompt });
-        const cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
-        const final = cleaned && cleaned.length > 12 ? cleaned : fallback;
-        setHit(detected);
-        setText(final);
-        saveDailyCache(cacheKey, { hit: detected, text: final, shown: true });
-      } catch {
-        setHit(detected);
-        setText(fallback);
-        saveDailyCache(cacheKey, { hit: detected, text: fallback, shown: true });
-      }
-    })();
-  }, [cacheKey, user?.id, profile?.life_stage]);
+      setHit(detected);
+      setText(FALLBACK[detected.pattern]);
+      saveDailyCache(cacheKey, { shown: true });
+    })().catch(() => {});
+    return () => { live = false; clearTimeout(timer.current); };
+  }, [cacheKey, user.id, profile, guard]);
 
   function close() {
     setDismiss(true);
-    setTimeout(() => setVisible(false), 320);
+    timer.current = setTimeout(() => setVisible(false), 320);
     if (cacheKey) {
       const cached = loadDailyCache(cacheKey) || {};
       saveDailyCache(cacheKey, { ...cached, shown: true });
@@ -233,10 +193,11 @@ export default function JessPatternNudge({ user, profile }) {
   // "Tell Jess" opens the assistant inline (the global overlay) with the
   // pattern as the seeded first turn — Jess answers it in context. No
   // full-page navigation to the /Assistant route.
-  function tellJess() {
+  async function tellJess() {
+    try { await permission(); } catch { return; }
     const prompt = `I want to talk about: ${patternSummary(hit)}`;
     close();
-    window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { initialPrompt: prompt } }));
+    window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { ownerId: user.id, initialPrompt: prompt } }));
   }
 
   // QA Fix 3 — "I'm okay" suppresses this nudge family for 48h.
@@ -245,7 +206,7 @@ export default function JessPatternNudge({ user, profile }) {
     close();
   }
 
-  if (!visible || !hit || !text) return null;
+  if (!profile || !visible || !hit || !text) return null;
 
   return (
     <article style={{

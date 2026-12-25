@@ -48,6 +48,18 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("refreshes the cycle after a confirmed change while the warm page was hidden", async () => {
+    const view = show();
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    view.rerender(page(false));
+    profile = { ...profile, cycle_avg_length: 30, period_length: 6, last_period_start_date: today };
+    act(() => window.dispatchEvent(new Event("femwell:profile-updated")));
+    view.rerender(page());
+    expect(await screen.findByText("Day 1")).toBeVisible();
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(2);
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
   it("keeps warm returns hidden until a fresh owner check, then restores the same controls", async () => {
     const view = show();
     const city = await screen.findByRole("button", { name: /City.*Bath/i });

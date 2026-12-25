@@ -11,6 +11,10 @@
 
 import { useEffect, useState } from "react";
 import { Sparkles, X } from "lucide-react";
+import { useInRouterContext, useLocation } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { allowsJessMemory } from "@/services/jessMemoryService";
+import { useSecondaryProfile } from "@/components/jess/useSecondaryJess";
 
 const HANDOFF_KEY = "jess_astra_handoff";
 const TWO_HOURS = 2 * 60 * 60 * 1000;
@@ -23,34 +27,61 @@ function readHandoff() {
     const raw = window.sessionStorage.getItem(HANDOFF_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
-    if (!obj || typeof obj !== "object") return null;
-    if (obj.ts && Date.now() - obj.ts > TWO_HOURS) return null;
+    if (obj?.from !== "jess" || typeof obj.ownerId !== "string" || !obj.ownerId.trim()) return null;
+    const age = Date.now() - obj.ts;
+    if (!Number.isFinite(obj.ts) || age < 0 || age >= TWO_HOURS) return null;
     return obj;
   } catch { return null; }
 }
 
 export default function JessAstraBanner() {
-  const [handoff, setHandoff] = useState(null);
+  const routed = useInRouterContext();
+  return routed ? <RoutedBanner /> : <HandoffBanner />;
+}
 
+function RoutedBanner() {
+  const location = useLocation();
+  return <HandoffBanner key={location.key} />;
+}
+
+function HandoffBanner() {
+  const handoff = readHandoff();
+  return handoff ? <OwnerBanner handoff={handoff} key={handoff.ownerId + ":" + handoff.ts} /> : null;
+}
+
+function OwnerBanner({ handoff }) {
+  const { user } = useAuth();
+  return user?.id === handoff.ownerId ? <VerifiedBanner handoff={handoff} /> : null;
+}
+
+function VerifiedBanner({ handoff }) {
+  const profile = useSecondaryProfile(handoff.ownerId);
+  const [hidden, setHidden] = useState(false);
   useEffect(() => {
-    setHandoff(readHandoff());
-  }, []);
+    const timer = setTimeout(() => setHidden(true), Math.max(0, handoff.ts + TWO_HOURS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [handoff.ts]);
 
-  if (!handoff) return null;
+  const current = readHandoff();
+  if (hidden || !profile || !allowsJessMemory(profile) || current?.ts !== handoff.ts ||
+      current?.ownerId !== handoff.ownerId) return null;
 
   const dismiss = () => {
-    setHandoff(null);
+    setHidden(true);
+    const latest = readHandoff();
+    if (latest?.ownerId !== handoff.ownerId || latest.ts !== handoff.ts) return;
     try { window.sessionStorage.removeItem(HANDOFF_KEY); } catch { /* swallow */ }
     // Also clean the URL so refresh doesn't re-render the banner.
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("from");
-      window.history.replaceState({}, "", url.toString());
+      window.history.replaceState(window.history.state, "", url.toString());
     } catch { /* swallow */ }
   };
 
-  const recent = Array.isArray(handoff.recentTopics) ? handoff.recentTopics.filter(Boolean) : [];
-  const phaseLabel = handoff.phase
+  const recent = Array.isArray(handoff.recentTopics)
+    ? handoff.recentTopics.filter(topic => typeof topic === "string" && topic.trim()).slice(0, 3) : [];
+  const phaseLabel = ["menstrual", "follicular", "ovulatory", "luteal"].includes(handoff.phase)
     ? handoff.phase.charAt(0).toUpperCase() + handoff.phase.slice(1)
     : null;
 
@@ -79,12 +110,12 @@ export default function JessAstraBanner() {
         <p style={{
           margin: "0 0 4px", fontSize: 10, fontWeight: 700,
           letterSpacing: "0.18em", textTransform: "uppercase",
-          color: "#D4AF37", }}>{handoff.sentBy || "Jess"} sent you here</p>
+          color: "#D4AF37", }}>{typeof profile.jess_name === "string" && profile.jess_name || "Jess"} sent you here</p>
         <p style={{
           margin: "0 0 8px", fontSize: 14,
           lineHeight: 1.5,
         }}>
-          Astra knows what you were chatting about.{phaseLabel ? ` You're in your ${phaseLabel} phase.` : ""}
+          Your recent topics with Jess.{phaseLabel ? ` You're in your ${phaseLabel} phase.` : ""}
         </p>
         {recent.length > 0 && (
           <div style={{
@@ -108,7 +139,7 @@ export default function JessAstraBanner() {
         onClick={dismiss}
         aria-label="Dismiss banner"
         style={{
-          width: 28, height: 28, borderRadius: 9999,
+          width: 44, height: 44, borderRadius: 9999,
           background: "rgba(244,237,219,0.10)",
           border: "1px solid rgba(244,237,219,0.20)",
           color: "#F4EDDB", cursor: "pointer",

@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import UnifiedTabLogger from "./UnifiedTabLogger";
 import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./loggerState";
 import { openLogger as legacyOpen } from "./UniversalLogger";
+import CheckinModal from "./today/CheckinModal";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
@@ -16,6 +17,10 @@ vi.mock("@/api/base44Client", () => ({ base44: {
   entities: {
     PlannerItems: { create: api.create, filter: api.filter },
     UserProfile: { filter: api.filter },
+    PregnancyProfile: { filter: async () => [] },
+    MenopauseProfile: { filter: async () => [] },
+    PregnancyDailyLog: { filter: async () => [] },
+    MenopauseDailyLog: { filter: async () => [] },
     MealLog: { create: api.meal, filter: api.filter },
     DrinkLog: { create: api.drink, filter: api.filter },
     SymptomLogs: { create: api.symptom },
@@ -56,6 +61,23 @@ afterEach(() => {
   act(() => closeLogger());
   vi.restoreAllMocks();
 });
+
+it.each([["pregnancy", "pregnant-t1"], ["menopause", "menopause"]])(
+  "opens the precise %s setup from the daily log and check-in", async (stage, life_stage) => {
+    api.ownerId = "new-owner";
+    api.me.mockResolvedValue({ id: api.ownerId });
+    api.filter.mockResolvedValue([{ id: "profile", user_id: api.ownerId, life_stage }]);
+    view.rerender(<UnifiedTabLogger />);
+    act(() => openLogger());
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp("^" + stage + "$", "i") }));
+    const name = new RegExp("Set up " + stage + " support", "i");
+    const href = "/LifeStageCare?tab=" + stage + "&section=setup";
+    expect(await screen.findByRole("link", { name })).toHaveAttribute("href", href);
+    act(() => closeLogger());
+    view.rerender(<CheckinModal initialTab={stage} userId={api.ownerId} onClose={vi.fn()} />);
+    expect(await screen.findByRole("link", { name })).toHaveAttribute("href", href);
+  },
+);
 
 it("retains the latest request before the logger mounts and shares legacy callers", () => {
   view.unmount();

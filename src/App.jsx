@@ -284,7 +284,9 @@ const AuthenticatedApp = () => {
   // Bare routes render with NO app shell (public partner view / admin tools).
   if (location.pathname === "/PartnerView") return <PartnerView />;
   if (location.pathname === "/admin/migrations") return <AdminMigrations />;
-  if (location.pathname === "/admin/jess-conversations") return <AdminJessConversations />;
+  if (location.pathname === "/admin/jess-conversations") {
+    return authUser?.role === "admin" ? <AdminJessConversations key={authUser.id} accountId={authUser.id} /> : <Navigate to="/Today" replace />;
+  }
 
   // Render the main app
   return (
@@ -349,15 +351,17 @@ const AuthenticatedApp = () => {
             {Object.entries(Pages).filter(([path]) => !KEEP_ALIVE.includes(path)).map(([path, Page]) => (
               <Route key={path} path={`/${path}`} element={<Page />} />
             ))}
-            <Route path="/Track" element={<Navigate to="/Today" replace />} />
             <Route path="/Health" element={<Health />} />
             <Route path="/health" element={<Navigate to="/Health" replace />} />
             <Route path="/SkinHair" element={<Navigate to="/Health" replace />} />
             <Route path="/SkinHairLegacy" element={<SkinHair />} />
-            <Route path="/LifeStageCare" element={<Navigate to="/Health" replace />} />
             <Route path="/HealthDashboard" element={<Navigate to="/Health" replace />} />
-            <Route path="/CareBridge" element={<Navigate to="/DoctorExport" replace />} />
-            <Route path="/Care-Bridge" element={<Navigate to="/DoctorExport" replace />} />
+            {["/CareBridge", "/Care-Bridge"].map(path => (
+              <Route key={path} path={path} element={<Navigate replace
+                to={{ pathname: "/DoctorExport", search: location.search, hash: location.hash }}
+                state={{ ...location.state, careBridgeDirect: location.key === "default" }}
+              />} />
+            ))}
             <Route path="/PartnerSettings" element={<PartnerSettings />} />
             {/* Old Community addresses must pass the same age and preference checks. */}
             <Route path="/CommunityMP8" element={<Navigate to="/Community" replace />} />

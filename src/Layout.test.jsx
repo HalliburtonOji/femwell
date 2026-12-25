@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Layout from "./Layout";
 
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn() } } }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn(async () => ({ id: "reader" })) } } }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "reader" } }) }));
 vi.mock("./components/layout/FloatingSidebar", () => ({ default: () => null }));
 vi.mock("./components/layout/MobileBottomNav", () => ({ default: ({ currentPageName }) => <nav aria-label={currentPageName} /> }));
 vi.mock("./components/today/CheckinModal", () => ({ default: () => null }));
@@ -51,15 +52,15 @@ describe("Lifestyle article shell and Jess handoff", () => {
     const { container } = render(<MemoryRouter><Layout currentPageName="FictionReader"><p>Story</p></Layout></MemoryRouter>);
     expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });
   });
-  it("prefills article context without converting it to an auto-sent prompt", () => {
+  it("prefills article context without converting it to an auto-sent prompt", async () => {
     render(<MemoryRouter><Layout currentPageName="LifestyleDetail"><p>Article</p></Layout></MemoryRouter>);
     fireEvent(window, new CustomEvent("fw_open_assistant", { detail: { context: "A place to begin again" } }));
-    expect(JSON.parse(screen.getByTestId("jess-handoff").textContent)).toEqual({ initialPrompt: null, initialDraft: "Can we talk about “A place to begin again”?" });
+    expect(JSON.parse((await screen.findByTestId("jess-handoff")).textContent)).toEqual({ initialPrompt: null, initialDraft: "Can we talk about “A place to begin again”?" });
   });
-  it("keeps intentional initialPrompt requests as prompts, without a stale context draft", () => {
+  it("keeps intentional initialPrompt requests as prompts, without a stale context draft", async () => {
     render(<MemoryRouter><Layout currentPageName="LifestyleDetail"><p>Article</p></Layout></MemoryRouter>);
     fireEvent(window, new CustomEvent("fw_open_assistant", { detail: { context: "A place to begin again" } }));
     fireEvent(window, new CustomEvent("fw_open_assistant", { detail: { initialPrompt: "A chosen question" } }));
-    expect(JSON.parse(screen.getByTestId("jess-handoff").textContent)).toEqual({ initialPrompt: "A chosen question", initialDraft: null });
+    expect(JSON.parse((await screen.findByTestId("jess-handoff")).textContent)).toEqual({ initialPrompt: "A chosen question", initialDraft: null });
   });
 });
