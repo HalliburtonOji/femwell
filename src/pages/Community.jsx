@@ -50,6 +50,7 @@ import JessNudge from "@/components/jess/JessNudge";
 import CommunityHubSheet from "@/components/community/CommunityHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
 import EchoWall from "@/components/journal/echo/EchoWall";
+import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
 // Growth Phase-0 (Halli-approved, live): Tier 0 anonymous "someone like you" resonance
 // (read-only; no 1:1/DMs/UGC). Gated 1:1 + writable rooms HELD pending the safety dials.
 import { ResonanceLive } from "@/components/growth/GrowthLive";
@@ -3290,7 +3291,12 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     return { open: params.get("view") === "bookclub", key: params.has("pick") ? params.get("pick") : null };
   }, [location.search]);
   const [user, setUser] = useState(null);
-  const [view, setView] = useState(initialView || (bookClubRequest.open ? "bookclub" : "home"));      // "home" | room key
+  const [view, setView] = useState(() => {
+    const direct = new URLSearchParams(location.search).get("view");
+    if (initialView) return initialView;
+    if (["qotd", "echo"].includes(direct)) return direct;
+    return bookClubRequest.open ? "bookclub" : "home";
+  });
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState(false);
@@ -3298,6 +3304,9 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   const [shareTo, setShareTo] = useState(false);
   const [letterOpen, setLetterOpen] = useState(false);   // sealed-letter pen-pal (ported from elite)
   const [connectOpen, setConnectOpen] = useState(false); // connection prefs + block (ported from elite)
+  const [echoOpen, setEchoOpen] = useState(false);
+  const [echoVersion, setEchoVersion] = useState(0);
+  const echoOrigin = useRef(null);
   const [hubOpen, setHubOpen] = useState(false);
   const [dmInitial, setDmInitial] = useState("");   // conversation_id to deep-open in DMView (e.g. from mentorship)
   const navigate = useNavigate();
@@ -3362,6 +3371,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   const openFrom = useRef(null);
   const homeScroll = useRef(0);
   const hasHome = useRef(false);
+  const fromToday = !embedded && location.state?.fromToday === true && !hasHome.current &&
+    ["qotd", "echo"].includes(view);
 
   useEffect(() => {
     if (view === "home") {
@@ -3376,8 +3387,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       }
       return;
     }
-    if (!trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
-  }, [view]);
+    if (!fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
+  }, [view, fromToday]);
   useEffect(() => {
     const onPop = () => { if (trapped.current) { trapped.current = false; setView("home"); } /* else: at home → let the browser leave */ };
     window.addEventListener("popstate", onPop);
@@ -3385,9 +3396,10 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   }, []);
   // in-app back buttons route through this so the trap entry is consumed cleanly.
   const goBack = useCallback(() => {
+    if (fromToday) { navigate(-1); return; }
     if (trapped.current) { try { window.history.back(); return; } catch { /* fall through */ } }
     setView("home");
-  }, []);
+  }, [fromToday, navigate]);
 
   const [access, setAccess] = useState("loading");
   const [blocked, setBlocked] = useState(() => new Set());
@@ -3404,7 +3416,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     setPosts([]);
     const start = async () => {
       try {
-        const owner = await withTimeout(base44.auth.me(), 5000, "Account");
+        const owner = await withTimeout(base44.auth.me({ fresh: true }), 5000, "Account");
         if (!owner?.id || (ownerId && owner.id !== ownerId) || (user?.id && owner.id !== user.id)) throw new Error("Account changed");
         const preferences = await readConnectionPrefs(owner.id);
         const hashes = preferences?.blocked_hashes ?? [];
@@ -3515,7 +3527,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
         </div>}
         {view === "home" ? null : view === "qotd"
           ? <div style={{ padding: "26px 18px 50px" }}>
-              <button onClick={goBack} style={{ ...ghostBtn, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
+              <button onClick={goBack} style={{ ...ghostBtn, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> {fromToday ? "Back to Today" : "Community"}</button>
               <QotdCard user={user} onCrisis={() => setCrisis(true)} />
             </div>
           : view === "rituals"
@@ -3546,8 +3558,19 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
           ? <div style={{ padding: "30px 18px 50px" }}><ClubsView user={user} onCrisis={() => setCrisis(true)} onBack={goBack} initialActive={initialClub} clubTitle={clubTitle} /></div>
           : view === "echo"
           ? <div style={{ padding: "26px 18px 50px" }}>
-              <button onClick={goBack} style={{ ...ghostBtn, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
-              <EchoWall user={user} profile={profile} lifeStage={lifeStage} />
+              <button onClick={goBack} style={{ ...ghostBtn, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> {fromToday ? "Back to Today" : "Community"}</button>
+              <EchoWall key={echoVersion} user={user} profile={profile} lifeStage={lifeStage}
+                blockedAuthors={blocked} onShare={event => {
+                  echoOrigin.current = event.currentTarget;
+                  setEchoOpen(true);
+                }} />
+              {echoOpen && <ShareAsEchoSheet user={user} onShared={() => setEchoVersion(n => n + 1)}
+                onClose={() => setEchoOpen(false)}
+                restoreFocus={() => {
+                  const target = echoOrigin.current;
+                  if (target?.isConnected) target.focus({ preventScroll: true });
+                  else document.querySelector(".fw-community button")?.focus({ preventScroll: true });
+                }} />}
             </div>
           : view === "dm"
           ? <DMView user={user} onBack={goBack} onCrisis={() => setCrisis(true)} initialConversationId={dmInitial} />

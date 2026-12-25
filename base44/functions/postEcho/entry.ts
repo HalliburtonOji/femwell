@@ -63,6 +63,7 @@ Deno.serve(async (req) => {
   p = p || {};
   const action = String(p.action || 'post');
   const { user_id } = p;
+  if (action === 'post' && me.id !== user_id) return Response.json({ error: 'Forbidden' }, { status: 403 });
   // A signed-in user may only act as themselves (admins exempt).
   if (user_id && me.role !== 'admin' && me.id !== user_id) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
@@ -87,15 +88,22 @@ Deno.serve(async (req) => {
   // ── report: +1 report_count, auto-hide past threshold ─────────────────────────────────
   if (action === 'report') {
     const { echo_id } = p;
-    if (!echo_id) return Response.json({ error: 'echo_id required' }, { status: 400 });
+    if (user_id !== me.id) return Response.json({ error: 'Forbidden' }, { status: 403 });
+    if (typeof echo_id !== 'string' || !echo_id.trim()) return Response.json({ error: 'echo_id required' }, { status: 400 });
     const echo = await withTimeout(sb.entities.Echo.get(echo_id), 2500, 'get').catch(() => null);
-    if (!echo) return Response.json({ error: 'Not found' }, { status: 404 });
+    if (!echo || echo.id !== echo_id) return Response.json({ error: 'Not found' }, { status: 404 });
     const report_count = (echo.report_count || 0) + 1;
-    const hidden = report_count >= REPORT_AUTOHIDE_THRESHOLD;
+    const hidden = echo.hidden === true || report_count >= REPORT_AUTOHIDE_THRESHOLD;
     const ok = await withTimeout(sb.entities.Echo.update(echo_id, { report_count, hidden }), 6000, 'update')
-      .catch((e: any) => { console.error('reportEcho update failed:', e?.message || e); return null; });
-    if (!ok) return Response.json({ error: 'Write failed' }, { status: 500 });
-    return Response.json({ ok: true, report_count, hidden });
+      .catch(() => null);
+    if (!ok || ok.error || ok.ok === false || ok.success === false || (ok.id != null && ok.id !== echo_id)) {
+      return Response.json({ error: 'Write failed' }, { status: 500 });
+    }
+    const saved = await withTimeout(sb.entities.Echo.get(echo_id), 3000, 'report-confirm').catch(() => null);
+    if (!saved || saved.id !== echo_id || saved.report_count !== report_count || saved.hidden !== hidden) {
+      return Response.json({ error: 'Report unconfirmed' }, { status: 503 });
+    }
+    return Response.json({ ok: true, reported: true, confirmed: true, target_id: echo_id, hidden });
   }
 
   // ── retract: author pulls their own echo (author_hash ownership proof) ────────────────
@@ -130,8 +138,11 @@ Deno.serve(async (req) => {
   // Rate limit — 5 echoes/day per author_hash, enforced server-side.
   const since = startOfTodayISO();
   const mine = await withTimeout(sb.entities.Echo
-    .filter({ author_hash: String(author_hash) }, '-live_at', 50), 2500, 'filter').catch(() => []);
-  const today = (Array.isArray(mine) ? mine : []).filter((e: any) => (e.live_at || e.created_date || '') >= since).length;
+    .filter({ author_hash: String(author_hash) }, '-live_at', 50), 2500, 'filter').catch(() => null);
+  if (!Array.isArray(mine) || mine.some((row: any) => row?.author_hash !== String(author_hash))) {
+    return Response.json({ error: 'Could not verify today’s echoes' }, { status: 503 });
+  }
+  const today = mine.filter((e: any) => (e.live_at || e.created_date || '') >= since).length;
   if (today >= DAILY_ECHO_LIMIT) return Response.json({ error: 'rate', today }, { status: 200 });
 
   // The anonymity boundary: asServiceRole means created_by is the service, not the author.
@@ -149,6 +160,14 @@ Deno.serve(async (req) => {
     visibility: VISIBILITIES.includes(visibility) ? visibility : 'all',
   }), 6000, 'create').catch((err: any) => { console.error('postEcho create failed:', err?.message || err); return null; });
 
-  if (!echo) return Response.json({ error: 'Write failed' }, { status: 500 });
-  return Response.json({ ok: true, echo });
+  if (!echo?.id || echo.error || echo.ok === false || echo.success === false) {
+    return Response.json({ error: 'Write failed' }, { status: 500 });
+  }
+  const confirmed = await withTimeout(sb.entities.Echo.get(echo.id), 3000, 'echo-confirm').catch(() => null);
+  if (!confirmed || confirmed.id !== echo.id || confirmed.author_hash !== String(author_hash) ||
+      confirmed.body !== line || confirmed.live_at !== String(live_at) || confirmed.expires_at !== String(expires_at) ||
+      confirmed.hidden !== false || confirmed.visibility !== (VISIBILITIES.includes(visibility) ? visibility : 'all')) {
+    return Response.json({ error: 'Echo unconfirmed' }, { status: 503 });
+  }
+  return Response.json({ ok: true, confirmed: true, echo: confirmed });
 });
