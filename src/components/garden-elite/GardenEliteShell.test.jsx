@@ -1,0 +1,108 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import GardenEliteShell from "./GardenEliteShell";
+import { archiveChapter, localChapters, pendingChapters } from "@/components/nurture/garden";
+import { getCompanion, saveGardenCompanion } from "@/components/nurture/companion";
+import { detectMilestones } from "@/components/nurture/milestones";
+import { saveGardenRecord } from "./gardenRecords";
+
+const api = vi.hoisted(() => {
+  const entity = () => ({ filter: vi.fn(), update: vi.fn(), create: vi.fn() });
+  return { owner: vi.fn(), companion: entity(), chapters: entity(), journal: entity(), empty: entity() };
+});
+vi.mock("@/api/base44Client", () => ({
+  base44: { auth: { me: api.owner }, entities: new Proxy({
+    CompanionState: api.companion, GardenChapter: api.chapters, JournalEntries: api.journal,
+  }, { get: (obj, name) => obj[name] || api.empty }) },
+}));
+vi.mock("@/components/nurture/companionShare", () => ({
+  loadShareTier: async () => "veiled", 
+  optIntoSharedGarden: vi.fn(), optOutOfSharedGarden: vi.fn(), loadSharedGarden: vi.fn(),
+}));
+vi.mock("@/components/brand/PageTop", () => ({ FwFloraHero: ({ title }) => <h1>{title}</h1> }));
+vi.mock("@/components/brand/flora", async (original) => ({
+  ...await original(), Bouquet: () => null, RichBloomV2: () => null, Pollinator: () => null,
+}));
+vi.mock("@/components/growth/GrowthLive", () => ({ GardenGrowth: () => null }));
+
+const owner = "garden-owner";
+const row = { id: "flower-1", user_id: owner, name: "Iris", form_key: "fern", milestones: ["first_book_chapter"] };
+const chapter = { chapter_key: "2025-01", label: "January 2025", season: "winter", summary: "A saved chapter" };
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  api.owner.mockResolvedValue({ id: owner });
+  api.empty.filter.mockResolvedValue([]);
+  api.chapters.filter.mockResolvedValue([]);
+  api.journal.filter.mockResolvedValue([]);
+  api.companion.filter.mockResolvedValue([row]);
+  api.companion.update.mockImplementation(async (id, fields) => ({ ...row, id, ...fields }));
+});
+afterEach(cleanup);
+
+describe("one Garden, one owned companion", () => {
+  it("shares the identity and history, keeps a failed draft and confirms a retry across both views", async () => {
+    api.chapters.filter.mockResolvedValue([{ ...chapter, id: "chapter", user_id: owner }]);
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByText("Iris · your companion");
+    await screen.findByRole("button", { name: /January 2025/ });
+    expect(api.companion.filter).toHaveBeenCalledTimes(1);
+    expect(api.chapters.filter).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Explore the four stages of a flower.")).toBeVisible();
+    const opener = screen.getByRole("button", { name: "Tend" });
+    fireEvent.click(opener);
+    const panel = await screen.findByRole("dialog", { name: /Leave a line/ });
+    const draft = within(panel).getByRole("textbox");
+    fireEvent.change(draft, { target: { value: "A quiet moment" } });
+    api.companion.update.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(within(panel).getByRole("button", { name: "Tend the garden" }));
+    await within(panel).findByRole("alert");
+    expect(draft).toHaveValue("A quiet moment");
+    expect(getCompanion(owner).tendNote).toBe("");
+    fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
+    await screen.findByText(/Today you wrote/);
+    expect(getCompanion(owner).tendNote).toBe("A quiet moment");
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("rejects a foreign record instead of treating it as an empty garden", async () => {
+    api.companion.filter.mockResolvedValue([{ ...row, user_id: "other" }]);
+    await expect(saveGardenCompanion(owner, "rename", "Bluebell")).rejects.toThrow();
+    expect(api.companion.create).not.toHaveBeenCalled();
+    expect(api.companion.update).not.toHaveBeenCalled();
+  });
+
+  it("serialises two writes to a new companion and preserves previously earned blooms", async () => {
+    let saved = null;
+    api.companion.filter.mockImplementation(async () => saved ? [saved] : []);
+    api.companion.create.mockImplementation(async body => { saved = { ...body, id: "first" }; return saved; });
+    api.companion.update.mockImplementation(async (id, body) => { saved = { ...saved, id, ...body }; return saved; });
+    await Promise.all([saveGardenCompanion(owner, "rename", "Daisy"), detectMilestones(owner, { journalCount: 50 }).saved]);
+    expect(api.companion.create).toHaveBeenCalledTimes(1);
+    expect(saved).toMatchObject({ name: "Daisy", milestones: ["journal_50"] });
+  });
+
+  it("keeps a chapter on device and retries after the remote lookup fails", async () => {
+    api.chapters.filter.mockRejectedValueOnce(new Error("offline"));
+    expect(await archiveChapter(owner, chapter)).toBe(false);
+    expect(localChapters(owner)).toEqual([chapter]);
+    expect(pendingChapters(owner)).toEqual([chapter.chapter_key]);
+    expect(api.chapters.create).not.toHaveBeenCalled();
+    api.chapters.create.mockImplementation(async body => ({ ...body, id: "saved" }));
+    expect(await archiveChapter(owner, chapter)).toBe(true);
+    expect(pendingChapters(owner)).toEqual([]);
+    expect(api.chapters.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks a lost journal acknowledgement on retry before issuing another create", async () => {
+    const identity = { session_date: "2026-12-25", text: "A gentle day" };
+    const payload = { user_id: owner, ...identity };
+    api.journal.create.mockRejectedValueOnce(new Error("lost response"));
+    await expect(saveGardenRecord("JournalEntries", payload, identity)).rejects.toThrow();
+    api.journal.filter.mockResolvedValue([{ ...payload, id: "saved" }]);
+    expect(await saveGardenRecord("JournalEntries", payload, identity)).toMatchObject({ id: "saved" });
+    expect(api.journal.create).toHaveBeenCalledTimes(1);
+  });
+});

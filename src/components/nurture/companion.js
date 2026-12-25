@@ -56,13 +56,11 @@ export function baseCompanion(userId) {
 // or breaks the companion (see [[base44-fetch-no-timeout-hangs]]). Reads are guarded + fail-open.
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
+import { checkGardenOwner } from "@/components/garden-elite/gardenRecords";
 
 const keyFor = (userId) => "fw_companion_" + hash(userId);
 function read(userId) { try { return JSON.parse(localStorage.getItem(keyFor(userId)) || "{}") || {}; } catch { return {}; } }
 function write(userId, obj) { try { localStorage.setItem(keyFor(userId), JSON.stringify(obj)); } catch { /* ignore */ } }
-
-// remember the entity row id per user so write-through can update instead of duplicating
-const rowIdCache = {};
 
 // HYDRATE from the entity (call once on mount). Merges server state into the local cache —
 // name/formKey from the server, tendedAt = the later of the two — so choices made on another
@@ -74,12 +72,11 @@ export async function loadCompanionState(userId, suppliedRow) {
       ? (await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1))?.[0]
       : suppliedRow;
     if (!row?.id || row.user_id !== userId) return false;
-    rowIdCache[userId] = row.id;
     const ov = read(userId);
     const localT = ov.tendedAt ? Date.parse(ov.tendedAt) : 0;
     const remoteT = row.tended_at ? Date.parse(row.tended_at) : 0;
     const merged = {
-      name: row.name || ov.name || "",
+      name: row.name ?? ov.name ?? "",
       formKey: row.form_key || ov.formKey || "",
       tendedAt: (remoteT >= localT ? row.tended_at : ov.tendedAt) || null,
       tendNote: (remoteT >= localT ? row.tended_note : ov.tendNote) ?? "",
@@ -98,32 +95,46 @@ export async function readCompanionRow(userId) {
   return rows[0] || null;
 }
 
+// Serialise the identity and milestone updates for this account. If the first
+// action creates a companion, the next one must update that newly owned row.
+const writes = new Map();
+export function saveCompanionFields(userId, fields) {
+  const previous = writes.get(userId) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    await checkGardenOwner(userId);
+    const row = await readCompanionRow(userId);
+    const body = fields.milestones ? { milestones: [...new Set([
+      ...(Array.isArray(row?.milestones) ? row.milestones : []), ...fields.milestones,
+    ])] } : fields;
+    const matches = saved => saved?.id && saved.user_id === userId && (!row || row.id === saved.id) &&
+      Object.entries(body).every(([key, val]) => key === "milestones"
+        ? Array.isArray(saved.milestones) && val.every(k => saved.milestones.includes(k))
+        : saved[key] === val);
+    await checkGardenOwner(userId);
+    if (matches(row)) return row;
+    const request = row ? base44.entities.CompanionState.update(row.id, body)
+      : base44.entities.CompanionState.create({ user_id: userId, ...body });
+    const response = await withTimeout(request, 6000, "Saving companion").catch(() => null);
+    const confirmed = matches(response) ? response : await readCompanionRow(userId);
+    if (!matches(confirmed)) throw new Error("Change unconfirmed");
+    await checkGardenOwner(userId);
+    return confirmed;
+  });
+  writes.set(userId, task);
+  return task.finally(() => { if (writes.get(userId) === task) writes.delete(userId); });
+}
+
 export async function saveGardenCompanion(userId, action, value) {
-  const account = async () => {
-    if ((await withTimeout(base44.auth.me(), 4000, "Account"))?.id !== userId) throw new Error("Account changed");
-  };
-  await account();
-  const row = await readCompanionRow(userId);
   const text = String(value ?? "").trim();
   const fields = action === "rename" ? { name: text.slice(0, 40) }
     : action === "reshape" && FORMS.some(form => form.key === text) ? { form_key: text }
     : action === "tend" ? { tended_at: new Date().toISOString(), tended_note: text.slice(0, 120) } : null;
   if (!fields) throw new Error("Invalid companion choice");
-  const matches = saved => saved?.id && saved.user_id === userId &&
-    Object.entries(fields).every(([key, val]) => saved[key] === val);
-  await account();
-  const writeRequest = row
-    ? base44.entities.CompanionState.update(row.id, fields)
-    : base44.entities.CompanionState.create({ user_id: userId, ...fields });
-  const response = await withTimeout(writeRequest, 6000, "Saving companion").catch(() => null);
-  const confirmed = matches(response) ? response : await readCompanionRow(userId);
-  if (!matches(confirmed) || (row && row.id !== confirmed.id)) throw new Error("Change unconfirmed");
-  await account();
+  await saveCompanionFields(userId, fields);
   const local = read(userId);
   if (action === "rename") local.name = fields.name;
   if (action === "reshape") local.formKey = fields.form_key;
   if (action === "tend") { local.tendedAt = fields.tended_at; local.tendNote = fields.tended_note; }
-  rowIdCache[userId] = confirmed.id;
   write(userId, local);
   return true;
 }
@@ -136,16 +147,7 @@ function persist(userId, patch) {
   if ("formKey" in patch) body.form_key = patch.formKey;
   if ("tendedAt" in patch) body.tended_at = patch.tendedAt;
   if ("tendNote" in patch) body.tended_note = patch.tendNote;
-  (async () => {
-    try {
-      const id = rowIdCache[userId];
-      if (id) { await base44.entities.CompanionState.update(id, body).catch(() => {}); return; }
-      const rows = await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1).catch(() => []);
-      const existing = Array.isArray(rows) && rows[0];
-      if (existing) { rowIdCache[userId] = existing.id; await base44.entities.CompanionState.update(existing.id, body).catch(() => {}); }
-      else { const created = await base44.entities.CompanionState.create({ user_id: userId, ...body }).catch(() => null); if (created?.id) rowIdCache[userId] = created.id; }
-    } catch { /* fail-open — localStorage already holds it */ }
-  })();
+  saveCompanionFields(userId, body).catch(() => {});
 }
 
 // the resolved companion = seeded base + her overrides (from the local cache)
