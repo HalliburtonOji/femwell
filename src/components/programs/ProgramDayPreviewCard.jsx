@@ -1,127 +1,91 @@
-import { createPageUrl } from "@/utils";
+import { useId } from "react";
+import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { BookOpen, CheckCircle2, ChevronDown, ChevronUp, Clock, ExternalLink, Headphones, Lock, Play } from "lucide-react";
 
-const card = {
-  backgroundColor: "var(--surface)",
-  border: "1px solid var(--border)",
-  boxShadow: "var(--shadow-sm)",
-};
-const sLabel = {
-  fontSize: "0.55rem", fontWeight: 600, textTransform: "uppercase",
-  letterSpacing: "0.12em", color: "var(--mauve)", };
+const statuses = { completed: "Done", current: "Today", upcoming: "Upcoming" };
+const divider = { borderTop: `1px solid ${C.hair}` };
 
-const STATUS_CONFIG = {
-  completed: { label: "Done",     bg: "var(--sage-subtle)",      color: "var(--sage)"      },
-  current:   { label: "Today",    bg: "var(--rose-dust-subtle)", color: "var(--rose-dust)" },
-  upcoming:  { label: "Upcoming", bg: "var(--ivory-dark)",       color: "var(--mauve)"     },
-};
-
-export default function ProgramDayPreviewCard({ day, tasks, expanded, onToggle, programKey, status = "upcoming" }) {
-  const readCount     = tasks.filter((t) => t.task_type === "READ").length;
-  const externalCount = tasks.filter((t) => t.external_url).length;
-  const sessionCount  = tasks.filter((t) => t.content_key).length;
-  const title         = day.title || day.theme_title || `Day ${day.day_number}`;
-  const summary       = day.focus || day.theme_description;
-  const openHref      = createPageUrl(`ProgramDay?key=${programKey}&day=${day.day_number}`);
-  const cfg           = STATUS_CONFIG[status] || STATUS_CONFIG.upcoming;
+export default function ProgramDayPreviewCard({ day, tasks, expanded, onToggle, openHref, status = "upcoming" }) {
+  const previewId = useId();
+  const readCount = tasks.filter(task => task.task_type === "READ").length;
+  const externalCount = tasks.filter(task => task.external_url).length;
+  const sessionCount = tasks.filter(task => task.content_key).length;
+  const title = day.title || day.theme_title || `Day ${day.day_number}`;
+  const summary = day.focus || day.theme_description;
 
   return (
-    <div className="overflow-hidden rounded-[20px]" style={{
-      ...card,
-      border: status === "current" ? "1px solid var(--rose-dust-light)" : "1px solid var(--border)",
+    <article id={`day-${day.day_number}`} tabIndex={-1} className="rounded-2xl" style={{
+      background: C.surface,
+      border: `1px solid ${status === "current" ? C.goldHair : C.hair}`,
+      boxShadow: CLEAN_SHADOW,
+      color: C.ink,
     }}>
-      <a href={openHref} className="block p-4 md:p-5">
-        <div className="flex items-start gap-4">
-          {/* Day number */}
-          <div className="flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center"
-            style={{ backgroundColor: status === "current" ? "var(--plum)" : "var(--ivory-dark)" }}>
-            {status === "completed"
-              ? <CheckCircle2 className="w-4.5 h-4.5" style={{ color: "var(--sage)" }} />
-              : status === "upcoming"
-              ? <Lock className="w-3.5 h-3.5" style={{ color: "var(--mauve)" }} />
-              : <span className="text-sm font-bold" style={{ color: "white", }}>{day.day_number}</span>
-            }
-          </div>
-
-          <div className="flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 mb-1">
-              <h3 className="text-sm font-semibold" style={{ color: "var(--plum)", }}>{title}</h3>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
-                style={{ backgroundColor: cfg.bg, color: cfg.color, }}>
-                {cfg.label}
+      <a href={openHref} className="flex items-start gap-3 rounded-2xl p-4 md:p-5">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full"
+          style={{ background: status === "current" ? C.ink : C.sunk, color: status === "current" ? C.surface : C.ink }}>
+          {status === "completed" && <CheckCircle2 size={20} aria-hidden />}
+          {status === "upcoming" && <Lock size={18} aria-hidden />}
+          {status === "current" && <span className="font-semibold">{day.day_number}</span>}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-base font-semibold">{title}</h3>
+            <span className="rounded-full px-2 py-1 text-sm" style={{ background: C.sunk }}>{statuses[status]}</span>
+            {day.estimated_minutes > 0 && (
+              <span className="inline-flex items-center gap-1 text-sm" style={{ color: C.slate }}>
+                <Clock size={15} aria-hidden /> {day.estimated_minutes} min
               </span>
-              {day.estimated_minutes > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: "var(--mauve)", }}>
-                  <Clock className="w-3 h-3" /> {day.estimated_minutes} min
-                </span>
-              )}
-            </div>
-            {summary && <p className="text-xs leading-relaxed" style={{ color: "var(--mauve)", }}>{summary}</p>}
-
-            <div className="flex flex-wrap gap-1.5 mt-2.5">
-              {sessionCount > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full"
-                  style={{ backgroundColor: "var(--mauve-subtle)", color: "var(--mauve)", }}>
-                  <Headphones className="w-2.5 h-2.5" /> {sessionCount} audio
-                </span>
-              )}
-              {externalCount > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full"
-                  style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)", }}>
-                  <Play className="w-2.5 h-2.5" /> {externalCount} video
-                </span>
-              )}
-              {readCount > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full"
-                  style={{ backgroundColor: "#FFF8EE", color: "#A07830", }}>
-                  <BookOpen className="w-2.5 h-2.5" /> {readCount} read
-                </span>
-              )}
-            </div>
+            )}
+          </div>
+          {summary && <p className="mt-1 text-sm leading-relaxed" style={{ color: C.slate }}>{summary}</p>}
+          <div className="mt-2 flex flex-wrap gap-3 text-sm" style={{ color: C.slate }}>
+            {sessionCount > 0 && (
+              <span className="inline-flex items-center gap-1"><Headphones size={16} aria-hidden /> {sessionCount} audio</span>
+            )}
+            {externalCount > 0 && (
+              <span className="inline-flex items-center gap-1"><Play size={16} aria-hidden /> {externalCount} video</span>
+            )}
+            {readCount > 0 && (
+              <span className="inline-flex items-center gap-1"><BookOpen size={16} aria-hidden /> {readCount} read</span>
+            )}
           </div>
         </div>
       </a>
 
-      <div className="flex items-center gap-2 px-4 py-3 md:px-5"
-        style={{ borderTop: "1px solid var(--border-subtle)" }}>
-        <a href={openHref}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold"
-          style={{ backgroundColor: "var(--plum)", color: "white", }}>
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3 md:px-5" style={divider}>
+        <a href={openHref} aria-label={`Open day ${day.day_number}`}
+          className="inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold"
+          style={{ background: C.ink, color: C.surface }}>
           Open day
         </a>
-        <button onClick={onToggle}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold"
-          style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", }}>
-          {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        <button type="button" onClick={onToggle} aria-expanded={expanded} aria-controls={previewId}
+          aria-label={`Preview day ${day.day_number}`}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-semibold"
+          style={{ background: C.sunk, color: C.ink }}>
+          {expanded ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}
           Preview
         </button>
       </div>
 
-      {expanded && (
-        <div className="px-4 pb-4 pt-3 md:px-5 md:pb-5 space-y-2"
-          style={{ borderTop: "1px solid var(--border-subtle)" }}>
+      <div id={previewId} hidden={!expanded} className="space-y-3 px-4 pb-4 pt-3 md:px-5 md:pb-5" style={divider}>
+        <ol className="space-y-2">
           {tasks.map((task, i) => (
-            <div key={task.id} className="flex items-start gap-2.5 text-xs"
-              style={{ color: "var(--plum)", }}>
-              <span className="flex-shrink-0 w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold mt-0.5"
-                style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}>
+            <li key={task.id} className="flex items-start gap-2.5 text-sm">
+              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full font-semibold" style={{ background: C.sunk }}>
                 {i + 1}
               </span>
-              <span className="leading-relaxed">{task.label || task.title || `Step ${i + 1}`}</span>
-              {task.external_url && <ExternalLink className="w-3 h-3 flex-shrink-0 mt-0.5" style={{ color: "var(--border)" }} />}
-            </div>
+              <span className="min-w-0 leading-relaxed">{task.label || task.title || `Step ${i + 1}`}</span>
+              {task.external_url && <ExternalLink size={16} className="mt-1 shrink-0" aria-label="External resource" />}
+            </li>
           ))}
-          {day.reflection_prompt && (
-            <div className="mt-3 rounded-[14px] px-3.5 py-3"
-              style={{ backgroundColor: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)" }}>
-              <p style={{ ...sLabel, marginBottom: "4px" }}>Reflection prompt</p>
-              <p className="text-xs italic leading-relaxed" style={{ color: "var(--plum)", }}>
-                {day.reflection_prompt}
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+        </ol>
+        {day.reflection_prompt && (
+          <div className="rounded-xl p-3" style={{ background: C.sunk }}>
+            <p className="mb-1 text-sm font-semibold">Reflection prompt</p>
+            <p className="text-sm italic leading-relaxed">{day.reflection_prompt}</p>
+          </div>
+        )}
+      </div>
+    </article>
   );
 }

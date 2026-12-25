@@ -1,148 +1,205 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
-import { ArrowLeft } from "lucide-react";
+import { readExportRows } from "@/utils/readExportRows";
+import { safeWrite, withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import TeenSafetyNudge from "@/components/compliance/TeenSafetyNudge";
 
-const card = {
-  backgroundColor: "var(--surface)", border: "1px solid var(--border)",
-  borderRadius: "20px", boxShadow: "var(--shadow-sm)",
-};
+async function verifyOwner(expectedId) {
+  const user = await withTimeout(base44.auth.me({ fresh: true }));
+  if (!user?.id || (expectedId && user.id !== expectedId)) return null;
+  return user.id;
+}
+
+async function readProfile(ownerId) {
+  const rows = await readExportRows("UserProfile", ownerId);
+  return (await verifyOwner(ownerId)) ? pickProfile(rows) : null;
+}
+
+function matches(row, values) {
+  return row.cycle_avg_length === values.cycle_avg_length &&
+    row.period_length === values.period_length &&
+    (row.last_period_start_date || null) === (values.last_period_start_date || null);
+}
+
+function LengthField({ id, label, min, max, value, onChange }) {
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={id}>{label}</label>
+        <strong>{value} days</strong>
+      </div>
+      <input id={id} type="range" min={min} max={max} value={value}
+        aria-valuetext={value + " days"} onChange={e => onChange(Number(e.target.value))}
+        className="w-full" style={{ accentColor: C.crimson }} />
+      <div className="flex justify-between text-sm" style={{ color: C.slate }} aria-hidden="true">
+        <span>{min}</span><span>{max}</span>
+      </div>
+    </div>
+  );
+}
 
 export default function CycleSettings() {
-  const [user, setUser] = useState(null);
+  const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
   const [cycleLength, setCycleLength] = useState(28);
   const [periodLength, setPeriodLength] = useState(5);
   const [lastPeriod, setLastPeriod] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState("loading");
+  const saving = useRef(false);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const profiles = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-        // pickProfile, not [0] — this page both READS and WRITES her cycle anchor. Editing
-        // whichever row happened to be newest is what split her data across rows; saving here
-        // must land on the same profile every other surface reads.
-        const p = pickProfile(profiles);
-        if (p) {
-          setProfile(p);
-          setCycleLength(p.cycle_avg_length || 28);
-          setPeriodLength(p.period_length || 5);
-          setLastPeriod(p.last_period_start_date || "");
-        }
-      } catch (err) {
-        console.error("CycleSettings init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    document.body.classList.add("fw-clean-page");
+    return () => document.body.classList.remove("fw-clean-page");
   }, []);
 
-  const handleSave = async () => {
-    if (!profile) return;
-    setSaving(true);
-    await base44.entities.UserProfile.update(profile.id, {
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const ownerId = await verifyOwner();
+        if (!active) return;
+        const current = ownerId && await readProfile(ownerId);
+        if (!active) return;
+        if (!current) throw new Error("Profile unavailable");
+        setProfile(current);
+        setCycleLength(current.cycle_avg_length || 28);
+        setPeriodLength(current.period_length || 5);
+        setLastPeriod(current.last_period_start_date || "");
+        setStatus("ready");
+      } catch {
+        if (active) setStatus("loadError");
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (status !== "saved") return;
+    const timer = setTimeout(() => setStatus("ready"), 2000);
+    return () => clearTimeout(timer);
+  }, [status]);
+
+  function back() {
+    // Profile uses a router link. Older pages use same-origin document links.
+    if (window.history.state?.idx > 0 ||
+        (window.history.length > 1 && document.referrer.startsWith(window.location.origin + "/"))) {
+      navigate(-1);
+    } else {
+      navigate("/Profile", { replace: true });
+    }
+  }
+
+  function resetProfile() {
+    setProfile(null);
+    setCycleLength(28);
+    setPeriodLength(5);
+    setLastPeriod("");
+    setStatus("loadError");
+  }
+
+  async function handleSave(event) {
+    event.preventDefault();
+    if (!profile || saving.current || status === "saved") return;
+    saving.current = true;
+    setStatus("saving");
+    const patch = {
       cycle_avg_length: cycleLength,
       period_length: periodLength,
       last_period_start_date: lastPeriod || null,
-    });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
-  if (loading) return (
-    <div className="min-h-screen flex items-center justify-center"
-         style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
-           style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
-    </div>
-  );
+    };
+    try {
+      const ownerId = profile.user_id;
+      if (!await verifyOwner(ownerId)) return resetProfile();
+      let current = await readProfile(ownerId);
+      if (current?.id !== profile.id) return resetProfile();
+      // A previous attempt may have reached the server before its response failed.
+      if (!matches(current, patch)) {
+        if (!matches(current, profile)) return resetProfile();
+        const result = await safeWrite(base44.entities.UserProfile.update(profile.id, patch));
+        if ((result?.id && result.id !== profile.id) ||
+            (result?.user_id && result.user_id !== ownerId)) return resetProfile();
+        current = await readProfile(ownerId);
+        if (current?.id !== profile.id) return resetProfile();
+        if (!matches(current, patch)) throw new Error("Save unconfirmed");
+      }
+      setProfile(current);
+      setStatus("saved");
+    } catch {
+      setStatus("saveError");
+    } finally {
+      saving.current = false;
+    }
+  }
 
   return (
-    <div className="min-h-screen pb-16" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="max-w-md mx-auto px-4">
-
-        <div className="pt-12 pb-6 flex items-center gap-3">
-          <button
-            onClick={() => window.history.back()}
-            style={{
-              width: "36px", height: "36px", borderRadius: "9999px",
-              border: "1px solid var(--border)", backgroundColor: "var(--surface)",
-              cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center"
-            }}>
-            <ArrowLeft className="w-4 h-4" style={{ color: "var(--plum)" }} />
+    <div className="fw-clean fw-cycle-settings min-h-screen"
+      style={{ ...CLEAN_BG, color: C.ink, paddingBottom: "calc(32px + env(safe-area-inset-bottom))" }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + `
+        .fw-cycle-settings :focus-visible { outline: 3px solid ${C.crimson}; outline-offset: 3px; }
+        .fw-cycle-settings input[type=range] { height: 44px; background: transparent; }
+        .fw-cycle-settings input[type=range]::-webkit-slider-runnable-track {
+          height: 6px; background: ${C.slate}; border-radius: 3px;
+        }
+        .fw-cycle-settings input[type=range]::-webkit-slider-thumb {
+          width: 28px; height: 28px; margin-top: -11px; background: ${C.crimson}; box-shadow: none;
+        }
+        .fw-cycle-settings input[type=date]::-webkit-date-and-time-value { text-align: left; }
+      `}</style>
+      <div className="max-w-md mx-auto px-4" style={{ paddingTop: "calc(24px + env(safe-area-inset-top))" }}>
+        <header className="pb-6 flex items-center gap-3">
+          <button type="button" aria-label="Back" onClick={back}
+            className="w-11 h-11 shrink-0 rounded-full grid place-items-center"
+            style={{ background: C.surface, border: "1px solid " + C.hair }}>
+            <ArrowLeft size={20} aria-hidden="true" />
           </button>
-          <h1 className="fw-display">
-            Cycle Settings
-          </h1>
-        </div>
+          <h1 className="fw-display" style={{ filter: "none" }}>Cycle Settings</h1>
+        </header>
 
-        {/* Sprint C C3 — teen safety nudge for cycle surface (exact period
-            dates fall under "particularly sensitive data" for under-18s). */}
         <TeenSafetyNudge profile={profile} surface="cycle" />
-
-        <div style={{ ...card, padding: "24px" }} className="space-y-6">
-
-          <div>
-            <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "4px" }}>
-              Average cycle length
-            </p>
-            <p style={{ fontSize: "28px", fontWeight: 700, color: "var(--rose-dust)", lineHeight: 1, marginBottom: "12px" }}>
-              {cycleLength} days
-            </p>
-            <input type="range" min="21" max="40" value={cycleLength}
-              onChange={(e) => setCycleLength(Number(e.target.value))}
-              style={{ width: "100%", accentColor: "var(--rose-dust)" }} />
-            <div className="flex justify-between" style={{ marginTop: "4px" }}>
-              <span style={{ fontSize: "11px", color: "var(--mauve)", }}>21</span>
-              <span style={{ fontSize: "11px", color: "var(--mauve)", }}>40</span>
+        <div className="rounded-2xl p-5" style={{ background: C.surface, boxShadow: CLEAN_SHADOW }}>
+          {status === "loading" && <p role="status">Loading your cycle settings…</p>}
+          {status === "loadError" && (
+            <div className="space-y-4">
+              <p role="alert">We couldn’t open your cycle settings. Check your account and try again.</p>
+              <button type="button" className="min-h-11 underline" onClick={() => {
+                setStatus("loading");
+                setAttempt(n => n + 1);
+              }}>Try again</button>
             </div>
-          </div>
-
-          <div style={{ height: "1px", backgroundColor: "var(--border-subtle)" }} />
-
-          <div>
-            <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "4px" }}>
-              Period duration
-            </p>
-            <p style={{ fontSize: "28px", fontWeight: 700, color: "var(--rose-dust)", lineHeight: 1, marginBottom: "12px" }}>
-              {periodLength} days
-            </p>
-            <input type="range" min="2" max="10" value={periodLength}
-              onChange={(e) => setPeriodLength(Number(e.target.value))}
-              style={{ width: "100%", accentColor: "var(--rose-dust)" }} />
-            <div className="flex justify-between" style={{ marginTop: "4px" }}>
-              <span style={{ fontSize: "11px", color: "var(--mauve)", }}>2</span>
-              <span style={{ fontSize: "11px", color: "var(--mauve)", }}>10</span>
-            </div>
-          </div>
-
-          <div style={{ height: "1px", backgroundColor: "var(--border-subtle)" }} />
-
-          <div>
-            <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "8px" }}>
-              Last period start date
-            </p>
-            <input type="date" value={lastPeriod}
-              onChange={(e) => setLastPeriod(e.target.value)}
-              style={{
-                width: "100%", padding: "12px 14px", borderRadius: "14px",
-                border: "1.5px solid var(--border)",
-                backgroundColor: "var(--surface)",
-                color: "var(--plum)", fontSize: "14px",
-                outline: "none"
-              }} />
-          </div>
-
-          <button onClick={handleSave} disabled={saving || saved} className="btn-primary w-full">
-            {saved ? "Saved" : saving ? "Saving..." : "Save changes"}
-          </button>
+          )}
+          {profile && (
+            <form onSubmit={handleSave} onChange={() => setStatus("ready")}>
+              <fieldset disabled={status === "saving"} className="min-w-0 space-y-5">
+                <LengthField id="cycle-length" label="Average cycle length" min={21} max={40}
+                  value={cycleLength} onChange={setCycleLength} />
+                <LengthField id="period-length" label="Period duration" min={2} max={10}
+                  value={periodLength} onChange={setPeriodLength} />
+                <div>
+                  <label htmlFor="last-period" className="block mb-2">Last period start date</label>
+                  <input id="last-period" type="date" value={lastPeriod}
+                    onChange={e => setLastPeriod(e.target.value)}
+                    className="block w-full min-w-0 min-h-11 rounded-xl px-3 text-base"
+                    style={{ background: C.sunk, border: "1px solid " + C.slate, color: C.ink }} />
+                </div>
+                {status === "saveError" && (
+                  <p role="alert">We couldn’t confirm your changes. Please try again.</p>
+                )}
+                <button type="submit" disabled={status === "saved"}
+                  className="w-full min-h-12 rounded-xl font-semibold"
+                  style={{ background: C.ink, color: C.surface }}>
+                  <span role="status">
+                    {status === "saved" ? "Saved" : status === "saving" ? "Saving…" : "Save changes"}
+                  </span>
+                </button>
+              </fieldset>
+            </form>
+          )}
         </div>
       </div>
     </div>
