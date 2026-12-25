@@ -24,7 +24,7 @@ import JumpToButton from "@/components/layout/JumpToButton";
 // Brand-P2 lush layer (BRAND_IDENTITY §3 heart · §4 botanicals · §5.3 Cycle/Health = phase-hue).
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
-import { pickProfile } from "@/utils/userProfile";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
 import { T, Heart as BrandHeart } from "@/components/journal/Editorial";
 import { VineMotifV2, FlowerGlyph, CardFrame, floraKeyframes, cwOf } from "@/components/brand/flora";
@@ -977,7 +977,8 @@ export default function Health() {
           ["HabitLogs", "-date", 90], ["HydrationLog", "-day_key", 30],
         ];
         const results = await Promise.allSettled(sources.map(async ([entity, ...args]) => {
-          const rows = await withTimeout(base44.entities[entity].filter(owner, ...args), 6000, entity);
+          const request = entity === "UserProfile" ? readProfileRows(user.id) : base44.entities[entity].filter(owner, ...args);
+          const rows = await withTimeout(request, 6000, entity);
           if (!Array.isArray(rows)) throw new Error("Unavailable");
           return rows.filter(row => row?.user_id === user.id);
         }));

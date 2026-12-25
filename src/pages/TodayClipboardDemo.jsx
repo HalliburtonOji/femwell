@@ -28,7 +28,7 @@ import { base44 } from "@/api/base44Client";
 import { isReviewedEditorial } from "@/lib/editorialRelease";
 import { eligibleCurrentRead } from "@/data/editorialNews";
 import { firstPlayableEpisode } from "@/data/lifestyleMediaAvailability";
-import { pickProfile, displayFirstName } from "@/utils/userProfile";
+import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
 import { storyPreview } from "@/utils/chapterProse";
 import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
 import { computeCycleDay } from "@/hooks/useCycleDay";
@@ -356,7 +356,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
       // unguarded reject here aborts the rest of this loader with no pageerror to show.
       let profs = [];
       try {
-        profs = await withTimeout(base44.entities.UserProfile.filter({ user_id: id }), 12000, "profile");
+        profs = await withTimeout(readProfileRows(id), 12000, "profile");
       } catch {
         try { profs = await base44.entities.UserProfile.filter({ user_id: id }); } catch { profs = []; }
       }

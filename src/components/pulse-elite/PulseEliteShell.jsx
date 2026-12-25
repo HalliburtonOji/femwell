@@ -13,7 +13,7 @@
 //   ContentActionBar. Over-time charts (metric-by-phase · time-series · habit completion · sleep/mood) ported.
 import { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { subMonths, subDays, parseISO, differenceInDays, format } from "date-fns";
 import {
   ResponsiveContainer, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, LineChart, Line,
@@ -133,7 +133,8 @@ export default function PulseEliteShell() {
           ["MealLog", "-logged_at", 100], ["WeeklyInsights", "-week_start", 12],
         ];
         const results = await Promise.allSettled(sources.map(async ([name, ...args]) => {
-          const rows = await withTimeout(base44.entities[name].filter({ user_id: u.id }, ...args), 7000, name);
+          const request = name === "UserProfile" ? readProfileRows(u.id) : base44.entities[name].filter({ user_id: u.id }, ...args);
+          const rows = await withTimeout(request, 7000, name);
           if (!Array.isArray(rows)) throw new Error("Unavailable");
           return rows.filter(row => row?.user_id === u.id);
         }));

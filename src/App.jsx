@@ -17,7 +17,7 @@ import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import UnifiedTabLogger from './components/UnifiedTabLogger';
 import CalendarOverlay from './components/calendar/CalendarOverlay';
 import MorningBriefSheet from './components/planner/MorningBriefSheet';
-import { pickProfile } from '@/utils/userProfile';
+import { pickProfile, readProfileRows } from '@/utils/userProfile';
 import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
 
 
@@ -82,7 +82,7 @@ function markMorningBriefSeen(uid) {
 }
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
+  const { user: authUser, isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
@@ -160,14 +160,13 @@ const AuthenticatedApp = () => {
     let cancelled = false;
     (async () => {
       try {
-        const u = await base44.auth.me().catch(() => null);
+        const u = authUser || await base44.auth.me().catch(() => null);
         if (!u?.id || cancelled) return;
         if (hasSeenMorningBrief(u.id)) return;
         // NO limit-1, and NOT [0]: limit-1 returns only the newest row, which for a user
         // with several profile rows is usually an empty one. That's why the morning brief
         // greeted her with a faked "Follicular · Day 1" and her raw account handle.
-        const profiles = await base44.entities.UserProfile
-          .filter({ user_id: u.id })
+        const profiles = await readProfileRows(u.id)
           .catch(() => []);
         if (cancelled) return;
         setBriefUser(u);
@@ -176,7 +175,7 @@ const AuthenticatedApp = () => {
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
-  }, [isLoadingAuth, authError, location.pathname]);
+  }, [isLoadingAuth, authError, location.pathname, authUser]);
   // One-time onboarding check after auth resolves (sessionStorage survives refreshes within session)
   useEffect(() => {
     if (isLoadingAuth || authError) return;
@@ -185,10 +184,10 @@ const AuthenticatedApp = () => {
     // Run onboarding check in background — never blocks page render
     const timeout = setTimeout(async () => {
       try {
-        const user = await base44.auth.me();
+        const user = authUser || await base44.auth.me();
         if (!user?.id) return;
         const [profiles, checkins] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: user.id }).catch(() => []),
+          readProfileRows(user.id),
           base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1).catch(() => []),
         ]);
         const isComplete = profiles.some(p => p?.onboarding_complete === true);
@@ -210,7 +209,7 @@ const AuthenticatedApp = () => {
       } catch {}
     }, 100);
     return () => clearTimeout(timeout);
-  }, [isLoadingAuth]);
+  }, [isLoadingAuth, authError, authUser]);
 
   // Show loading spinner while checking app public settings or auth
   if (isLoadingPublicSettings || isLoadingAuth) {
@@ -356,7 +355,7 @@ function App() {
       try {
         const me = await base44.auth.me().catch(() => null);
         if (!me?.id || cancelled) return;
-        const profiles = await base44.entities.UserProfile.filter({ user_id: me.id }).catch(() => []);
+        const profiles = await readProfileRows(me.id).catch(() => []);
         if (cancelled) return;
         await scheduleNotifications(pickProfile(profiles));
       } catch { /* silent */ }

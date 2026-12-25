@@ -55,9 +55,22 @@ export function pickProfile(rows) {
 // current user — `base44.entities.User.me()` does NOT exist in this SDK (measured: the
 // entity client exposes list/filter/get/create/update/... and no `me`), which is the source
 // of the "entities.User.me is not a function" console error.
+// Share only overlapping reads by owner. A new request after a save must
+// still see the latest profile, so no completed result is cached.
+const inFlightProfiles = new Map();
+export function readProfileRows(userId) {
+  if (!userId) return Promise.resolve([]);
+  if (!inFlightProfiles.has(userId)) {
+    const request = base44.entities.UserProfile.filter({ user_id: userId })
+      .finally(() => inFlightProfiles.delete(userId));
+    inFlightProfiles.set(userId, request);
+  }
+  return inFlightProfiles.get(userId);
+}
+
 export async function loadUserProfile(userId) {
   if (!userId) return null;
-  const rows = await base44.entities.UserProfile.filter({ user_id: userId }).catch(() => []);
+  const rows = await readProfileRows(userId).catch(() => []);
   return pickProfile(rows);
 }
 
