@@ -613,14 +613,27 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
   useEffect(() => { saveMounted.current = true; return () => { saveMounted.current = false; }; }, []);
   const [planRequest, setPlanRequest] = useState(null);
   const planResolve = useRef(null);
+  const planReturn = useRef(null);
   const ownerRef = useRef(null);
   ownerRef.current = user?.id;
   const startPlan = useCallback(arg => {
     if (!ownerRef.current) { setToast("Sign in to plan a time"); return Promise.resolve(false); }
     if (planResolve.current) return Promise.resolve(false);
-    return new Promise(resolve => { planResolve.current = resolve; setPlanRequest(arg); });
+    return new Promise(resolve => { planResolve.current = resolve; setPlanRequest({ owner: ownerRef.current, request: arg }); });
   }, []);
-  const finishPlan = result => { setPlanRequest(null); const resolve = planResolve.current; planResolve.current = null; resolve?.(result); };
+  const finishPlan = (result, destination) => {
+    if (destination === "planner" && planRequest?.request.slip) {
+      planReturn.current = { owner: planRequest.owner, slip: planRequest.request.slip, key: window.history.state?.key };
+    }
+    setPlanRequest(null);
+    const resolve = planResolve.current;
+    planResolve.current = null;
+    resolve?.(result);
+  };
+  const visiblePlan = planRequest?.owner === user?.id ? planRequest?.request : null;
+  useEffect(() => {
+    if (planRequest && planRequest.owner !== user?.id) finishPlan(false);
+  }, [planRequest, user?.id]);
   useEffect(() => () => { planResolve.current?.(false); }, []);
 
   const flash = (m) => { setToast(m); window.clearTimeout(flash._t); flash._t = window.setTimeout(() => setToast(null), 2300); };
@@ -939,19 +952,28 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
   // good-life do-it small cards (piece D): tick in place (optimistic) + the REAL write.
   // awe/tea are soft intentions (saveTryThis); quiet hour is a wellbeing day (savePlannerDay).
   const pendingIntentions = useRef(new Set());
-  const glTick = useCallback(async (key, title, kind = "try") => {
+  const glTick = useCallback(async (key, title, kind = "try", slip) => {
     if (pendingIntentions.current.has(key)) return;
     if (!selectedPresentation) setGLDone(d => d[key] ? d : {...d,[key]:true});
     pendingIntentions.current.add(key);
-    try { const saved = await (selectedPresentation ? startPlan({title,source:"lifestyle",ref:`joy:${key}`}) : kind === "day" ? savePlannerDay(title) : saveTryThis(title)); if (selectedPresentation && saved) setGLDone(d=>({...d,[key]:true})); }
+    try { const saved = await (selectedPresentation ? startPlan({title,source:"lifestyle",ref:`joy:${key}`,slip}) : kind === "day" ? savePlannerDay(title) : saveTryThis(title)); if (selectedPresentation && saved) setGLDone(d=>({...d,[key]:true})); }
     finally { pendingIntentions.current.delete(key); }
   }, [savePlannerDay, saveTryThis, selectedPresentation,startPlan]);
 
   const openJoy = useCallback((slip) => {
     if(!slip)return;
     if(!focusedPreview){setGLFace({slip});return;}
-    setExpanded({...slip,__goodIdeas:calmLayout && !!selectedPresentation,saveable:false,body:[slip.why,...(slip.body || [])].filter(Boolean),actions:[{label:"Plan a time",primary:true,onClick:()=>glTick(slip.id,slip.doable?.title || slip.title,slip.doable?.kind)}]});
+    setExpanded({...slip,__goodIdeas:calmLayout && !!selectedPresentation,saveable:false,body:[slip.why,...(slip.body || [])].filter(Boolean),actions:[{label:"Plan a time",primary:true,onClick:()=>glTick(slip.id,slip.doable?.title || slip.title,slip.doable?.kind,slip)}]});
   },[focusedPreview,glTick,calmLayout,selectedPresentation]);
+
+  useEffect(() => {
+    const pending = planReturn.current;
+    if (!pending) return;
+    if (pending.owner !== user?.id) planReturn.current = null;
+    if (!routeActive || routePathname !== "/Lifestyle" || !planReturn.current) return;
+    planReturn.current = null;
+    if (window.history.state?.key === pending.key) openJoy(pending.slip);
+  }, [routeActive, routePathname, user?.id, openJoy]);
 
   // #4 — open a book at OUR reader standard, IN PLACE (no navigation to a slow route).
   // FemWell fiction is already loaded (its chapters live on the row), so we mount the
@@ -2145,7 +2167,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
           unreachable while this was dark, so no new user could set up a chart at all.
           It self-loads (useBirthChart) and fires generateHoroscopeReading on open, which is
           why readings stopped on 2026-06-20: nothing had mounted this since. */}
-      {planRequest && <LifestylePlanSheet key={user?.id} active={routeActive} ownerId={user?.id} request={planRequest} onFinish={finishPlan}/>}
+      {visiblePlan && <LifestylePlanSheet key={user?.id} active={routeActive} ownerId={user?.id} request={visiblePlan} onFinish={finishPlan}/>}
       {skyOpen && (
         <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...CLEAN_BG, overflowY: "auto" }}>
           <div style={{ position: "sticky", top: 0, zIndex: 3, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", background: `linear-gradient(180deg, ${C.ground}, ${C.ground}00)` }}>
@@ -2195,7 +2217,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
       })()}
       {readingOpen && (
         <ReadingSheet
-          reading={horoscope} phaseKey={phaseKey} focusedPreview={focusedPreview} active={routeActive && !planRequest}
+          reading={horoscope} phaseKey={phaseKey} focusedPreview={focusedPreview} active={routeActive && !visiblePlan}
           onClose={() => setReadingOpen(false)}
           onSaveReading={async () => { if(focusedPreview){if(!horoscope?.id)return;const saved=await startPlan({title:horoscope.headline || "Your sky reading",source:"sky",ref:`sky-reading:${horoscope.id}`});if(saved)setReadingOpen(false);return;}if(selectedPresentation){if(!horoscope?.id){flash("That reading isn’t available to plan yet.");return;}startPlan({title:horoscope.headline || "Your sky reading",source:"sky",ref:`sky-reading:${horoscope.id}`});}else savePlannerDay(horoscope?.headline || "Tonight's reading");setReadingOpen(false); }}
           onSkyDiary={() => { setReadingOpen(false); if(selectedPresentation){selectRoom("sky");setSkyActionRequest({type:"diary"});}else {setSkyOpen(true);} }}
