@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn() }));
@@ -156,10 +156,7 @@ it('keeps playback and focus through the sleep menu, expanded player and mini pl
 describe('latest episode intent and cached metadata', () => {
   it('releases a static short before AccountResume hides the app after an owner change', async () => {
     const { default: AccountResume } = await import('@/components/common/AccountResume');
-    const view = render(<AccountResume><Provider><ReaderOfPlayer /></Provider></AccountResume>);
-    const dialog = view.getByRole('dialog', { hidden: true });
-    dialog.showModal = vi.fn(() => { dialog.open = true; });
-    dialog.close = vi.fn(() => { dialog.open = false; });
+    render(<AccountResume><Provider><ReaderOfPlayer /></Provider></AccountResume>);
     await begin({ ...episode(), save_progress: false });
     act(() => context.setSleepTimer(5));
     owner = 'other';
@@ -167,7 +164,7 @@ describe('latest episode intent and cached metadata', () => {
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
       await flush();
     });
-    expect(view.getByText('Your account has changed.')).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Account check' })).toHaveTextContent('Your account has changed.');
     expect(audio.paused).toBe(true);
     expect(audio.getAttribute('src')).toBeNull();
     expect(audio.volume).toBe(1);
