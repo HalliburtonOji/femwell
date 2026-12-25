@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC58
+
+[Daily records, mobile performance and protected reading](lifestyle-lc58-2026-12-25.md) records the latest changes. LC56–58 verify daily and offline records, correct medication entries, keep private drafts in memory and protect Good life profiles, direct readers and Tonight. Reconcile the remaining Lifestyle, media, account and hydration journeys and recheck warm returns.
+
 ## 25 December · LC55
 
 [Community reporting, private messages and returns](lifestyle-lc55-2026-12-25.md) records the latest changes. Reports, requests and direct messages now confirm actual records. Membership, moderation and owner checks cover private exchanges. The existing jessSupport and createCommunityPost functions were redeployed. Unify check-in, calendar and offline saves, preserve daily edits and confirm shared tools and mobile loading.

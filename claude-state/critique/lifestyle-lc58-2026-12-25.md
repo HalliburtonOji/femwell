@@ -1,0 +1,11 @@
+# LC58 · Daily records, mobile performance and protected reading · 25 December 2026
+
+LC56, LC57 and LC58 shipped together as dad2bf7 on both origins, serving index-DeMNKyOX.js. 2,928 distinct tests passed across 193 files including targeted reruns after a timeout and the late privacy fixes. Both Edge and WebKit mobile fixtures covered 360, 390 and 430 px. Director and independent review used artificial accounts and interception.
+
+- LC56 checks dates, identity and receipts for Today, Calendar, Health, Programme, habits, care and manual food entries. Profile links directly to the existing deletion review. It still covers only the supported records. A failed receipt never advances the checklist.
+- LC57 shares startup reads, defers secondary information and expanded playback controls, and guards account changes. A 360 px 4× CPU production fixture on Today went from 31 to 18 API requests and 2,322 to 1,817 DOM nodes. Timings varied. These are synthetic counts.
+- LC58 keeps queued changes until confirmed, preserves earlier mood and symptom tags and uses a shared daily lock for Morning Brief and quick actions. Medication correction targets one exact record. Ambiguous histories direct to Track. Personal notes survive closing the logger in the same tab, with no automatic submit on reopen. The draft is cleared on reload or account change.
+- Incomplete Good life profile responses never supply the heading. The current shell owner must match a private article's viewer. Unreviewed editorials and hidden chapters are withheld. Verified historical editions remain available. Money records require verified owner and a matching intention. A synthetic wrong-owner fixture reproduced the earlier issue. Actual user exposure is unknown. No real user data was written.
+- The direct programme link and media return preserve the origin and focus. Scope checks and confirmed offline replay refresh Health and Track. Remaining checks include same-day refresh for Today, full room returns, consistent hydration and pending account recovery.
+
+Conformance §§2.7, 10.5.20–22, 10.5.82, 10.5.88 and 17.3. No schema, plan or permission changes. Scheduler paused. Remaining branches are staged for parallel integration.

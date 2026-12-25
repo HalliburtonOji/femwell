@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC55 live. Unify check-in, calendar and offline saves, preserve daily edits and confirm shared tools and mobile loading.",
-    "status": "Main ffba748 deployed as index-RqaPoVE0.js on both origins. 2,771 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc55-2026-12-25.md"
+    "atom": "LC58 live. Reconcile the remaining Lifestyle, media, account and hydration journeys and recheck warm returns.",
+    "status": "Main dad2bf7 deployed as index-DeMNKyOX.js on both origins. 2,928 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc58-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

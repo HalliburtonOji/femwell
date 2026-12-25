@@ -180,21 +180,21 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC59 Continuity | Keeps and owner switching | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
 | Codex | LC59 Shell | Loading time and deep links | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
 | Codex | LC59 Audit | Review and device checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
-| Codex | LC58 Continuity | Legacy page links and account workflow | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
-| Codex | LC58 Offline | Startup/reconnection and draft recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
-| Codex | LC58 Health | Live logs across two tabs | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
-| Codex | LC58 Performance | Local phone integration review | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
-| Codex | LC58 Director | Scope and audit | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
-| Codex | LC57 Shell | Entry cost and interactions | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
-| Codex | LC57 Sources | Fresh owned context and request counts | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
-| Codex | LC57 Rooms | Large lists and returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
-| Codex | LC57 Media | Asset decode and preview | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
-| Codex | LC57 Review | Low-end lab and platform validation | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
-| Codex | LC56 Today | Daily log confirmation and cross-tab updates | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
-| Codex | LC56 Check-ins | Health and life-stage check-in owner | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
-| Codex | LC56 Streaks | Habit and daily action paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
-| Codex | LC56 Continuity | Direct navigation and failure recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
-| Codex | LC56 Review | Independent pixel, account and data checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC58 Continuity | Legacy page links and account workflow | 2026-12-25 | RELEASED. codex/lifestyle-lc58 integrated in dad2bf7. Live on both origins. |
+| Codex | LC58 Offline | Startup/reconnection and draft recovery | 2026-12-25 | RELEASED. codex/lifestyle-lc58 integrated in dad2bf7. Live on both origins. |
+| Codex | LC58 Health | Live logs across two tabs | 2026-12-25 | RELEASED. codex/lifestyle-lc58 integrated in dad2bf7. Live on both origins. |
+| Codex | LC58 Performance | Local phone integration review | 2026-12-25 | RELEASED. codex/lifestyle-lc58 integrated in dad2bf7. Live on both origins. |
+| Codex | LC58 Director | Scope and audit | 2026-12-25 | RELEASED. codex/lifestyle-lc58 integrated in dad2bf7. Live on both origins. |
+| Codex | LC57 Shell | Entry cost and interactions | 2026-12-25 | RELEASED. codex/lifestyle-lc57 integrated in dad2bf7. Live on both origins. |
+| Codex | LC57 Sources | Fresh owned context and request counts | 2026-12-25 | RELEASED. codex/lifestyle-lc57 integrated in dad2bf7. Live on both origins. |
+| Codex | LC57 Rooms | Large lists and returns | 2026-12-25 | RELEASED. codex/lifestyle-lc57 integrated in dad2bf7. Live on both origins. |
+| Codex | LC57 Media | Asset decode and preview | 2026-12-25 | RELEASED. codex/lifestyle-lc57 integrated in dad2bf7. Live on both origins. |
+| Codex | LC57 Review | Low-end lab and platform validation | 2026-12-25 | RELEASED. codex/lifestyle-lc57 integrated in dad2bf7. Live on both origins. |
+| Codex | LC56 Today | Daily log confirmation and cross-tab updates | 2026-12-25 | RELEASED. codex/lifestyle-lc56 integrated in dad2bf7. Live on both origins. |
+| Codex | LC56 Check-ins | Health and life-stage check-in owner | 2026-12-25 | RELEASED. codex/lifestyle-lc56 integrated in dad2bf7. Live on both origins. |
+| Codex | LC56 Streaks | Habit and daily action paths | 2026-12-25 | RELEASED. codex/lifestyle-lc56 integrated in dad2bf7. Live on both origins. |
+| Codex | LC56 Continuity | Direct navigation and failure recovery | 2026-12-25 | RELEASED. codex/lifestyle-lc56 integrated in dad2bf7. Live on both origins. |
+| Codex | LC56 Review | Independent pixel, account and data checks | 2026-12-25 | RELEASED. codex/lifestyle-lc56 integrated in dad2bf7. Live on both origins. |
 | Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
 | Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
 | Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
