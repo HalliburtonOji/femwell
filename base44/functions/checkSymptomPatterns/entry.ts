@@ -78,9 +78,12 @@ Deno.serve(async (req) => {
       if (!hasId(actor) || actor.id !== userId) return null;
       const profiles = await readRows(entities.UserProfile, scope, 100);
       if (!profiles.length || !profiles.every(row => row.consent_health_data === true)) return null;
+      const current = await base44.auth.me();
+      if (!hasId(current) || current.id !== userId) return null;
       return { notify: profiles.every(allowsNotifications) };
     };
-    if (!await permissions()) return denied();
+    const initial = await permissions();
+    if (!initial) return denied();
 
     const today = day(new Date());
     const recent = rows => {
@@ -105,14 +108,15 @@ Deno.serve(async (req) => {
       recommended_action_route: '/AdviceChat',
       insight_date: today,
       expires_at: addDays(today, 3),
-      is_read: false,
     };
     const confirmCard = async fields => {
       const query = { ...scope, source: card.source, insight_date: today, title: fields.title };
       const existing = await readRows(entities.InsightCards, query, 2);
       if (!await permissions()) return false;
-      if (existing.length) return existing[0].insight_text === fields.insight_text;
-      const data = { ...card, ...fields, created_at: new Date().toISOString() };
+      const expected = { ...card, ...fields };
+      // A previously opened card remains valid, but stale or conflicting content cannot confirm an alert.
+      if (existing.length) return matches(existing[0], expected);
+      const data = { ...expected, is_read: false, created_at: new Date().toISOString() };
       const receipt = await entities.InsightCards.create(data);
       if (!matches(receipt, data)) throw new Error('Unconfirmed insight');
       const saved = await readRows(entities.InsightCards, query, 2);
@@ -135,9 +139,17 @@ Deno.serve(async (req) => {
       };
       const permission = await permissions();
       if (!permission) return denied();
-      const previous = permission.notify ? await readRows(entities.NotificationLog, query) : [];
-      if (permission.notify && !previous.some(row => row.sent_at?.slice(0, 10) === today)) {
-        if (!(await permissions())?.notify) return denied();
+      const notify = initial.notify && permission.notify;
+      const previous = notify ? await readRows(entities.NotificationLog, query) : [];
+      if (notify && previous.some(row => !validDay(row.sent_at?.slice(0, 10)))) {
+        throw new Error('Unconfirmed notification');
+      }
+      const missing = notify && !previous.some(row => row.sent_at.slice(0, 10) === today);
+      alerts.push({ field, type: 'checkin_sustained' });
+      if (missing) {
+        const current = await permissions();
+        if (!current) return denied();
+        if (!current.notify) continue;
         const now = new Date().toISOString();
         const data = {
           ...query,
@@ -152,7 +164,6 @@ Deno.serve(async (req) => {
         const saved = await readRows(entities.NotificationLog, { ...query, id: receipt.id }, 2);
         if (!matches(saved[0], data)) throw new Error('Unconfirmed notification');
       }
-      alerts.push({ field, type: 'checkin_sustained' });
     }
 
     for (const [symptomType, logs] of byType) {

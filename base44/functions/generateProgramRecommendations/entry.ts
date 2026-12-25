@@ -11,7 +11,7 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
 
 function usable(value) {
   return !!value && typeof value === "object" && !value.error && !value.failed && !value.partial &&
-    !value.truncated && value.ok !== false && value.success !== false && value.confirmed !== false &&
+    !value.partialFailure && !value.truncated && value.ok !== false && value.success !== false && value.confirmed !== false &&
     value.saved !== false && !["failed", "error", "partial"].includes(value.status) && !(Number(value.status) >= 400);
 }
 
@@ -72,20 +72,26 @@ Deno.serve(async req => {
       if (rows.some(row => !validId(row.program_id))) throw new Error("Invalid recommendation");
       return rows;
     };
-    const readProfile = async () => {
+    const readPermissions = async () => {
       const rows = await read(entities.UserProfile.filter(scope, "-updated_date", 2));
-      return completePage(rows, 2, userId)[0] || {};
+      const profile = completePage(rows, 2, userId)[0] || {};
+      if (profile.consent_cycle_data !== true || profile.cycle_tracking_enabled === false) {
+        return { profile, cycle: false };
+      }
+      const prefs = await read(entities.UserPreferences.filter(scope, "-updated_at", 2));
+      const enabled = completePage(prefs, 2, userId)[0]?.cycle_tracking_enabled;
+      if (enabled != null && typeof enabled !== "boolean") throw new Error("Invalid cycle preference");
+      return { profile, cycle: enabled !== false };
     };
-    const profile = await readProfile();
+    const { profile, cycle } = await readPermissions();
     await verifyOwner();
     const mood = profile.consent_mood_data === true;
-    const cycle = profile.consent_cycle_data === true && profile.cycle_tracking_enabled !== false;
     const health = profile.consent_health_data === true;
     const verifyPermissions = async () => {
-      const current = await readProfile();
+      const { profile: current, cycle: currentCycle } = await readPermissions();
       await verifyOwner();
       if (current.id !== profile.id || (mood && current.consent_mood_data !== true) ||
-          (cycle && (current.consent_cycle_data !== true || current.cycle_tracking_enabled === false)) ||
+          (cycle && !currentCycle) ||
           (health && current.consent_health_data !== true)) throw new Error("Permissions changed");
     };
     const [checkins, phases, userPrograms, allPrograms, previous] = await Promise.all([

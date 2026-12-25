@@ -59,8 +59,12 @@ function isoMonday(now = new Date()) {
   return d;
 }
 
-function phaseForToday(profile) {
+async function phaseForToday(entities, profile) {
   if (profile.consent_cycle_data !== true || profile.cycle_tracking_enabled === false) return null;
+  const prefs = await readRows(entities.UserPreferences, { user_id: profile.user_id }, 2, '-updated_at');
+  const tracking = prefs[0]?.cycle_tracking_enabled;
+  if (tracking != null && typeof tracking !== 'boolean') throw new Error('Invalid cycle preference');
+  if (tracking === false) return null;
   const last = profile?.last_period_start_date;
   if (!last) return null;
   const cycleLength = Number(profile.cycle_avg_length) || 28;
@@ -123,7 +127,7 @@ async function snapshotForUser(sb, profile, weekStartStr, dryRun, verifyAdmin) {
   const sevenDaysAgo = new Date(today); sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
   const ritualHabitCount = uniqueRitualNames(habitLogs, toDateStr(sevenDaysAgo), toDateStr(today));
 
-  const phase = phaseForToday(profile);
+  const phase = await phaseForToday(sb.entities, profile);
   const capacity = deriveCapacity(phase);
   const load = derivePredictedLoad({
     personalTasks,
@@ -148,7 +152,9 @@ async function snapshotForUser(sb, profile, weekStartStr, dryRun, verifyAdmin) {
     computed_at: new Date().toISOString(),
   };
   const current = await readRows(sb.entities.UserProfile, scope, 2);
-  if (current[0]?.id !== profile.id || phaseForToday(current[0]) !== phase) throw new Error('Profile changed');
+  if (current[0]?.id !== profile.id || await phaseForToday(sb.entities, current[0]) !== phase) {
+    throw new Error('Profile changed');
+  }
   await verifyAdmin();
   const receipt = existing.length
     ? await sb.entities.CapacityTaxLog.update(existing[0].id, payload)
