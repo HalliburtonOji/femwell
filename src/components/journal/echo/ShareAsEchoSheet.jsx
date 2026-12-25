@@ -8,8 +8,9 @@
 //
 // Editorial full-screen overlay — same cream/ink system as the rest of the Journal.
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef, useLayoutEffect } from "react";
 import { Waves, ShieldAlert, Lock, Check, X, Phone, MessageSquareText } from "lucide-react";
+import { checkCommunityOwner } from "@/components/community/communityRooms";
 import { base44 } from "@/api/base44Client";
 import { T, UI, HAND, SERIF, PRESS, Script, Hand, Eyebrow, Rule } from "../Editorial";
 import { scrubToEcho, crisisCheck } from "./echoScrub";
@@ -33,7 +34,14 @@ function relTime(d) {
   return "tomorrow morning";
 }
 
-export default function ShareAsEchoSheet({
+export default function ShareAsEchoSheet(props) {
+  const originalOwner = useRef(props.user?.id);
+  const sameOwner = originalOwner.current === props.user?.id;
+  return <OwnerSheet key={props.user?.id} {...props}
+    seedText={sameOwner ? props.seedText : ""} sourceEntryId={sameOwner ? props.sourceEntryId : null} />;
+}
+
+function OwnerSheet({
   user, phase = null, cycleDay = null, lifeStage = null,
   seedText = "", sourceEntryId = null, onClose, onShared, restoreFocus,
 }) {
@@ -42,8 +50,16 @@ export default function ShareAsEchoSheet({
   const [reason, setReason] = useState("");
   const [posting, setPosting] = useState(false);
 
-  const available = useMemo(() => anonAvailable(), []);
-  const limited = useMemo(() => atDailyLimit(DAILY_ECHO_LIMIT), [stage]);
+  const owner = user?.id;
+  const active = useRef(false);
+  const sending = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  const available = !!owner && anonAvailable();
+  const limited = useMemo(() => atDailyLimit(DAILY_ECHO_LIMIT, owner), [stage, owner]);
   const cohort = PHASE_COHORT[phase] || PHASE_COHORT.unknown;
 
   // Scrub + cooling are derived from the current draft when we reach review.
@@ -63,20 +79,24 @@ export default function ShareAsEchoSheet({
   };
 
   const handleShare = async () => {
-    if (!scrub?.ok || !available || posting) return;
+    if (!scrub?.ok || !available || sending.current) return;
     // crisis re-check on the final line, belt and braces
     if (crisisCheck(draft).intercept) { setStage("crisis"); return; }
+    sending.current = true;
     setPosting(true);
     setStage("sending");
     try {
-      const ah = await authorHash(user?.id);
+      const ah = await authorHash(owner);
       const seh = sourceEntryId ? await sourceEntryHash(sourceEntryId) : null;
       const c = computeCooling({ phase, cycleDay });
       // Write through the postEcho function — it creates the row under the service
       // identity so created_by never carries the author's user id (true anonymity).
-      const res = await withTimeout(base44.functions.invoke("postEcho", {
+      await checkCommunityOwner(owner);
+      if (!active.current) return;
+      if (!ah || (sourceEntryId && !seh)) throw new Error("Identity unavailable");
+      const payload = {
         action: "post",
-        user_id: user?.id,
+        user_id: owner,
         body: scrub.line,
         author_hash: ah,
         phase: phase || "unknown",
@@ -86,21 +106,32 @@ export default function ShareAsEchoSheet({
         live_at: c.liveAt.toISOString(),
         expires_at: c.expiresAt.toISOString(),
         visibility: "all",
-      }), 10000, "Share an echo");
+      };
+      const res = await withTimeout(base44.functions.invoke("postEcho", payload), 10000, "Share an echo");
+      await checkCommunityOwner(owner);
+      if (!active.current) return;
       const data = res?.data ?? res;
       if (data?.intercept) { setStage("crisis"); return; }
       if (data?.error === "rate") { setReason("rate"); setStage("blocked"); return; }   // H5 server cap
       const saved = data?.echo;
-      if (!saved?.id) throw new Error(data?.error || "no echo returned");
-      rememberMine(saved.id);
-      bumpEchoesToday();
+      if (data?.ok !== true || data.confirmed !== true || data.success === false || data.error ||
+          typeof saved?.id !== "string" || !saved.id.trim() || saved.hidden !== false ||
+          saved.author_hash !== ah || saved.body !== payload.body || saved.visibility !== payload.visibility ||
+          saved.live_at !== payload.live_at || saved.expires_at !== payload.expires_at ||
+          (saved.source_entry_hash || null) !== (seh || null)) {
+        throw new Error("Echo unconfirmed");
+      }
+      rememberMine(saved.id, owner);
+      bumpEchoesToday(owner);
       onShared?.(saved);
       setStage("done");
     } catch {
+      if (!active.current) return;
       setReason("network");
       setStage("blocked");
     } finally {
-      setPosting(false);
+      sending.current = false;
+      if (active.current) setPosting(false);
     }
   };
 
@@ -131,7 +162,7 @@ export default function ShareAsEchoSheet({
             {limited ? (
               <div style={panel}>
                 <Hand size={19} color={C.ink}>
-                  You{"’"}ve shared {echoesToday()} echoes today — that{"’"}s the gentle daily limit.
+                  You{"’"}ve shared {echoesToday(owner)} echoes today — that{"’"}s the gentle daily limit.
                   Come back tomorrow. Your words keep in the Journal until then.
                 </Hand>
               </div>
@@ -256,7 +287,7 @@ export default function ShareAsEchoSheet({
 
         {/* ── BLOCKED ── */}
         {stage === "blocked" && (
-          <div style={{ padding: "10px 0" }}>
+          <div role="alert" style={{ padding: "10px 0" }}>
             <div style={{ ...panel }}>
               <Hand size={20} color={C.ink}>
                 {reason === "rate"

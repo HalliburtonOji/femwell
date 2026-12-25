@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { toast } from "sonner";
 
 const sLabel = {
   fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase",
@@ -19,7 +18,11 @@ const inputStyle = {
   outline: "none", boxSizing: "border-box",
 };
 
-const todayISO = () => new Date().toISOString().split("T")[0];
+const todayISO = () => {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map(value => String(value).padStart(2, "0")).join("-");
+};
 
 /**
  * Collects birthday + cycle basics with an "I'm not sure" fallback.
@@ -38,31 +41,26 @@ export default function CycleBasicsStep({
   const [periodLen, setPeriodLen] = useState(initial.period_length || 5);
   const [notSure, setNotSure] = useState(false);
 
-  const canContinue = !!lastPeriod || notSure;
+  const canContinue = (!birthday || birthday <= todayISO()) &&
+    (notSure || (!!lastPeriod && lastPeriod <= todayISO()));
 
   const handleContinue = () => {
-    const payload = notSure
-      ? {
-          birthday: birthday || undefined,
-          last_period_start_date: todayISO(),
-          cycle_avg_length: 28,
-          period_length: 5,
-        }
-      : {
-          birthday: birthday || undefined,
-          last_period_start_date: lastPeriod,
-          cycle_avg_length: Number(cycleLen) || 28,
-          period_length: Number(periodLen) || 5,
-        };
+    if (!canContinue || saving) return;
+    const payload = {
+      ...(birthday ? { birthday } : {}),
+      ...(notSure ? {} : { last_period_start_date: lastPeriod }),
+      cycle_avg_length: notSure ? 28 : cycleLen,
+      period_length: notSure ? 5 : periodLen,
+    };
     onSave?.(payload);
   };
 
   return (
-    <div className="w-full space-y-5">
+    <fieldset className="w-full min-w-0 space-y-5" disabled={saving}>
       <div>
         <p style={sLabel}>Cycle basics</p>
         <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
-          Let's personalize your experience
+          Let’s personalise your experience
         </h2>
         <p style={{ fontSize: "13px", color: "var(--mauve)", marginTop: "6px" }}>
           Takes 30 seconds. We'll use this for cycle predictions and daily guidance.
@@ -76,6 +74,7 @@ export default function CycleBasicsStep({
         </p>
         <input
           type="date"
+          aria-label="Your birthday"
           value={birthday}
           max={todayISO()}
           onChange={e => setBirthday(e.target.value)}
@@ -88,6 +87,7 @@ export default function CycleBasicsStep({
       {/* Not sure toggle */}
       <button
         type="button"
+        aria-pressed={notSure}
         onClick={() => setNotSure(v => !v)}
         style={{
           width: "100%", padding: "12px 14px", borderRadius: 14,
@@ -99,7 +99,7 @@ export default function CycleBasicsStep({
           transition: "all 0.15s",
         }}
       >
-        I'm not sure — use sensible defaults
+        I’m not sure · use a 28-day cycle and a 5-day period
       </button>
 
       {/* Cycle fields, hidden when "not sure" is active */}
@@ -111,6 +111,7 @@ export default function CycleBasicsStep({
             </p>
             <input
               type="date"
+              aria-label="First day of your last period"
               value={lastPeriod}
               max={todayISO()}
               onChange={e => setLastPeriod(e.target.value)}
@@ -131,6 +132,7 @@ export default function CycleBasicsStep({
             </div>
             <input
               type="range" min="21" max="40" step="1"
+              aria-label="Typical cycle length"
               value={cycleLen}
               onChange={e => setCycleLen(Number(e.target.value))}
               style={{ width: "100%", accentColor: "var(--rose-dust)" }}
@@ -152,6 +154,7 @@ export default function CycleBasicsStep({
             </div>
             <input
               type="range" min="2" max="10" step="1"
+              aria-label="Typical period length"
               value={periodLen}
               onChange={e => setPeriodLen(Number(e.target.value))}
               style={{ width: "100%", accentColor: "var(--rose-dust)" }}
@@ -176,10 +179,7 @@ export default function CycleBasicsStep({
       {onSkip && (
         <button
           type="button"
-          onClick={() => {
-            onSkip();
-            toast("You can update this anytime in Settings");
-          }}
+          onClick={onSkip}
           style={{
             display: "block", margin: "0 auto",
             background: "none", border: "none", cursor: "pointer",
@@ -190,6 +190,6 @@ export default function CycleBasicsStep({
           Skip for now
         </button>
       )}
-    </div>
+    </fieldset>
   );
 }

@@ -10,13 +10,16 @@ const api = vi.hoisted(() => {
     "UserProfile", "NutritionProfile", "BodyMetrics", "MealPlans", "MealTemplates",
     "ShoppingList", "PantryItem", "WeeklyInsights", "NutritionInsight",
   ].map(name => [name, empty]));
-  entities.MealLog = { filter: vi.fn(), subscribe: vi.fn() };
+  for (const name of ["MealPlans", "ShoppingList", "PantryItem", "MealTemplates", "JournalEntries"]) {
+    entities[name] = { filter: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+  }
+  entities.MealLog = { filter: vi.fn(), subscribe: vi.fn(), create: vi.fn(), delete: vi.fn() };
   entities.NutritionProfile = { filter: vi.fn(), create: vi.fn(), update: vi.fn() };
   entities.HydrationLog = { filter: vi.fn(), create: vi.fn(), subscribe: vi.fn() };
   return { auth: { me: vi.fn() }, entities, functions: { invoke: vi.fn() }, account: { id: "owner" } };
 });
 vi.mock("@/api/base44Client", () => ({ base44: api }));
-vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: api.account }) }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: api.account, isAuthenticated: true }) }));
 vi.mock("@/components/planner/MonthlyCalendarCard", () => ({ default: () => null }));
 vi.mock("@/components/planner/DayDetailSheet", () => ({ default: () => null }));
 vi.mock("@/components/brand/PageTop", () => ({ FwFloraHero: ({ title }) => <h1>{title}</h1> }));
@@ -38,7 +41,10 @@ beforeEach(() => {
   api.entities.NutritionProfile.filter.mockResolvedValue([]);
   api.entities.MealLog.filter.mockResolvedValue([meal, { ...meal, user_id: "other", id: "foreign" }]);
   api.entities.HydrationLog.filter.mockResolvedValue([]);
-  api.entities.HydrationLog.create.mockResolvedValue({ id: "glass" });
+  api.entities.HydrationLog.create.mockImplementation(async values => ({ ...values, id: "glass" }));
+  for (const name of ["MealPlans", "ShoppingList", "PantryItem", "MealTemplates", "JournalEntries"]) {
+    api.entities[name].filter.mockResolvedValue([]);
+  }
 });
 
 describe("Nutrition, opened kitchen", () => {
@@ -128,9 +134,10 @@ describe("Nutrition, opened kitchen", () => {
   it("refreshes only hydration after a glass and returns the meal dialog to its opener", async () => {
     render(<NutritionV2Shell />);
     const water = await screen.findByRole("button", { name: "Add water" });
-    api.entities.HydrationLog.filter.mockResolvedValue([{ user_id: "owner", day_key: today, amount_ml: 250 }]);
+    api.entities.HydrationLog.filter.mockResolvedValue([{ id: "glass", user_id: "owner", day_key: today, amount_ml: 250 }]);
     fireEvent.click(water);
     expect(await screen.findByText("1 of 8 glasses today")).toBeInTheDocument();
+    expect(api.entities.HydrationLog.create).toHaveBeenCalledWith(expect.objectContaining({ source: "manual" }));
     expect(api.entities.MealLog.filter).toHaveBeenCalledTimes(2);
     const trigger = screen.getByRole("button", { name: "Add a meal" });
     trigger.focus();
@@ -139,5 +146,85 @@ describe("Nutrition, opened kitchen", () => {
     expect(await within(dialog).findByText("Porridge")).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement, { key: "Escape" });
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("rejects stale hydration and does not accept duplicate taps", async () => {
+    render(<NutritionV2Shell />);
+    const water = await screen.findByRole("button", { name: "Add water" });
+    fireEvent.click(water);
+    fireEvent.click(water);
+    await screen.findByText(/Couldn’t confirm the water/);
+    expect(api.entities.HydrationLog.create).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("+250 ml water")).toBeNull();
+  });
+
+  it("uses the wrapped menu and recovers a lost receipt without a duplicate fallback plan", async () => {
+    const plans = [];
+    const menu = { days: Array.from({ length: 7 }, (_, index) => ({
+      day_number: index + 1,
+      meals: { breakfast: { name: "Oats" }, lunch: { name: "Rice" }, dinner: { name: "Lentils" }, snack: { name: "Pear" } },
+    })) };
+    api.functions.invoke.mockResolvedValueOnce({ data: { mode: "meal_plan", data: menu } });
+    api.entities.MealPlans.create.mockImplementationOnce(async values => {
+      plans.push({ ...values, id: "week" });
+      throw new Error("Lost receipt");
+    });
+    api.entities.MealPlans.filter.mockImplementation(async query =>
+      plans.filter(row => Object.entries(query).every(([key, value]) => row[key] === value)));
+    render(<NutritionV2Shell />);
+    fireEvent.click(await screen.findByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the planner" }));
+    const planner = within(screen.getByRole("dialog", { name: "Plan your week" }));
+    const generate = () => planner.getByRole("button", { name: "Generate my varied week" });
+    fireEvent.click(generate());
+    await planner.findByText(/Couldn’t confirm your week/);
+    expect(api.entities.MealPlans.create).toHaveBeenCalledTimes(1);
+    expect(plans[0].plan_days[0].breakfast).toEqual(["Oats"]);
+    fireEvent.click(generate());
+    await planner.findByText("Your week is saved.");
+    expect(api.functions.invoke).toHaveBeenCalledTimes(1);
+    expect(api.entities.MealPlans.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("pages a busy week and refuses to display a repeated page as a total", async () => {
+    const fullPage = Array.from({ length: 250 }, (_, i) => ({ ...meal, id: "meal-" + i }));
+    const filter = api.entities.MealLog.filter;
+    filter.mockImplementation(async (query, sort, limit, offset) => {
+      if (limit === 12) return [];
+      if (!offset) return fullPage;
+      return [meal];
+    });
+    render(<NutritionV2Shell />);
+    await screen.findByText(/82830 of 2000 kcal/);
+    expect(filter).toHaveBeenCalledWith(expect.objectContaining({ user_id: "owner" }), "-logged_at", 250, 250);
+    filter.mockResolvedValue(fullPage);
+    const onUpdate = api.entities.MealLog.subscribe.mock.calls.at(-1)[0];
+    await act(() => onUpdate());
+    expect(await screen.findByText("Meals unavailable")).toBeVisible();
+  });
+
+  it("reconciles a lost preference create and clears the goal explicitly", async () => {
+    const profile = api.entities.NutritionProfile;
+    let stored;
+    profile.filter.mockImplementation(async () => stored ? [stored] : []);
+    profile.create.mockImplementationOnce(async values => {
+      stored = { ...values, id: "profile" };
+      throw new Error("Lost acknowledgement");
+    });
+    profile.update.mockImplementationOnce(async (id, patch) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    render(<NutritionV2Shell />);
+    fireEvent.click(await screen.findByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the planner" }));
+    const planner = within(screen.getByRole("dialog", { name: "Plan your week" }));
+    const goal = () => planner.getByRole("button", { name: "Energy" });
+    fireEvent.click(goal());
+    await screen.findByText(/couldn’t confirm the change to your nutrition profile/);
+    fireEvent.click(goal());
+    await waitFor(() => expect(profile.update).toHaveBeenCalledWith("profile", expect.objectContaining({ goal_mode: null })));
+    expect(profile.create).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByText(/couldn’t confirm the change to your nutrition profile/)).toBeNull());
   });
 });

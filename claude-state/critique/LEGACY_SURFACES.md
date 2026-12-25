@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC41
+
+[Community, partner sharing and private device data](lifestyle-lc41-2026-12-25.md) records the latest changes. The team verified sharing, reporting, offline replay, Events, Deals, readers and account settings. Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices.
+
 ## 25 December · LC40
 
 [Community reports, Explore and account journeys](lifestyle-lc40-2026-12-25.md) cover confirmed reports, bookmark return and owner switching, Programme enrolment and day progress, cycle and partner settings and the Plus form. The live NotificationLog schema lacks waitlist. Resolve private storage with Halli. Recheck concurrent reporting, remaining secondary routes and actual phones.

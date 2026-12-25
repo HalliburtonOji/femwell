@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC41 COMMUNITY, PARTNER SHARING AND PRIVATE DEVICE DATA LIVE
+>
+> - **Done:** Base44 deployed 781d95d as index-D3CRI2x9.js on both domains. [LC41 checks](critique/lifestyle-lc41-2026-12-25.md) cover 1,714 distinct tests, Director and review agents, and three-width fixtures. The team verified sharing, reporting, offline replay, Events, Deals, readers and account settings.
+> - **Next:** Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC40 COMMUNITY REPORTING, EXPLORE, PROGRAMMES AND ACCOUNT SETTINGS LIVE
 >
 > - **Done:** Base44 deployed fc9d01a as index-CT5MfmEY.js on both domains. [LC40 checks](critique/lifestyle-lc40-2026-12-25.md) cover eight concurrent agents, Director and independent reviews, 1,450 distinct tests and three-width fixtures. Live Explore and Programmes loaded. Community acknowledges reports after readback. Report interactions used local fixtures.
