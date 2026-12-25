@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC46 Jess | Jess and Assistant chat return, consent and scoped history | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC46 Voice | Jess input, voice, audio and cancel | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC46 History | Jess storage and consent, retry receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC46 Integration | Direct routes, lifecycle and QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
 | Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
