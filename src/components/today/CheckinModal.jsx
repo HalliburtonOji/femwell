@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { settingsAccount } from "@/components/profile/profileData";
-import { withTimeout } from "@/utils/safeEntity";
+import { checkOwner, loggerReceipt, saveManualLog, readManualDay, syncWater, hydratingDrinks } from "../manualLogger";
+import { WaterNotice } from "../WaterNotice";
 import { base44 } from "@/api/base44Client";
 import DailyCareForm from "../lifestages/DailyCareForm";
 import { careDate } from "../lifestages/dailyCare";
@@ -126,7 +126,12 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
   const [waterSaved, setWaterSaved] = useState(null);
   // Drinks
   const [drinkLogs, setDrinkLogs]       = useState([]);
-  const [drinkLoaded, setDrinkLoaded]   = useState(false);
+  const [drinkError, setDrinkError] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const active = useRef(false);
+  const editingDrink = useRef(false);
+  const drinkVersion = useRef(0);
   const [showCustomDrink, setShowCustomDrink] = useState(false);
   const [customDrinkName, setCustomDrinkName] = useState("");
   const [customDrinkMl, setCustomDrinkMl]     = useState(250);
@@ -139,13 +144,29 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
     if (!visited.has(activeTab)) setVisited(previous => new Set([...previous, activeTab]));
   }, [activeTab, visited]);
 
-  // Load today's drinks when nutrition tab opens
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   useEffect(() => {
-    if (activeTab !== "nutrition" || drinkLoaded || !userId) return;
-    base44.entities.DrinkLog.filter({ user_id: userId, day_key: todayDs })
-      .then(data => { setDrinkLogs(data); setDrinkLoaded(true); })
-      .catch(() => setDrinkLoaded(true));
-  }, [activeTab, userId, drinkLoaded, todayDs]);
+    if (activeTab !== "nutrition" || !userId) return;
+    const version = drinkVersion.current;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        await checkOwner(userId);
+        const rows = await readManualDay(userId, todayDs, "DrinkLog");
+        await checkOwner(userId);
+        if (cancelled || version !== drinkVersion.current) return;
+        setDrinkLogs(rows);
+        setLoadError(false);
+      } catch {
+        if (!cancelled) setLoadError(true);
+      }
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [activeTab, userId, retry, todayDs]);
 
   // ── Save checkin ───────────────────────────────────────────────────────────
   const savingNow = useRef(false);
@@ -213,14 +234,9 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
     setMealSaved(false);
     setMealError(false);
     try {
-      await settingsAccount(userId);
-      const log = await withTimeout(base44.entities.MealLog.create({
-        user_id: userId, day_key: todayDs, logged_at: new Date().toISOString(),
-        meal_type: mealType, method: "text", raw_text, portion_size: "medium",
-      }), 6000, "Meal");
-      await settingsAccount(userId);
-      if (!log?.id || log.user_id !== userId || log.day_key !== todayDs || log.raw_text !== raw_text ||
-        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
+      await saveManualLog(userId, "MealLog", {
+        day_key: todayDs, meal_type: mealType, method: "text", raw_text, portion_size: "medium",
+      }, () => active.current);
       setMealText("");
       setMealSaved(true);
       setTimeout(() => setMealSaved(false), 2500);
@@ -232,59 +248,77 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
     }
   };
 
-  const logWater = async (ml) => {
-    if (!userId) return;
+  const logDrink = async (type, amount_ml, calories) => {
+    if (!userId || editingDrink.current) return;
+    if (!Number.isSafeInteger(amount_ml) || amount_ml <= 0 ||
+        !Number.isFinite(calories) || calories < 0) {
+      setDrinkError("Enter a positive amount in ml and zero or more kcal.");
+      return;
+    }
+    editingDrink.current = true;
+    drinkVersion.current++;
+    setLoggingDrink(true);
+    setDrinkSaved(false);
+    setDrinkError("");
+    setWaterSaved(null);
     setWaterError(false);
+    const water = type === "water";
     try {
-      await base44.entities.HydrationLog.create({ user_id: userId, day_key: todayDs, amount_ml: ml, logged_at: new Date().toISOString() });
-      setWaterSaved(ml);
-      setTimeout(() => setWaterSaved(null), 2000);
+      const row = await saveManualLog(userId, water ? "HydrationLog" : "DrinkLog", {
+        day_key: todayDs, amount_ml,
+        ...(water ? { source: "manual" } : { drink_type: type, calories }),
+      }, () => active.current);
+      if (water) {
+        setWaterSaved(amount_ml);
+        setTimeout(() => setWaterSaved(null), 2000);
+      } else {
+        setDrinkLogs(prev => [...prev.filter(item => item.id !== row.id), row]);
+        setDrinkSaved(true);
+        setTimeout(() => setDrinkSaved(false), 2000);
+      }
+      if (hydratingDrinks.has(type)) syncWater(userId, todayDs, row);
+      if (type === "other") {
+        setCustomDrinkName("");
+        setCustomDrinkMl(250);
+        setCustomDrinkCals(0);
+        setShowCustomDrink(false);
+      }
     } catch {
-      setWaterError(true);
+      if (active.current) {
+        if (water) setWaterError(true);
+        else setDrinkError("We couldn’t confirm your drink. Try again.");
+      }
+    } finally {
+      editingDrink.current = false;
+      if (active.current) setLoggingDrink(false);
     }
   };
 
-  const logSuggestedDrink = async (typeId) => {
-    if (!userId || loggingDrink) return;
+  const deleteDrink = async id => {
+    if (editingDrink.current) return;
+    editingDrink.current = true;
+    drinkVersion.current++;
     setLoggingDrink(true);
+    setDrinkError("");
     try {
-      const info = DRINK_TYPES.find(d => d.id === typeId);
-      const newLog = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayDs,
-        drink_type: typeId, amount_ml: info?.ml || 250,
-        calories: DRINK_CALS[typeId] || 0,
-        logged_at: new Date().toISOString(),
-      });
-      setDrinkLogs(prev => [...prev, newLog]);
-      setDrinkSaved(true);
-      setTimeout(() => setDrinkSaved(false), 2000);
-    } catch {}
-    setLoggingDrink(false);
-  };
-
-  const logCustomDrink = async () => {
-    if (!customDrinkName.trim() || !userId) return;
-    setLoggingDrink(true);
-    try {
-      const newLog = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayDs,
-        drink_type: customDrinkName.trim(),
-        amount_ml: Number(customDrinkMl) || 250,
-        calories: Number(customDrinkCals) || 0,
-        logged_at: new Date().toISOString(),
-      });
-      setDrinkLogs(prev => [...prev, newLog]);
-      setCustomDrinkName(""); setCustomDrinkMl(250); setCustomDrinkCals(0);
-      setShowCustomDrink(false);
-      setDrinkSaved(true);
-      setTimeout(() => setDrinkSaved(false), 2000);
-    } catch {}
-    setLoggingDrink(false);
-  };
-
-  const deleteDrink = async (id) => {
-    await base44.entities.DrinkLog.delete(id).catch(() => {});
-    setDrinkLogs(prev => prev.filter(d => d.id !== id));
+      await checkOwner(userId);
+      const rows = await readManualDay(userId, todayDs, "DrinkLog");
+      const entry = rows.find(item => item.id === id);
+      await checkOwner(userId);
+      if (!active.current || !entry) throw new Error("Drink changed");
+      const result = await base44.entities.DrinkLog.delete(id);
+      if (result === false || (result && !loggerReceipt(result))) throw new Error("Removal failed");
+      const remaining = await readManualDay(userId, todayDs, "DrinkLog");
+      await checkOwner(userId);
+      if (!active.current || remaining.some(item => item.id === id)) throw new Error("Unconfirmed removal");
+      setDrinkLogs(remaining);
+      if (hydratingDrinks.has(entry.drink_type)) syncWater(userId, todayDs);
+    } catch {
+      if (active.current) setDrinkError("We couldn’t confirm removal. Try again.");
+    } finally {
+      editingDrink.current = false;
+      if (active.current) setLoggingDrink(false);
+    }
   };
 
   const isCheckinTab = CHECKIN_TABS.has(activeTab);
@@ -456,13 +490,14 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
                   <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 10 }}>Water</p>
                   <div style={{ display: "flex", gap: 8 }}>
                     {[250, 500, 750].map(ml => (
-                      <button key={ml} onClick={() => logWater(ml)}
+                      <button key={ml} onClick={() => logDrink("water", ml, 0)} disabled={loggingDrink}
                         style={{ flex: 1, padding: "10px 8px", borderRadius: 12, backgroundColor: waterSaved === ml ? "var(--sage-subtle)" : "var(--ivory-dark)", color: waterSaved === ml ? "var(--sage)" : "var(--plum)", border: `1px solid ${waterSaved === ml ? "var(--sage-light)" : "var(--border)"}`, fontSize: 13, fontWeight: 600, cursor: "pointer", }}>
                         {waterSaved === ml ? "Added" : `+${ml}ml`}
                       </button>
                     ))}
                   </div>
-                  {waterError && <p style={{ fontSize: 11, color: "var(--rose-dust)", marginTop: 6 }}>Couldn't log water. Please try again.</p>}
+                  {waterError && <p role="alert">We couldn’t confirm your water. Try again.</p>}
+                  <WaterNotice ownerId={userId} day={todayDs} />
                 </div>
 
                 {/* Drinks */}
@@ -470,7 +505,7 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
                   <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 10 }}>Drinks</p>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
                     {DRINK_TYPES.map(d => (
-                      <button key={d.id} onClick={() => logSuggestedDrink(d.id)} disabled={loggingDrink}
+                      <button key={d.id} onClick={() => logDrink(d.id, d.ml, DRINK_CALS[d.id])} disabled={loggingDrink}
                         style={{ padding: "6px 12px", borderRadius: 9999, border: "1px solid var(--border)", backgroundColor: "var(--ivory-dark)", cursor: loggingDrink ? "default" : "pointer", opacity: loggingDrink ? 0.5 : 1 }}>
                         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", }}>{d.label}</span>
                         {DRINK_CALS[d.id] > 0 && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 4 }}>~{DRINK_CALS[d.id]} kcal</span>}
@@ -485,18 +520,20 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
                   </button>
                   {showCustomDrink && (
                     <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 12, border: "1px solid var(--border)", marginBottom: 8 }}>
-                      <input value={customDrinkName} onChange={e => setCustomDrinkName(e.target.value)} placeholder="Drink name (e.g. matcha latte)" style={{ ...inp, marginBottom: 8 }} />
+                      <p>We save the amount and calories under Other. The custom name is temporary.</p>
+                      <input disabled={loggingDrink} value={customDrinkName} onChange={e => setCustomDrinkName(e.target.value)} placeholder="Drink name (e.g. matcha latte)" style={{ ...inp, marginBottom: 8 }} />
                       <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
                         <div style={{ flex: 1 }}>
                           <p style={{ fontSize: 10, color: "var(--mauve)", marginBottom: 4 }}>Size (ml)</p>
-                          <input type="number" value={customDrinkMl} onChange={e => setCustomDrinkMl(e.target.value)} style={{ ...inp }} />
+                          <input type="number" disabled={loggingDrink} min="1" value={customDrinkMl} onChange={e => setCustomDrinkMl(e.target.value)} style={{ ...inp }} />
                         </div>
                         <div style={{ flex: 1 }}>
                           <p style={{ fontSize: 10, color: "var(--mauve)", marginBottom: 4 }}>Calories</p>
-                          <input type="number" value={customDrinkCals} onChange={e => setCustomDrinkCals(e.target.value)} style={{ ...inp }} />
+                          <input type="number" disabled={loggingDrink} min="0" value={customDrinkCals} onChange={e => setCustomDrinkCals(e.target.value)} style={{ ...inp }} />
                         </div>
                       </div>
-                      <button onClick={logCustomDrink} disabled={!customDrinkName.trim() || loggingDrink}
+                      <button onClick={() => logDrink("other", Number(customDrinkMl), Number(customDrinkCals))}
+                        disabled={!customDrinkName.trim() || loggingDrink}
                         style={{ width: "100%", padding: "9px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 12, fontWeight: 600, cursor: "pointer", opacity: !customDrinkName.trim() ? 0.5 : 1 }}>
                         {loggingDrink ? "Logging..." : "Log drink"}
                       </button>
@@ -504,6 +541,8 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
                   )}
 
                   {drinkSaved && <p style={{ fontSize: 11, color: "var(--sage)", marginTop: 4 }}>Drink logged</p>}
+                  {drinkError && <p role="alert">{drinkError}</p>}
+                  {loadError && <p role="alert">We couldn’t load today’s drinks. <button onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
 
                   {/* Today's drinks list */}
                   {drinkLogs.length > 0 && (
@@ -513,11 +552,11 @@ function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
                         {drinkLogs.map(log => (
                           <div key={log.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", backgroundColor: "var(--ivory)", borderRadius: 10, padding: "6px 10px" }}>
                             <div>
-                              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", textTransform: "capitalize" }}>{log.drink_type.replace(/_/g, " ")}</span>
+                              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", textTransform: "capitalize" }}>{String(log.drink_type || "Other").replace(/_/g, " ")}</span>
                               {log.calories > 0 && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 6 }}>{log.calories} kcal</span>}
                               {log.amount_ml && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 6 }}>{log.amount_ml}ml</span>}
                             </div>
-                            <button onClick={() => deleteDrink(log.id)} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--mauve)", fontSize: 14, lineHeight: 1 }}>x</button>
+                            <button disabled={loggingDrink} aria-label={`Remove ${log.drink_type || "drink"}`} onClick={() => deleteDrink(log.id)} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--mauve)", fontSize: 14, lineHeight: 1 }}>x</button>
                           </div>
                         ))}
                       </div>

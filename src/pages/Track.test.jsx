@@ -161,6 +161,30 @@ it("keeps the exact selected day, focus and caller when changing sections", asyn
   expect(await screen.findByText("/Today?section=day")).toBeVisible();
 });
 
+it("refreshes confirmed replayed symptoms without losing a separate draft", async () => {
+  open("?focus=symptoms&date=" + day);
+  fireEvent.click(await screen.findByRole("button", { name: "Log a symptom" }));
+  const draft = screen.getAllByRole("textbox").at(-1);
+  fireEvent.change(draft, { target: { value: "Keep this" } });
+  api.rows.SymptomLogs = [row("replayed", { symptom_type: "A new symptom" })];
+  window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+    detail: { ownerId: "owner", entities: ["SymptomLogs"] },
+  }));
+  expect(await screen.findByText("A new symptom")).toBeVisible();
+  expect(screen.getAllByRole("textbox").at(-1)).toHaveValue("Keep this");
+});
+
+it("withdraws a stale day on return under a different account", async () => {
+  api.rows.SymptomLogs = [row("symptom", { symptom_type: "A private symptom" })];
+  open("?focus=symptoms&date=" + day);
+  expect(await screen.findByText("A private symptom")).toBeVisible();
+  api.auth.mockResolvedValue({ id: "other" });
+  window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
+  expect(screen.queryByText("A private symptom")).toBeNull();
+  expect(api.update).not.toHaveBeenCalled();
+});
+
 it("retries an unconfirmed anchor update without creating a second period", async () => {
   api.update.mockRejectedValueOnce(new Error("Offline"));
   open("?focus=cycle&date=" + day);

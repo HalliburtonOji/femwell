@@ -38,6 +38,42 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it.each([{ failed: true }, { partial: true }, { confirmed: false }, { success: false }])(
+  "retains an unconfirmed habit and retries only its receipt with %o", async flags => {
+    open("habit");
+    const name = screen.getByLabelText("Name");
+    change(name, "Stretch");
+    entities.HabitLogs.create.mockImplementationOnce(async body => ({ id: "habit", ...body, ...flags }));
+    click("Save");
+    await screen.findByRole("alert");
+    expect(saved).not.toHaveBeenCalled();
+    expect(name).toHaveValue("Stretch");
+    const row = { id: "habit", ...entities.HabitLogs.create.mock.calls[0][0] };
+    entities.HabitLogs.filter.mockResolvedValueOnce(Object.assign([row], { partial: true })).mockResolvedValueOnce([row]);
+    click("Save");
+    await screen.findByRole("alert");
+    expect(saved).not.toHaveBeenCalled();
+    click("Save");
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(entities.HabitLogs.create).toHaveBeenCalledOnce();
+    expect(entities.HabitLogs.filter).toHaveBeenLastCalledWith({ user_id: owner, id: "habit" }, undefined, 1);
+  },
+);
+
+it("does not start a daily check-in after a partial account or lookup", async () => {
+  open("checkin");
+  click("Good");
+  base44.auth.me.mockResolvedValueOnce({ id: owner, partial: true });
+  click("Save");
+  await screen.findByRole("alert");
+  expect(entities.DailyCheckins.filter).not.toHaveBeenCalled();
+  entities.DailyCheckins.filter.mockResolvedValueOnce(Object.assign([], { partial: true }));
+  click("Save");
+  await screen.findByRole("alert");
+  expect(entities.DailyCheckins.create).not.toHaveBeenCalled();
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("keeps an unsigned task draft rather than claiming a save", async () => {
   open("task");
   base44.auth.me.mockResolvedValue(null);

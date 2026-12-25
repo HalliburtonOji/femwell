@@ -1,6 +1,6 @@
 import { base44 } from "@/api/base44Client";
 import { settingsAccount } from "@/components/profile/profileData";
-import { getPending, pendingCount, withPendingLock } from "@/utils/pendingQueue";
+import { getPending, pendingCount, withPendingLock, loggerReceipt } from "@/utils/pendingQueue";
 import { withTimeout } from "@/utils/safeEntity";
 
 // Preserve the original local day even if this sheet stays open past midnight.
@@ -14,9 +14,10 @@ export async function readQuickCheckin(owner, date) {
   await settingsAccount(owner);
   const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id: owner, date }, "-updated_at", 2),
     6000, "Check-in");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.error || rows.partial || rows.failed ||
-      rows.some(row => !row?.id || row.user_id !== owner || row.date !== date || row.error ||
-        row.failed || row.partial || row.ok === false || row.success === false)) throw new Error("Check-in unavailable");
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 ||
+      rows.some(row => !row?.id || row.user_id !== owner || row.date !== date || !loggerReceipt(row))) {
+    throw new Error("Check-in unavailable");
+  }
   await settingsAccount(owner);
   return rows[0] || null;
 }
@@ -64,8 +65,7 @@ export async function saveQuickCheckin(launch, original, patch) {
       if ([400, 401, 403, 422].includes(error?.response?.status || error?.status)) uncertainCreates.delete(key);
       throw error;
     }
-    if (!receipt?.id || receipt.user_id !== owner || receipt.date !== date || receipt.error ||
-        receipt.failed || receipt.partial || receipt.ok === false || receipt.success === false ||
+    if (!receipt?.id || receipt.user_id !== owner || receipt.date !== date || !loggerReceipt(receipt) ||
         (current && current.id !== receipt.id)) {
       throw new Error("Check-in unconfirmed");
     }

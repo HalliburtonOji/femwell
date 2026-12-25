@@ -12,6 +12,7 @@ import HabitCard from "../components/habits/HabitCard";
 import StreakMilestoneToast from "../components/habits/StreakMilestoneToast";
 import RitualBuilder, { SavedRituals } from "../components/planner/RitualBuilder";
 import { computeStreaks, habitDate } from "@/utils/habitStreaks";
+import { useHealthRefresh } from "@/utils/healthWrites";
 
 const TABS = ["Cycle", "Symptoms", "Habits", "Meds", "Sessions"];
 
@@ -159,10 +160,12 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   const [milestone, setMilestone] = useState(null);
   const [ritualBuilderOpen, setRitualBuilderOpen] = useState(false);
   const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
-  const medRequest = useRef(null);
+  const loggerRequest = useRef(null);
   const pending = useRef(new Map());
   const busy = useRef(false);
   const mounted = useRef(false);
+  const refreshAfterWrite = useRef(false);
+  const revision = useRef(0);
   const active = () => mounted.current;
 
   useLayoutEffect(() => {
@@ -170,19 +173,37 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
     return () => { mounted.current = false; };
   }, []);
 
+  const refresh = () => {
+    if (busy.current) {
+      refreshAfterWrite.current = true;
+      return;
+    }
+    revision.current++;
+    setRemoval(null);
+    setMilestone(null);
+    setData(null);
+    setAttempt(value => value + 1);
+  };
+  useHealthRefresh(owner, sources => {
+    if (!sources || sources.some(source => ["SymptomLogs", "CycleEvents", "HabitLogs", "MedicationLogs"].includes(source))) {
+      refresh();
+    }
+  });
+
   useEffect(() => {
     let alive = true;
+    const current = revision.current;
     setLoadError(false);
     setData(null);
     const load = async () => {
       try {
         const day = await readTrackDay(owner, selectedDate, activeTab);
-        if (!alive) return;
+        if (!alive || revision.current !== current) return;
         const history = activeTab === "Habits" ? await readHabitHistory(owner) : [];
-        if (!alive) return;
+        if (!alive || revision.current !== current) return;
         setData({ ...day, history });
       } catch {
-        if (alive) setLoadError(true);
+        if (alive && revision.current === current) setLoadError(true);
       }
     };
     load();
@@ -190,14 +211,20 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   }, [owner, selectedDate, activeTab, attempt]);
 
   useEffect(() => {
-    if (medRequest.current === null || logger.open) return;
-    if (logger.sequence === medRequest.current && logger.savedType === "med") setAttempt(value => value + 1);
-    medRequest.current = null;
+    if (logger?.open) {
+      loggerRequest.current = logger.sequence;
+      return;
+    }
+    if (loggerRequest.current === null) return;
+    const saved = logger?.sequence === loggerRequest.current &&
+      ["med", "habit", "ritual", "symptom", "cycle"].includes(logger?.savedType);
+    loggerRequest.current = null;
+    if (saved) refresh();
   }, [logger]);
 
   function logMedication() {
     openLogger("med", { scope: "today-calendar", date: selectedDate });
-    medRequest.current = getLoggerState().sequence;
+    loggerRequest.current = getLoggerState().sequence;
   }
 
   const cycleEvents = data?.Cycle || [];
@@ -227,7 +254,13 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
       if (active()) setWriteError("We couldn’t confirm this change. Check your entry and try again.");
     } finally {
       busy.current = false;
-      if (active()) setSaving(false);
+      if (active()) {
+        setSaving(false);
+        if (refreshAfterWrite.current) {
+          refreshAfterWrite.current = false;
+          refresh();
+        }
+      }
     }
   }
 

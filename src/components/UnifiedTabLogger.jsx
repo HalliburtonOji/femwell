@@ -32,7 +32,7 @@ import { habitNameOf, habitCompletedOf } from "./planner/cycle/habitLogNormalise
 import { readHabitHistory, changeTrackEntry, createTrackEntry } from "@/pages/trackData";
 import { format } from "date-fns";
 import { flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
-import { getUserId, checkOwner, writeCheckin as saveDaily, readWater, hydratingDrinks, saveManualLog, syncWater, readManualDay } from "./manualLogger";
+import { getUserId, loggerReceipt, checkOwner, writeCheckin as saveDaily, readWater, hydratingDrinks, saveManualLog, syncWater, readManualDay, readDailyCheckin } from "./manualLogger";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -46,6 +46,8 @@ import {
   isCalendarRequest,
 } from "./loggerState";
 import { TYPES, TypeGrid, DetailForm, WaterNotice } from "./UniversalLogger";
+import { medicationKey, readMedications, setMedicationTaken } from "./loggerMedication";
+import { createEntry, changeEntry } from "./journal/journalWrites";
 
 // Re-export so consumers that prefer the new module path still work.
 export { openLogger, closeLogger };
@@ -79,8 +81,8 @@ async function writeCycleEvent(type, ownerId, flow) {
     const date = todayISO();
     const query = { user_id: ownerId, date, type };
     const rows = await withTimeout(base44.entities.CycleEvents.filter(query, "-created_date", 2));
-    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-      !row?.id || row.user_id !== ownerId || row.date !== date || row.type !== type
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(row =>
+      !loggerReceipt(row) || !row?.id || row.user_id !== ownerId || row.date !== date || row.type !== type
     )) throw new Error("Cycle entry unavailable");
     await checkOwner(ownerId);
     if (rows.length === 1) return true;
@@ -90,7 +92,7 @@ async function writeCycleEvent(type, ownerId, flow) {
     }));
     await checkOwner(ownerId);
     return !!row?.id && row.user_id === ownerId && row.date === date && row.type === type &&
-      !row.error && row.success !== false && row.ok !== false;
+      loggerReceipt(row) && (type !== "PeriodStart" || !flow_level || row.flow_level === flow_level);
   } catch { return false; }
 }
 
@@ -103,33 +105,21 @@ async function writeEntry(entityName, ownerId, fields, recordId) {
       ? await entity.update(recordId, fields)
       : await entity.create(payload);
     await checkOwner(ownerId);
-    if (!result?.id || result.error || result.ok === false || result.success === false ||
+    if (!result?.id || !loggerReceipt(result) ||
         (recordId && result.id !== recordId)) return null;
     if (result.user_id != null && result.user_id !== ownerId) return null;
-    const same = row => row?.id === result.id && !row.error && row.success !== false && row.ok !== false &&
+    const same = row => row?.id === result.id && loggerReceipt(row) &&
       Object.entries(payload).every(([key, value]) => (
         (key === "time_of_day" && row[key] == null) || JSON.stringify(row[key]) === JSON.stringify(value)
       ));
     if (same(result)) return result;
     const rows = await withTimeout(entity.filter({ user_id: ownerId, id: result.id }, undefined, 1));
     await checkOwner(ownerId);
-    return rows?.length === 1 && same(rows[0]) ? rows[0] : null;
+    return Array.isArray(rows) && loggerReceipt(rows) && rows.length === 1 && same(rows[0]) ? rows[0] : null;
   } catch { return null; }
 }
 
 
-
-function writeMedLog(ownerId, item_name, dose = "") {
-  return writeEntry("MedicationLogs", ownerId, {
-    date: todayISO(), item_name, dose: String(dose), taken: true,
-  });
-}
-
-function writeJournal(ownerId, text, entry_type, recordId) {
-  return writeEntry("JournalEntries", ownerId, {
-    session_date: todayISO(), text, tags: [entry_type.toLowerCase()], prompt: `UnifiedLogger ${entry_type}`,
-  }, recordId);
-}
 
 function writeTask(ownerId, title, time_of_day) {
   return writeEntry("PersonalTasks", ownerId, {
@@ -151,7 +141,7 @@ function SectionLabel({ children, style = {} }) {
 
 function Chip({ active, onClick, children, color = T.gold }) {
   return (
-    <button onClick={onClick} style={{
+    <button aria-pressed={!!active} onClick={onClick} style={{
       padding: "6px 12px", borderRadius: 14, minHeight: 32,
       border: `1.5px solid ${active ? color : T.border}`,
       background: active ? `${color}22` : "transparent",
@@ -375,25 +365,71 @@ const INFLUENCE_OPTIONS = [
   "Kegel exercises", "Travel", "Alcohol", "Disease or injury",
 ];
 
-function CheckinCard({ showToast, ownerId, visible }) {
+function toggleTag(values, tag) {
+  const tags = new Set(Array.isArray(values) ? values : []);
+  if (tags.has(tag)) tags.delete(tag);
+  else tags.add(tag);
+  return Array.from(tags);
+}
+
+function useDailyDraft(ownerId, visible, showToast) {
+  const [day, setDay] = useState({});
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const request = useRef(0);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [ownerId]);
+  useEffect(() => {
+    if (!ownerId || !visible) return;
+    const current = ++request.current;
+    readDailyCheckin(ownerId, todayISO()).then(row => {
+      if (active.current && request.current === current) {
+        setDay(row);
+        setLoadError(false);
+      }
+    }).catch(() => {
+      if (active.current && request.current === current) setLoadError(true);
+    });
+    const refresh = event => {
+      if (event.detail?.ownerId === ownerId && event.detail.entities?.includes("DailyCheckins")) {
+        setRetry(n => n + 1);
+      }
+    };
+    window.addEventListener("femwell:offline-confirmed", refresh);
+    return () => window.removeEventListener("femwell:offline-confirmed", refresh);
+  }, [ownerId, visible, retry]);
   const save = async patch => {
+    const current = ++request.current;
     const result = await writeCheckin(ownerId, patch);
+    if (!active.current) return;
     if (!result) showToast("We couldn’t confirm your check-in.", false);
-    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
+    else {
+      if (request.current === current) {
+        setDay(result);
+        setLoadError(false);
+      }
+      if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
+    }
+    return result;
   };
-  const [moodTags, setMoodTags]           = useState(new Set());
-  const [energy, setEnergy]               = useState(0);
-  const [stress, setStress]               = useState(0);
-  const [focus, setFocus]                 = useState(0);
-  const [sleep, setSleep]                 = useState(7.0);
-  const [sleepQualityTag, setSleepQTag]   = useState("");
+  const notice = loadError && <p role="alert">We couldn’t load today’s check-in. <button onClick={() => setRetry(n => n + 1)}>Try again</button></p>;
+  return { day, save, notice };
+}
+
+function CheckinCard({ showToast, ownerId, visible }) {
+  const { day, save, notice } = useDailyDraft(ownerId, visible, showToast);
+  const moodTags = new Set(day.mood_tags || []);
+  const { energy = 0, stress = 0, focus = 0, sleep_hours: sleep = 7, sleep_quality_tag: sleepQualityTag } = day;
   const [loggedMl, setLoggedMl]           = useState(null);
   const [displayOffset, setDisplayOffset] = useState(0);
   const glasses = Math.max(0, (loggedMl || 0) - displayOffset) / 250;
-  const [periodFlow, setPeriodFlow]       = useState("");
-  const [periodEvents, setPeriodEvents]   = useState(new Set());
-  const [discharge, setDischarge]         = useState("");
-  const [influences, setInfluences]       = useState(new Set());
+  const periodFlow = PERIOD_FLOW_OPTIONS.find(option => option.toLowerCase() === String(day.period_flow).toLowerCase()) || "";
+  const periodEvents = new Set(day.period_events || []);
+  const discharge = day.discharge || "";
+  const influences = new Set(day.other_tags || []);
 
   // V3 sprint Task 1a — show a 1500ms green-checkmark pulse whenever any
   // writeCheckin succeeds. The card auto-saves on every tap, so we hook
@@ -415,20 +451,12 @@ function CheckinCard({ showToast, ownerId, visible }) {
   }, [ownerId]);
 
   // ── Auto-save handlers (every interaction → DailyCheckins upsert) ─────────
-  const tapMoodTag = (m) => {
-    const next = new Set(moodTags);
-    if (next.has(m)) next.delete(m); else next.add(m);
-    save({ mood_tags: Array.from(next) });
-    setMoodTags(next);
-  };
-  const tapEnergy = (v) => { setEnergy(v); save({ energy: v }); };
-  const tapStress = (v) => { setStress(v); save({ stress: v }); };
-  const tapFocus  = (v) => { setFocus(v);  save({ focus: v }); };
-  const tapSleep  = (v) => { setSleep(v);  save({ sleep_hours: v }); };
-  const tapSleepQ = (v) => {
-    setSleepQTag(prev => prev === v ? "" : v);
-    save({ sleep_quality_tag: sleepQualityTag === v ? null : v });
-  };
+  const tapMoodTag = tag => save(row => ({ mood_tags: toggleTag(row.mood_tags, tag) }));
+  const tapEnergy = energy => save({ energy });
+  const tapStress = stress => save({ stress });
+  const tapFocus = focus => save({ focus });
+  const tapSleep = sleep_hours => save({ sleep_hours });
+  const tapSleepQ = value => save(row => ({ sleep_quality_tag: row.sleep_quality_tag === value ? null : value }));
   const [waterBusy, setWaterBusy] = useState(false);
   const addingWater = useRef(false);
   const [waterError, setWaterError] = useState("");
@@ -476,40 +504,25 @@ function CheckinCard({ showToast, ownerId, visible }) {
       if (active()) setWaterBusy(false);
     }
   };
-  const tapFlow = (opt) => {
-    const next = periodFlow === opt ? "" : opt;
-    setPeriodFlow(next);
-    const period_flow = next && next !== "No period" && next !== "Spotting" ? next.toLowerCase() : next || null;
-    save({ period_flow });
-    if (next === "Spotting") {
-      writeCycleEvent("Spotting", ownerId).then(saved => {
-        if (!saved) showToast("We couldn’t confirm the spotting entry.", false);
-      });
+  const tapFlow = async option => {
+    const value = ["No period", "Spotting"].includes(option) ? option : option.toLowerCase();
+    const result = await save(row => ({ period_flow: row.period_flow === value ? null : value }));
+    if (result?.period_flow === "Spotting" && !await writeCycleEvent("Spotting", ownerId)) {
+      showToast("We couldn’t confirm the spotting entry.", false);
     }
   };
-  const tapEvent = (opt) => {
-    const next = new Set(periodEvents);
-    if (next.has(opt)) next.delete(opt); else next.add(opt);
-    save({ period_events: Array.from(next) });
-    setPeriodEvents(next);
-    if (next.has(opt)) {
-      const type = opt === "Period started today" ? "PeriodStart" : "PeriodEnd";
-      writeCycleEvent(type, ownerId, periodFlow).then(saved => {
-        if (!saved) showToast("We couldn’t confirm the period entry.", false);
-      });
-    }
+  const tapEvent = async option => {
+    const result = await save(row => ({ period_events: toggleTag(row.period_events, option) }));
+    if (!result?.period_events?.includes(option)) return;
+    const type = option === "Period started today" ? "PeriodStart" : "PeriodEnd";
+    const flow = PERIOD_FLOW_OPTIONS.find(value => value.toLowerCase() === String(result.period_flow).toLowerCase());
+    if (!await writeCycleEvent(type, ownerId, flow)) showToast("We couldn’t confirm the period entry.", false);
   };
-  const tapDischarge = (opt) => {
-    const next = discharge === opt ? "" : opt;
-    setDischarge(next);
-    save({ discharge: next || null, cervical_mucus: next || null });
-  };
-  const tapInfluence = (s) => {
-    const next = new Set(influences);
-    if (next.has(s)) next.delete(s); else next.add(s);
-    save({ other_tags: Array.from(next) });
-    setInfluences(next);
-  };
+  const tapDischarge = option => save(row => {
+    const value = row.discharge === option ? null : option;
+    return { discharge: value, cervical_mucus: value };
+  });
+  const tapInfluence = tag => save(row => ({ other_tags: toggleTag(row.other_tags, tag) }));
 
   return (
     <div style={{ position: "relative" }}>
@@ -537,6 +550,7 @@ function CheckinCard({ showToast, ownerId, visible }) {
           <Check size={32} strokeWidth={3} />
         </div>
       )}
+      {notice}
       <SectionLabel>How are you feeling?</SectionLabel>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 12 }}>
         {MOOD_TAG_OPTIONS.map(m => (
@@ -647,88 +661,46 @@ const SEX_OPTIONS = [
   "High sex drive", "Neutral sex drive", "Low sex drive", "Sensual touch",
 ];
 
-function BodyCard({ ownerId, showToast }) {
-  const save = async patch => {
-    const result = await writeCheckin(ownerId, patch);
-    if (!result) showToast("We couldn’t confirm your check-in.", false);
-    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
-  };
-  const [symptoms, setSymptoms]         = useState(new Set());
-  const [activity, setActivity]         = useState(new Set());
-  const [cramps, setCramps]             = useState(1);
-  const [pain, setPain]                 = useState(1);
-  const [digestion, setDigestion]       = useState(new Set());
-  const [skin, setSkin]                 = useState("");
-  const [hair, setHair]                 = useState("");
-  const [sex, setSex]                   = useState(new Set());
+function BodyCard({ ownerId, showToast, visible }) {
+  const { day, save, notice } = useDailyDraft(ownerId, visible, showToast);
+  const symptoms = new Set(day.symptoms || []);
+  const activity = new Set(day.activity_tags || []);
+  const digestion = new Set(day.digestion_tags || []);
+  const sex = new Set(day.sex_tags || []);
+  const { cramps = 1, pain = 1, skin_condition: skin, hair_shedding: hair } = day;
 
-  // Symptoms multi → also derive bloating/headache/breast_tenderness numerics.
-  const tapSymptom = (s) => {
-    const next = new Set(symptoms);
-    if (next.has(s)) next.delete(s); else next.add(s);
-    const patch = { symptoms: Array.from(next) };
-    if (next.has("Bloating"))      patch.bloating = 3;
-    if (next.has("Headache"))      patch.headache = 3;
-    if (next.has("Tender breasts")) patch.breast_tenderness = 3;
-    save(patch);
-    setSymptoms(next);
-  };
-
-  // Activity multi → derive exercise_done + exercise_type.
-  const tapActivity = (a) => {
-    const next = new Set(activity);
-    if (next.has(a)) next.delete(a); else next.add(a);
-    const arr = Array.from(next);
-    const nonRest = arr.filter(x => x !== "Didn't exercise");
-    save({
-      activity_tags: arr,
-      exercise_done: nonRest.length > 0,
-      exercise_type: nonRest.length > 0 ? nonRest.join(", ") : null,
-    });
-    setActivity(next);
-  };
-
-  const tapCramps = (v) => { setCramps(v); save({ cramps: v }); };
-  const tapPain   = (v) => { setPain(v);   save({ pain: v }); };
-
-  const tapDigestion = (d) => {
-    const next = new Set(digestion);
-    if (next.has(d)) next.delete(d); else next.add(d);
-    save({ digestion_tags: Array.from(next) });
-    setDigestion(next);
-  };
-
-  const tapSkin = (opt) => {
-    const next = skin === opt ? "" : opt;
-    setSkin(next);
-    save({ skin_condition: next || null });
-  };
-  const tapHair = (opt) => {
-    const next = hair === opt ? "" : opt;
-    setHair(next);
-    // V3 Task 3b: HAIR_MAP now covers both legacy and new chip labels so
-    // either set persists consistently to hair_shedding.
-    const HAIR_MAP = {
-      "Normal shedding": "Normal", "More than usual": "More than usual", "A lot of shedding": "A lot",
-      Shedding: "Shedding", Thinning: "Thinning", Normal: "Normal", Healthy: "Healthy",
-    };
-    save({ hair_shedding: next ? (HAIR_MAP[next] || next) : null });
-  };
-
-  // Sex tags multi → derive libido.
-  const tapSex = (s) => {
-    const next = new Set(sex);
-    if (next.has(s)) next.delete(s); else next.add(s);
-    const arr = Array.from(next);
-    const patch = { sex_tags: arr };
-    if (arr.includes("High sex drive"))      patch.libido = 5;
-    else if (arr.includes("Low sex drive"))  patch.libido = 1;
-    save(patch);
-    setSex(next);
-  };
+  const tapSymptom = tag => save(row => {
+    const symptoms = toggleTag(row.symptoms, tag);
+    const patch = { symptoms };
+    if (symptoms.includes(tag)) {
+      const rating = { Bloating: "bloating", Headache: "headache", "Tender breasts": "breast_tenderness" }[tag];
+      if (rating && row[rating] == null) patch[rating] = 3;
+    }
+    return patch;
+  });
+  const tapActivity = tag => save(row => {
+    const activity_tags = toggleTag(row.activity_tags, tag);
+    const nonRest = activity_tags.filter(value => value !== "Didn't exercise");
+    return { activity_tags, exercise_done: nonRest.length > 0, exercise_type: nonRest.join(", ") || null };
+  });
+  const tapCramps = cramps => save({ cramps });
+  const tapPain = pain => save({ pain });
+  const tapDigestion = tag => save(row => ({ digestion_tags: toggleTag(row.digestion_tags, tag) }));
+  const tapSkin = value => save(row => ({ skin_condition: row.skin_condition === value ? null : value }));
+  const tapHair = value => save(row => ({ hair_shedding: row.hair_shedding === value ? null : value }));
+  const tapSex = tag => save(row => {
+    const sex_tags = toggleTag(row.sex_tags, tag);
+    const patch = { sex_tags };
+    if (sex_tags.includes(tag) && row.libido == null) {
+      if (tag === "High sex drive") patch.libido = 5;
+      else if (tag === "Low sex drive") patch.libido = 1;
+    }
+    return patch;
+  });
 
   return (
     <div>
+      {notice}
       <SectionLabel>Symptoms</SectionLabel>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 12 }}>
         {SYMPTOM_OPTIONS.map(s => (
@@ -968,7 +940,7 @@ function NourishCard({ showToast, ownerId, visible }) {
       await checkOwner(ownerId);
       if (!entry || request !== drinkRequest.current) return;
       const result = await base44.entities[name].delete(id);
-      if (result?.error || result?.success === false || result?.ok === false) throw new Error("Delete failed");
+      if (result === false || (result && !loggerReceipt(result))) throw new Error("Delete failed");
       const remaining = await readManualDay(ownerId, day, name);
       await checkOwner(ownerId);
       if (request !== drinkRequest.current || remaining.some(row => row.id === id)) throw new Error("Unconfirmed deletion");
@@ -1459,112 +1431,113 @@ function NourishCard({ showToast, ownerId, visible }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // CARD 3 — Health (medications + supplements)
 // ─────────────────────────────────────────────────────────────────────────────
-function HealthCard({ showToast, ownerId }) {
-  const PRESET_MEDS = ["Iron supplement", "Vitamin D", "Magnesium"];
-  const [recent, setRecent] = useState([]);
-  const [custom, setCustom] = useState([]);
-  const [taken, setTaken] = useState(new Set());
+function HealthCard({ showToast, ownerId, visible }) {
+  const [medications, setMedications] = useState(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [correction, setCorrection] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const generation = useRef(0);
+  const date = todayISO();
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDose, setNewDose] = useState("");
 
-  // Load recent unique medications from MedicationLogs.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const user_id = ownerId;
-        await checkOwner(ownerId);
-        if (!user_id || cancelled) return;
-        const rows = await base44.entities.MedicationLogs.filter({ user_id }, "-created_date", 60).catch(() => []);
-        await checkOwner(ownerId);
-        if (cancelled) return;
-        const seen = new Set();
-        const uniques = [];
-        for (const r of rows || []) {
-          if (r?.user_id === ownerId && r.item_name && !seen.has(r.item_name) && !PRESET_MEDS.includes(r.item_name)) {
-            seen.add(r.item_name); uniques.push(r.item_name);
-          }
-          if (uniques.length >= 5) break;
-        }
-        setRecent(uniques);
-      } catch { /* silent */ }
-    })();
-    return () => { cancelled = true; };
-  }, [ownerId]);
-
-  const allMeds = [...PRESET_MEDS, ...recent, ...custom];
-
-  const [busy, setBusy] = useState(false);
-  const toggleTaken = async (med) => {
-    if (busy) return;
-    if (taken.has(med)) {
-      const next = new Set(taken);
-      next.delete(med);
-      setTaken(next);
-      return;
-    }
-    setBusy(true);
-    const saved = await writeMedLog(ownerId, med);
+  useLayoutEffect(() => {
+    const request = ++generation.current;
+    setMedications(null);
+    setCorrection(null);
     setBusy(false);
-    if (!saved) {
-      showToast("We couldn’t confirm the medication entry.", false);
-      return;
-    }
-    setTaken(previous => new Set(previous).add(med));
-    showToast(`${med} logged`);
-  };
+    setError("");
+    if (!visible || !ownerId) return;
+    readMedications(ownerId, date).then(rows => {
+      if (generation.current === request) setMedications(rows);
+    }).catch(() => {
+      if (generation.current === request) setError("We couldn’t check today’s medications.");
+    });
+    return () => { generation.current++; };
+  }, [ownerId, visible, date, retry]);
 
-  const addMed = async () => {
-    const name = newName.trim();
-    if (!name || busy) return;
-    const label = newDose.trim() ? `${name} ${newDose.trim()}` : name;
+  const save = async (med, taken, adding = false) => {
+    if (!medications || !med.name || saving.current || med.ambiguous) return;
+    const request = generation.current;
+    const current = () => generation.current === request && todayISO() === date;
+    saving.current = true;
     setBusy(true);
-    const saved = await writeMedLog(ownerId, name, newDose.trim());
-    setBusy(false);
-    if (!saved) {
-      showToast("We couldn’t confirm the medication entry.", false);
-      return;
+    setError("");
+    try {
+      const row = await setMedicationTaken(ownerId, date, med, taken, current);
+      if (!current()) return;
+      const key = medicationKey(med);
+      const wasTaken = medications.find(item => item.key === key)?.taken;
+      const updated = { ...med, key, row, taken };
+      setMedications(rows => rows.some(item => item.key === key)
+        ? rows.map(item => item.key === key ? updated : item)
+        : [...rows, updated]);
+      const label = [med.name, med.dose].filter(Boolean).join(" ");
+      showToast(wasTaken && taken ? `${label} already logged`
+        : taken ? `${label} ${adding ? "added" : "logged"}` : `${label} marked not taken`);
+      if (adding) {
+        setNewName("");
+        setNewDose("");
+        setShowAdd(false);
+      }
+    } catch {
+      if (current()) {
+        setError("We couldn’t confirm the medication entry.");
+        setMedications(null);
+      }
+    } finally {
+      saving.current = false;
+      if (generation.current === request) {
+        setBusy(false);
+        setCorrection(null);
+        if (!current()) setRetry(value => value + 1);
+      }
     }
-    setCustom(prev => [...prev, label]);
-    showToast(`${label} added`);
-    setNewName(""); setNewDose("");
-    setShowAdd(false);
   };
 
   return (
     <div>
       <SectionLabel>Active medications &amp; supplements</SectionLabel>
-      {allMeds.length === 0 && (
-        <div style={{ fontSize: 11.5, color: T.muted, fontStyle: "italic", marginBottom: 10 }}>
-          No medications yet — add one below.
-        </div>
-      )}
+      {error ? <p role="alert">{error} <button type="button" style={{ minHeight: 44 }} onClick={() => setRetry(value => value + 1)}>Try again</button></p>
+        : !medications && visible && <p role="status">Checking today’s medications…</p>}
       <div style={{ marginBottom: 10 }}>
-        {allMeds.map(med => (
-          <div key={med} onClick={() => toggleTaken(med)} style={{
-            display: "flex", alignItems: "center", gap: 10, padding: "6px 0",
-            borderBottom: `1px solid ${T.border}`, cursor: "pointer",
-          }}>
+        {medications?.map(med => (
+          <div key={med.key}>
+            <button type="button" aria-pressed={med.ambiguous ? undefined : med.taken}
+            disabled={busy || med.ambiguous || !!correction}
+            onClick={() => med.taken ? setCorrection(med) : save(med, true)}
+            style={{ display: "flex", width: "100%", minHeight: 44, alignItems: "center", gap: 10, padding: "6px 0",
+              background: "none", textAlign: "left", border: 0, borderBottom: `1px solid ${T.border}`, cursor: "pointer" }}>
             <div style={{
               width: 18, height: 18, borderRadius: 5,
-              border: `2px solid ${taken.has(med) ? T.gold : T.border}`,
-              background: taken.has(med) ? T.gold : "transparent",
+              border: `2px solid ${med.taken ? T.gold : T.border}`,
+              background: med.taken ? T.gold : "transparent",
               display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
             }}>
-              {taken.has(med) && <Check size={10} strokeWidth={3} style={{ color: T.espresso }} />}
+              {med.taken && <Check size={10} strokeWidth={3} style={{ color: T.espresso }} />}
             </div>
-            <span style={{ flex: 1, fontSize: 12.5, color: T.espresso, fontWeight: 500 }}>{med}</span>
-            <span style={{ fontSize: 10, color: taken.has(med) ? T.sage : T.muted, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-              {taken.has(med) ? "Taken" : "Tap"}
+            <span style={{ flex: 1, fontSize: 14, overflowWrap: "anywhere", color: T.espresso, fontWeight: 500 }}>
+              {[med.name, med.dose].filter(Boolean).join(" · ")}
             </span>
+            <span style={{ fontSize: 12, color: T.espresso, fontWeight: 700 }}>
+              {med.ambiguous ? "Check Track" : med.taken ? "Taken" : "Tap"}
+            </span>
+            </button>
+            {correction?.key === med.key && <div role="group" aria-label="Correct medication entry">
+              <p>Mark this entry as not taken today?</p>
+              <button type="button" style={{ minHeight: 44 }} disabled={busy} onClick={() => save(med, false)}>Mark not taken</button>
+              <button type="button" style={{ minHeight: 44 }} disabled={busy} onClick={() => setCorrection(null)}>Cancel</button>
+            </div>}
           </div>
         ))}
       </div>
 
       {!showAdd ? (
-        <button onClick={() => setShowAdd(true)} style={{
-          width: "100%", padding: "8px 12px", borderRadius: 10,
+        <button onClick={() => setShowAdd(true)} disabled={busy || !!correction} style={{
+          width: "100%", minHeight: 44, padding: "8px 12px", borderRadius: 10,
           border: `1px dashed ${T.gold}55`,
           background: `${T.gold}10`,
           color: T.espresso, fontSize: 12, fontWeight: 700, cursor: "pointer",
@@ -1581,24 +1554,25 @@ function HealthCard({ showToast, ownerId }) {
           <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
             <input
               value={newName} onChange={e => setNewName(e.target.value)} disabled={busy}
-              placeholder="Med name"
+              aria-label="Medication name" placeholder="Med name"
               style={{
                 flex: 2, minWidth: 0, padding: "6px 9px", borderRadius: 8,
                 border: `1px solid ${T.border}`, background: T.paperHi,
-                fontSize: 11.5, color: T.espresso, outline: "none",
+                fontSize: 16, color: T.espresso, minHeight: 44,
               }}
             />
             <input
               value={newDose} onChange={e => setNewDose(e.target.value)} disabled={busy}
-              placeholder="Dose"
+              aria-label="Dose" placeholder="Dose"
               style={{
                 flex: 1, minWidth: 0, padding: "6px 9px", borderRadius: 8,
                 border: `1px solid ${T.border}`, background: T.paperHi,
-                fontSize: 11.5, color: T.espresso, outline: "none",
+                fontSize: 16, color: T.espresso, minHeight: 44,
               }}
             />
-            <button onClick={addMed} disabled={busy || !newName.trim()} style={{
-              padding: "6px 11px", borderRadius: 8, border: "none",
+            <button onClick={() => save({ name: newName.trim(), dose: newDose.trim() }, true, true)}
+              disabled={busy || !!correction || !medications || !newName.trim()} style={{
+              minHeight: 44, padding: "6px 11px", borderRadius: 8, border: "none",
               background: newName.trim() ? T.espresso : "rgba(58,44,26,0.18)",
               color: T.cream, fontSize: 11.5, fontWeight: 700,
               cursor: newName.trim() ? "pointer" : "not-allowed",
@@ -1617,43 +1591,94 @@ function HealthCard({ showToast, ownerId }) {
 const JOURNAL_TYPES = ["Reflection", "Gratitude", "Affirmation", "Dream", "Mood"];
 const TIME_OF_DAY = ["Morning", "Afternoon", "Evening", "No preference"];
 
-function MindLifeCard({ showToast, ownerId }) {
+function MindLifeCard({ showToast, ownerId, journalDraft, visible }) {
   const [text, setText] = useState("");
   const [entryType, setEntryType] = useState("Reflection");
   const [taskTitle, setTaskTitle] = useState("");
   const [taskTime, setTaskTime] = useState("No preference");
-  const saveTimer = useRef(null);
-  const journalId = useRef(null);
-  const journalWrite = useRef(Promise.resolve());
-  const revision = useRef(0);
   const [taskBusy, setTaskBusy] = useState(false);
+  const [restoring, setRestoring] = useState(!!journalDraft.current);
+  const [restoreError, setRestoreError] = useState(false);
+  const [needsSave, setNeedsSave] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const saveTimer = useRef(null);
+  const active = useRef(false);
+  const note = useRef(journalDraft.current || { pending: { current: null }, write: Promise.resolve() });
+  const revision = useRef(0);
 
-  useEffect(() => () => {
-    clearTimeout(saveTimer.current);
-    revision.current += 1;
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      clearTimeout(saveTimer.current);
+      revision.current++;
+    };
   }, []);
 
-  const saveNote = (value, type, delay) => {
+  const restore = useCallback(async () => {
+    setRestoreError(false);
+    try {
+      await checkOwner(ownerId);
+      if (!active.current) return;
+      if (journalDraft.current === note.current) {
+        setText(note.current.text);
+        setEntryType(note.current.type);
+        setNeedsSave(true);
+      }
+      setRestoring(false);
+    } catch {
+      if (active.current) setRestoreError(true);
+    }
+  }, [ownerId, journalDraft]);
+
+  useEffect(() => {
+    if (visible && restoring) restore();
+  }, [visible, restoring, restore]);
+
+  const saveNote = (value, type, delay, explicit = false) => {
     clearTimeout(saveTimer.current);
     const version = ++revision.current;
-    if (value.trim().length < 3) return;
+    const current = note.current;
+    current.text = value;
+    current.type = type;
+    journalDraft.current = value ? current : null;
+    setNeedsSave(!!value);
+    setSaving(false);
+    if (!ownerId || value.trim().length < (explicit ? 1 : 3)) return;
+    const stillEditing = () => active.current && version === revision.current;
     saveTimer.current = setTimeout(() => {
-      journalWrite.current = journalWrite.current.then(async () => {
-        if (version !== revision.current) return;
-        const saved = await writeJournal(ownerId, value, type, journalId.current);
-        if (saved) journalId.current = saved.id;
-        if (version === revision.current) showToast(saved ? "Journal saved" : "We couldn’t confirm this note.", !!saved);
+      current.write = current.write.then(async () => {
+        if (!stillEditing()) return;
+        setSaving(true);
+        const fields = { text: value, tags: [type.toLowerCase()], prompt: `UnifiedLogger ${type}` };
+        try {
+          current.original = current.original
+            ? await changeEntry(ownerId, current.original, fields, undefined, stillEditing)
+            : await createEntry(ownerId, fields, current.pending, stillEditing);
+          if (journalDraft.current === current && current.text === value && current.type === type) {
+            journalDraft.current = null;
+          }
+          if (stillEditing()) {
+            setNeedsSave(false);
+            showToast("Journal saved");
+          }
+        } catch {
+          if (stillEditing()) showToast("We couldn’t confirm this note.", false);
+        } finally {
+          if (stillEditing()) setSaving(false);
+        }
       });
     }, delay);
   };
 
-  const handleJournal = (e) => {
-    const value = e.target.value;
+  const handleJournal = event => {
+    const value = event.target.value;
     setText(value);
     saveNote(value, entryType, 800);
   };
 
-  const tapEntryType = (type) => {
+  const tapEntryType = type => {
+    if (restoring) return;
     setEntryType(type);
     saveNote(text, type, 0);
   };
@@ -1680,7 +1705,7 @@ function MindLifeCard({ showToast, ownerId }) {
         ))}
       </div>
       <textarea
-        value={text} onChange={handleJournal} placeholder="Write freely…"
+        value={text} onChange={handleJournal} disabled={restoring || !ownerId} placeholder="Write freely…"
         rows={3}
         style={{
           width: "100%", boxSizing: "border-box",
@@ -1692,6 +1717,14 @@ function MindLifeCard({ showToast, ownerId }) {
         }}
       />
 
+      {restoring && (restoreError ? (
+        <p role="alert">We couldn’t open your draft. <button onClick={restore}>Try again</button></p>
+      ) : <p role="status">Opening your draft…</p>)}
+      {needsSave && <div role="status">
+        {saving ? "Saving…" : "Draft kept in this tab."}
+        {!saving && text.trim() && <button type="button" onClick={() => saveNote(text, entryType, 0, true)}
+          style={{ minHeight: 44, marginLeft: 8, textDecoration: "underline" }}>Save note</button>}
+      </div>}
       <SectionLabel>Quick task</SectionLabel>
       <div style={{ display: "flex", gap: 5, marginBottom: 8 }}>
         <input
@@ -2022,7 +2055,7 @@ function PillNav({ cards, current, onSelect }) {
   );
 }
 
-function LogTab({ cards, showToast, ownerId }) {
+function LogTab({ cards, showToast, ownerId, journalDraft }) {
   const [current, setCurrent] = useState(0);
   const dragStart = useRef(null);
   const totalCards = cards.length;
@@ -2102,7 +2135,7 @@ function LogTab({ cards, showToast, ownerId }) {
                 padding: "0 20px 20px", flex: 1, minHeight: 0, overflowY: "auto",
                 overscrollBehavior: "contain", WebkitOverflowScrolling: "touch",
               }}>
-                <CardCmp showToast={showToast} ownerId={ownerId} visible={isActive} />
+                <CardCmp showToast={showToast} ownerId={ownerId} visible={isActive} journalDraft={journalDraft} />
               </div>
             </div>
           );
@@ -2151,6 +2184,8 @@ export default function UnifiedTabLogger() {
 }
 
 function LoggerSession({ ownerId }) {
+  // The owner-keyed session outlives the sheet. No private text goes to browser storage.
+  const journalDraft = useRef(null);
   const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
   const { open, type, ctx } = request;
   const fromCalendar = isCalendarRequest(ctx);
@@ -2178,7 +2213,8 @@ function LoggerSession({ ownerId }) {
           .filter({ user_id }, null, 1).catch(() => []);
         await checkOwner(ownerId);
         if (cancelled) return;
-        setLifeStage(rows?.find(row => row.user_id === ownerId)?.life_stage || null);
+        if (!Array.isArray(rows) || !loggerReceipt(rows)) return;
+        setLifeStage(rows.find(row => loggerReceipt(row) && row.user_id === ownerId)?.life_stage || null);
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
@@ -2385,7 +2421,8 @@ function LoggerSession({ ownerId }) {
                 {/* Content */}
                 <PendingCheckins ownerId={ownerId} />
                 {activeTab === "log" ? (
-                  <LogTab key={request.sequence} cards={cards} showToast={showToast} ownerId={ownerId} />
+                  <LogTab key={request.sequence} cards={cards} showToast={showToast} ownerId={ownerId}
+                    journalDraft={journalDraft} />
                 ) : (
                   <AddTab key={request.sequence} ownerId={ownerId} initialTypeId={tab ? null : type} ctx={ctx}
                     onClose={closeSheet} onSaved={handleSaved} onSavingChange={value => { if (currentRequest()) setSaving(value); }} />

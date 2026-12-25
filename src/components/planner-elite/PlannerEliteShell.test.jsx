@@ -225,6 +225,22 @@ describe("Planner secondary tools", () => {
   });
 
 
+  it("refreshes the selected day once after its owner’s offline check-in is confirmed", async () => {
+    render(<PlannerEliteShell />);
+    await screen.findByText(/No recovery data for this day/);
+    const before = mock.checkin.mock.calls.length;
+    mock.checkin.mockResolvedValue([{ date: today, user_id: "owner", id: "sleep", sleep_hours: 6.5 }]);
+    const notify = (ownerId, entities) => window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId, entities },
+    }));
+    notify("other", ["DailyCheckins"]);
+    notify("owner", ["SymptomLogs"]);
+    notify("owner", ["DailyCheckins"]);
+    notify("owner", ["DailyCheckins"]);
+    expect(await screen.findByText("6.5h")).toBeVisible();
+    expect(mock.checkin).toHaveBeenCalledTimes(before + 1);
+  });
+
   it("keeps an unsaved intention editable and preserves its other notes on retry", async () => {
     const original = { ...block, notes: "intent;dom:self;keep this" };
     mock.blocks.mockResolvedValue([original]);

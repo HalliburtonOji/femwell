@@ -42,7 +42,7 @@ async function readEntry(userId, query) {
   return row;
 }
 
-export async function changeEntry(userId, original, patch, pendingDelete) {
+export async function changeEntry(userId, original, patch, pendingDelete, active = () => true) {
   if (!validJournalAccount(original) || original.user_id !== userId) throw new Error("Entry unavailable");
   await verifyOwner(userId);
   const query = { id: original.id };
@@ -53,6 +53,7 @@ export async function changeEntry(userId, original, patch, pendingDelete) {
     !fields?.includes(field) && !["updated_at", "updated_date"].includes(field));
   if (patch && same(before, patch, fields) && same(before, original, preserved)) return before;
   if (!same(before, original, fingerprint)) throw new Error("Entry changed");
+  if (!active()) throw new Error("Editor closed");
   if (!patch) pendingDelete.current = original.id;
   const receipt = await withTimeout(patch
     ? base44.entities.JournalEntries.update(original.id, patch)
@@ -69,8 +70,9 @@ export async function changeEntry(userId, original, patch, pendingDelete) {
   return after || null;
 }
 
-export async function createEntry(userId, fields, pending) {
+export async function createEntry(userId, fields, pending, active = () => true) {
   await verifyOwner(userId);
+  if (!active()) throw new Error("Editor closed");
   const now = new Date();
   const payload = { ...fields, user_id: userId, session_date: format(now, "yyyy-MM-dd"), created_at: now.toISOString() };
   const key = JSON.stringify([userId, fields]);
@@ -100,7 +102,7 @@ export async function createEntry(userId, fields, pending) {
   // A revised draft still belongs to the original uncertain create. Confirm it
   // first, then apply the revision to that exact row instead of creating again.
   if (attempt.key !== key) attempt.original = saved;
-  const confirmed = attempt.original ? await changeEntry(userId, saved, fields) : saved;
+  const confirmed = attempt.original ? await changeEntry(userId, saved, fields, undefined, active) : saved;
   pending.current = null;
   return confirmed;
 }

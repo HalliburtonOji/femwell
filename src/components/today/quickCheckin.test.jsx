@@ -4,8 +4,15 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import CheckinModal from "./CheckinModal";
 import { quickDay, readQuickCheckin, saveQuickCheckin } from "./quickCheckin";
 
-const api = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn() }));
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: { DailyCheckins: api } } }));
+const api = vi.hoisted(() => ({
+  me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn(),
+  water: vi.fn(), readWater: vi.fn(), drink: vi.fn(), readDrink: vi.fn(),
+}));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: api.me }, entities: {
+  DailyCheckins: api,
+  HydrationLog: { create: api.water, filter: api.readWater },
+  DrinkLog: { create: api.drink, filter: api.readDrink },
+} } }));
 
 const owner = "fixture";
 const launch = { owner, date: quickDay(), active: () => true };
@@ -19,6 +26,42 @@ beforeEach(() => {
   api.filter.mockImplementation(async () => stored ? [stored] : []);
   api.create.mockImplementation(async body => stored = { ...body, id: "today" });
   api.update.mockImplementation(async (_, body) => stored = { ...stored, ...body });
+  api.readWater.mockResolvedValue([]);
+  api.readDrink.mockResolvedValue([]);
+});
+
+it("retries a water entry by ID, then retries only its check-in if the mirror fails", async () => {
+  const day = "2026-12-17";
+  render(<CheckinModal userId={owner} initialTab="nutrition" dateStr={day} onClose={vi.fn()} />);
+  const add = screen.getByRole("button", { name: "+500ml" });
+  api.water.mockImplementationOnce(async data => ({ ...data, id: "glass", failed: true }));
+  fireEvent.click(add);
+  fireEvent.click(add);
+  await screen.findByRole("alert");
+  expect(api.water).toHaveBeenCalledOnce();
+  expect(api.create).not.toHaveBeenCalled();
+  api.readWater.mockResolvedValue([{ id: "glass", ...api.water.mock.calls[0][0] }]);
+  api.filter.mockRejectedValueOnce(new Error("Offline"));
+  fireEvent.click(add);
+  const retry = await screen.findByRole("button", { name: "Retry check-in" });
+  fireEvent.click(retry);
+  await waitFor(() => expect(stored).toMatchObject({ user_id: owner, date: day, hydration_glasses: 2 }));
+  expect(api.water).toHaveBeenCalledOnce();
+  expect(api.drink).not.toHaveBeenCalled();
+  expect(api.create).toHaveBeenCalledOnce();
+});
+
+it("keeps a custom drink draft if ownership changes and never sends it to the next account", async () => {
+  render(<CheckinModal userId={owner} initialTab="nutrition" dateStr="2026-12-18" onClose={vi.fn()} />);
+  await waitFor(() => expect(api.readDrink).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "+ Custom drink" }));
+  const input = screen.getByPlaceholderText(/Drink name/);
+  fireEvent.change(input, { target: { value: "Lemon cordial" } });
+  api.me.mockResolvedValue({ id: "other" });
+  fireEvent.click(screen.getByRole("button", { name: "Log drink" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(input).toHaveValue("Lemon cordial");
+  expect(api.drink).not.toHaveBeenCalled();
 });
 
 it("loads the day and writes only explicitly changed values, without defaults", async () => {

@@ -32,8 +32,9 @@ import { base44 } from "@/api/base44Client";
 import { plannerBlockPatch } from "@/components/planner-v2/plannerItems";
 import { withTimeout } from "@/utils/safeEntity";
 import {
-  saveManualLog, readManualDay, writeCheckin, syncWater, hydratingDrinks, subscribeMirror, mirrorStatus,
+  saveManualLog, readManualDay, writeCheckin, syncWater, hydratingDrinks, loggerReceipt,
 } from "./manualLogger";
+import { WaterNotice } from "./WaterNotice";
 import { requireAiConsent } from "@/utils/aiConsent";
 import { closeLogger, getLoggerState, isCalendarRequest, openLogger, subscribeLoggerState } from "./loggerState";
 import {
@@ -388,7 +389,7 @@ function _resolveDate(s) {
 // acknowledgement, rather than replaying a potentially successful write.
 async function checkAccount(expected) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account check");
-  if (!account?.id || account.error || account.failed || account.ok === false || account.success === false ||
+  if (!account?.id || !loggerReceipt(account) ||
       (expected && account.id !== expected)) throw new Error("Account changed");
   return account.id;
 }
@@ -432,8 +433,8 @@ async function confirmWrite(session, entityName, payload, fields, { id, key = en
     const created_at = request.data.created_at;
     const rows = await withTimeout(entity.filter({ user_id, created_at }, undefined, 2), 5000, "Confirmation");
     await loggerOwner(session);
-    if (!Array.isArray(rows) || rows.length > 1 || rows.some(item =>
-      !item?.id || item.user_id !== user_id || item.created_at !== created_at ||
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(item =>
+      !loggerReceipt(item) || !item?.id || item.user_id !== user_id || item.created_at !== created_at ||
       fields.some(field => item[field] !== request.data[field])
     )) throw new Error("Unconfirmed save");
     if (!rows.length) {
@@ -443,19 +444,23 @@ async function confirmWrite(session, entityName, payload, fields, { id, key = en
     row = rows[0];
   }
   const matches = item => item?.id === row?.id && item.user_id === user_id &&
-    !item.error && item.success !== false && item.ok !== false &&
+    loggerReceipt(item) &&
     fields.every(field => item[field] === payload[field]);
-  if (!row?.id || row.error || row.success === false || row.ok === false ||
-      (id && row.id !== id) || (row.user_id && row.user_id !== user_id)) {
+  if (typeof row?.id !== "string" || !row.id.trim() ||
+      (id && row.id !== id) || (row.user_id != null && row.user_id !== user_id)) {
     if (!row?.id && !id) request.ambiguous = true;
     if (!row?.id && id) session.requests.delete(key);
     throw new Error("Unconfirmed save");
   }
+  if (!loggerReceipt(row) && !request.recheck) {
+    request.recheck = true;
+    throw new Error("Unconfirmed save");
+  }
   let confirmed = row;
-  if (!matches(row)) {
+  if (request.recheck || !matches(row)) {
     await loggerOwner(session);
     const rows = await withTimeout(entity.filter({ user_id, id: row.id }, undefined, 1), 5000, "Confirmation");
-    if (!Array.isArray(rows) || rows.length !== 1 || !matches(rows[0])) throw new Error("Unconfirmed save");
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length !== 1 || !matches(rows[0])) throw new Error("Unconfirmed save");
     confirmed = rows[0];
   }
   await loggerOwner(session);
@@ -777,24 +782,7 @@ function validDay(date) {
   return Number.isFinite(value.getTime()) && value.toISOString().slice(0, 10) === date;
 }
 
-export function WaterNotice({ ownerId, day, onConfirmed }) {
-  const status = useSyncExternalStore(subscribeMirror, () => mirrorStatus(ownerId, day));
-  if (!status) return null;
-  const retry = async () => {
-    const result = await syncWater(ownerId, day);
-    if (result) onConfirmed?.(result);
-  };
-  return (
-    <div role="status">
-      {status === "saving" ? "Drink saved. Updating your check-in…" : (
-        <>
-          Drink saved. We couldn’t confirm your check-in.
-          <button type="button" style={{ minHeight: 44, textDecoration: "underline" }} onClick={retry}>Retry check-in</button>
-        </>
-      )}
-    </div>
-  );
-}
+export { WaterNotice };
 
 export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, ownerId }) {
   const config = TYPE_CONFIG[type.id];
