@@ -49,6 +49,7 @@ import {
   MASTHEAD, UK_RESOURCES, FOOTER_LINE, PRESENCE_WINDOW_HRS,
   qotdForDay, presenceLine, crisisCheck,
 } from "@/components/community/communityConfig";
+import { updateMembership } from "@/components/community/communityRooms";
 import { CIRCLES, CIRCLE_KEYS, suggestedCircles, isJoined, markJoined } from "@/components/community/circlesConfig";
 import { SEED_PICK, clubReached, setClubReached } from "@/components/community/bookClubConfig";
 import { createPageUrl } from "@/utils";
@@ -139,7 +140,7 @@ function CrisisSheet({ onClose }) {
 // Community.jsx's QotdCard — not a reimplementation of the backend.
 function QotdSheet({ user, onCrisis }) {
   const qotd = useMemo(() => qotdForDay(), []);
-  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day));
+  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day, user?.id));
   const [draft, setDraft] = useState("");
   const [answers, setAnswers] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -161,7 +162,7 @@ function QotdSheet({ user, onCrisis }) {
       const r = await base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text });
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
-      markQotd(qotd.day); setAnswered(true); setDraft("");
+      markQotd(qotd.day, user?.id); setAnswered(true); setDraft("");
     } catch (e) { console.error("qotd failed:", e); setErr(true); }
     finally { setBusy(false); }
   };
@@ -197,11 +198,11 @@ function QotdSheet({ user, onCrisis }) {
 // ── per-card rich preview — built ONLY from real data the hub loaded (guarded), with
 // honest empty states. The card's primary button opens the full surface (sheet or the
 // real /Community deep-link). No mock figures, no counts shown as scores.
-function CardPreview({ surface, posts, qotdPreview, presence, season, profile }) {
+function CardPreview({ surface, posts, qotdPreview, presence, season, profile, userId }) {
   switch (surface.id) {
-    case "qotd": return <QotdPreview qotd={qotdPreview} />;
+    case "qotd": return <QotdPreview qotd={qotdPreview} userId={userId} />;
     case "echo": return <EchoPreview />;
-    case "circles": return <CirclesPreview profile={profile} />;
+    case "circles": return <CirclesPreview profile={profile} userId={userId} />;
     case "library": return <LibraryPreview />;
     case "lighter": return <LighterPreview />;
     case "talk": return <TalkPreview />;
@@ -212,18 +213,18 @@ function CardPreview({ surface, posts, qotdPreview, presence, season, profile })
 // QOTD card preview — today's prompt + REAL room state: whether you've answered, a
 // k-anon sense of how many have, and one anonymous answer to draw you in. Read-only +
 // guarded; the full answer flow stays in the sheet (proven answerQotd write path).
-function QotdPreview({ qotd }) {
+function QotdPreview({ qotd, userId }) {
   const day = qotd?.day || qotdForDay().day;
   const [answers, setAnswers] = useState(null);   // null = loading
-  const [mine, setMine] = useState(() => { try { return answeredQotd(day); } catch { return false; } });
+  const [mine, setMine] = useState(() => { try { return answeredQotd(day, userId); } catch { return false; } });
   useEffect(() => {
     let alive = true;
-    setMine(() => { try { return answeredQotd(day); } catch { return false; } });
+    setMine(() => { try { return answeredQotd(day, userId); } catch { return false; } });
     base44.entities.QotdResponse.filter({ prompt_day: day, hidden: false }, "-created_date", 30)
       .then((rows) => { if (alive) setAnswers(Array.isArray(rows) ? rows.filter(Boolean) : []); })
       .catch(() => { if (alive) setAnswers([]); });
     return () => { alive = false; };
-  }, [day]);
+  }, [day, userId]);
 
   const count = answers?.length || 0;
   const sample = answers && answers.length ? answers[0] : null;
@@ -322,17 +323,30 @@ function EchoPreview() {
 
 // Circles preview — REAL: the circles suggested for your season/interests + how many
 // you're already in, drawn straight from the curated circle set + device-local joins.
-function CirclesPreview({ profile }) {
-  const [tick, setTick] = useState(0);                          // re-render after an inline join
+function CirclesPreview({ profile, userId }) {
+  const [, setTick] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [joinError, setJoinError] = useState(false);
   const suggested = suggestedCircles(profile);                 // from life_stage + interests
-  const joinedKeys = CIRCLE_KEYS.filter((k) => isJoined(k));
+  const joinedKeys = CIRCLE_KEYS.filter((k) => isJoined(k, userId));
   // lead with suggested-not-yet-joined, then fill from the full set, up to 3
-  const lead = suggested.filter((c) => !isJoined(c.key));
-  const fill = CIRCLES.filter((c) => !lead.some((s) => s.key === c.key) && !isJoined(c.key));
+  const lead = suggested.filter((c) => !isJoined(c.key, userId));
+  const fill = CIRCLES.filter((c) => !lead.some((s) => s.key === c.key) && !isJoined(c.key, userId));
   const show = [...lead, ...fill].slice(0, 3);
-  // one-tap join, non-sensitive only (sensitive circles keep their consent gate in the
-  // full Circles view). Device-local — same model isJoined already uses for the UX.
-  const joinNow = (key) => { try { markJoined(key); } catch { /* ignore */ } setTick((t) => t + 1); };
+  const joinNow = async circle => {
+    if (!userId || circle.sensitive || busy) return;
+    setBusy(true);
+    setJoinError(false);
+    try {
+      await updateMembership(userId, "circle", circle.key, true, false);
+      markJoined(circle.key, userId);
+      setTick(value => value + 1);
+    } catch {
+      setJoinError(true);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
       <Hand size={15} color={T.muted} style={{ marginBottom: 10 }}>Smaller rooms by what you{"’"}re living and what you love. Lurk freely; join the ones that are yours.</Hand>
@@ -340,6 +354,7 @@ function CirclesPreview({ profile }) {
         {joinedKeys.length > 0 ? `You're in ${joinedKeys.length} · ${CIRCLES.length} circles` : `${CIRCLES.length} circles · ${suggested.length > 0 ? "some picked for your season" : "find yours"}`}
       </div>
       <div style={{ display: "grid", gap: 10 }}>
+        {joinError && <p role="alert">Couldn’t confirm your membership. Please try again.</p>}
         {show.map((c) => (
           <div key={c.key} style={{ borderLeft: `2px solid ${T.gold}`, paddingLeft: 11 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -349,7 +364,7 @@ function CirclesPreview({ profile }) {
               ) : null}
               {c.sensitive ? <Lock size={10} style={{ color: T.muted }} /> : null}
               {!c.sensitive ? (
-                <button onClick={() => joinNow(c.key)} style={{
+                <button disabled={!userId || busy} onClick={() => joinNow(c)} style={{
                   marginLeft: "auto", flexShrink: 0, fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase",
                   color: T.paper, background: T.ink, border: "none", borderRadius: 999, padding: "3px 11px", cursor: "pointer",
                 }}>Join</button>
@@ -670,7 +685,7 @@ function CommunityHubInner() {
                 primaryLabel={s.open ? `Open ${s.label}` : "Open the room"}
                 primaryIcon={s.Icon}
               >
-                <CardPreview surface={s} posts={posts} qotdPreview={qotd} presence={presence} season={season} profile={profile} />
+                <CardPreview userId={user?.id} surface={s} posts={posts} qotdPreview={qotd} presence={presence} season={season} profile={profile} />
               </SurfaceCard>
             ))}
 
@@ -737,7 +752,7 @@ function CommunityHubInner() {
         )}
         {openMeta && openMeta.open === "qotd" && (
           <HubSheet title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} onClose={() => setOpenSheet(null)}>
-            <QotdSheet user={user} onCrisis={() => { setOpenSheet(null); setCrisis(true); }} />
+            <QotdSheet key={user?.id} user={user} onCrisis={() => { setOpenSheet(null); setCrisis(true); }} />
           </HubSheet>
         )}
         {/* ── ROOMS render IN the hub (the real room via CommunityInner) — no bounce to
@@ -748,7 +763,7 @@ function CommunityHubInner() {
             eyebrow={(SURFACES.find((s) => s.id === openRoom)?.eyebrow) || "in your circle"}
             onClose={() => setOpenRoom(null)}
           >
-            <CommunityInner initialView={openRoom} embedded />
+            <CommunityInner ownerId={user?.id} initialView={openRoom} embedded />
           </HubSheet>
         )}
 

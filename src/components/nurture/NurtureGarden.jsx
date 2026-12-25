@@ -27,6 +27,7 @@ import {
   currentChapterKey, chapterLabel, groupByMonth, seasonOf, seasonColor, AREA_NOUN, formKeyForChapter,
   localChapters, loadGardenChapters, archiveChapter, pendingChapters,
 } from "@/components/nurture/garden";
+import { CIRCLE_KEYS, circlePostedEver, isJoined } from "@/components/community/circlesConfig";
 import { readingDaySet } from "@/components/community/readingActivity";
 import { pickProfile } from "@/utils/userProfile";
 import {
@@ -49,12 +50,12 @@ function stageFor(c) { let s = STAGES[0]; for (const st of STAGES) if (c >= st.m
 const DAY = 86400000;
 function daysBack(n) { const o = new Set(); for (let i = 0; i < n; i++) o.add(format(new Date(Date.now() - i * DAY), "yyyy-MM-dd")); return o; }
 // device-local community acts (anonymous — never linked to user_id, so counted locally)
-function communityActs() {
-  let n = 0;
+function communityActs(userId) {
+  let n = CIRCLE_KEYS.filter(key => isJoined(key, userId) || circlePostedEver(key, userId)).length;
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (/^fw_echo_mine_|^fw_game_|^fw_circle_|^fw_qotd/.test(k)) n += 1;
+      if (/^fw_echo_mine_|^fw_game_|^fw_qotd/.test(k)) n += 1;
     }
   } catch { /* ignore */ }
   return n;
@@ -161,7 +162,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const arr = (x) => (Array.isArray(x) ? x.filter(Boolean) : []);
       const dayOf = (x) => x.day_key || x.date || (x.created_date ? String(x.created_date).slice(0, 10) : (x.created_at ? String(x.created_at).slice(0, 10) : null));
       const daySet = (...xs) => { const s = new Set(); xs.forEach((g) => arr(g).forEach((x) => { const d = dayOf(x); if (d) s.add(d); })); return s; };
-      const commLocal = communityActs();
+      const commLocal = communityActs(id);
       // reading is anonymity-safe + device-local: date-stamped `fw_read_*` keys (no user_id),
       // so it's read straight from localStorage like the community acts — a day she spent with a
       // book feeds the chapter exactly like journal/nutrition/etc. (AREA_NOUN.reading exists;
