@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC59 Lifestyle | Profile and catalogue receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Continuity | Keeps and owner switching | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Shell | Loading time and deep links | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Audit | Review and device checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
 | Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
