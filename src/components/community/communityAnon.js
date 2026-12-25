@@ -7,7 +7,7 @@
 
 const SECRET_KEY = "fw_comm_anon_v1";
 const REACTED_KEY = "fw_comm_reacted_v1";   // "{targetId}:{kind}" I've reacted to
-const REPORTED_KEY = "fw_comm_reported_v1";  // target ids I've reported
+const REPORTED_KEY = "fw_comm_reported_v2";  // owner and target type scoped
 const QOTD_KEY = "fw_comm_qotd_v1";          // "{day}" I've answered
 
 function available() {
@@ -55,8 +55,22 @@ export function hasReacted(targetId, kind) { return readSet(REACTED_KEY).has(`${
 export function markReacted(targetId, kind) { const s = readSet(REACTED_KEY); s.add(`${targetId}:${kind}`); writeSet(REACTED_KEY, s); }
 export function unmarkReacted(targetId, kind) { const s = readSet(REACTED_KEY); s.delete(`${targetId}:${kind}`); writeSet(REACTED_KEY, s); }
 
-export function hasReported(targetId) { return readSet(REPORTED_KEY).has(targetId); }
-export function markReported(targetId) { const s = readSet(REPORTED_KEY); s.add(targetId); writeSet(REPORTED_KEY, s); }
+// Older markers have no owner, type or confirmed receipt. Never infer those fields.
+function reportKey(userId, type) {
+  if (!userId || !["post", "comment"].includes(type)) return null;
+  return JSON.stringify([REPORTED_KEY, userId, type]);
+}
+export function hasReported(targetId, userId, type) {
+  const key = reportKey(userId, type);
+  return Boolean(key && targetId && readSet(key).has(targetId));
+}
+export function markReported(targetId, userId, type) {
+  const key = reportKey(userId, type);
+  if (!key || !targetId) return;
+  const ids = readSet(key);
+  ids.add(targetId);
+  writeSet(key, ids);
+}
 
 export function hasAnsweredAnyQuestion(userId) {
   return Boolean(userId) && readSet(QOTD_KEY + "_" + userId).size > 0;

@@ -29,6 +29,7 @@ import { loadShelf, readLocal, bookKey, addBook, setStatus as setShelfStatusRemo
 import { communityHash, botanicalAlias } from "@/components/community/communityAnon";
 import { MOOD_SHELVES, readProgress, setReadProgress, progressLabel, joinBuddyRead, buddiesFor, reportBuddy, parseBuddyNote } from "@/components/community/libraryExtras";
 import { useScrollLock } from "@/utils/useScrollLock";
+import { confirmedReport } from "./communityReport";
 
 const HANDFAM = '"Cormorant Garamond","Fraunces",Georgia,serif';
 // Warm states — "Set aside" instead of "DNF" (research: DNF-shame is why women defect from Goodreads).
@@ -206,6 +207,8 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
   const [err, setErr] = useState("");
   const [reveal, setReveal] = useState({});   // note id -> revealed despite spoiler gate
   const [reported, setReported] = useState(() => new Set());
+  const [reporting, setReporting] = useState(null);
+  const [reportError, setReportError] = useState(null);
   const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => { setBuddies(await buddiesFor(bk)); }, [bk]);
@@ -227,11 +230,19 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
     setJoined(true); setNote(""); load();
   };
   const report = async (row) => {
-    if (reported.has(row.id)) return;
-    setReported((s) => new Set(s).add(row.id));
-    await reportBuddy(user, row.id);
-    setNotice("Thank you — this has been sent to us to review.");
-    load();
+    if (reporting || reported.has(row.id)) return;
+    setReporting(row.id);
+    setReportError(null);
+    try {
+      const result = await reportBuddy(user, row.id);
+      if (!confirmedReport(result, row.id)) throw new Error();
+      setReported((s) => new Set(s).add(row.id));
+      load();
+    } catch {
+      setReportError(row.id);
+    } finally {
+      setReporting(null);
+    }
   };
 
   return (
@@ -272,9 +283,12 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
                 <span style={{ fontFamily: UI, fontSize: 11, fontWeight: 700, color: T.muted }}>{b.author_hash === myHash ? "You" : (b.alias || "A reader")}</span>
                 {notePct > 0 && <span style={{ fontFamily: UI, fontSize: 10, color: T.muted, marginLeft: "auto" }}>{progressLabel(notePct)}</span>}
                 {b.author_hash !== myHash && (
-                  <button onClick={() => report(b)} disabled={reported.has(b.id)} style={{ marginLeft: notePct > 0 ? 8 : "auto", background: "transparent", border: "none", cursor: reported.has(b.id) ? "default" : "pointer", color: T.muted, fontFamily: UI, fontSize: 10, fontWeight: 600, padding: 0, opacity: reported.has(b.id) ? 0.6 : 1 }}>{reported.has(b.id) ? "Reported" : "Report"}</button>
+                  <button onClick={() => report(b)} disabled={!!reporting || reported.has(b.id)} style={{ marginLeft: notePct > 0 ? 8 : "auto", background: "transparent", border: "none", color: T.muted, fontFamily: UI, fontSize: 13, fontWeight: 600, minHeight: 44 }}>
+                    {reported.has(b.id) ? "Reported" : reporting === b.id ? "Reporting…" : reportError === b.id ? "Retry report" : "Report"}
+                  </button>
                 )}
               </div>
+              {reportError === b.id && <p role="alert">We couldn't confirm your report. Please try again.</p>}
               {spoiler ? (
                 <button onClick={() => setReveal((r) => ({ ...r, [b.id]: true }))} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", background: `${cwOf("plum").petal}10`, border: `1px dashed ${T.paperDeep}`, borderRadius: 9, padding: "9px 11px", cursor: "pointer" }}>
                   <EyeOff size={14} color={cwOf("plum").petal} style={{ flexShrink: 0 }} />

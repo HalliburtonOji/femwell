@@ -4,6 +4,7 @@
 // backend. Whole-life, never a health list up front (a midlife/peri shelf sits BESIDE romance & thrillers).
 import { base44 } from "@/api/base44Client";
 import { crisisCheck } from "@/components/community/communityConfig";
+import { submitReport } from "./communityReport";
 
 // ── MOOD / THEME SHELVES — curated, whole-life. Each book: { title, author, tag }. ──
 export const MOOD_SHELVES = [
@@ -81,8 +82,10 @@ export async function joinBuddyRead(user, book_key, title, alias, note, pct) {
 // report a buddy note (server +1s report_count → auto-hides past the threshold).
 export async function reportBuddy(user, row_id) {
   try {
-    const r = await base44.functions.invoke("createCommunityPost", { action: "note.report", note_kind: "buddy", user_id: user?.id, row_id: String(row_id || "") });
-    return r?.data ?? r ?? {};
+    return await submitReport(user, "buddy", row_id, async () => {
+      const r = await base44.functions.invoke("createCommunityPost", { action: "note.report", note_kind: "buddy", user_id: user.id, row_id });
+      return r?.data ?? r;
+    });
   } catch { return { error: true }; }
 }
 export async function buddiesFor(book_key) {

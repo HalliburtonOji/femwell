@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import DMView from "./DMView";
 
-const api = vi.hoisted(() => ({ conversations: vi.fn(), messages: vi.fn(), send: vi.fn() }));
+const api = vi.hoisted(() => ({ conversations: vi.fn(), messages: vi.fn(), send: vi.fn(), report: vi.fn() }));
 vi.mock("./dm", () => ({ dmApi: api }));
 vi.mock("./communityRooms", () => ({ checkCommunityOwner: vi.fn() }));
 vi.mock("@/components/brand/PresenceBloom", () => ({ default: () => null }));
@@ -14,6 +14,23 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.conversations.mockResolvedValue({ ok: true, conversations: [chat] });
   api.messages.mockResolvedValue({ ok: true, conversation: chat, messages: [] });
+});
+
+it("keeps the conversation open and reports success only for the confirmed thread", async () => {
+  api.report.mockResolvedValueOnce({ ok: true, reported: true, target_id: chat.id });
+  render(<DMView user={{ id: "owner" }} initialConversationId="thread" />);
+  await screen.findByRole("textbox", { name: "Message" });
+  const report = () => {
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Report this chat" }));
+  };
+  report();
+  expect(await screen.findByRole("status")).toHaveTextContent("Couldn’t confirm your report");
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeVisible();
+  api.report.mockResolvedValueOnce({ ok: true, reported: true, confirmed: true, target_id: chat.id });
+  report();
+  expect(await screen.findByRole("status")).toHaveTextContent("Your report request was received");
+  expect(api.report).toHaveBeenCalledTimes(2);
 });
 
 it("distinguishes an unavailable inbox and thread from an empty list", async () => {

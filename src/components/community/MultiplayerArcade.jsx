@@ -8,6 +8,8 @@ import PresenceBloom from "@/components/brand/PresenceBloom";
 import { gameApi, GAME_EMOTES, GAMES_MP } from "@/components/community/gamematch";
 import { dmApi } from "@/components/community/dm";
 import { communityHash } from "@/components/community/communityAnon";
+import { submitReport } from "./communityReport";
+import { withTimeout } from "@/utils/safeEntity";
 
 const OXBLOOD = "#7A1A12";
 function fmtT(iso) { const d = new Date(iso || 0); if (isNaN(d.getTime())) return ""; let h = d.getHours(); const m = d.getMinutes(); const ap = h >= 12 ? "pm" : "am"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")}${ap}`; }
@@ -61,9 +63,23 @@ function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
     finally { setSending(false); }
   };
   const endThread = async (kind) => {
+    if (!convId || sending) return;
     setMenu(false);
-    try { if (kind === "block") await dmApi.block(user, convId); else if (kind === "leave") await dmApi.leave(user, convId); else if (kind === "report") await dmApi.report(user, convId); } catch { /* ignore */ }
-    if (kind !== "report") onClose?.(); else setHeld("Thank you — sent to us to review. You can also block or leave from the menu.");
+    if (kind === "report") {
+      setSending(true);
+      setHeld(null);
+      try {
+        await submitReport(user, "dm", convId, () => dmApi.report(user, convId));
+        setHeld("Your report was received. You can also block or leave from the menu.");
+      } catch {
+        setHeld("We couldn't confirm your report. Please try again.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+    try { await dmApi[kind](user, convId); } catch { /* ignore */ }
+    onClose?.();
   };
 
   return (
@@ -78,7 +94,7 @@ function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
           </div>
           {convId && (
             <div style={{ position: "relative" }}>
-              <button onClick={() => setMenu((o) => !o)} aria-label="Chat options" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 5 }}>⋯</button>
+              <button disabled={sending} onClick={() => setMenu((o) => !o)} aria-label="Chat options" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 5 }}>⋯</button>
               {menu && (
                 <>
                   <div onClick={() => setMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
@@ -117,7 +133,7 @@ function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
         {/* compose */}
         {state === "ready" && (
           <div style={{ borderTop: `1px solid ${T.paperDeep}`, padding: "10px 12px calc(12px + env(safe-area-inset-bottom))" }}>
-            {held && <div style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${T.crimson}0E`, border: `1px solid ${T.crimson}44`, borderRadius: 9, padding: "8px 10px", marginBottom: 8 }}><ShieldCheck size={14} color={T.crimson} style={{ flexShrink: 0, marginTop: 1 }} /><span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.4 }}>{held}</span></div>}
+            {held && <div role="status" style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${T.crimson}0E`, border: `1px solid ${T.crimson}44`, borderRadius: 9, padding: "8px 10px", marginBottom: 8 }}><ShieldCheck size={14} color={T.crimson} style={{ flexShrink: 0, marginTop: 1 }} /><span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.4 }}>{held}</span></div>}
             <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
               <textarea value={draft} onChange={(e) => { setDraft(e.target.value); if (held) setHeld(null); }} placeholder="Message her…" rows={1} style={{ flex: 1, resize: "none", minHeight: 42, maxHeight: 110, fontFamily: UI, fontSize: 16, lineHeight: 1.4, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 20, padding: "10px 14px", outline: "none", boxSizing: "border-box" }} />
               <button disabled={sending || !draft.trim()} onClick={send} aria-label="Send" style={{ flexShrink: 0, width: 42, height: 42, borderRadius: 999, border: "none", background: draft.trim() ? OXBLOOD : T.paperDeep, color: "#fff", cursor: draft.trim() ? "pointer" : "default", display: "grid", placeItems: "center" }}><Send size={17} /></button>
@@ -177,7 +193,16 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
   const [menu, setMenu] = useState(false);
   const [copied, setCopied] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [endError, setEndError] = useState(null);
+  const [reported, setReported] = useState(false);
+  const ending = useRef(false);
+  const active = useRef(false);
   const timer = useRef(null);
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   const load = useCallback(async () => {
     try { const r = await gameApi.state(user, matchId); if (r?.match) setMatch(r.match); } catch { /* ignore */ }
@@ -201,9 +226,36 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
   };
   const emote = async (e) => { try { await gameApi.emote(user, matchId, e); await load(); } catch { /* ignore */ } };
   const end = async (kind) => {
+    if (ending.current || busy) return;
+    ending.current = true;
     setMenu(false);
-    try { if (kind === "forfeit") await gameApi.forfeit(user, matchId); else if (kind === "report") { await gameApi.report(user, matchId); await gameApi.forfeit(user, matchId); } } catch { /* ignore */ }
-    onExit?.();
+    setBusy(true);
+    setEndError(null);
+    let reportConfirmed = reported;
+    try {
+      if (kind === "report" && !reportConfirmed) {
+        await submitReport(user, "game", matchId, () => gameApi.report(user, matchId));
+        if (!active.current) return;
+        reportConfirmed = true;
+        setReported(true);
+      }
+      const result = await withTimeout(gameApi.forfeit(user, matchId), 10000, "Leave match");
+      if (result?.ok !== true || result.error) throw new Error();
+      if (active.current) onExit?.();
+    } catch {
+      if (active.current) {
+        const retryReport = kind === "report" && !reportConfirmed;
+        setEndError({
+          action: retryReport ? "report" : "forfeit",
+          message: retryReport
+            ? "We couldn't confirm your report. Please try again."
+            : (reportConfirmed ? "Your report was received. " : "") + "We couldn't confirm that you left the match. Please try again.",
+        });
+      }
+    } finally {
+      ending.current = false;
+      if (active.current) setBusy(false);
+    }
   };
   const copyCode = () => { try { navigator.clipboard?.writeText(matchId); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* ignore */ } };
 
@@ -225,7 +277,7 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
         <button onClick={onExit} style={{ ...ghost }}><ChevronLeft size={14} /> Games</button>
         {match.opponent_alias && <div style={{ display: "inline-flex", alignItems: "center", gap: 7, marginLeft: 4 }}><PresenceBloom hash={match.iAm === "a" ? "b" + matchId : "a" + matchId} size={22} /><span style={{ fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: T.ink }}>{match.opponent_alias}</span></div>}
         <div style={{ position: "relative", marginLeft: "auto" }}>
-          <button onClick={() => setMenu((o) => !o)} aria-label="Match options" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 5 }}>⋯</button>
+          <button disabled={busy} onClick={() => setMenu((o) => !o)} aria-label="Match options" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 5 }}>⋯</button>
           {menu && (
             <>
               <div onClick={() => setMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
@@ -238,6 +290,7 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
         </div>
       </div>
 
+      {endError && <p role="alert">{endError.message} <button disabled={busy} onClick={() => end(endError.action)}>Try again</button></p>}
       <div style={{ textAlign: "center", marginBottom: 6 }}>
         <div style={{ fontFamily: "'Fraunces',serif", fontSize: 19, fontWeight: 600, color: T.ink }}>{g?.name}</div>
         <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: statusCol, marginTop: 2, display: "inline-flex", alignItems: "center", gap: 6 }}>{match.status === "active" && !match.myTurn && <Clock size={13} />} {statusLine}</div>
