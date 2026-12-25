@@ -57,6 +57,14 @@ describe("Settings exports and saved choices", () => {
     expect(api.entities.MedicationLogs.filter).not.toHaveBeenCalled();
   });
 
+  it("rejects an unrelated profile instead of treating the account as empty", async () => {
+    api.entities.UserProfile.filter.mockResolvedValueOnce([{ ...profile, user_id: "wrong" }]);
+    open("account");
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
+    expect(screen.queryByText("Save Changes")).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
   it("does not create a replacement profile when the original account read fails", async () => {
     api.entities.UserProfile.filter.mockRejectedValueOnce(new Error("Offline"));
     open("account");
@@ -64,6 +72,29 @@ describe("Settings exports and saved choices", () => {
     expect(screen.queryByText("Save Changes")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Display name")).toHaveValue("Flo");
+  });
+
+  it.each(["Save consents", "Save reminders"])("keeps choices available when %s fails", async name => {
+    api.entities.UserProfile.update.mockRejectedValueOnce(new Error("Offline"));
+    open("privacy");
+    const save = await screen.findByRole("button", { name });
+    const toggle = save.closest("section").querySelector('[role="switch"]');
+    fireEvent.click(toggle);
+    const selection = toggle.getAttribute("aria-checked");
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+    expect(save).toBeEnabled();
+    expect(toggle).toHaveAttribute("aria-checked", selection);
+  });
+
+  it("restores the analytics switch when an update cannot be confirmed", async () => {
+    api.entities.UserProfile.update.mockResolvedValueOnce({ ...profile, analytics_consent: false });
+    open("privacy");
+    const toggle = await screen.findByRole("switch", { name: "Help improve FemWell" });
+    fireEvent.click(toggle);
+    await screen.findByRole("alert");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByText("Saved")).toBeNull();
   });
 
   it("keeps notification changes editable after failure and confirms a successful retry", async () => {

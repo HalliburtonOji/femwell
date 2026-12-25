@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { Bell, Check } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { saveSettingsProfile } from "@/components/profile/profileData";
 import { readPrefs, scheduleNotifications } from "@/utils/notifications";
 
 const C = {
@@ -27,6 +27,7 @@ const ROWS = [
 export default function RemindersCard({ user, profile, onProfileChange }) {
   const [prefs, setPrefs] = useState(() => readPrefs(profile));
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => { setPrefs(readPrefs(profile)); }, [profile?.id]);
@@ -40,21 +41,25 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
 
   async function save() {
     if (!user) return;
+    setError("");
+    setSaved(false);
     setSaving(true);
     try {
       const payload = { notification_prefs: prefs };
-      let updated;
-      if (profile?.id) {
-        updated = await base44.entities.UserProfile.update(profile.id, payload);
-      } else {
-        updated = await base44.entities.UserProfile.create({ user_id: user.id, user_email: user.email, ...payload });
+      const updated = await saveSettingsProfile(user, profile, payload);
+      onProfileChange?.(updated);
+      const result = await scheduleNotifications(updated);
+      if (result?.error) {
+        setError("Your choices are saved. Try again to schedule reminders on this device.");
+        return;
       }
-      onProfileChange?.({ ...(profile || {}), ...updated, notification_prefs: prefs });
-      await scheduleNotifications({ ...profile, notification_prefs: prefs });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
-    } catch { /* silent */ }
-    setSaving(false);
+    } catch {
+      setError("Couldn’t confirm your changes. Try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -89,12 +94,13 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
               </span>
               {r.time && enabled && (
                 <input
+                  disabled={saving}
                   type="time"
                   value={prefs[r.time] || "08:00"}
                   onChange={(e) => setTime(r.time, e.target.value)}
                   aria-label={`${r.label} time`}
                   style={{
-                    minHeight: 36, padding: "4px 8px",
+                    minHeight: 44, padding: "4px 8px",
                     border: `1px solid ${C.border}`, borderRadius: 8,
                     fontSize: 13,
                     color: C.espresso,
@@ -103,13 +109,14 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
               )}
               <button
                 type="button"
+                disabled={saving}
                 role="switch"
                 aria-checked={enabled}
                 aria-label={`Toggle ${r.label}`}
                 onClick={() => toggle(r.key)}
                 style={{
                   flexShrink: 0,
-                  width: 40, height: 22, borderRadius: 9999,
+                  width: 46, height: 44, borderRadius: 9999,
                   background: enabled ? "#8FAF8F" : "#E5E7EB",
                   border: "none", cursor: "pointer",
                   position: "relative",
@@ -119,9 +126,9 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
                 <span
                   aria-hidden
                   style={{
-                    position: "absolute", top: 2,
-                    left: enabled ? 20 : 2,
-                    width: 18, height: 18, borderRadius: 9999,
+                    position: "absolute", top: 11,
+                    left: enabled ? 24 : 4,
+                    width: 22, height: 22, borderRadius: 9999,
                     background: "white",
                     transition: "left 180ms ease",
                     boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
@@ -134,6 +141,7 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
       </ul>
 
       <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
+        {error && <span role="alert" style={{ color: "#8D303B", fontSize: 14 }}>{error}</span>}
         {saved && (
           <span style={{ fontSize: 12, color: C.sage, display: "inline-flex", alignItems: "center", gap: 4, }}>
             <Check className="w-3.5 h-3.5" /> Saved
@@ -144,9 +152,9 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
           onClick={save}
           disabled={saving}
           style={{
-            padding: "8px 16px", borderRadius: 9999,
+            padding: "8px 16px", borderRadius: 9999, minHeight: 44,
             background: "#E11D48", color: "white",
-            border: "none", cursor: "pointer", minHeight: 36,
+            border: "none", cursor: "pointer",
             fontSize: 13, fontWeight: 700,
             opacity: saving ? 0.6 : 1,
           }}

@@ -10,7 +10,7 @@
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
+import { saveSettingsProfile } from "@/components/profile/profileData";
 import SettingsCard from "@/components/settings/SettingsCard";
 import SettingsToggle from "@/components/settings/SettingsToggle";
 import { Check, Mail } from "lucide-react";
@@ -18,6 +18,7 @@ import { Check, Mail } from "lucide-react";
 export default function AnalyticsConsentCard({ user, profile, onProfileChange }) {
   const [consent, setConsent] = useState(profile?.analytics_consent !== false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -27,24 +28,16 @@ export default function AnalyticsConsentCard({ user, profile, onProfileChange })
   const save = async (next) => {
     if (!user) return;
     setConsent(next);
+    setError("");
+    setSaved(false);
     setSaving(true);
     try {
-      let updated;
-      if (profile?.id) {
-        updated = await base44.entities.UserProfile.update(profile.id, { analytics_consent: next });
-      } else {
-        updated = await base44.entities.UserProfile.create({
-          user_id: user.id, user_email: user.email, analytics_consent: next,
-        });
-      }
-      if (typeof onProfileChange === "function") {
-        onProfileChange({ ...(profile || {}), ...updated, analytics_consent: next });
-      }
+      const updated = await saveSettingsProfile(user, profile, { analytics_consent: next });
+      onProfileChange?.(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 1800);
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.error("[analytics-consent] write FAILED:", e?.message || e);
+    } catch {
+      setError("Couldn’t confirm this change. Try again.");
       // Roll back optimistic state.
       setConsent(!next);
     } finally { setSaving(false); }
@@ -55,7 +48,7 @@ export default function AnalyticsConsentCard({ user, profile, onProfileChange })
       title="Privacy & analytics"
       description="Choose how FemWell uses your data and find the policies."
       footer={
-        saved ? (
+        error ? <span role="alert" style={{ color: "#8D303B" }}>{error}</span> : saved ? (
           <span style={{ fontSize: 12, color: "#059669", display: "inline-flex", alignItems: "center", gap: 4 }}>
             <Check className="w-3.5 h-3.5" /> Saved
           </span>

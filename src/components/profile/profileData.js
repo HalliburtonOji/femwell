@@ -5,7 +5,9 @@ import { withTimeout } from "@/utils/safeEntity";
 
 export function ownedRows(rows, userId) {
   if (!Array.isArray(rows)) throw new Error("Couldn’t load your data");
-  return rows.filter(row => row?.id && row.user_id === userId);
+  const owned = rows.filter(row => row?.id && row.user_id === userId);
+  if (rows.length && !owned.length) throw new Error("Couldn’t verify your account");
+  return owned;
 }
 
 export async function recentCheckins(userId) {
@@ -63,4 +65,27 @@ export async function confirmProfileEdit(entity, original, patch) {
   await assertAccount(userId);
   if (!matches(after, patch)) throw new Error("Save not confirmed");
   return after;
+}
+
+export async function saveSettingsProfile(user, profile, patch) {
+  if (!user?.id) throw new Error("Account unavailable");
+  let current = profile;
+  if (!current) {
+    // An earlier attempt may have created the row without returning its ID.
+    const account = await withTimeout(base44.auth.me(), 4500, "Account");
+    if (account?.id !== user.id) throw new Error("Account changed");
+    const rows = await withTimeout(readProfileRows(user.id), 6000, "Profile");
+    current = pickProfile(ownedRows(rows, user.id));
+    if (!current) {
+      const created = await withTimeout(base44.entities.UserProfile.create({
+        user_id: user.id, user_email: user.email, ...patch,
+      }), 6000, "Save");
+      const verified = pickProfile(ownedRows(await withTimeout(readProfileRows(user.id), 6000, "Profile"), user.id));
+      if (!verified || created?.id !== verified.id) throw new Error("Save not confirmed");
+      current = verified;
+    }
+  }
+  if (current.user_id !== user.id) throw new Error("Account changed");
+  const saved = await confirmProfileEdit("UserProfile", current, patch);
+  return saved;
 }

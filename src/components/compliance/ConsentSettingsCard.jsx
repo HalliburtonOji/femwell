@@ -8,7 +8,7 @@
 // update its in-memory profile).
 
 import { useEffect, useMemo, useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { saveSettingsProfile } from "@/components/profile/profileData";
 import { Check, Info } from "lucide-react";
 import { CONSENT_FIELDS, emptyConsentRow } from "@/utils/consent";
 
@@ -21,6 +21,7 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
 
   const [values, setValues] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => { setValues(initial); }, [initial]);
@@ -29,23 +30,19 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
 
   const save = async () => {
     if (!user) return;
+    setError("");
+    setSaved(false);
     setSaving(true);
     try {
-      let updated;
-      if (profile?.id) {
-        updated = await base44.entities.UserProfile.update(profile.id, values);
-      } else {
-        updated = await base44.entities.UserProfile.create({
-          user_id: user.id,
-          user_email: user.email,
-          ...values,
-        });
-      }
-      onChange?.({ ...(profile || {}), ...updated, ...values });
+      const updated = await saveSettingsProfile(user, profile, values);
+      onChange?.(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
-    } catch { /* silent */ }
-    setSaving(false);
+    } catch {
+      setError("Couldn’t confirm your changes. Try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -107,13 +104,14 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
               </div>
               <button
                 type="button"
+                disabled={saving}
                 role="switch"
                 aria-checked={on}
                 aria-label={`Toggle ${f.label}`}
                 onClick={() => toggle(f.key)}
                 style={{
                   flexShrink: 0,
-                  width: 40, height: 22, borderRadius: 9999,
+                  width: 46, height: 44, borderRadius: 9999,
                   background: on ? "#8FAF8F" : "#E5E7EB",
                   border: "none", cursor: "pointer",
                   position: "relative",
@@ -124,9 +122,9 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
                   aria-hidden
                   style={{
                     position: "absolute",
-                    top: 2,
-                    left: on ? 20 : 2,
-                    width: 18, height: 18, borderRadius: 9999,
+                    top: 11,
+                    left: on ? 24 : 4,
+                    width: 22, height: 22, borderRadius: 9999,
                     background: "white",
                     transition: "left 180ms ease",
                     boxShadow: "0 1px 3px rgba(0,0,0,0.2)",
@@ -139,6 +137,7 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
       </ul>
 
       <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
+        {error && <span role="alert" style={{ color: "#8D303B", fontSize: 14 }}>{error}</span>}
         {saved && (
           <span style={{
             fontSize: 12, color: "#059669", display: "inline-flex", alignItems: "center", gap: 4,
@@ -151,7 +150,7 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
           onClick={save}
           disabled={saving}
           style={{
-            padding: "8px 16px", borderRadius: 9999,
+            padding: "8px 16px", borderRadius: 9999, minHeight: 44,
             background: "#E11D48", color: "white",
             border: "none", cursor: "pointer",
             fontSize: 13, fontWeight: 700,

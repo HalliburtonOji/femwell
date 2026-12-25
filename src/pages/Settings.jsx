@@ -4,7 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
 import { readExportRows } from "@/utils/readExportRows";
-import { confirmProfileEdit, ownedRows } from "@/components/profile/profileData";
+import { saveSettingsProfile, ownedRows } from "@/components/profile/profileData";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
   ArrowLeft, User as UserIcon, Bell, Lock, Database, Info,
@@ -160,24 +160,7 @@ function SettingsSave({ user, profile, onProfileChange, patch }) {
     clearTimeout(timer.current);
     setStatus("saving");
     try {
-      let current = profile;
-      if (!current) {
-        // An earlier attempt may have created the row without returning its ID.
-        const account = await withTimeout(base44.auth.me(), 4500, "Account");
-        if (account?.id !== user.id) throw new Error("Account changed");
-        const rows = await withTimeout(readProfileRows(user.id), 6000, "Profile");
-        current = pickProfile(ownedRows(rows, user.id));
-        if (!current) {
-          const created = await withTimeout(base44.entities.UserProfile.create({
-            user_id: user.id, user_email: user.email, ...patch,
-          }), 6000, "Save");
-          const verified = pickProfile(ownedRows(await withTimeout(readProfileRows(user.id), 6000, "Profile"), user.id));
-          if (!verified || created?.id !== verified.id) throw new Error("Save not confirmed");
-          current = verified;
-        }
-      }
-      if (current.user_id !== user.id) throw new Error("Account changed");
-      const saved = await confirmProfileEdit("UserProfile", current, patch);
+      const saved = await saveSettingsProfile(user, profile, patch);
       onProfileChange(saved);
       setStatus("saved");
       timer.current = setTimeout(() => setStatus(""), 2200);
