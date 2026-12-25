@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { readLifestyleFindAuthority as readFindAuthority } from "@/lib/savedCollections";
+import { completeSavedReceipt } from "@/lib/savedReceipt";
 import { ArrowLeft, Bookmark, BookmarkCheck, Heart, HeartOff, Loader2, PlayCircle } from "lucide-react";
 import { format } from "date-fns";
 import { getCategoryGradient, attachFallbackOverlay } from "@/utils/imageFallback";
@@ -176,7 +177,7 @@ export function renderBodyBlocks(body) {
 }
 
 function rejectedReceipt(row) {
-  return row?.error || row?.failed || row?.partial || row?.success === false || row?.ok === false;
+  return row != null && !completeSavedReceipt(row);
 }
 
 export default function LifestyleDetail() {
@@ -421,10 +422,10 @@ function Detail({ id, expectedOwner }) {
           ? await withTimeout(base44.entities.UserProfile.update(profile.id,{[field]:value}))
           : await withTimeout(base44.entities.UserProfile.create({user_id:ownerId,user_email:viewer.email,[field]:value}));
         const matches = entry => !rejectedReceipt(entry) && entry?.id === row.id && entry.user_id === ownerId &&
-          Array.isArray(entry[field]) && JSON.stringify(entry[field]) === JSON.stringify(value);
+          Array.isArray(entry[field]) && completeSavedReceipt(entry[field]) && JSON.stringify(entry[field]) === JSON.stringify(value);
         if (rejectedReceipt(row) || typeof row?.id !== "string" || !row.id.trim() ||
             (profile && row.id !== profile.id) || (row.user_id != null && row.user_id !== ownerId) ||
-            (row[field] !== undefined && (!Array.isArray(row[field]) || JSON.stringify(row[field]) !== JSON.stringify(value)))) {
+            (row[field] !== undefined && (!Array.isArray(row[field]) || !completeSavedReceipt(row[field]) || JSON.stringify(row[field]) !== JSON.stringify(value)))) {
           throw new Error("Change not confirmed");
         }
         if(!matches(row)){

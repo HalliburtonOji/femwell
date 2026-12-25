@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
 import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
 import { phaseForDay } from "@/hooks/useCycleDay";
+import { useLocalDay } from "@/hooks/useLocalDay";
 import {
   addDays, format, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
   isSameMonth, isSameDay, parseISO, differenceInDays, addMonths
@@ -149,7 +150,7 @@ export default function MonthlyCalendarCard(props) {
 }
 
 function AccountCalendar({ userId, profile, onDayPress, refreshKey, initialDate }) {
-  const today = new Date();
+  const today = parseISO(useLocalDay());
   const [month, setMonth] = useState(() => monthKey(initialDate || today));
   const [markers, setMarkers] = useState(null);
   const [retry, setRetry] = useState(0);

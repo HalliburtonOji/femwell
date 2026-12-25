@@ -13,6 +13,12 @@ export function episodeSourceUrl(episode) {
   return null;
 }
 
+export function failedMediaReceipt(value) {
+  return value?.error || value?.partial || value?.partialFailure || value?.failed ||
+    value?.ok === false || value?.success === false || value?.confirmed === false ||
+    value?.saved === false || ["error", "partial", "failed"].includes(value?.status);
+}
+
 // Personal catalogue rows can carry an explicit owner or a user tag. Conflicting
 // identifiers and personal sources without a verifiable owner stay private.
 export function episodeOwner(episode) {
@@ -21,7 +27,8 @@ export function episodeOwner(episode) {
   for (const row of raw === episode ? [raw] : [episode, raw]) {
     if (!row) continue;
     if (row.hidden || row.is_hidden || row.is_active === false || row.deleted || row.is_deleted || row.archived ||
-        row.error || row.ok === false || row.success === false || (row.tags != null && !Array.isArray(row.tags))) return false;
+        failedMediaReceipt(row) || row.visibility === "hidden" ||
+        (row.tags != null && !Array.isArray(row.tags))) return false;
     const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
     if (tags.length > 1 || ["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(row.provider) && !tags.length) return false;
     const fields = [row.owner_id, row.user_id, ...tags.map(tag => tag.slice(5))];

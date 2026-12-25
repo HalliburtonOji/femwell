@@ -30,6 +30,7 @@ import { fmtDuration } from "@/utils/duration";
 import { isClickbait } from "@/utils/clickbait";
 import { cleanTitle } from "@/utils/cleanTitle";
 import { readLifestyleFindAuthority } from "@/lib/savedCollections";
+import { completeSavedReceipt } from "@/lib/savedReceipt";
 import "./BecomingClean.css";
 
 const dayOffset = () => Math.floor(Date.now() / 86400000);
@@ -114,7 +115,8 @@ export default function Becoming() {
     const version = ++saveVersion.current;
     const itemId = expanded.id, owner = ownerId;
     const assertOwner = async () => {
-      if (!alive || ownerRef.current !== owner || expandedRef.current !== itemId || saveVersion.current !== version || (await base44.auth.me())?.id !== owner) throw new Error("Account or read changed");
+      const user = await base44.auth.me({ fresh: true });
+      if (!alive || ownerRef.current !== owner || expandedRef.current !== itemId || saveVersion.current !== version || !completeSavedReceipt(user) || user.id !== owner) throw new Error("Account or read changed");
     };
     setSaved(false);
     setSaveError("");
@@ -132,15 +134,20 @@ export default function Becoming() {
     saveIntents.current.set(intentKey, intent);
     const assertOwner = async () => {
       if (ownerRef.current !== owner || expandedRef.current !== itemId || saveVersion.current !== version) throw new Error("Account or read changed");
-      const user = await base44.auth.me();
-      if (user?.id !== owner || ownerRef.current !== owner || expandedRef.current !== itemId || saveVersion.current !== version) throw new Error("Account or read changed");
+      const user = await base44.auth.me({ fresh: true });
+      if (!completeSavedReceipt(user) || user.id !== owner || ownerRef.current !== owner || expandedRef.current !== itemId || saveVersion.current !== version) throw new Error("Account or read changed");
       return user;
     };
     setSaveError("");
     try {
       const { profile, physical } = await readLifestyleFindAuthority(owner, itemId, assertOwner);
       if (!next) {
-        for (const row of physical) { await assertOwner(); await base44.entities.SavedItems.delete(row.id); intent.removed.add(row.id); }
+        for (const row of physical) {
+          await assertOwner();
+          const result = await base44.entities.SavedItems.delete(row.id);
+          if (result != null && !completeSavedReceipt(result)) throw new Error("Removal not confirmed");
+          intent.removed.add(row.id);
+        }
       }
       const before = profile?.saved_item_ids || [];
       const intended = next ? [...new Set([...before, itemId])] : before.filter(id => id !== itemId);
@@ -149,7 +156,7 @@ export default function Becoming() {
         const result = profile
           ? await base44.entities.UserProfile.update(profile.id, { saved_item_ids: intended })
           : await base44.entities.UserProfile.create({ user_id: owner, user_email: user.email, saved_item_ids: intended });
-        if (!result?.id || (profile && result.id !== profile.id) || (result.user_id && result.user_id !== owner)) throw new Error("Wrong profile acknowledgement");
+        if (!completeSavedReceipt(result) || !result.id || (profile && result.id !== profile.id) || (result.user_id && result.user_id !== owner)) throw new Error("Wrong profile acknowledgement");
       }
       const confirmed = await readLifestyleFindAuthority(owner, itemId, assertOwner);
       const profileHas = confirmed.profile?.saved_item_ids?.includes(itemId) || false;

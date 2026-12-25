@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
+import { completeSavedReceipt as valid } from "@/lib/savedReceipt";
 
 // Same existing save event, narrow confirmed data only. No account rows, prose,
 // cache expiry, extra query or parallel persistence system travels in this bridge.
 export function readKeepAcknowledgement(detail, ownerId) {
   const validId = id => typeof id === "string" && !!id.trim() && id === id.trim();
-  const valid = row => !!row && !row.error && !row.failed && !row.partial && row.ok !== false && row.success !== false;
   if (!validId(ownerId) || !valid(detail) || detail.ownerId !== ownerId || !validId(detail.itemId)) return null;
   const removed = detail.removedSavedRecordIds ?? [];
   if (!Array.isArray(removed) || !valid(removed) || !removed.every(validId)) return null;

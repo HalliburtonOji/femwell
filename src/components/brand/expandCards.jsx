@@ -53,6 +53,7 @@ import ReadingColumn from "@/components/brand/ReadingColumn";
 import FloraCover from "@/components/brand/FloraCover";
 import { FloraVisualiser } from "./FloraVisualiser";
 import FocusedLifestyleSheet, { FocusedText, firstSentences } from "@/components/lifestyle-elite/FocusedLifestyleSheet";
+import { focusForOpen } from "@/components/lifestyle-elite/focusForOpen";
 import ReadStoryVoice from "@/components/lifestyle-elite/ReadStoryVoice";
 import { isCurrentEditorialNews } from "@/data/lifestyleEditorialDrafts";
 import { isOwnLifestyleDetailUrl } from "@/lib/editorialRelease";
@@ -739,8 +740,8 @@ export function CoverCard({ item: raw, onOpen, onConsume, consumeLabel, previewT
     const details = <><span className="fw-folio-card__kind"><I size={13}/>{item.kind}</span><span className="fw-folio-card__title">{item.title}</span>{hook && <span className="fw-folio-card__hook">{hook}</span>}<span className="fw-folio-card__meta">{item.meta.map(([ic,label]) => {const M = ICON[ic] || Clock; return <span key={label}><M size={13}/>{label}</span>;})}</span><span className="fw-folio-card__actions">{playKind ? "Details" : consumeLabel || (item.external ? "Open source" : "Open")}<ChevronRight size={15}/></span></>;
     return <div className="fw-folio-card" data-compact={compact} data-media={playKind || undefined}>
       {playKind && <div className="fw-folio-card__media">{playKind === "audio" ? <FloraAudio compact presentation={mediaPresentation} src={item.audioSrc} label={item.playerLabel || "Episode controls"} accent={c.petal} initialDuration={item.duration || 0} item={item}/> : <CardMediaFace item={item} accent={c.petal} kind={playKind} compact={compact}/>}</div>}
-      <button type="button" className="fw-folio-card__open" onClick={direct || onOpen}>{details}</button>
-      {direct && onOpen && <button type="button" className="fw-folio-details" onClick={onOpen}>Details & tools</button>}
+      <button type="button" className="fw-folio-card__open" onClick={direct || focusForOpen(onOpen)}>{details}</button>
+      {direct && onOpen && <button type="button" className="fw-folio-details" onClick={focusForOpen(onOpen)}>Details & tools</button>}
     </div>;
   }
 
@@ -752,7 +753,7 @@ export function CoverCard({ item: raw, onOpen, onConsume, consumeLabel, previewT
     return (
       <div className="fw-ce-press" style={{ width: "100%", height: "100%", textAlign: "left", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 18, overflow: "hidden", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${c.petal}12 100%)`, boxShadow: "0 6px 22px rgba(58,44,26,.10), 0 1px 4px rgba(58,44,26,.06)", display: "flex", flexDirection: "column" }}>
         <CardMediaFace item={item} accent={c.petal} kind={playKind} compact={compact} />
-        <button onClick={onOpen} className="fw-ce-press" style={{ textAlign: "left", padding: compact ? "8px 13px 12px" : "10px 15px 15px", flex: 1, display: "flex", flexDirection: "column", background: "transparent", border: "none", cursor: "pointer", width: "100%" }}>
+        <button onClick={focusForOpen(onOpen)} className="fw-ce-press" style={{ textAlign: "left", padding: compact ? "8px 13px 12px" : "10px 15px 15px", flex: 1, display: "flex", flexDirection: "column", background: "transparent", border: "none", cursor: "pointer", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 10, fontWeight: 800, letterSpacing: ".1em", textTransform: "uppercase", color: c.petal }}><I size={12} /> {item.kind}</div>
           <div style={{ fontFamily: FRAUNCES, fontWeight: 600, fontSize: compact ? 18 : 21, lineHeight: 1.14, color: OXBLOOD, margin: "4px 0 3px" }}>{item.title}</div>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: "auto", paddingTop: 8 }}>
@@ -767,7 +768,7 @@ export function CoverCard({ item: raw, onOpen, onConsume, consumeLabel, previewT
   }
 
   return (
-    <button onClick={onOpen} className="fw-ce-press" style={{ width: "100%", height: "100%", textAlign: "left", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 18, overflow: "hidden", cursor: "pointer", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${c.petal}12 100%)`, boxShadow: "0 6px 22px rgba(58,44,26,.10), 0 1px 4px rgba(58,44,26,.06)", display: "flex", flexDirection: "column" }}>
+    <button onClick={focusForOpen(onOpen)} className="fw-ce-press" style={{ width: "100%", height: "100%", textAlign: "left", padding: 0, border: `1px solid ${T.paperDeep}`, borderRadius: 18, overflow: "hidden", cursor: "pointer", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${c.petal}12 100%)`, boxShadow: "0 6px 22px rgba(58,44,26,.10), 0 1px 4px rgba(58,44,26,.06)", display: "flex", flexDirection: "column" }}>
       {/* When an item genuinely carries no text to summarise (e.g. an ingested video whose row
           has a title and nothing else), the flora art GROWS to fill the card rather than leaving
           a void under two lines. The art is real content — a blank rectangle isn't. */}

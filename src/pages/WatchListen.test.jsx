@@ -132,7 +132,7 @@ describe('opened Listen directory', () => {
   it("drops withdrawn rows in refreshed windows while keeping other failed windows", async () => {
     const practice = { ...row, id: "practice", title: "A practice", media_type: "PRACTICE" };
     calls.filter.mockImplementation(async query => {
-      if (!query.media_type) return [practice];
+      if (!query.media_type) return [practice, row];
       if (query.media_type === "PODCAST") return [row];
       throw new Error("offline");
     });
@@ -147,7 +147,7 @@ describe('opened Listen directory', () => {
     expect(screen.getByText(practice.title)).toBeVisible();
   });
 
-  it.each(["partial", "failed"])("retains the confirmed window when a refresh has a %s marker", async marker => {
+  it.each(["partial", "failed", "confirmed", "saved"])("retains the confirmed window when a refresh has a %s marker", async marker => {
     calls.filter.mockImplementation(async query => {
       if (query.media_type === "PODCAST") return [row];
       throw new Error("offline");
@@ -155,8 +155,9 @@ describe('opened Listen directory', () => {
     renderDirectory();
     expect(await screen.findByText(row.title)).toBeVisible();
     const unsafe = { ...row, title: "Unverified", id: "invalid" };
+    const flag = { [marker]: marker === "partial" || marker === "failed" };
     calls.filter.mockImplementation(async query => query.media_type === "PODCAST"
-      ? Object.assign([unsafe], { [marker]: true }) : [{ ...unsafe, [marker]: true }]);
+      ? Object.assign([unsafe], flag) : [{ ...unsafe, ...flag }]);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled());
     expect(screen.getByText(row.title)).toBeVisible();

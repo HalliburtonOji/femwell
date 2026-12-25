@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { readLifestyleFindAuthority } from "@/lib/savedCollections";
+import { completeSavedReceipt as valid } from "@/lib/savedReceipt";
 
 // Opened Good life rooms share the existing logical Lifestyle keep. One item is
 // displayed at a time, but partial-delete receipts survive a visit to another.
@@ -95,10 +96,6 @@ export function useGoodLifeKeep(ownerId, expanded) {
 
   const current = status?.owner === ownerId && status?.itemId === expanded?.id ? status : null;
   return { saved: !!current?.saved, saveError: current?.error || "", onSave };
-}
-
-function valid(value) {
-  return !!value && !value.error && !value.failed && !value.partial && value.ok !== false && value.success !== false;
 }
 
 async function account() {

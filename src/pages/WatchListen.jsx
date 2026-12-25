@@ -15,7 +15,7 @@ import { FloraYouTube, FloraAudio, decodeEntities } from "@/components/brand/exp
 import { EXTERNAL_PODCASTS } from "@/components/lifestyle/listen/ExternalPodcastsRail";
 import { LIFESTYLE_VIDEOS } from "@/data/lifestyleVideos";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
-import { episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
+import { episodeOwner, failedMediaReceipt, mediaUrl } from "@/components/lifestyle/listen/episode";
 import { useAuth } from "@/lib/AuthContext";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 
@@ -117,18 +117,16 @@ function ShowTile({ show }) {
   </article>;
 }
 
-function failedResponse(value) {
-  return value?.error || value?.partial || value?.failed || value?.ok === false || value?.success === false;
-}
-
 function validWindow(rows, limit) {
-  return Array.isArray(rows) && rows.length <= limit && !failedResponse(rows) &&
-    rows.every(row => typeof row?.id === "string" && row.id.trim() && row.status === "PUBLISHED" && !failedResponse(row));
+  return Array.isArray(rows) && rows.length <= limit && !failedMediaReceipt(rows) &&
+    new Set(rows.map(row => row?.id)).size === rows.length &&
+    rows.every(row => typeof row?.id === "string" && row.id.trim() && row.id.trim() === row.id &&
+      typeof row.title === "string" && row.title.trim() && row.status === "PUBLISHED" && !failedMediaReceipt(row));
 }
 
 async function verifyOwner(ownerId) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (failedResponse(account) || typeof ownerId !== "string" || !ownerId.trim() || account?.id !== ownerId) {
+  if (failedMediaReceipt(account) || typeof ownerId !== "string" || !ownerId.trim() || account?.id !== ownerId) {
     throw new Error("Account unavailable");
   }
   return ownerId;
@@ -211,10 +209,20 @@ function Directory({ ownerId }) {
         withTimeout(base44.entities.LifestyleItems.filter(...args), 8000, "Directory")));
       if (!alive) return;
       let failed = false;
+      // A cached mixed window may also contain an episode from a dedicated
+      // window. A fresh answer for that episode wins over its older copy.
+      const refreshed = results.map((result, index) =>
+        result.status === "fulfilled" && validWindow(result.value, sources[index][2]));
+      const resolvedIds = new Set();
+      refreshed.forEach((ok, index) => {
+        if (!ok) return;
+        for (const row of confirmedWindows.current[index] || []) resolvedIds.add(row.id);
+        for (const row of results[index].value) resolvedIds.add(row.id);
+      });
       const windows = results.map((result, index) => {
-        if (result.status === "fulfilled" && validWindow(result.value, sources[index][2])) return result.value;
+        if (refreshed[index]) return result.value;
         failed = true;
-        return confirmedWindows.current[index] || [];
+        return (confirmedWindows.current[index] || []).filter(row => !resolvedIds.has(row.id));
       });
       const rows = windows.flat();
       let owner = null;

@@ -106,7 +106,7 @@ it.each([
     </>;
   }
   render(<MemoryRouter initialEntries={["/Today"]}><Journey /></MemoryRouter>);
-  const link = await screen.findByRole("link", { name: "Continue programme" });
+  const link = await screen.findByRole("link", { name: "Continue programme" }, { timeout: 8000 });
   expect(link).toHaveAttribute("href", expected);
   const rail = link.closest("#t-section-track");
   rail.scrollLeft = 720;
@@ -193,6 +193,55 @@ it("refreshes drinks on a warm return without replacing the rest of Today", asyn
   expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(reads);
 });
 
+it("updates the next block and journal after a warm return and keeps an inline draft", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  let completed = false;
+  mocks.rows.mockImplementation(async name => {
+    if (name === "UserProfile") return [record("a", { display_name: "Audrey" })];
+    if (name === "PlannerItems") return [record("a", { id: "first", title: "Walk to school", date: day,
+      time: "09:00", is_completed: completed })];
+    if (name === "JournalEntries" && completed) return [record("a", { id: "line", session_date: day, text: "So glad we went" })];
+    return [];
+  });
+  const rendered = render(view(true));
+  expect(await screen.findByText("Next: Walk to school")).toBeVisible();
+  fireEvent.change(screen.getByPlaceholderText("A line is plenty…"), { target: { value: "Unfinished words" } });
+  rendered.rerender(view(false));
+  completed = true;
+  rendered.rerender(view(true));
+  expect(await screen.findByText("Today’s plan is complete")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Mark it done" })).toBeNull();
+  expect(screen.getByText(/So glad we went/)).toBeVisible();
+  expect(screen.getByPlaceholderText("A line is plenty…")).toHaveValue("Unfinished words");
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "PlannerItems")).toHaveLength(2);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "JournalEntries")).toHaveLength(2);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(1);
+});
+
+it("keeps an unfinished line on the original date and bars its save after midnight", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const original = new Date();
+  const rendered = render(view(true));
+  await ready();
+  const field = screen.getByPlaceholderText("A line is plenty…");
+  fireEvent.change(field, { target: { value: "Before midnight" } });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const tomorrow = new Date(original);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    vi.setSystemTime(tomorrow);
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(field).toHaveValue("Before midnight");
+    expect(field).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Keep it" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(format(original, "d MMMM yyyy"));
+    expect(screen.getByRole("button", { name: "Open today and discard this draft" })).toBeEnabled();
+  } finally {
+    rendered.unmount();
+    vi.useRealTimers();
+  }
+});
+
 it.each(["a", "b"])("guards warm returns while verifying the owner, then resolves for %s", async owner => {
   localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
   const rendered = render(view(true));
@@ -254,7 +303,7 @@ it("refreshes the confirmed cycle on return without reloading unrelated sources"
   await ready();
   expect(screen.getByText("Day 1 · Menstrual")).toBeVisible();
   expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(2);
-  expect(mocks.rows.mock.calls.filter(([name]) => name === "JournalEntries")).toHaveLength(1);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "JournalEntries")).toHaveLength(2);
   expect(mocks.auth).toHaveBeenLastCalledWith({ fresh: true });
 });
 

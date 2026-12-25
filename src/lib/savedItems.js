@@ -1,12 +1,8 @@
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
+import { completeSavedReceipt as complete } from "./savedReceipt";
 
 const pending = new Map();
-
-function complete(value) {
-  return !!value && !value.error && !value.partial && !value.failed && !value.partialFailure &&
-    value.success !== false && value.ok !== false;
-}
 
 async function getUser(expectedOwnerId) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");

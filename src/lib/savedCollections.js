@@ -2,17 +2,13 @@ import { resolveStoryOwner, storyScope } from "@/components/lifestyle/readStoryS
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
+import { completeSavedReceipt as complete } from "./savedReceipt";
 import { withTimeout } from "@/utils/safeEntity";
 import { findSkyPiece, skyLessonRoute } from "@/components/lifestyle-elite/sky/skyLessons";
 const SKY_ROUTES = new Set(["/Lifestyle", "/LivingLifestyleDemo", "/LivingAtelierDemo", "/LivingReadingRoomDemo", "/SkyWorldsDemo", "/FocusedLifestyleDemo", "/CalmLifestyleDemo"]);
 const cleanText = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const validId = value => typeof value === "string" && !!value.trim() && value === value.trim();
 const savedTypes = new Set(["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"]);
-
-function complete(value) {
-  return !!value && !value.error && !value.partial && !value.failed && !value.partialFailure &&
-    value.ok !== false && value.success !== false;
-}
 
 function visibleKeep(item, ownerId) {
   if (!complete(item) || !validId(item.id) || typeof item.title !== "string" || !item.title.trim()) return false;
@@ -94,7 +90,7 @@ export async function readSavedFindAuthority(ownerId, itemType, itemId, recordId
 export async function readLifestyleFindAuthority(ownerId, itemId, assertOwner) {
   await assertOwner();
   const [profiles, physical] = await Promise.all([
-    readAuthorityPages(base44.entities.UserProfile, { user_id: ownerId }, row => ["saved_item_ids", "liked_item_ids"].every(field => row[field] === undefined || (Array.isArray(row[field]) && row[field].every(validId))), ownerId, assertOwner),
+    readAuthorityPages(base44.entities.UserProfile, { user_id: ownerId }, row => ["saved_item_ids", "liked_item_ids"].every(field => row[field] === undefined || (Array.isArray(row[field]) && complete(row[field]) && row[field].every(validId))), ownerId, assertOwner),
     readSavedFindAuthority(ownerId, "LIFESTYLE", itemId, null, assertOwner),
   ]);
   await assertOwner();

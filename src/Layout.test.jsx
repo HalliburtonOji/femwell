@@ -24,12 +24,12 @@ vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) =>
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
-  it("mounts the programme drawer only on pages that provide its trigger", () => {
+  it("mounts the programme drawer only on pages that provide its trigger", async () => {
     const page = name => <MemoryRouter><Layout currentPageName={name}><p>Page</p></Layout></MemoryRouter>;
     const { rerender } = render(page("Today"));
     expect(screen.queryByRole("button", { name: "Log today" })).toBeNull();
     rerender(page("ProgramDay"));
-    expect(screen.getByRole("button", { name: "Log today" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Log today" })).toBeVisible();
     rerender(page("Lifestyle"));
     expect(screen.queryByRole("button", { name: "Log today" })).toBeNull();
   });
@@ -38,7 +38,7 @@ describe("Lifestyle article shell and Jess handoff", () => {
     const { base44 } = await import("@/api/base44Client");
     base44.auth.me.mockResolvedValue({ id: "owner" });
     render(<MemoryRouter><Layout currentPageName="ProgramDetail"><p>Programme</p></Layout></MemoryRouter>);
-    const opener = screen.getByRole("button", { name: "Log today" });
+    const opener = await screen.findByRole("button", { name: "Log today" });
     opener.focus();
     fireEvent.click(opener);
     expect(screen.getByRole("status")).toHaveTextContent("Opening quick log");

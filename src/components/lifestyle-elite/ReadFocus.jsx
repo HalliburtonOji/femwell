@@ -12,6 +12,7 @@ import { Eyebrow, Title, Card as CleanCard, Summary, Foot } from "@/components/b
 import { SelectedRoomDetail } from "./SelectedLifestyleHeader";
 import { CalmFindRow, CalmMore } from "./CalmLifestyle";
 import { firstSentences } from "./FocusedLifestyleSheet";
+import { focusForOpen } from "./focusForOpen";
 import { isCurrentEditorialNews } from "@/data/lifestyleEditorialDrafts";
 import { isReviewedEditorial } from "@/lib/editorialRelease";
 
@@ -56,11 +57,11 @@ function ReadIssueBrief({ item, onOpen, onDetails }) {
     ? `${fiction ? "Original fiction" : news ? "News" : essay ? "Essay" : "Practical guide"} · published original${fiction ? " · optional voice study" : ""}`
     : fiction ? "Original fiction · unreviewed · optional voice inside" : news ? "News draft · unreviewed" : essay ? "Essay draft · unreviewed" : "Practical guide · unreviewed";
   return <div className="fw-read-brief">
-    <button className="fw-read-brief-open" onClick={() => onOpen?.(item)} aria-label={`Read ${item.title}`}>
+    <button className="fw-read-brief-open" onClick={focusForOpen(() => onOpen?.(item))} aria-label={`Read ${item.title}`}>
       <span><small>{typeLabel}{raw.duration_label ? ` · ${raw.duration_label}` : ""}</small><strong>{item.title}</strong></span>
       <span aria-hidden="true">→</span>
     </button>
-    {onDetails && <button className="fw-read-brief-details" onClick={() => onDetails(item)} aria-label={`Details & tools for ${item.title}`}>Details &amp; tools</button>}
+    {onDetails && <button className="fw-read-brief-details" onClick={focusForOpen(() => onDetails(item))} aria-label={`Details & tools for ${item.title}`}>Details &amp; tools</button>}
   </div>;
 }
 

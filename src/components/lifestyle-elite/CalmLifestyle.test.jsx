@@ -6,10 +6,40 @@ import ListenFocus from "./ListenFocus";
 import GoodLifeFocus from "./GoodLifeFocus";
 import YoursFocus from "./YoursFocus";
 import { ExpandDetailCard } from "@/components/brand/expandCards";
-import { CalmTaskDialog } from "./CalmLifestyle";
+import { CalmFindRow, CalmTaskDialog } from "./CalmLifestyle";
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn() }, entities: {}, functions: { invoke: vi.fn() } } }));
 
 describe("calmer lists preserve exact source tasks", () => {
+  it("records each touch opener before showing the secondary reading sheet", () => {
+    const item = { id: "essay", title: "A small story", type: "article" };
+    const onOpen = vi.fn();
+    const onDetails = vi.fn();
+    render(<CalmFindRow item={item} onOpen={onOpen} onDetails={onDetails}/>);
+    const read = screen.getByRole("button", { name: /A small story.*Read/ });
+    const details = screen.getByRole("button", { name: "Details & tools for A small story" });
+    fireEvent.click(read);
+    expect(read).toHaveFocus();
+    expect(onOpen).toHaveBeenCalledWith(item);
+    fireEvent.click(details);
+    expect(details).toHaveFocus();
+    expect(onDetails).toHaveBeenCalledWith(item);
+  });
+
+  it("records the precise episode and watch buttons when opened by touch", () => {
+    const onOpen = vi.fn();
+    const audio = { id: "episode", type: "audio", title: "A short listen", audioSrc: "https://example.test/sample.mp3", duration: 180, actions: [] };
+    const video = { id: "video", type: "video", title: "A short watch", youtubeId: "fixture0001", actions: [] };
+    render(<ListenFocus calmLayout directPlayer presentation="folio" audioCards={[audio]} videoCards={[video]} onOpen={onOpen}/>);
+    const episode = screen.getByRole("button", { name: "Episode notes & tools" });
+    const watch = screen.getByRole("button", { name: "Details & tools" });
+    fireEvent.click(episode);
+    expect(episode).toHaveFocus();
+    expect(onOpen).toHaveBeenCalledWith(audio);
+    fireEvent.click(watch);
+    expect(watch).toHaveFocus();
+    expect(onOpen).toHaveBeenCalledWith(video);
+  });
+
   it("does not lead with an expired reviewed news edition while keeping its history", () => {
     const reviewed = {provider:"FEMWELL_EDITORIAL",status:"PUBLISHED",source_id:"read",editor_name:"Halli",rights_basis:"Original prose",lede:"A complete article.",published_at:"2026-11-05",editorial_reviewed_at:"2026-11-05",rights_confirmed_at:"2026-11-05"};
     const expired={id:"old-news",title:"Last season's bill",type:"article",archived:true,body:["The older full article."],_raw:{...reviewed,id:"old-news",tags:["News"]}};

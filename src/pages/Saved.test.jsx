@@ -13,6 +13,28 @@ const profile={id:"profile",user_id:"owner",saved_item_ids:["find"]};
 beforeEach(()=>{vi.resetAllMocks();mock.owner="owner";window.history.replaceState({},"","/Saved?tab=LIFESTYLE");mock.me.mockResolvedValue({id:"owner"});mock.saved.mockResolvedValue([]);mock.exact.mockResolvedValue([]);mock.profiles.mockResolvedValue([]);mock.lifestyle.mockImplementation(async({id})=>(id?.$in || [id]).map(id=>({id,title:`Find ${id}`,content_type:"ARTICLE"})));mock.remove.mockResolvedValue();mock.update.mockImplementation(async(id,data)=>({id,user_id:"owner",...data}));});
 
 describe("Saved identity and truthful exact returns",()=>{
+  it.each(["delete", "readback"])("requires an exact retry after a flagged %s", async stage => {
+    mock.saved.mockResolvedValueOnce([row()]).mockRejectedValue(new Error("offline"));
+    if (stage === "delete") mock.remove.mockResolvedValueOnce({ confirmed: false });
+    else mock.exact.mockResolvedValueOnce(Object.assign([], { partial: true }));
+    render(<Saved />);
+    const button = () => screen.findByRole("button", { name: "Remove An actual keep" });
+    fireEvent.click(await button());
+    await screen.findByText("That save couldn’t be removed completely. Try again.");
+    fireEvent.click(await button());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "An actual keep" })).toBeNull());
+    expect(mock.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the profile save visible after an explicitly failed removal", async () => {
+    mock.profiles.mockResolvedValue([profile]);
+    mock.update.mockResolvedValueOnce({ ...profile, saved_item_ids: [], saved: false });
+    render(<Saved />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Find find" }));
+    await screen.findByText("That save couldn’t be removed completely. Try again.");
+    expect(await screen.findByRole("heading", { name: "Find find" })).toBeVisible();
+  });
+
   it("focuses the next save on removal and the active category when the last row disappears", async () => {
     mock.saved.mockResolvedValue([row("first", "one"), { ...row("second", "two"), title: "Second keep" }]);
     render(<Saved />);

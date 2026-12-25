@@ -28,6 +28,47 @@ function savedEvents(){const events=[];const listen=event=>events.push(event.det
 async function ready(label='Keep this find'){await screen.findByRole('heading',{name:article.title});await waitFor(()=>expect(screen.getByRole('button',{name:label})).toBeEnabled());}
 
 describe('owned keeps and likes authority',()=>{
+  it.each([
+    ['profiles', [owned({ confirmed: false })]],
+    ['physical', Object.assign([], { status: 'partial' })],
+    ['profiles', [owned({ saved_item_ids: Object.assign([], { partialFailure: true }) })]],
+  ])('blocks a keep on an explicitly incomplete %s read', async (source, rows) => {
+    api[source].mockResolvedValue(rows);
+    open();
+    expect(await screen.findByRole('alert')).toHaveTextContent('couldn’t load');
+    expect(screen.getByRole('button', { name: 'Keep this find' })).toBeDisabled();
+    expect(api.update).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it.each([{ saved: false }, { confirmed: false }, { status: 'failed' }])('withholds keep events on a flagged write %o', async flags => {
+    const channel = savedEvents();
+    api.profiles.mockResolvedValue([owned()]);
+    api.update.mockResolvedValueOnce(owned({ saved_item_ids: ['article'], ...flags }));
+    open();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this find' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t confirm');
+    expect(channel.events).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry keeps and likes' }));
+    await ready('Remove from keeps');
+    expect(channel.events).toHaveLength(1);
+    channel.stop();
+  });
+
+  it('withholds a sparse write when its exact readback is unconfirmed', async () => {
+    api.profiles.mockResolvedValue([owned()]);
+    api.update.mockImplementationOnce(async () => {
+      api.profiles.mockResolvedValue([owned({ saved_item_ids: ['article'], confirmed: false })]);
+      return { id: 'profile' };
+    });
+    open();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this find' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t confirm');
+    expect(screen.queryByRole('button', { name: 'Remove from keeps' })).toBeNull();
+  });
+
   it('labels a generated published reading as an unchecked archive without hiding its full ending or keep',async()=>{
     api.items.mockImplementation(async q=>q.id?[{...article,source_name:'FemWell Editorial',author_name:'FemWell Editorial'}]:[]);
     open();await ready();

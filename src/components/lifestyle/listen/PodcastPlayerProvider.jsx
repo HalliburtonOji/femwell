@@ -2,7 +2,7 @@ import { createContext, useContext, useState, useRef, useEffect, useCallback, us
 import { base44 } from '@/api/base44Client';
 import { withTimeout } from '@/utils/safeEntity';
 import { AccountResumeOwner } from "@/components/common/AccountResume";
-import { episodeOwner, mediaUrl } from './episode';
+import { episodeOwner, failedMediaReceipt, mediaUrl } from './episode';
 
 const SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 // The sleep timer FADES rather than cutting — a meditation stopped mid-breath is a jolt in
@@ -45,7 +45,10 @@ const _pendingPositions = new Map();
 const finiteSeconds = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0;
 async function freshOwner() {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, 'Account');
-  if (account?.error || account?.ok === false || account?.success === false) throw new Error('Account unavailable');
+  if (failedMediaReceipt(account) || (account?.id != null &&
+      (typeof account.id !== 'string' || !account.id.trim() || account.id.trim() !== account.id))) {
+    throw new Error('Account unavailable');
+  }
   return account?.id || null;
 }
 function readListens(uid, id) {
@@ -54,8 +57,10 @@ function readListens(uid, id) {
   ), 6000, 'Saved place').then(rows => ownedListens(rows, uid, id));
 }
 function ownedListens(rows, uid, id) {
-  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== uid || row.lifestyle_item_id !== id ||
-      row.error || row.ok === false || row.success === false || !Number.isFinite(row.position_sec) || row.position_sec < 0 ||
+  if (!Array.isArray(rows) || failedMediaReceipt(rows) || rows.length > 10 ||
+      new Set(rows.map(row => row?.id)).size !== rows.length ||
+      rows.some(row => typeof row?.id !== 'string' || !row.id.trim() || row.user_id !== uid || row.lifestyle_item_id !== id ||
+      failedMediaReceipt(row) || !Number.isFinite(row.position_sec) || row.position_sec < 0 ||
       (row.completed != null && typeof row.completed !== 'boolean') ||
       (row.duration_sec != null && (!Number.isFinite(row.duration_sec) || row.duration_sec < 0)))) {
     throw new Error('Listen lookup unavailable');
@@ -64,10 +69,10 @@ function ownedListens(rows, uid, id) {
   return [...rows].sort((a,b)=>timestamp(b)-timestamp(a));
 }
 function confirmsListen(row, payload, id) {
-  return row?.id === id && !row.error && row.ok !== false && row.success !== false && row.user_id === payload.user_id &&
+  return row?.id === id && !failedMediaReceipt(row) && row.user_id === payload.user_id &&
     row.lifestyle_item_id === payload.lifestyle_item_id &&
-    Number(row.position_sec) === payload.position_sec &&
-    Number(row.duration_sec) === payload.duration_sec &&
+    row.position_sec === payload.position_sec &&
+    row.duration_sec === payload.duration_sec &&
     row.completed === payload.completed;
 }
 function clearSleep() {
@@ -179,12 +184,20 @@ export function PodcastPlayerProvider({ children }) {
     const key = `${uid}:${episode.id}`;
     const snapshot = {episode,posSec,durSec,isCompleted,uid};
     _pendingPositions.set(key,snapshot);
+    const stillOwned = async () => {
+      if (await freshOwner() === uid) return true;
+      if (_pendingPositions.get(key) === snapshot) _pendingPositions.delete(key);
+      if (episodeOwnerRef.current === uid && currentEpisodeRef.current === episode) {
+        controlsRef.current?.clearAccount();
+      }
+      return false;
+    };
     const task = (_listenWrites.get(key) || Promise.resolve()).catch(()=>{}).then(async()=>{
       try {
-      if (await freshOwner() !== uid) return;
+      if (!await stillOwned()) return;
       const existing = await readListens(uid, episode.id);
       // Auth can change while a read is in flight. Never write using mount-time identity.
-      if (await freshOwner() !== uid) return;
+      if (!await stillOwned()) return;
       const payload = {
         user_id: uid,
         lifestyle_item_id: episode.id,
@@ -196,8 +209,9 @@ export function PodcastPlayerProvider({ children }) {
       const acknowledgement = await withTimeout(existing[0]?.id
         ? base44.entities.PodcastListens.update(existing[0].id,payload)
         : base44.entities.PodcastListens.create({...payload,created_at:new Date().toISOString()}), 6000, 'Save place');
-      if (await freshOwner() !== uid) return;
-      if (acknowledgement?.error || acknowledgement?.ok === false || acknowledgement?.success === false ||
+      if (!await stillOwned()) return;
+      if (failedMediaReceipt(acknowledgement) ||
+          (acknowledgement?.lifestyle_item_id && acknowledgement.lifestyle_item_id !== episode.id) ||
           (acknowledgement?.user_id && acknowledgement.user_id !== uid)) throw new Error('Listen not confirmed');
       const savedId = existing[0]?.id || acknowledgement?.id;
       if (!savedId || (acknowledgement?.id && acknowledgement.id !== savedId)) throw new Error('Listen not confirmed');
@@ -205,8 +219,8 @@ export function PodcastPlayerProvider({ children }) {
       // the response cannot prove the exact owner, episode and saved position.
       if (!confirmsListen(acknowledgement,payload,savedId)) {
         const confirmed = await readListens(uid, episode.id);
-        if (await freshOwner() !== uid) return;
-        if (!confirmsListen(confirmed.find(row=>row.id===savedId),payload,savedId)) throw new Error('Listen not confirmed');
+        if (!await stillOwned()) return;
+        if (!confirmsListen(confirmed[0],payload,savedId)) throw new Error('Listen not confirmed');
       }
       if (_pendingPositions.get(key) === snapshot) {
         _pendingPositions.delete(key);

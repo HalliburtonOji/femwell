@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { format, addDays } from "date-fns";
 import DayDetailSheet from "./DayDetailSheet";
 
@@ -80,6 +80,22 @@ it("retries a failed day read and refuses to edit a duplicate check-in", async (
   click("Try again");
   await tab("Check-in");
   expect(screen.getByLabelText("Notes")).toHaveValue("Original");
+});
+
+it("unlocks the original day’s check-in at midnight without reloading its data", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2024, 5, 2, 23, 55));
+    open();
+    await tab("Check-in");
+    expect(screen.queryByLabelText("Notes")).toBeNull();
+    vi.setSystemTime(new Date(2024, 5, 3));
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(screen.getByLabelText("Notes")).toHaveValue("Original");
+    expect(api.entities.DailyCheckins.filter).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("blocks health logs on a future date while allowing tasks", async () => {
