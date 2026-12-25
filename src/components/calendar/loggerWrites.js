@@ -8,6 +8,7 @@
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
+import { getPending, pendingCount, withPendingLock } from "@/utils/pendingQueue";
 
 const nowISO = () => new Date().toISOString();
 const todayISO = () => {
@@ -127,15 +128,19 @@ export async function writeMood(user_id, date, { mood, energy, notes }, sameOwne
       [body.mood, body.energy].some(value => value != null && (![1, 2, 3, 4, 5].includes(value)))) {
     throw new Error("Check the mood and date");
   }
-  let id;
-  if (!attempt.pending) {
+  return withPendingLock(async () => {
+    if (pendingCount(user_id) === null || getPending().some(entry => entry?.entityType === "DailyCheckins" &&
+        entry.data?.user_id === user_id && entry.data.date === date)) {
+      throw new Error("Check the pending check-in before saving");
+    }
     await verifyOwner(user_id, sameOwner);
-    const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id, date }, "-updated_at", 1), 5000, "Mood");
+    const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id, date }, "-updated_at", 2), 5000, "Mood");
     verifyRows(rows, user_id, date);
     if (rows.length > 1) throw new Error("Could not check existing entries");
-    id = rows[0]?.id;
-  }
-  return saveRow(attempt, sameOwner, "DailyCheckins", "Mood", body, id);
+    const id = rows[0]?.id;
+    if (attempt.pending?.id && attempt.pending.id !== id) throw new Error("The check-in has changed");
+    return saveRow(attempt, sameOwner, "DailyCheckins", "Mood", body, id);
+  });
 }
 
 export async function writeSymptom(user_id, date, { symptoms = [], severity = 3, notes = "" }, sameOwner = active, attempt = {}) {
@@ -200,36 +205,50 @@ export async function writePlan(user_id, date, entry, sameOwner = active, attemp
 // UserProfile.last_period_start_date — the single anchor every phase calc reads. So a
 // logged period immediately re-tints the calendar and updates phase everywhere.
 export async function writePeriod(user_id, date, { type = "PeriodStart", flow = "medium" }, sameOwner = active, attempt = {}) {
-  if (!validDay(date) || date > todayISO() || !["PeriodStart", "PeriodEnd", "Spotting"].includes(type)) {
-    throw new Error("Check the period date and type");
-  }
-  checkDraft(attempt, user_id, { date, type, flow });
-  const stampISO = nowISO();
-  const payload = { user_id, date, type, created_at: stampISO, updated_at: stampISO };
-  if (type !== "Spotting" && flow) payload.flow_level = flow;
-  if (!attempt.event) {
-    attempt.event = await saveRow(attempt, sameOwner, "CycleEvents", "Period", payload);
-  }
-  const event = attempt.event;
-  if (type !== "PeriodStart") return event;
+  return withPendingLock(async () => {
+    if (!validDay(date) || date > todayISO() || !["PeriodStart", "PeriodEnd", "Spotting"].includes(type)) {
+      throw new Error("Check the period date and type");
+    }
+    checkDraft(attempt, user_id, { date, type, flow });
+    const stampISO = nowISO();
+    const payload = { user_id, date, type, created_at: stampISO, updated_at: stampISO };
+    if (type !== "Spotting" && flow) payload.flow_level = flow;
+    if (!attempt.event) {
+      await verifyOwner(user_id, sameOwner);
+      const rows = await withTimeout(base44.entities.CycleEvents.filter({ user_id, date, type }, "-created_date", 2), 5000, "Period");
+      verifyRows(rows, user_id, date);
+      if (rows.length > 1 || rows.some(row => row.type !== type ||
+        (payload.flow_level && row.flow_level !== payload.flow_level))) {
+        throw new Error("Check the existing period entry");
+      }
+      if (rows.length && !attempt.pending) {
+        await verifyOwner(user_id, sameOwner);
+        attempt.event = rows[0];
+      } else {
+        attempt.event = await saveRow(attempt, sameOwner, "CycleEvents", "Period", payload);
+      }
+    }
+    const event = attempt.event;
+    if (type !== "PeriodStart") return event;
 
-  // Backfilling history must never replace the latest confirmed anchor.
-  await verifyOwner(user_id, sameOwner);
-  const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id }), 5000, "Cycle anchor");
-  verifyRows(profiles, user_id);
-  const profile = pickProfile(profiles);
-  if (!profile || (attempt.profileId && attempt.profileId !== profile.id)) {
-    throw new Error("Period saved, but cycle anchor could not be found");
-  }
-  const current = profile.last_period_start_date;
-  if (current && !validDay(current)) throw new Error("Check the current cycle anchor");
-  if (current && current >= date) {
+    // Backfilling history must never replace the latest confirmed anchor.
     await verifyOwner(user_id, sameOwner);
-    return { ...event, anchorUpdated: current === date };
-  }
-  attempt.profileId = profile.id;
-  await saveRow(attempt, sameOwner, "UserProfile", "Cycle anchor", { user_id, last_period_start_date: date }, profile.id);
-  return { ...event, anchorUpdated: true };
+    const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id }), 5000, "Cycle anchor");
+    verifyRows(profiles, user_id);
+    const profile = pickProfile(profiles);
+    if (!profile || (attempt.profileId && attempt.profileId !== profile.id)) {
+      throw new Error("Period saved, but cycle anchor could not be found");
+    }
+    const current = profile.last_period_start_date;
+    if (current && !validDay(current)) throw new Error("Check the current cycle anchor");
+    if (current && current >= date) {
+      await verifyOwner(user_id, sameOwner);
+      return { ...event, anchorUpdated: current === date };
+    }
+    attempt.profileId = profile.id;
+    await saveRow(attempt, sameOwner, "UserProfile", "Cycle anchor", { user_id, last_period_start_date: date }, profile.id);
+    return { ...event, anchorUpdated: true };
+  });
 }
 
 export async function loadProfile(user_id) {
