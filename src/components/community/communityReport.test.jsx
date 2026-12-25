@@ -67,7 +67,7 @@ beforeEach(() => {
 
 it.each([
   { ok: false }, { reported: false }, { confirmed: false }, { confirmed: 1 },
-  { target_id: "other" }, { target_id: undefined }, { error: "Failed" },
+  { target_id: "other" }, { target_id: undefined }, { error: "Failed" }, { success: false },
 ])("rejects an incomplete or contradictory receipt %o", async override => {
   await expect(submitReport(user, "post", "target", async () => ({ ...receipt, ...override }))).rejects.toThrow();
 });
@@ -82,7 +82,8 @@ it("shares an in-flight report, verifies the owner again and permits a retry", a
   finish(receipt);
   await expect(first).rejects.toThrow("Account changed");
   await expect(second).rejects.toThrow("Account changed");
-  await expect(submitReport(user, "post", "target", async () => receipt)).resolves.toEqual(receipt);
+  await expect(submitReport(user, "post", "target", send)).resolves.toEqual(receipt);
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a timed-out request shared while the original network call is still pending", async () => {
@@ -97,6 +98,34 @@ it("keeps a timed-out request shared while the original network call is still pe
     expect(send).toHaveBeenCalledTimes(1);
     finish(receipt);
     await expect(retry).resolves.toEqual(receipt);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reuses a late receipt only for the same account, report type and target", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish;
+    const send = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const timeout = expect(submitReport(user, "post", "target", send)).rejects.toThrow("Report timed out");
+    await vi.advanceTimersByTimeAsync(18000);
+    await timeout;
+    finish(receipt);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const other = { id: "other" };
+    api.me.mockResolvedValue(other);
+    const submitOther = vi.fn(async () => receipt);
+    await expect(submitReport(other, "post", "target", submitOther)).resolves.toEqual(receipt);
+    expect(submitOther).toHaveBeenCalledTimes(1);
+    await expect(submitReport(user, "post", "target", send)).rejects.toThrow("Account changed");
+
+    api.me.mockResolvedValue(user);
+    await expect(submitReport(user, "comment", "target", submitOther)).resolves.toEqual(receipt);
+    expect(submitOther).toHaveBeenCalledTimes(2);
+    await expect(submitReport(user, "post", "target", send)).resolves.toEqual(receipt);
+    expect(send).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }
