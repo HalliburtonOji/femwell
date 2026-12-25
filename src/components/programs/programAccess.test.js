@@ -112,6 +112,42 @@ describe("confirmed programme membership", () => {
     expect(api.update).not.toHaveBeenCalled();
   });
 
+  it("rejects partial records and failed receipts even when readback contains a matching row", async () => {
+    api.filter.mockResolvedValueOnce([{ ...row, partial: true }]);
+    await expect(readProgramRows("UserPrograms", query)).rejects.toThrow();
+    api.filter.mockResolvedValueOnce(Object.assign([], { truncated: true }));
+    await expect(readProgramRows("UserPrograms", query)).rejects.toThrow();
+    api.create.mockImplementationOnce(async payload => {
+      records.push({ ...payload, id: row.id });
+      return { ...records[0], ok: false };
+    });
+    await expect(saveProgramme(userId, program, null, start)).rejects.toThrow();
+    await expect(saveProgramme(userId, program, null, start)).resolves.toEqual(row);
+    expect(api.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a delayed enrolment in the queue through a timeout and retries without duplication", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve;
+      api.create.mockImplementationOnce(payload => new Promise(done => {
+        resolve = () => {
+          records.push({ ...payload, id: row.id });
+          done(records[0]);
+        };
+      }));
+      const first = expect(saveProgramme(userId, program, null, start)).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(18000);
+      await first;
+      const retry = saveProgramme(userId, program, null, start);
+      resolve();
+      await expect(retry).resolves.toEqual(row);
+      expect(api.create).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["wrong account", [{ ...row, user_id: "other" }]],
     ["wrong programme", [{ ...row, program_id: "other" }]],

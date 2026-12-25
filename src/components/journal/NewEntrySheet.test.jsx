@@ -53,6 +53,40 @@ it("confirms the original local day when retrying after midnight", async () => {
   }
 });
 
+it("reconciles a revised draft against the original uncertain save without duplicating it", async () => {
+  const pending = { current: null };
+  let saved;
+  mock.create.mockImplementation(async payload => {
+    saved = { ...payload, id: "one" };
+    return saved;
+  });
+  mock.filter.mockResolvedValueOnce([]);
+  await expect(createEntry("owner", { text: "First line" }, pending)).rejects.toThrow("Save not confirmed");
+  mock.filter.mockImplementation(async () => [saved]);
+  mock.update.mockImplementation(async (id, patch) => {
+    saved = { ...saved, ...patch };
+    return saved;
+  });
+  await expect(createEntry("owner", { text: "Revised line" }, pending)).resolves.toMatchObject({
+    id: "one", text: "Revised line",
+  });
+  expect(mock.create).toHaveBeenCalledTimes(1);
+  expect(mock.update).toHaveBeenCalledWith("one", { text: "Revised line" });
+});
+
+it("keeps an uncertain draft pending when its readback is marked partial", async () => {
+  const pending = { current: null };
+  mock.create.mockImplementation(async payload => {
+    const row = { ...payload, id: "one" };
+    mock.filter.mockResolvedValue([{ ...row, partial: true }]);
+    return row;
+  });
+  await expect(createEntry("owner", { text: "First line" }, pending)).rejects.toThrow("Entry unavailable");
+  await expect(createEntry("owner", { text: "Revised line" }, pending)).rejects.toThrow("Entry unavailable");
+  expect(mock.create).toHaveBeenCalledTimes(1);
+  expect(mock.update).not.toHaveBeenCalled();
+});
+
 it("keeps the edit’s original day, creation time, source, thread and pin", async () => {
   const { onSaved, onClose } = mount({ editEntry: existing });
   const sheet = screen.getByRole("dialog", { name: "Edit journal entry" });

@@ -209,6 +209,60 @@ describe("Health and GP drafts", () => {
     expect(api.entities.DailyCheckins.filter).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes only this account’s confirmed replay sources", async () => {
+    render(show());
+    await ready();
+    await screen.findByText("No drinks logged this week yet.");
+    const symptom = { id: "saved", user_id: "first", date: format(new Date(), "yyyy-MM-dd"), symptom_type: "headache" };
+    api.entities.SymptomLogs.filter.mockResolvedValue([symptom]);
+    window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId: "second", entities: ["SymptomLogs"] },
+    }));
+    window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId: "first", entities: ["SymptomLogs"] },
+    }));
+    expect(await screen.findByText("×1")).toBeVisible();
+    expect(api.entities.SymptomLogs.filter).toHaveBeenCalledTimes(2);
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledOnce();
+    expect(api.entities.DailyCheckins.filter).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks ownership and replaces stale data when a tab returns", async () => {
+    const day = format(new Date(), "yyyy-MM-dd");
+    api.entities.HabitLogs.filter.mockResolvedValueOnce([
+      { user_id: "first", date: day, habit_type: "Read", completed: true },
+      { user_id: "first", date: day, habit_type: "Stretch", completed: false },
+    ]);
+    render(show());
+    expect(await screen.findByText("Read")).toBeVisible();
+    expect(screen.queryByText("Stretch")).toBeNull();
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(await screen.findByText(/No active streaks/)).toBeVisible();
+    expect(screen.queryByText("Read")).toBeNull();
+    expect(api.entities.HabitLogs.filter).toHaveBeenCalledTimes(2);
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it("retains the draft when a newer note arrives before the profile update", async () => {
+    render(show());
+    await ready();
+    const other = { ...profile("first"), health_notes: [note] };
+    api.entities.UserProfile.filter.mockResolvedValueOnce([profile("first")]).mockResolvedValue([other]);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Cycle & Life Stage" }));
+    fireEvent.click(screen.getAllByRole("button", { name: /read more/i })[0]);
+    const paragraph = document.querySelector('[id^="letter-section-"] p');
+    fireEvent.touchStart(paragraph, { touches: [{ clientX: 60 }] });
+    expect(await screen.findByText(/couldn’t confirm your note/)).toBeVisible();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem("health_notes_draft:first"))).toHaveLength(1);
+    const list = openList();
+    api.entities.UserProfile.update.mockImplementationOnce(async (_, patch) => Object.assign(other, patch));
+    fireEvent.click(list.getByRole("button", { name: "Retry note" }));
+    expect(await list.findByText("Your saved notes")).toBeVisible();
+    expect(other.health_notes).toHaveLength(2);
+    expect(other.health_notes[0]).toEqual(note);
+  });
+
   it("retains an unconfirmed health note in the owner’s tab until the profile readback succeeds", async () => {
     api.entities.UserProfile.update.mockResolvedValue(profile("first"));
     const view = render(show());

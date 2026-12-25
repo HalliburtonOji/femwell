@@ -48,6 +48,8 @@ import { getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalys
 import { withTimeout } from "@/utils/safeEntity";
 import { generateMeal, generationError, mealScope, mealSlots } from "@/components/nutrition/mealGeneration";
 import { requireAiConsent } from "@/utils/aiConsent";
+import { loggerReceipt, readWater, readManualDay, syncWater } from "../manualLogger";
+import { WaterNotice } from "../WaterNotice";
 import {
   changeKitchenRow, conflictsWithChoices, createKitchenRow, readKitchenRows,
   removeKitchenRow, saveShopping, validateMenu, verifyNutritionOwner,
@@ -460,9 +462,22 @@ function JessGlanceSwipe({ accent, glancePanel, jessPanel }) {
 // jump/action. Now the shared brand QuickRow (was an identical local copy — see brand/QuickRow). ──
 const V2QuickRow = QuickRow;
 
+// A lost response can outlive a route change. Keep only the active owner's
+// current day in memory and never put meal names or health data in storage.
+let pendingKitchen;
+function kitchenAttempts(owner, day) {
+  if (pendingKitchen?.owner !== owner || pendingKitchen.day !== day) {
+    pendingKitchen = { owner, day, meals: new Map(), water: new Map() };
+  }
+  return pendingKitchen;
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 export default function NutritionV2Shell({ tab, navigationKey, onClosePlanLink }) {
   const { user, isAuthenticated } = useAuth();
+  useEffect(() => {
+    if (!isAuthenticated || pendingKitchen?.owner !== user?.id) pendingKitchen = undefined;
+  }, [isAuthenticated, user?.id]);
   if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your kitchen.</p>;
   return <NutritionKitchen key={user.id} owner={user.id} tab={tab} navigationKey={navigationKey}
     onClosePlanLink={onClosePlanLink} />;
@@ -709,8 +724,8 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   const carbsTarget = carbsFromEnergy(calorieTarget);
   const fatTarget = fatFromEnergy(calorieTarget);
   const hydrationTarget = nutritionProfile?.hydration_target_ml || 2000;
-  const glassesTarget = Math.round(hydrationTarget / WATER_GLASS_ML);
-  const glasses = Math.round((summary.hydrationMl || 0) / WATER_GLASS_ML);
+  const glassesTarget = hydrationTarget / WATER_GLASS_ML;
+  const glasses = summary.hydrationMl / WATER_GLASS_ML;
   const kcalLeft = Math.max(0, calorieTarget - summary.kcal);
 
   const macroSums = useMemo(() => {
@@ -728,9 +743,8 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     requests.current[name] = request;
     try {
       const rows = await withTimeout(query(() => requests.current[name] === request), 6500, name);
-      if (!Array.isArray(rows) || rows.partial || rows.failed || rows.error || rows.ok === false ||
-          rows.success === false || rows.some(row => !row?.id || row.error || row.partial || row.failed ||
-            row.ok === false || row.success === false) || new Set(rows.map(row => row.id)).size !== rows.length) {
+      if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !row?.id || !loggerReceipt(row)) ||
+          new Set(rows.map(row => row.id)).size !== rows.length) {
         throw new Error("Couldn’t load " + name);
       }
       if (requests.current[name] !== request) return;
@@ -758,8 +772,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
       // Page a busy week rather than presenting a partial prior day as complete.
       for (let page = 0; page < 8; page++) {
         const result = await base44.entities.MealLog.filter(query, "-logged_at", 250, rows.length);
-        if (!current() || !Array.isArray(result) || result.length > 250 ||
-            result.error || result.failed || result.partial || result.success === false || result.ok === false) {
+        if (!current() || !Array.isArray(result) || result.length > 250 || !loggerReceipt(result)) {
           throw new Error("Incomplete week");
         }
         for (const row of result) {
@@ -767,7 +780,10 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
           ids.add(row.id);
           rows.push(row);
         }
-        if (result.length < 250) return rows;
+        if (result.length < 250) {
+          await verifyNutritionOwner(u.id);
+          return rows;
+        }
       }
       throw new Error("Incomplete week");
     }, rows => {
@@ -790,9 +806,12 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
 
   const loadWater = useCallback(u => {
     const key = todayKey();
-    return read("water", () => base44.entities.HydrationLog.filter({ user_id: u.id, day_key: key }), rows => {
-      const hydrationMl = rows.filter(row => row.user_id === u.id && row.day_key === key)
-        .reduce((sum, row) => sum + (Number(row.amount_ml) || 0), 0);
+    let hydrationMl;
+    return read("water", async () => {
+      const { water, total } = await readWater(u.id, key);
+      hydrationMl = total;
+      return water;
+    }, () => {
       setSummary(s => ({ ...s, hydrationMl }));
     });
   }, [read]);
@@ -896,6 +915,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   useEffect(() => {
     let alive = true;
     let unsubHydration;
+    let unsubDrinks;
     let unsubMeals;
     (async () => {
       try {
@@ -911,7 +931,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
         loadData(u, ["shopping", "recipes", "insights", "pantry"]);
         const refresh = new Set();
         const queueRefresh = name => {
-          if (!alive || refresh.has(name)) return;
+          if (!alive || refresh.has(name) || actions.current.has(name)) return;
           refresh.add(name);
           queueMicrotask(() => {
             refresh.delete(name);
@@ -921,6 +941,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
           });
         };
         try { unsubHydration = base44.entities.HydrationLog.subscribe(() => queueRefresh("water")); } catch { /* manual refresh available */ }
+        try { unsubDrinks = base44.entities.DrinkLog.subscribe(() => queueRefresh("water")); } catch { /* manual refresh available */ }
         try { unsubMeals = base44.entities.MealLog.subscribe(() => queueRefresh("meals")); } catch { /* manual refresh available */ }
       } catch {
         if (alive) setUser(null);
@@ -932,6 +953,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
       alive = false;
       requests.current = {};
       unsubHydration?.();
+      unsubDrinks?.();
       unsubMeals?.();
     };
   }, [attempt, owner, hydratePreferences, loadData, loadMeals, loadRecents, loadWater]);
@@ -962,26 +984,43 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     }
   }
 
-  async function logMeals(meals, message) {
+  async function logMeals(meals, message, source) {
     const day_key = todayKey();
-    const receipts = [];
+    const pending = kitchenAttempts(owner, day_key).meals;
+    const key = JSON.stringify([day_key, source || meals]);
+    let batch = pending.get(key);
+    if (!batch) {
+      const start = Date.now();
+      batch = meals.map((meal, index) => {
+        const stamp = new Date(start + index).toISOString();
+        return { values: { ...meal, day_key, logged_at: stamp, created_at: stamp }, attempt: {} };
+      });
+      pending.set(key, batch);
+    }
+    const active = () => mounted.current && todayKey() === day_key;
     try {
-      for (const meal of meals) {
-        if (!mounted.current) return;
-        const saved = await createKitchenRow(base44.entities.MealLog, owner,
-          { ...meal, day_key, logged_at: nowISO() },
-          row => row.day_key === day_key && row.raw_text === meal.raw_text && row.meal_type === meal.meal_type);
-        receipts.push(saved.id);
+      for (const entry of batch) {
+        if (!active()) throw new Error("Day changed");
+        if (entry.saved) continue;
+        const { values } = entry;
+        entry.saved = await createKitchenRow(base44.entities.MealLog, owner, values,
+          row => row.day_key === day_key && row.raw_text === values.raw_text &&
+            row.meal_type === values.meal_type && row.method === values.method &&
+            row.created_at === values.created_at, entry.attempt, active);
       }
     } finally {
-      if (mounted.current) {
+      if (active()) {
         const rows = await loadMeals(user);
         loadRecents(user);
-        if (!rows || !receipts.every(id => rows.some(row => row.id === id && row.user_id === owner))) {
+        if (!rows || !batch.every(entry => entry.saved && rows.some(row =>
+          row.id === entry.saved.id && row.user_id === owner && row.day_key === day_key &&
+          row.raw_text === entry.values.raw_text && row.meal_type === entry.values.meal_type))) {
           throw new Error("Couldn’t refresh meals");
         }
       }
     }
+    if (!active()) throw new Error("Day changed");
+    pending.delete(key);
     return message;
   }
 
@@ -1012,16 +1051,24 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   }
 
   function addWater(ml) {
-    if (!ml) return;
+    if (!Number.isFinite(ml) || ml <= 0) return;
     return runWrite("water", async () => {
       const day_key = todayKey();
+      const pending = kitchenAttempts(owner, day_key).water;
+      const key = JSON.stringify([day_key, ml]);
+      const attempt = pending.get(key) || {};
+      pending.set(key, attempt);
+      const stamp = nowISO();
       const saved = await createKitchenRow(base44.entities.HydrationLog, owner,
-        { day_key, amount_ml: ml, logged_at: nowISO(), source: "manual" },
-        row => row.day_key === day_key && row.amount_ml === ml);
+        { day_key, amount_ml: ml, logged_at: stamp, created_at: stamp, source: "manual" },
+        row => row.day_key === day_key && row.amount_ml === ml, attempt,
+        () => mounted.current && todayKey() === day_key);
       const rows = await loadWater(user);
       if (!rows?.some(row => row.id === saved.id && row.user_id === owner && row.amount_ml === ml)) {
         throw new Error("Water not confirmed");
       }
+      pending.delete(key);
+      syncWater(owner, day_key, saved);
       return `+${ml} ml water`;
     }, "Couldn’t confirm the water. Check your log before trying again.");
   }
@@ -1356,14 +1403,21 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
 
   function logYesterday() {
     return runWrite("meals", async () => {
-      const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      const rows = await readKitchenRows(base44.entities.MealLog, owner, { day_key: format(yesterday, "yyyy-MM-dd") });
-      const meals = rows.filter(row => row.raw_text).map(row => ({
-        meal_type: row.meal_type || "lunch", method: "text", raw_text: row.raw_text, ai_analysis: row.ai_analysis,
-      }));
-      if (!meals.length) return "Nothing logged yesterday to copy";
-      return logMeals(meals, "Yesterday’s meals copied");
+      const day = todayKey();
+      const key = JSON.stringify([day, "yesterday"]);
+      let meals = [];
+      if (!kitchenAttempts(owner, day).meals.has(key)) {
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        const rows = await readManualDay(owner, format(yesterday, "yyyy-MM-dd"), "MealLog");
+        await verifyNutritionOwner(owner);
+        if (!mounted.current || todayKey() !== day) throw new Error("Day changed");
+        meals = rows.filter(row => row.raw_text).map(row => ({
+          meal_type: row.meal_type || "lunch", method: "text", raw_text: row.raw_text, ai_analysis: row.ai_analysis,
+        }));
+        if (!meals.length) return "Nothing logged yesterday to copy";
+      }
+      return logMeals(meals, "Yesterday’s meals copied", "yesterday");
     }, "Couldn’t confirm every meal. Check today’s log before trying again.");
   }
 
@@ -1447,6 +1501,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
           <button disabled={retrying} onClick={retry}>{retrying ? "Checking…" : "Try again"}</button>
         </div>}
         {localError && <p role="status">This device couldn’t keep your choices for next time.</p>}
+        <WaterNotice ownerId={owner} day={todayKey()} />
         {profileError && <div role="status">
           We couldn’t confirm the change to your nutrition profile.
           <button disabled={busy} onClick={() => saveNutPref({})}>Try saving preferences again</button>
@@ -1824,9 +1879,10 @@ function WaterLens({ glasses, target, onAdd }) {
         <span style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 600, color: T.ink }}>Hydration</span>
         <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: cwOf("sky").petal }}>{glasses} / {target} glasses</span>
       </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>{Array.from({ length: target }, (_, i) => (
-        <span key={i} style={{ width: 18, height: 24, borderRadius: "3px 3px 7px 7px", border: `1px solid ${cwOf("sky").petal}`, background: i < glasses ? cwOf("sky").petal : "transparent" }} />
-      ))}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>{Array.from({ length: Math.min(40, Math.ceil(target)) }, (_, i) => {
+        const fill = Math.min(100, Math.max(0, (glasses - i) * 100));
+        return <span key={i} style={{ width: 18, height: 24, borderRadius: "3px 3px 7px 7px", border: `1px solid ${cwOf("sky").petal}`, background: `linear-gradient(to top, ${cwOf("sky").petal} ${fill}%, transparent ${fill}%)` }} />;
+      })}</div>
       <div style={{ display: "flex", gap: 8 }}>
         <button onClick={() => onAdd(250)} className="fw-elite-press" style={waterPill}><Droplet size={14} /> +250 ml</button>
         <button onClick={() => onAdd(500)} className="fw-elite-press" style={waterPill}><Droplet size={14} /> +500 ml</button>

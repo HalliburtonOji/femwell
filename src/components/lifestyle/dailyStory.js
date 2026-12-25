@@ -50,7 +50,8 @@ export async function loadStoryChapters(seriesKey) {
 export async function fetchStoryChapters(seriesKey) {
   const where = seriesKey ? { series_key: seriesKey, is_active: true } : { is_active: true };
   const rows = await withTimeout(base44.entities.DailyStory.filter(where, "day_number", 400), 6000, "Daily story");
-  if (!Array.isArray(rows)) throw new Error("Chapters unavailable");
+  const incomplete = value => value?.error || value?.failed || value?.partial || value?.ok === false || value?.success === false;
+  if (!Array.isArray(rows) || incomplete(rows) || rows.some(incomplete)) throw new Error("Chapters unavailable");
   const chapters = rows.filter(row => row?.id && row.is_active !== false &&
     !row.user_id && !row.owner_id && !row.private && !row.is_private &&
     !(Array.isArray(row.tags) && row.tags.some(tag => typeof tag === "string" && tag.startsWith("user:"))) &&

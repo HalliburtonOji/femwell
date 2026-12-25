@@ -1,18 +1,23 @@
 import { useMemo } from "react";
-import { format, subDays } from "date-fns";
+import { format, subDays, parseISO } from "date-fns";
+import { habitNameOf, habitCompletedOf } from "../planner/cycle/habitLogNormalise";
+import { habitDate } from "@/utils/habitStreaks";
 
-export default function HabitStreakCalendar({ habitLogs, habitName }) {
+export default function HabitStreakCalendar({ habitLogs, habitName, selectedDate }) {
   const today = new Date();
 
   const completedDates = useMemo(() => {
     const set = new Set();
     habitLogs
-      .filter((l) => (l.habit_type === habitName || l.habit_name === habitName) && l.completed)
-      .forEach((l) => set.add(l.date));
+      .filter((l) => habitNameOf(l) === habitName && habitCompletedOf(l))
+      .forEach((l) => set.add(habitDate(l)));
     return set;
   }, [habitLogs, habitName]);
 
-  const days = useMemo(() => Array.from({ length: 35 }, (_, i) => subDays(today, 34 - i)), []);
+  const days = useMemo(() => {
+    const end = selectedDate ? parseISO(selectedDate) : new Date();
+    return Array.from({ length: 35 }, (_, i) => subDays(end, 34 - i));
+  }, [selectedDate]);
 
   const weeks = useMemo(() => {
     const result = [];
@@ -20,7 +25,7 @@ export default function HabitStreakCalendar({ habitLogs, habitName }) {
     return result;
   }, [days]);
 
-  const dayLabels = ["S", "M", "T", "W", "T", "F", "S"];
+  const dayLabels = days.slice(0, 7).map(d => format(d, "EEEEE"));
   const isCompleted = (d) => completedDates.has(format(d, "yyyy-MM-dd"));
   const isFuture = (d) => d > today;
   const isToday = (d) => format(d, "yyyy-MM-dd") === format(today, "yyyy-MM-dd");
@@ -39,7 +44,7 @@ export default function HabitStreakCalendar({ habitLogs, habitName }) {
             const future = isFuture(d);
             const todayFlag = isToday(d);
             return (
-              <div key={di} title={format(d, "MMM d")}
+              <div key={di} title={format(d, "d MMMM yyyy") + (done ? " completed" : " no completion logged")}
                 className="w-full aspect-square rounded-md flex items-center justify-center text-[9px] font-medium transition-all"
                 style={{
                   backgroundColor: future ? "var(--ivory)" : done ? "var(--rose-dust)" : todayFlag ? "var(--rose-dust-subtle)" : "var(--ivory-dark)",
@@ -59,7 +64,7 @@ export default function HabitStreakCalendar({ habitLogs, habitName }) {
         </div>
         <div className="flex items-center gap-1">
           <div className="w-3 h-3 rounded" style={{ backgroundColor: "var(--ivory-dark)" }} />
-          <span className="text-[10px]" style={{ color: "var(--mauve)" }}>Missed</span>
+          <span className="text-[10px]" style={{ color: "var(--mauve)" }}>No completion logged</span>
         </div>
       </div>
     </div>

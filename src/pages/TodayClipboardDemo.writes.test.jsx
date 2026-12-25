@@ -55,6 +55,44 @@ beforeEach(() => {
   });
 });
 
+it("does not mark a flagged habit finished or tend the garden until an exact retry", async () => {
+  await show();
+  const habit = screen.getByRole("button", { name: "A gentle 20-minute walk" });
+  fixture.create.mockImplementationOnce(async (entity, data) => {
+    const row = { id: "attempt", ...data };
+    fixture.rows[entity] = [row];
+    return { ...row, failed: true };
+  });
+  fireEvent.click(habit);
+  await screen.findByRole("alert");
+  expect(habit).toHaveAttribute("aria-pressed", "false");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  fireEvent.click(habit);
+  await waitFor(() => expect(habit).toHaveAttribute("aria-pressed", "true"));
+  expect(fixture.create).toHaveBeenCalledOnce();
+  expect(fixture.garden).toHaveBeenCalledOnce();
+});
+
+it("keeps the note and never tends the garden after a partial readback", async () => {
+  await show();
+  const field = screen.getByPlaceholderText("A line is plenty…");
+  fireEvent.change(field, { target: { value: "A private draft" } });
+  const read = fixture.filter.getMockImplementation();
+  fixture.filter.mockImplementation(async (...args) => {
+    const rows = await read(...args);
+    if (args[0] === "JournalEntries" && args[1].id) return Object.assign(rows, { partial: true });
+    return rows;
+  });
+  click("Keep it");
+  await screen.findByRole("alert");
+  expect(field).toHaveValue("A private draft");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  fixture.filter.mockImplementation(read);
+  click("Keep it");
+  await screen.findByText("Kept. Your companion felt that.");
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+});
+
 it("retains the journal draft after failure and only tends the garden on a confirmed retry", async () => {
   await show();
   const field = screen.getByPlaceholderText("A line is plenty…");

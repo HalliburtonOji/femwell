@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { settingsAccount } from "@/components/profile/profileData";
+import { quickDay, readQuickCheckin, saveQuickCheckin } from "@/components/today/quickCheckin";
+import { loggerReceipt } from "@/utils/pendingQueue";
 import { readDaySchedule, scheduleTime } from "@/components/planner-elite/plannerDay";
 import { withTimeout } from "@/utils/safeEntity";
 import { useCycleDay } from "@/hooks/useCycleDay";
@@ -26,10 +28,6 @@ const PHASE_LINE = {
   unknown: "Whatever kind of day this is, it belongs to you.",
 };
 const emptyValues = () => ({ mood: null, energy: null, sleep_hours: null });
-const localDate = () => {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
 const greeting = () => {
   const hour = new Date().getHours();
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
@@ -39,11 +37,8 @@ const valuesFromRow = (row) => ({
   energy: row?.energy == null && row?.energy_level == null ? null : Number(row.energy ?? row.energy_level),
   sleep_hours: row?.sleep_hours == null ? null : Number(row.sleep_hours),
 });
-const sameValues = (row, wanted, fields = Object.keys(wanted)) => fields.every((field) =>
-  wanted[field] == null || valuesFromRow(row)[field] === wanted[field]
-);
-const payloadFor = (uid, date, values, fields) => {
-  const payload = { user_id: uid, date };
+const payloadFor = (values, fields) => {
+  const payload = {};
   if (fields.includes("mood") && values.mood != null) {
     payload.mood = values.mood;
     payload.mood_score = values.mood;
@@ -58,7 +53,7 @@ const payloadFor = (uid, date, values, fields) => {
 
 export default function MorningBriefSheet({ user, profile, onDismiss }) {
   const uid = user?.id;
-  const date = localDate();
+  const date = quickDay();
   const cycle = useCycleDay(profile);
   const phase = cycle?.phase || "unknown";
   const cycleDay = cycle?.cycleDay || cycle?.dayInCycle || cycle?.day || null;
@@ -93,27 +88,17 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
     };
   }, []);
 
-  async function readOwned() {
-    const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id: uid, date }, "-updated_date", 2), 5000, "Today");
-    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !row?.id || row.user_id !== uid ||
-        row.date !== date || row.error || row.ok === false || row.success === false)) throw new Error("Check-in unavailable");
-    await settingsAccount(uid);
-    return rows[0] || null;
-  }
-
-  async function loadCheckin({ initial = false } = {}) {
+  async function loadCheckin() {
     const generation = generationRef.current;
     setCheckinState("loading");
     try {
-      const row = await readOwned();
+      const row = await readQuickCheckin(uid, date);
       if (generation !== generationRef.current) return false;
       rowRef.current = row;
       blockedRef.current = false;
-      if (initial) {
-        const loaded = valuesFromRow(row);
-        desiredRef.current = loaded;
-        setValues(loaded);
-      }
+      const loaded = valuesFromRow(row);
+      desiredRef.current = loaded;
+      setValues(loaded);
       setCheckinState("ready");
       return true;
     } catch {
@@ -133,7 +118,7 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
     queueRef.current = Promise.resolve();
     blockedRef.current = false;
     setValues(emptyValues());
-    if (uid) loadCheckin({ initial: true });
+    if (uid) loadCheckin();
     else setCheckinState("error");
     return () => { generationRef.current += 1; };
   }, [uid, date]);
@@ -150,8 +135,11 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
         readDaySchedule(uid, date, active),
         withTimeout(base44.entities.MealLog.filter({ user_id: uid, day_key: date }, "-created_date", 100), 5000, "Meals"),
       ]);
-      if (!Array.isArray(meals) || meals.length >= 100 || meals.some(row => !row?.id || row.user_id !== uid ||
-          row.day_key !== date || row.error || row.ok === false || row.success === false)) throw new Error("Meals unavailable");
+      if (!Array.isArray(meals) || !loggerReceipt(meals) || meals.length >= 100 ||
+          new Set(meals.map(row => row?.id)).size !== meals.length || meals.some(row =>
+            !row?.id || row.user_id !== uid || row.day_key !== date || !loggerReceipt(row))) {
+        throw new Error("Meals unavailable");
+      }
       await settingsAccount(uid);
       if (!active()) return;
       const order = { breakfast: 0, lunch: 1, dinner: 2, snack: 3 };
@@ -182,32 +170,10 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
       const fields = Object.keys(dirtyRef.current);
       if (!fields.length) return;
       try {
-        // The prop and current session must still refer to the same owner.
-        await settingsAccount(uid);
-        if (generation !== generationRef.current) throw new Error("owner_changed");
-        let row = rowRef.current;
-        const payload = payloadFor(uid, date, wanted, fields);
-        try {
-          const write = row?.id
-            ? base44.entities.DailyCheckins.update(row.id, payload)
-            : base44.entities.DailyCheckins.create(payload);
-          row = await withTimeout(write, 6000, "Check-in");
-        } catch {
-          // A timed-out create may have committed. Reconcile; never blindly create twice.
-          row = await readOwned();
-          if (!row || !sameValues(row, wanted, fields)) throw new Error("unconfirmed_write");
-        }
-        if (generation !== generationRef.current) return;
-        if (!row?.id || row.user_id !== uid || row.date !== date || row.error || row.ok === false || row.success === false || !sameValues(row, wanted, fields)) {
-          row = await readOwned();
-        }
-        if (!row?.id || row.user_id !== uid || row.date !== date || row.error || row.ok === false || row.success === false || !sameValues(row, wanted, fields)) {
-          throw new Error("unconfirmed_write");
-        }
-        // A session can change while a request is in flight, even without a prop rerender.
-        await settingsAccount(uid);
-        if (generation !== generationRef.current) throw new Error("owner_changed");
-        rowRef.current = { ...rowRef.current, ...row };
+        const active = () => generation === generationRef.current;
+        const row = await saveQuickCheckin({ owner: uid, date, active }, rowRef.current, payloadFor(wanted, fields));
+        if (!active()) return;
+        rowRef.current = row;
         fields.forEach((field) => {
           if (desiredRef.current[field] === wanted[field]) delete dirtyRef.current[field];
         });
@@ -227,14 +193,10 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
     setValues({ ...desiredRef.current });
     queueWrite();
   }
-  async function retryCheckin() {
-    const loaded = await loadCheckin();
-    if (!loaded) return;
-    Object.keys(dirtyRef.current).forEach((field) => {
-      if (valuesFromRow(rowRef.current)[field] === desiredRef.current[field]) delete dirtyRef.current[field];
-    });
-    if (Object.keys(dirtyRef.current).length) queueWrite();
-    else setCheckinState(Object.values(desiredRef.current).some((value) => value != null) ? "saved" : "ready");
+  function retryCheckin() {
+    if (!Object.keys(dirtyRef.current).length) return loadCheckin();
+    blockedRef.current = false;
+    queueWrite();
   }
   function dismiss() {
     if (dialogRef.current?.open) dialogRef.current.close();

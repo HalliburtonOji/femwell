@@ -40,9 +40,23 @@ function ListenCard({ eyebrow, title, accent = "sage", children, style, classNam
 
 export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, presentation, calmLayout = false, editorialPreview = false, directPlayer = false }) {
   const player = usePodcastPlayer({ live: false });
-  // Keep only the catalogue titles in a closed disclosure. Once opened, keep
-  // the actual controls mounted so collapsing Browse preserves their state.
+  // The global player owns audio. Keep only a playing video or an open
+  // transcript mounted in a collapsed list; other rows need just their titles.
   const [browsed, setBrowsed] = React.useState(false);
+  const [retained, setRetained] = React.useState(() => new Set());
+  const toggleBrowse = (open, disclosure) => {
+    if (!open) {
+      const live = new Set();
+      for (const row of disclosure.querySelectorAll("[data-browse-item]")) {
+        const audio = row.querySelector("audio");
+        if (row.querySelector('iframe,video,[aria-expanded="true"]') || (audio && !audio.paused)) {
+          live.add(row.dataset.browseItem);
+        }
+      }
+      setRetained(live);
+    }
+    setBrowsed(open);
+  };
   const current = presentation ? player?.currentEpisode : null;
   const active = current && !knownUnplayableAudio(current) && (audioCards.find(card=>card.id===current.id) || (current.audio_url ? {
     id:current.id,type:"audio",title:current.title,audioSrc:current.audio_url,duration:current.duration_seconds,
@@ -111,11 +125,12 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
         </div> : <CalmFindRow item={alternate} onOpen={alternateSourceAction ? () => alternateSourceAction.onClick() : onOpen} onDetails={alternateSourceAction ? onOpen : undefined} label={alternateSourceAction ? "Watch at source" : alternate.type === "video" ? "Details" : "Listen"} context={alternate.type === "video" && !alternate.duration ? "Creator video" : durOf(alternate)}/>}
       </div>}
       <CalmMore enabled={moreCount > 0} title={`Browse all listens & watches · ${moreCount}`}
-        onReveal={browsed ? undefined : () => setBrowsed(true)}>
-        {browsed ? <>
-          {moreAudio.map(renderAudio)}
-          {moreWatches.map(renderWatch)}
-        </> : [...moreAudio, ...moreWatches].map(item => <span key={item.id}>{item.title}</span>)}
+        onReveal={browsed ? undefined : () => setBrowsed(true)} onToggle={toggleBrowse}>
+        {[...moreAudio, ...moreWatches].map(item => browsed || retained.has(String(item.id))
+          ? <div key={item.id} data-browse-item={item.id}>
+            {item.type === "video" ? renderWatch(item) : renderAudio(item)}
+          </div>
+          : <span key={item.id}>{item.title}</span>)}
       </CalmMore>
     </ListenCard>;
   }

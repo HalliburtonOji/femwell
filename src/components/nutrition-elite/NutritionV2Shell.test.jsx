@@ -18,6 +18,8 @@ const api = vi.hoisted(() => {
   entities.MealLog = { filter: vi.fn(), subscribe: vi.fn(), create: vi.fn(), delete: vi.fn() };
   entities.NutritionProfile = { filter: vi.fn(), create: vi.fn(), update: vi.fn() };
   entities.HydrationLog = { filter: vi.fn(), create: vi.fn(), subscribe: vi.fn() };
+  entities.DrinkLog = { filter: vi.fn(), subscribe: vi.fn() };
+  entities.DailyCheckins = { filter: vi.fn(), create: vi.fn(), update: vi.fn() };
   return { auth: { me: vi.fn() }, entities, functions: { invoke: vi.fn() }, account: { id: "owner" } };
 });
 vi.mock("@/api/base44Client", () => ({ base44: api }));
@@ -46,6 +48,13 @@ beforeEach(() => {
   api.entities.NutritionProfile.filter.mockResolvedValue([]);
   api.entities.MealLog.filter.mockResolvedValue([meal, { ...meal, user_id: "other", id: "foreign" }]);
   api.entities.HydrationLog.filter.mockResolvedValue([]);
+  api.entities.DrinkLog.filter.mockResolvedValue([]);
+  api.entities.DailyCheckins.filter.mockResolvedValue([]);
+  api.entities.DailyCheckins.create.mockImplementation(async values => {
+    const row = { ...values, id: "day" };
+    api.entities.DailyCheckins.filter.mockResolvedValue([row]);
+    return row;
+  });
   api.entities.HydrationLog.create.mockImplementation(async values => ({ ...values, id: "glass" }));
   for (const name of ["MealPlans", "ShoppingList", "PantryItem", "MealTemplates", "JournalEntries"]) {
     api.entities[name].filter.mockResolvedValue([]);
@@ -222,6 +231,58 @@ describe("Nutrition, opened kitchen", () => {
     expect(api.entities.MealLog.filter).toHaveBeenCalledTimes(3);
     expect(api.entities.HydrationLog.filter).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/rising energy/)).toBeNull();
+  });
+
+  it("includes only owned hydrating drinks and refreshes partial glasses without rounding", async () => {
+    const base = { user_id: "owner", day_key: today, amount_ml: 240 };
+    api.entities.DrinkLog.filter.mockResolvedValue([
+      { ...base, id: "tea", drink_type: "tea" },
+      { ...base, id: "legacy", drink_type: "water", amount_ml: 100 },
+      { ...base, id: "other", drink_type: "alcohol" },
+    ]);
+    render(<NutritionV2Shell />);
+    expect(await screen.findByText("1.36 of 8 glasses today")).toBeVisible();
+    api.entities.DrinkLog.filter.mockResolvedValue([{ ...base, id: "tea", drink_type: "tea" }]);
+    const notify = api.entities.DrinkLog.subscribe.mock.calls.at(-1)[0];
+    await act(async () => { notify(); notify(); });
+    expect(await screen.findByText("0.96 of 8 glasses today")).toBeVisible();
+    expect(api.entities.DrinkLog.filter).toHaveBeenCalledTimes(2);
+  });
+
+  it("resumes a partial copy without replaying the first meal or rereading yesterday", async () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const previous = [
+      { ...meal, id: "one", day_key: format(yesterday, "yyyy-MM-dd") },
+      { ...meal, id: "two", day_key: format(yesterday, "yyyy-MM-dd"), raw_text: "Soup", meal_type: "lunch" },
+    ];
+    const saved = [];
+    const log = api.entities.MealLog;
+    log.filter.mockImplementation(async query => {
+      if (query.id) return saved.filter(row => row.id === query.id);
+      if (query.created_at) return saved.filter(row => row.created_at === query.created_at);
+      if (typeof query.day_key === "string") return previous;
+      return [meal, ...saved];
+    });
+    log.create.mockImplementation(async data => {
+      const row = { ...data, id: "copy-" + saved.length };
+      saved.push(row);
+      if (saved.length === 2) throw new Error("Lost response");
+      return row;
+    });
+    const first = render(<NutritionV2Shell />);
+    const [copy] = await screen.findAllByRole("button", { name: "Same as yesterday" });
+    fireEvent.click(copy);
+    await screen.findByText(/Couldn’t confirm every meal/);
+    first.unmount();
+    render(<NutritionV2Shell />);
+    const [retry] = await screen.findAllByRole("button", { name: "Same as yesterday" });
+    fireEvent.click(retry);
+    await screen.findByText("Yesterday’s meals copied");
+    expect(log.create).toHaveBeenCalledTimes(2);
+    expect(log.filter.mock.calls.filter(([query]) => typeof query.day_key === "string")).toHaveLength(1);
+    expect(JSON.stringify(localStorage)).not.toContain("Soup");
+    expect(JSON.stringify(sessionStorage)).not.toContain("Soup");
   });
 
   it("refreshes only hydration after a glass and returns the meal dialog to its opener", async () => {

@@ -1,10 +1,11 @@
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
 import { recipeByTitle, shoppingCategoryFor } from "@/data/recipeLibrary";
+import { loggerReceipt } from "../manualLogger";
 
 export async function verifyNutritionOwner(owner) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 5000, "Account");
-  if (!owner || account?.id !== owner) throw new Error("Account changed");
+  if (!owner || account?.id !== owner || !loggerReceipt(account)) throw new Error("Account changed");
   return account;
 }
 
@@ -13,8 +14,8 @@ function matches(row, fields) {
 }
 
 function validReceipt(row, owner, id) {
-  return row?.id && (!id || row.id === id) && row.user_id === owner &&
-    !row.error && row.ok !== false && row.success !== false;
+  return typeof row?.id === "string" && !!row.id.trim() && (!id || row.id === id) &&
+    row.user_id === owner && loggerReceipt(row);
 }
 
 // Never use a broad result as permission to change an item. Scope by owner and
@@ -22,16 +23,44 @@ function validReceipt(row, owner, id) {
 export async function readKitchenRows(entity, owner, scope) {
   const query = { ...scope, user_id: owner };
   const rows = await withTimeout(entity.filter(query), 6000, "Kitchen");
-  if (!Array.isArray(rows) || rows.some(row => !validReceipt(row, owner) || !matches(row, query)) ||
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || (scope.id && rows.length > 1) ||
+      rows.some(row => !validReceipt(row, owner) || !matches(row, query)) ||
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Unexpected kitchen records");
   await verifyNutritionOwner(owner);
   return rows;
 }
 
-export async function createKitchenRow(entity, owner, values, expected) {
+export async function createKitchenRow(entity, owner, values, expected, attempt, active = () => true) {
   await verifyNutritionOwner(owner);
-  const receipt = await withTimeout(entity.create({ ...values, user_id: owner }), 8000, "Save");
-  if (!validReceipt(receipt, owner)) throw new Error("Unconfirmed save");
+  if (!active()) throw new Error("Kitchen closed");
+  if (attempt?.data) {
+    if (attempt.data.user_id !== owner || attempt.busy) throw new Error("Unconfirmed save");
+    const scope = attempt.id ? { id: attempt.id } : { created_at: attempt.data.created_at };
+    const rows = await readKitchenRows(entity, owner, scope);
+    if (!active() || rows.length > 1 || (rows.length && !expected(rows[0]))) throw new Error("Unconfirmed save");
+    if (rows.length) return rows[0];
+    if (attempt.id || !attempt.rejected) throw new Error("Unconfirmed save");
+  }
+  const data = attempt?.data || { ...values, user_id: owner };
+  if (attempt) {
+    attempt.data = data;
+    attempt.busy = true;
+    attempt.rejected = false;
+  }
+  const request = Promise.resolve().then(() => {
+    if (!active()) throw new Error("Kitchen closed");
+    return entity.create(data);
+  }).then(row => {
+    if (attempt && row?.id) attempt.id = row.id;
+    return row;
+  }, error => {
+    if (attempt) attempt.rejected = true;
+    throw error;
+  }).finally(() => {
+    if (attempt) attempt.busy = false;
+  });
+  const receipt = await withTimeout(request, 8000, "Save");
+  if (!validReceipt(receipt, owner) || !active()) throw new Error("Unconfirmed save");
   const [saved] = await readKitchenRows(entity, owner, { id: receipt.id });
   if (!saved || !expected(saved)) throw new Error("Unconfirmed save");
   return saved;
@@ -51,7 +80,7 @@ export async function removeKitchenRow(entity, owner, scope) {
   const [current] = await readKitchenRows(entity, owner, scope);
   if (!current) throw new Error("Record unavailable");
   const removed = await withTimeout(entity.delete(current.id), 6000, "Remove");
-  if (removed?.error || removed?.success === false || removed?.ok === false) throw new Error("Remove failed");
+  if (removed === false || (removed && !loggerReceipt(removed))) throw new Error("Remove failed");
   if ((await readKitchenRows(entity, owner, scope)).length) throw new Error("Unconfirmed removal");
 }
 
@@ -103,7 +132,7 @@ export async function saveShopping(owner, week, ingredients, planId = "", replac
     }
     await verifyNutritionOwner(owner);
     const receipt = await withTimeout(entity.delete(item.id), 6000, "Remove");
-    if (receipt?.success === false || receipt?.error || receipt?.ok === false) throw new Error("Remove failed");
+    if (receipt === false || (receipt && !loggerReceipt(receipt))) throw new Error("Remove failed");
   }
   const final = await readKitchenRows(entity, owner, scope);
   const names = keys(final);

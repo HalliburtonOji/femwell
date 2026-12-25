@@ -1,7 +1,8 @@
 import React from 'react';
 import {beforeEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,within} from '@testing-library/react';
-import {MemoryRouter,useLocation} from 'react-router-dom';
+import {MemoryRouter,useLocation,useNavigate} from 'react-router-dom';
+import { authoredJoyId } from './finishLifestyle';
 import Lifestyle from '@/pages/LifestyleElite';
 const api=vi.hoisted(()=>({rows:vi.fn(),empty:vi.fn()}));
 vi.mock('@/api/base44Client',()=>({base44:{auth:{me:async()=>({id:'owner'})},functions:{invoke:async()=>({data:{items:[]}})},entities:new Proxy({},{get:(_,name)=>({filter:name==='LifestyleItems' ? api.rows : api.empty,subscribe:()=>()=>{}})})}}));
@@ -18,3 +19,21 @@ describe('read navigation within the existing app document',()=>{
     expect(screen.getByLabelText('Actual destination')).toHaveTextContent('/Lifestyle?section=read');
   });
 });
+
+it('opens each exact planned joy on the same mounted route, including a repeated visit', async () => {
+  const first = 'Ten minutes outside, no phone';
+  const second = 'Dance to one song in the kitchen';
+  const url = title => '/Lifestyle?section=good&joy=' + authoredJoyId('try', title);
+  function Arrival() {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate(url(second))}>Next joy</button><Lifestyle /></>;
+  }
+  render(<MemoryRouter initialEntries={[url(first)]}><Arrival /></MemoryRouter>);
+  const initial = await screen.findByRole('dialog', { name: first }, { timeout: 12000 });
+  fireEvent.click(within(initial).getByRole('button', { name: 'Close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next joy' }));
+  const following = await screen.findByRole('dialog', { name: second });
+  fireEvent.click(within(following).getByRole('button', { name: 'Close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next joy' }));
+  expect(await screen.findByRole('dialog', { name: second })).toBeVisible();
+}, 18000);

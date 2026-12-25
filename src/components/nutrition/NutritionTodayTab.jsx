@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { settingsAccount } from "@/components/profile/profileData";
+import { checkOwner, hydratingDrinks, loggerReceipt, readManualDay, saveManualLog, syncWater } from "@/components/manualLogger";
+import { WaterNotice } from "@/components/WaterNotice";
 import MealEstimate from "./MealEstimate";
 import { base44 } from "@/api/base44Client";
 import { motion, AnimatePresence } from "framer-motion";
@@ -13,7 +14,6 @@ import WeeklyCaloriesChart from "./WeeklyCaloriesChart";
 import { readAiAnalysis, getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { dayNutrition } from "@/utils/foodModel";
 import { logAppEvent } from "@/utils/appEvents";
-import { runNutritionMigrationsIfNeeded } from "@/utils/nutritionMigrations";
 import { withTimeout } from "@/utils/safeEntity";
 
 
@@ -175,9 +175,36 @@ function InsightFeedback({ insight, onFeedback }) {
   );
 }
 
-export default function NutritionTodayTab({ user, profile, nutritionProfile, dayKey, checkin }) {
+export default function NutritionTodayTab(props) {
+  if (!props.user?.id || !/^\d{4}-\d{2}-\d{2}$/.test(props.dayKey || "") ||
+      !Number.isFinite(Date.parse(props.dayKey + "T12:00:00"))) return <p role="status">Open a day to log your meals and drinks.</p>;
+  return <NutritionDay key={JSON.stringify([props.user?.id, props.dayKey])} {...props} />;
+}
+
+async function readRows(entity, scope, sort, limit) {
+  const rows = await withTimeout(base44.entities[entity].filter(scope, sort, limit), 6000, entity);
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !loggerReceipt(row) || !row.id ||
+      Object.entries(scope).some(([key, value]) => row[key] !== value)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Unverified nutrition data");
+  return rows;
+}
+
+function NutritionDay({ user, profile, nutritionProfile, dayKey, checkin, onChanged }) {
   const analysisRequest = useRef(0);
-  useLayoutEffect(() => () => { analysisRequest.current++; }, [user?.id, dayKey]);
+  const mounted = useRef(false);
+  const writing = useRef(false);
+  const removals = useRef(new Set());
+  const [attempt, setAttempt] = useState(0);
+  const [failures, setFailures] = useState([]);
+  const [saveError, setSaveError] = useState("");
+  const [savingWater, setSavingWater] = useState(false);
+  const active = () => mounted.current;
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; analysisRequest.current++; };
+  }, []);
+  const currentCheckin = checkin?.user_id === user?.id && checkin?.date === dayKey && loggerReceipt(checkin) ? checkin : null;
+  const selectedDay = dayKey === format(new Date(), "yyyy-MM-dd") ? "Today" : format(new Date(dayKey + "T12:00:00"), "d MMM yyyy");
   const [meals, setMeals]                   = useState([]);
   const [hydrationLogs, setHydrationLogs]   = useState([]);
   const [templates, setTemplates]           = useState([]);
@@ -199,6 +226,25 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   const [drinkLogs, setDrinkLogs] = useState([]);
   const [loggingDrink, setLoggingDrink] = useState(false);
   const [drinkModal, setDrinkModal] = useState(null);
+  const drinkOpener = useRef(null);
+  const drinkClose = useRef(null);
+  const mealField = useRef(null);
+  const dialogActive = !!drinkModal;
+  useLayoutEffect(() => {
+    if (!dialogActive) return;
+    drinkClose.current?.focus({ preventScroll: true });
+    const key = event => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!writing.current) setDrinkModal(null);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      if (drinkOpener.current?.isConnected) drinkOpener.current.focus({ preventScroll: true });
+    };
+  }, [dialogActive]);
   const [showFoodLookup, setShowFoodLookup] = useState(false);
   const [showCustomDrink, setShowCustomDrink] = useState(false);
   const [weeklyMealLogs, setWeeklyMealLogs] = useState([]);
@@ -206,142 +252,142 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   const [customDrinkMl, setCustomDrinkMl] = useState(250);
   const [customDrinkCals, setCustomDrinkCals] = useState(0);
 
-  const logCustomDrink = async () => {
-    if (!customDrinkName.trim()) return;
+  const saveDrink = async (type, ml, calories) => {
+    if (writing.current || !Number.isFinite(ml) || ml <= 0 || !Number.isFinite(calories) || calories < 0) return false;
+    writing.current = true;
+    setSaveError("");
+    const water = type === "water";
     setLoggingDrink(true);
+    setSavingWater(water);
     try {
-      const newLog = await withTimeout(base44.entities.DrinkLog.create({
-        user_id: user.id, day_key: dayKey,
-        drink_type: customDrinkName.trim(),
-        amount_ml: Number(customDrinkMl) || 250,
-        calories: Number(customDrinkCals) || 0,
-        logged_at: new Date().toISOString(),
-      }), 6000, "save");
-      setDrinkLogs(prev => [...prev, newLog]);
-      setCustomDrinkName(""); setCustomDrinkMl(250); setCustomDrinkCals(0);
-      setShowCustomDrink(false);
-    } catch (e) {
-      console.error(e);
-      toast.error("Couldn't save — try again");
+      const log = await saveManualLog(user.id, water ? "HydrationLog" : "DrinkLog", {
+        day_key: dayKey, amount_ml: ml, ...(water ? { source: "manual" } : { drink_type: type, calories }),
+      }, active, { readback: true });
+      if (!active()) return false;
+      const update = previous => [log, ...previous.filter(row => row.id !== log.id)];
+      if (water) setHydrationLogs(update);
+      else setDrinkLogs(update);
+      if (hydratingDrinks.has(type) && currentCheckin?.id) syncWater(user.id, dayKey, log);
+      onChanged?.();
+      return true;
+    } catch {
+      if (active()) setSaveError("We couldn’t confirm this drink. Try again.");
+      return false;
+    } finally {
+      writing.current = false;
+      if (active()) {
+        setSavingWater(false);
+        setLoggingDrink(false);
+      }
     }
-    setLoggingDrink(false);
   };
 
-  const hydrationTargetMl = nutritionProfile?.hydration_target_ml || 2000;
-  const totalHydration    = hydrationLogs.reduce((sum, l) => sum + (l.amount_ml || 0), 0);
-  const hydrationPct      = Math.min(100, Math.round((totalHydration / hydrationTargetMl) * 100));
+  const validDrink = Number.isFinite(Number(customDrinkMl)) && Number(customDrinkMl) > 0 &&
+    Number.isFinite(Number(customDrinkCals)) && Number(customDrinkCals) >= 0;
+  const logCustomDrink = async () => {
+    if (!customDrinkName.trim() || !validDrink) return;
+    if (!await saveDrink("other", Number(customDrinkMl), Number(customDrinkCals))) return;
+    setCustomDrinkName(""); setCustomDrinkMl(250); setCustomDrinkCals(0);
+    setShowCustomDrink(false);
+  };
 
-  // depend on user.id too — the sheet can mount before auth resolves; without this the
-  // fetch would run once with no user (or never re-run when user arrives) and the sheet
-  // would sit empty while the hub card shows the real meals.
-  useEffect(() => { loadData(); }, [dayKey, user?.id]);
+  const hydrationTargetMl = nutritionProfile?.user_id === user?.id && Number.isFinite(nutritionProfile.hydration_target_ml) &&
+    nutritionProfile.hydration_target_ml > 0 ? nutritionProfile.hydration_target_ml : 2000;
+  const totalHydration = [...hydrationLogs, ...drinkLogs.filter(row => hydratingDrinks.has(row.drink_type))]
+    .reduce((total, row) => total + row.amount_ml, 0);
+  const hydrationPct = Math.min(100, Math.round((totalHydration / hydrationTargetMl) * 100));
 
-  const loadData = async () => {
-    if (!user?.id || !dayKey) { setLoading(false); return; }
+  useEffect(() => {
+    let cancelled = false;
+    const owner = user?.id;
+    if (!owner || !dayKey) { setLoading(false); return; }
     setLoading(true);
-    // GUARD EACH read independently (.catch -> []). Previously an unguarded sibling reject
-    // (e.g. NutritionInsight) rejected the whole Promise.all, so setMeals never ran and the
-    // sheet showed 0 meals / 0 kcal even though MealLog had data — the card-vs-sheet split.
-    const [mealLogs, hydration, userTmpl, systemTmpl, ins] = await Promise.all([
-      base44.entities.MealLog.filter({ user_id: user.id, day_key: dayKey }).catch(() => []),
-      base44.entities.HydrationLog.filter({ user_id: user.id, day_key: dayKey }).catch(() => []),
-      base44.entities.MealTemplates.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.MealTemplates.filter({ user_id: "system" }).catch(() => []),
-      base44.entities.NutritionInsight.filter({ user_id: user.id, day_key: dayKey }).catch(() => []),
-    ]);
-    setMeals(mealLogs.filter(Boolean));
-    setHydrationLogs(hydration.filter(Boolean));
-    setTemplates([...userTmpl, ...systemTmpl].filter(Boolean));
-    setInsights(ins.filter(Boolean));
-    const drinkData = await base44.entities.DrinkLog.filter({ user_id: user.id, day_key: dayKey }).catch(() => []);
-    setDrinkLogs(drinkData.filter(Boolean));
-    // Load weekly meals for chart (last 7 days)
-    base44.entities.MealLog.filter({ user_id: user.id }, "-day_key", 200).then(all => {
-      const cutoff = format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd");
-      setWeeklyMealLogs(all.filter(m => m.day_key >= cutoff));
-    }).catch(() => {});
-    setLoading(false);
-  };
+    const load = async () => {
+      try {
+        await checkOwner(owner);
+        if (cancelled) return;
+        const daily = { user_id: owner, day_key: dayKey };
+        const sources = [
+          ["meals", readManualDay(owner, dayKey, "MealLog"), setMeals],
+          ["water", readManualDay(owner, dayKey, "HydrationLog"), setHydrationLogs],
+          ["drinks", readManualDay(owner, dayKey, "DrinkLog"), setDrinkLogs],
+          ["insights", readRows("NutritionInsight", daily), setInsights],
+          ["routines", Promise.all([
+            readRows("MealTemplates", { user_id: owner }), readRows("MealTemplates", { user_id: "system" }),
+          ]), rows => setTemplates(rows.flat())],
+          ["week", readRows("MealLog", { user_id: owner }, "-day_key", 200), rows => {
+            const cutoff = format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd");
+            setWeeklyMealLogs(rows.filter(meal => meal.day_key >= cutoff));
+          }],
+        ];
+        const results = await Promise.allSettled(sources.map(([, request]) => request));
+        await checkOwner(owner);
+        if (cancelled) return;
+        const failed = [];
+        results.forEach((result, index) => {
+          const [name, , apply] = sources[index];
+          if (result.status !== "fulfilled" ||
+              (["water", "drinks"].includes(name) && result.value.some(row => !Number.isFinite(row.amount_ml) || row.amount_ml <= 0))) {
+            failed.push(name);
+            return;
+          }
+          apply(result.value);
+        });
+        setFailures(failed);
+      } catch {
+        if (!cancelled) setFailures(["account"]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [dayKey, user?.id, attempt]);
 
-  const openDrinkModal = (typeId) => {
+  const openDrinkModal = (typeId, opener) => {
     const info = DRINK_TYPES.find(d => d.id === typeId);
+    drinkOpener.current = opener;
+    setSaveError("");
     setDrinkModal({ typeId, label: info?.label || typeId, customName: "", size: "medium" });
   };
 
   const confirmDrink = async () => {
     if (!drinkModal) return;
-    setLoggingDrink(true);
-    try {
-      const sizeInfo = DRINK_SIZES.find(s => s.id === drinkModal.size) || DRINK_SIZES[1];
-      const multiplier = drinkModal.size === "small" ? 0.6 : drinkModal.size === "large" ? 1.6 : 1.0;
-      const scaledCals = Math.round((DRINK_CALS[drinkModal.typeId] || 0) * multiplier);
-      const newLog = await withTimeout(base44.entities.DrinkLog.create({
-        user_id: user.id, day_key: dayKey,
-        drink_type: drinkModal.typeId,
-        amount_ml: sizeInfo.ml,
-        calories: scaledCals,
-        logged_at: new Date().toISOString(),
-      }), 6000, "save");
-      setDrinkLogs(prev => [...prev, newLog]);
-      if (["water","tea","coffee","juice","smoothie","milk"].includes(drinkModal.typeId)) {
-        const newMl = [...drinkLogs, newLog].reduce((s, l) => s + (l.amount_ml || 0), 0);
-        if (checkin?.id) withTimeout(base44.entities.DailyCheckins.update(checkin.id, { hydration_glasses: Math.round(newMl / 250) }), 6000, "save").catch(() => {});
-      }
-      setDrinkModal(null);
-    } catch (e) { console.error(e); toast.error("Couldn't save — try again"); }
-    setLoggingDrink(false);
+    const size = DRINK_SIZES.find(option => option.id === drinkModal.size) || DRINK_SIZES[1];
+    const calories = Math.round((DRINK_CALS[drinkModal.typeId] || 0) * size.ml / 250);
+    if (await saveDrink(drinkModal.typeId, size.ml, calories)) setDrinkModal(null);
   };
 
   const logMeal = async (text, typeOverride, method = "text") => {
     const trimmed = text.trim();
-    if (!trimmed || !user?.id || logging) return;
+    if (!trimmed || !user?.id || writing.current) return;
     const generation = ++analysisRequest.current;
-    const active = () => generation === analysisRequest.current;
+    const current = () => active() && generation === analysisRequest.current;
+    writing.current = true;
     setLogging(true);
-    setShowQuickCheck(false);
-    setLastAnalysis(null);
-
-    // Meal type: explicit param > user toggle > time-of-day inference.
-    const resolvedMealType = typeOverride
-      || (userToggledMealType ? mealType : inferMealTypeFromTime());
-
-    const isShortInput = trimmed.length <= 8;
-
-    let log;
+    setSaveError("");
+    const resolvedMealType = typeOverride || (userToggledMealType ? mealType : inferMealTypeFromTime());
     try {
-      await settingsAccount(user.id);
-      if (!active()) return;
-      await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
-      await settingsAccount(user.id);
-      if (!active()) return;
-      log = await withTimeout(base44.entities.MealLog.create({
-        user_id: user.id, day_key: dayKey,
-        logged_at: new Date().toISOString(),
-        meal_type: resolvedMealType, method, raw_text: trimmed,
-        wellness_goal: selectedGoal || undefined,
-        portion_size: portionSize,
-      }), 6000, "save");
-      await settingsAccount(user.id);
-      if (!active()) return;
-      if (!log?.id || log.user_id !== user.id || log.day_key !== dayKey || log.raw_text !== trimmed ||
-        log.error || log.ok === false || log.success === false) throw new Error("Meal unconfirmed");
-    } catch (e) {
-      if (!active()) return;
-      console.error(e);
-      toast.error("Couldn't save — try again");
-      setLogging(false);
-      return;
+      const log = await saveManualLog(user.id, "MealLog", {
+        day_key: dayKey, meal_type: resolvedMealType, method, raw_text: trimmed,
+        ...(selectedGoal ? { wellness_goal: selectedGoal } : {}), portion_size: portionSize,
+      }, current, { readback: true });
+      if (!current()) return;
+      setMeals(previous => [...previous.filter(row => row.id !== log.id), log]);
+      setWeeklyMealLogs(previous => [log, ...previous.filter(row => row.id !== log.id)]);
+      setMealText("");
+      setShowQuickCheck(false);
+      setLastAnalysis(null);
+      setEstimateTarget(log.ai_analysis ? null : log);
+      onChanged?.();
+      toast.success("Meal logged");
+      if (trimmed.length <= 8) logAppEvent("nutrition_short_input", { len: trimmed.length, meal_log_id: log.id }, user.id);
+    } catch {
+      if (current()) setSaveError("We couldn’t confirm this meal. Your draft is still here. Try again.");
+    } finally {
+      writing.current = false;
+      if (current()) setLogging(false);
     }
-    setMeals((prev) => [...prev, log]);
-    setMealText("");
-    setLogging(false);
-    toast.success("Meal logged");
-
-    if (isShortInput) {
-      logAppEvent("nutrition_short_input", { len: trimmed.length, meal_log_id: log.id }, user.id);
-    }
-
-    setEstimateTarget(log.ai_analysis ? null : log);
   };
 
   const applyEstimate = ({ update, insight }) => {
@@ -353,16 +399,30 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   };
 
   const handleInsightFeedback = async (insight, feedback) => {
-    const prevFeedback = insight.user_feedback;
-    // Optimistic update, with rollback on failure.
-    setInsights((prev) => prev.map((i) => i.id === insight.id ? { ...i, user_feedback: feedback } : i));
+    if (writing.current) return;
+    writing.current = true;
+    setSaveError("");
     try {
-      await withTimeout(base44.entities.NutritionInsight.update(insight.id, { user_feedback: feedback }), 6000, "save");
-    } catch (e) {
-      console.error(e);
-      setInsights((prev) => prev.map((i) => i.id === insight.id ? { ...i, user_feedback: prevFeedback } : i));
-      toast.error("Couldn't save — try again");
-    }
+      await checkOwner(user.id);
+      if (!active()) return;
+      const scope = { user_id: user.id, day_key: dayKey, id: insight.id, meal_log_id: insight.meal_log_id };
+      const check = async () => {
+        const rows = await readRows("NutritionInsight", scope);
+        await checkOwner(user.id);
+        if (!active() || rows.length !== 1) throw new Error("Insight changed");
+        return rows[0];
+      };
+      const previous = await check();
+      if (previous.user_feedback !== feedback) {
+        const result = await withTimeout(base44.entities.NutritionInsight.update(insight.id, { user_feedback: feedback }));
+        if (!loggerReceipt(result) || result.id !== insight.id || result.user_id !== user.id) throw new Error("Feedback unconfirmed");
+      }
+      const saved = await check();
+      if (saved.user_feedback !== feedback) throw new Error("Feedback unconfirmed");
+      setInsights(previous => previous.map(row => row.id === saved.id ? saved : row));
+    } catch {
+      if (active()) setSaveError("We couldn’t confirm your feedback. Try again.");
+    } finally { writing.current = false; }
   };
 
   const repeatLast = () => {
@@ -375,45 +435,56 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   };
 
   const saveAsTemplate = async () => {
-    if (!mealText.trim()) return;
+    const title = mealText.trim();
+    if (!title || writing.current) return;
+    writing.current = true;
     setSavingTemplate(true);
+    setSaveError("");
     try {
-      await withTimeout(base44.entities.MealTemplates.create({ user_id: user.id, title: mealText.trim(), default_meal_type: mealType }), 6000, "save");
-      setTemplates(await base44.entities.MealTemplates.filter({ user_id: user.id }));
-    } catch (e) {
-      console.error(e);
-      toast.error("Couldn't save — try again");
+      const template = await saveManualLog(user.id, "MealTemplates", {
+        title, default_meal_type: mealType,
+      }, active, { readback: true });
+      if (active()) setTemplates(previous => [template, ...previous.filter(row => row.id !== template.id)]);
+    } catch {
+      if (active()) setSaveError("We couldn’t confirm this routine. Try again.");
+    } finally {
+      writing.current = false;
+      if (active()) setSavingTemplate(false);
     }
-    setSavingTemplate(false);
   };
 
-  const logWater = async (ml) => {
-    let log;
+  const deleteMeal = async id => {
+    const meal = meals.find(row => row.id === id);
+    if (!meal || writing.current) return;
+    writing.current = true;
+    setSaveError("");
     try {
-      log = await withTimeout(base44.entities.HydrationLog.create({ user_id: user.id, day_key: dayKey, amount_ml: ml, logged_at: new Date().toISOString() }), 6000, "save");
-    } catch (e) {
-      console.error(e);
-      toast.error("Couldn't save — try again");
-      return;
-    }
-    setHydrationLogs((prev) => [...prev, log]);
-    const totalGlasses = Math.round((totalHydration + ml) / 250);
-    if (checkin?.id) withTimeout(base44.entities.DailyCheckins.update(checkin.id, { hydration_glasses: totalGlasses }), 6000, "save").catch(() => {});
-  };
-
-  const deleteMeal = async (id) => {
-    if (estimateTarget?.id === id) setEstimateTarget(null);
-    // Optimistic removal, with rollback on failure.
-    const removed = meals.find((m) => m.id === id);
-    setMeals((prev) => prev.filter((m) => m.id !== id));
-    try {
-      await withTimeout(base44.entities.MealLog.delete(id), 6000, "delete");
+      const scope = { user_id: user.id, day_key: dayKey, id };
+      await checkOwner(user.id);
+      if (!active()) return;
+      const [current] = await readRows("MealLog", scope);
+      await checkOwner(user.id);
+      if (!active()) return;
+      if (current) {
+        if (current.raw_text !== meal.raw_text || current.meal_type !== meal.meal_type) throw new Error("Meal changed");
+        removals.current.add(id);
+        const result = await withTimeout(base44.entities.MealLog.delete(id), 6000, "Remove");
+        if (result != null && !loggerReceipt(result)) throw new Error("Removal unconfirmed");
+        await checkOwner(user.id);
+        if (!active()) return;
+        const rows = await readRows("MealLog", scope);
+        await checkOwner(user.id);
+        if (!active() || rows.length) throw new Error("Meal still present");
+      } else if (!removals.current.has(id)) throw new Error("Meal unavailable");
+      removals.current.delete(id);
+      setMeals(previous => previous.filter(row => row.id !== id));
+      setWeeklyMealLogs(previous => previous.filter(row => row.id !== id));
+      setEstimateTarget(previous => previous?.id === id ? null : previous);
+      onChanged?.();
       toast.success("Meal removed");
-    } catch (e) {
-      console.error(e);
-      if (removed) setMeals((prev) => [...prev, removed]);
-      toast.error("Couldn't remove — try again");
-    }
+    } catch {
+      if (active()) setSaveError("We couldn’t confirm the removal. Try again.");
+    } finally { writing.current = false; }
   };
 
   const mealsByType = MEAL_TYPES.reduce((acc, t) => {
@@ -438,7 +509,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
     return CYCLE_WELLNESS_TIPS.find(t => t.phase === phase) || null;
   })();
 
-  const calorieTarget = nutritionProfile?.calories_target || nutritionProfile?.calorie_target || 2000;
+  const calorieTarget = nutritionProfile?.user_id === user.id ? nutritionProfile.calories_target || nutritionProfile.calorie_target || 2000 : 2000;
   // THE FIX (card-vs-sheet split): read the SAME floor-aware source of truth as the hub
   // card — dayNutrition(meals, { floor: true }) — so a plainly-logged / re-logged meal
   // with no ai_analysis still moves energy + macros here, instead of reading 0. Per-meal
@@ -452,17 +523,30 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   const totalProtein = dayTotals.protein_g;
   const totalCarbs = dayTotals.carbs_g;
   const totalFat = dayTotals.fat_g;
-  const totalDrinkCalories = drinkLogs.reduce((sum, d) => sum + (d.calories || 0), 0);
+  const totalDrinkCalories = drinkLogs.reduce((sum, d) => sum + (Number(d.calories) || 0), 0);
   const grandTotalCalories = totalCalories + totalDrinkCalories;
   const caloriePct = Math.min(100, Math.round((grandTotalCalories / calorieTarget) * 100));
+  const unavailable = failures.some(name => ["meals", "water", "drinks"].includes(name));
+  const hydrationUnavailable = loading || failures.includes("water") || failures.includes("drinks");
+  const drinks = [...drinkLogs, ...hydrationLogs.map(row => ({ ...row, drink_type: row.drink_type || "water" }))];
+  if (failures.includes("account")) return <p role="alert">We couldn’t verify your account.{" "}
+    <button onClick={() => setAttempt(value => value + 1)} style={{ minHeight: 44 }}>Try again</button>
+  </p>;
 
   return (
     <div>
+    {failures.length > 0 && <p role="alert">We couldn’t check {failures.join(", ")}.{" "}
+      <button onClick={() => setAttempt(value => value + 1)} disabled={loading || writing.current} style={{ minHeight: 44 }}>Retry logs</button>
+    </p>}
+    {saveError && !drinkModal && <p role="alert" style={{ position: "sticky", top: 0, background: "var(--surface)", zIndex: 2, padding: 10 }}>{saveError}</p>}
+    <WaterNotice ownerId={user?.id} day={dayKey} />
     {/* Drink modal */}
     {drinkModal && (
       <>
-        <div onClick={() => setDrinkModal(null)} style={{ position: "fixed", inset: 0, zIndex: 60, backgroundColor: "rgba(42,32,53,0.45)", backdropFilter: "blur(6px)" }} />
-        <div className="fw-sheet-safe" style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 61, backgroundColor: "var(--surface)", borderRadius: "24px 24px 0 0", padding: "20px 20px 40px", maxWidth: 520, margin: "0 auto" }}>
+        <div onClick={() => { if (!loggingDrink) setDrinkModal(null); }} style={{ position: "fixed", inset: 0, zIndex: 60, backgroundColor: "rgba(42,32,53,0.45)", backdropFilter: "blur(6px)" }} />
+        <div role="dialog" aria-label={`Log ${drinkModal.label}`} aria-modal="true" className="fw-sheet-safe" style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 61, backgroundColor: "var(--surface)", borderRadius: "24px 24px 0 0", padding: "20px 20px 40px", maxHeight: "85dvh", overflowY: "auto", maxWidth: 520, margin: "0 auto" }}>
+          <button ref={drinkClose} aria-label="Close drink" disabled={loggingDrink} onClick={() => setDrinkModal(null)}
+            style={{ float: "right", minWidth: 44, minHeight: 44 }}><X size={18} /></button>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
             <div style={{ width: 32, height: 4, borderRadius: 9999, backgroundColor: "var(--border)" }} />
           </div>
@@ -470,6 +554,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           {CUSTOM_NAME_META[drinkModal.typeId] && (
             <div style={{ marginBottom: 16 }}>
               <p style={{ fontSize: 12, fontWeight: 600, color: "var(--mauve)", marginBottom: 6 }}>{CUSTOM_NAME_META[drinkModal.typeId].label}</p>
+              <p style={{ fontSize: 13 }}>Saved as {drinkModal.label}. Extra details stay on this form.</p>
               <input
                 type="text"
                 value={drinkModal.customName}
@@ -484,13 +569,14 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           <p style={{ fontSize: 12, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10 }}>Size</p>
           <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
             {DRINK_SIZES.map(sz => (
-              <button key={sz.id} onClick={() => setDrinkModal(prev => ({ ...prev, size: sz.id }))}
+              <button key={sz.id} disabled={loggingDrink} aria-pressed={drinkModal.size === sz.id} onClick={() => setDrinkModal(prev => ({ ...prev, size: sz.id }))}
                 style={{ flex: 1, padding: "10px 0", borderRadius: 14, cursor: "pointer", border: `1.5px solid ${drinkModal.size === sz.id ? "var(--plum)" : "var(--border)"}`, backgroundColor: drinkModal.size === sz.id ? "var(--plum)" : "var(--ivory)", color: drinkModal.size === sz.id ? "white" : "var(--mauve)", }}>
                 <p style={{ fontSize: 13, fontWeight: 600, margin: 0 }}>{sz.label}</p>
                 <p style={{ fontSize: 12, margin: 0, opacity: 0.7 }}>{sz.ml}ml</p>
               </button>
             ))}
           </div>
+          {saveError && <p role="alert">{saveError}</p>}
           <button onClick={confirmDrink} disabled={loggingDrink}
             style={{ width: "100%", height: 52, borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", cursor: "pointer", fontSize: 15, fontWeight: 600, opacity: loggingDrink ? 0.6 : 1 }}>
             {loggingDrink ? "Logging..." : "Log drink"}
@@ -502,9 +588,9 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
       <div className="space-y-4">
 
         {/* Calorie summary bar */}
-        <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 20, padding: 20, boxShadow: "var(--shadow-sm)" }}>
+        {!loading && !unavailable && <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 20, padding: 20, boxShadow: "var(--shadow-sm)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-            <p style={{ fontSize: 15, fontWeight: 600, color: "var(--plum)", }}>Today's nutrition</p>
+            <p style={{ fontSize: 15, fontWeight: 600, color: "var(--plum)", }}>{selectedDay === "Today" ? "Today’s nutrition" : `Nutrition for ${selectedDay}`}</p>
             <p style={{ fontSize: 13, color: "var(--mauve)", }}>
               {grandTotalCalories > 0 ? `${Math.max(0, calorieTarget - grandTotalCalories)} remaining of ${calorieTarget}` : `Target: ${calorieTarget} kcal`}
             </p>
@@ -525,10 +611,10 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
               </div>
             ))}
           </div>
-        </div>
+        </div>}
 
         {/* Weekly calories chart with phase tip */}
-        <WeeklyCaloriesChart allMealLogs={weeklyMealLogs} profile={profile} />
+        {!loading && !failures.includes("week") && <WeeklyCaloriesChart allMealLogs={weeklyMealLogs} profile={profile} />}
 
         {/* Cycle wellness context */}
         {cycleWellnessTip && (
@@ -541,13 +627,13 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
 
         {/* Daily Snapshot */}
         <div className="grid grid-cols-4 gap-2">
-          {loading ? [0,1,2,3].map(i => <SkeletonCard key={i} />) : (
+          {loading ? [0,1,2,3].map(i => <SkeletonCard key={i} />) : unavailable ? null : (
             <>
               {[
                 { label: "Hydration",  value: `${totalHydration}ml`,               sub: `${hydrationPct}%`,  color: "var(--sage-subtle)",        accent: "var(--sage)" },
                 { label: "Meals",      value: `${meals.length}`,                    sub: "logged",            color: "var(--rose-dust-subtle)",   accent: "var(--rose-dust)" },
                 { label: "Balance",    value: `${balancedScore}/5`,                 sub: "score",             color: "var(--mauve-subtle)",       accent: "var(--mauve)" },
-                { label: "Energy",     value: checkin?.energy ? `${checkin.energy}/10` : "—", sub: "check-in", color: "var(--ivory-dark)",      accent: "var(--plum)" },
+                { label: "Energy",     value: currentCheckin?.energy ? `${currentCheckin.energy}/10` : "—", sub: "check-in", color: "var(--ivory-dark)",      accent: "var(--plum)" },
               ].map((c) => (
                 <motion.div key={c.label} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
                   className="rounded-[20px] p-3" style={{ backgroundColor: c.color, border: "1px solid var(--border-subtle)" }}>
@@ -585,8 +671,9 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
             </button>
           </div>
           <textarea
+            ref={mealField}
             value={mealText}
-            disabled={logging}
+            disabled={logging || savingTemplate}
             onChange={(e) => setMealText(e.target.value)}
             placeholder="What did you eat? Describe naturally…"
             rows={2}
@@ -667,7 +754,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
 
           {/* Actions */}
           <div className="flex gap-2">
-            <button onClick={() => logMeal(mealText, mealType)} disabled={!mealText.trim() || logging}
+            <button onClick={() => logMeal(mealText)} disabled={!mealText.trim() || logging || loading || savingTemplate}
               className="flex-1 py-3 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all"
               style={{ backgroundColor: "var(--plum)", color: "white", opacity: (!mealText.trim() || logging) ? 0.5 : 1 }}>
               {logging ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
@@ -694,7 +781,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           {showTemplates && templates.length > 0 && (
             <div className="mt-3 rounded-2xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
               {templates.map((t) => (
-                <button key={t.id} onClick={() => { setMealText(t.title); setMealType(t.default_meal_type); setShowTemplates(false); }}
+                <button key={t.id} onClick={() => { setMealText(t.title); setMealType(t.default_meal_type || "lunch"); setUserToggledMealType(true); setShowTemplates(false); }}
                   className="w-full text-left px-4 py-3 text-sm transition-colors"
                   style={{ color: "var(--plum)", borderBottom: "1px solid var(--border-subtle)", }}
                   onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--ivory)"}
@@ -748,8 +835,8 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
                 return (
                   <button
                     key={d.id}
-                    onClick={() => openDrinkModal(d.id)}
-                    disabled={loggingDrink}
+                    onClick={event => openDrinkModal(d.id, event.currentTarget)}
+                    disabled={loading || loggingDrink}
                     style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "8px 14px", borderRadius: 9999, border: "1px solid var(--border)", backgroundColor: bg, cursor: "pointer", opacity: loggingDrink ? 0.5 : 1 }}
                   >
                     <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", }}>{d.label}</span>
@@ -768,6 +855,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           {showDrinks && showCustomDrink && (
             <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 12, border: "1px solid var(--border)", marginBottom: 14 }}>
               <p style={{ fontSize: 12, fontWeight: 600, color: "var(--mauve)", marginBottom: 8 }}>Custom drink</p>
+              <p style={{ fontSize: 13 }}>Saved as Other with the size and calories you enter. The name stays on this form.</p>
               <input value={customDrinkName} onChange={e => setCustomDrinkName(e.target.value)} placeholder="e.g. matcha latte"
                 style={{ width: "100%", padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box", marginBottom: 8 }}
                 onFocus={e => e.target.style.borderColor = "var(--rose-dust-light)"} onBlur={e => e.target.style.borderColor = "var(--border)"} />
@@ -783,28 +871,28 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
                     style={{ width: "100%", padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
                 </div>
               </div>
-              <button onClick={logCustomDrink} disabled={!customDrinkName.trim() || loggingDrink}
+              <button onClick={logCustomDrink} disabled={!customDrinkName.trim() || !validDrink || loggingDrink || loading}
                 style={{ width: "100%", padding: "9px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 12, fontWeight: 600, cursor: "pointer", opacity: !customDrinkName.trim() ? 0.5 : 1 }}>
                 {loggingDrink ? "Logging..." : "Log drink"}
               </button>
             </div>
           )}
-          {drinkLogs.length === 0 ? (
-            <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: showDrinks ? 0 : 10 }}>No drinks logged today.</p>
+          {hydrationUnavailable ? null : drinks.length === 0 ? (
+            <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: showDrinks ? 0 : 10 }}>No drinks logged {selectedDay === "Today" ? "today" : `on ${selectedDay}`}.</p>
           ) : (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: showDrinks ? 0 : 10 }}>
-              {drinkLogs.filter(Boolean).map((log, i) => {
+              {drinks.map((log, i) => {
                 const info = DRINK_TYPES.find((d) => d.id === log.drink_type);
                 return (
                   <span key={i} style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", backgroundColor: "var(--ivory-dark)", borderRadius: 9999, padding: "4px 10px", }}>
-                    {info?.label || log.drink_type}{log.calories > 0 ? ` · ${log.calories} kcal` : ""}
+                    {info?.label || (log.drink_type === "other" ? "Other" : log.drink_type)} · {log.amount_ml} ml{log.calories > 0 ? ` · ${log.calories} kcal` : ""}
                   </span>
                 );
               })}
             </div>
           )}
-          {totalDrinkCalories > 0 && (
-            <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: 8 }}>{totalDrinkCalories} kcal from drinks today</p>
+          {!hydrationUnavailable && totalDrinkCalories > 0 && (
+            <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: 8 }}>{totalDrinkCalories} kcal from drinks {selectedDay === "Today" ? "today" : `on ${selectedDay}`}</p>
           )}
         </div>
 
@@ -891,7 +979,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
                             </span>
                           )}
                         </div>
-                        <button onClick={() => deleteMeal(meal.id)} className="flex-shrink-0" style={{ color: "var(--border)" }}
+                        <button onClick={() => deleteMeal(meal.id)} aria-label={`Remove ${meal.raw_text || "meal"}`} className="flex-shrink-0" style={{ color: "var(--rose-dust)", minWidth: 44, minHeight: 44 }}
                           onMouseEnter={e => e.currentTarget.style.color = "var(--rose-dust)"}
                           onMouseLeave={e => e.currentTarget.style.color = "var(--border)"}>
                           <X className="w-4 h-4" />
@@ -919,7 +1007,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         {/* Log another meal FAB */}
         {!loading && meals.length > 0 && (
           <button
-            onClick={() => { document.querySelector('textarea')?.scrollIntoView({ behavior: 'smooth' }); document.querySelector('textarea')?.focus(); }}
+            onClick={() => { mealField.current?.scrollIntoView({ block: "center" }); mealField.current?.focus(); }}
             style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "12px 18px", borderRadius: 16, backgroundColor: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)", cursor: "pointer", }}
           >
             <Plus style={{ width: 16, height: 16, color: "var(--rose-dust)", flexShrink: 0 }} />
@@ -928,7 +1016,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         )}
 
         {/* Empty state */}
-        {!loading && meals.length === 0 && (
+        {!loading && !failures.includes("meals") && meals.length === 0 && (
           <div className="rounded-[24px] py-12 text-center" style={card}>
             <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4"
               style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}>
@@ -945,12 +1033,13 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
             <div>
               <p style={sLabel} className="mb-0.5">Hydration</p>
               <p className="text-sm font-semibold" style={{ color: "var(--plum)", }}>
-                {totalHydration}ml
+                {hydrationUnavailable ? "Unavailable" : `${totalHydration}ml`}
                 <span className="text-xs font-normal ml-1" style={{ color: "var(--mauve)" }}>/ {hydrationTargetMl}ml</span>
               </p>
             </div>
-            <span className="text-sm font-bold" style={{ color: hydrationPct >= 100 ? "var(--sage)" : "var(--mauve)" }}>{hydrationPct}%</span>
+            {!hydrationUnavailable && <span className="text-sm font-bold" style={{ color: hydrationPct >= 100 ? "var(--sage)" : "var(--mauve)" }}>{hydrationPct}%</span>}
           </div>
+          {!hydrationUnavailable && <>
           <div className="w-full h-2 rounded-full mb-4 overflow-hidden" style={{ backgroundColor: "var(--sage-subtle)" }}>
             <motion.div className="h-full rounded-full"
               initial={{ width: 0 }} animate={{ width: `${hydrationPct}%` }} transition={{ duration: 0.5 }}
@@ -958,22 +1047,24 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           </div>
           {/* Glass dots */}
           <div className="flex gap-1.5 mb-4 flex-wrap">
-            {Array.from({ length: Math.round(hydrationTargetMl / 250) }).map((_, i) => (
+            {Array.from({ length: Math.min(40, Math.ceil(hydrationTargetMl / 250)) }).map((_, i) => (
               <div key={i} className="w-5 h-5 rounded-full transition-all"
                 style={{
-                  backgroundColor: i < Math.round(totalHydration / 250) ? "var(--sage-light)" : "var(--border-subtle)",
-                  border: `1.5px solid ${i < Math.round(totalHydration / 250) ? "var(--sage)" : "var(--border)"}`,
+                  backgroundColor: i < Math.floor(totalHydration / 250) ? "var(--sage-light)" : "var(--border-subtle)",
+                  border: `1.5px solid ${i < Math.floor(totalHydration / 250) ? "var(--sage)" : "var(--border)"}`,
                 }} />
             ))}
           </div>
+          </>}
           <div className="flex gap-2">
             {[250, 500, 750].map((ml) => (
-              <button key={ml} onClick={() => logWater(ml)}
+              <button key={ml} disabled={loading || loggingDrink} onClick={() => saveDrink("water", ml, 0)}
+                aria-label={`Add ${ml} ml water`}
                 className="flex-1 py-2.5 rounded-xl text-xs font-semibold transition-colors"
-                style={{ backgroundColor: "var(--sage-subtle)", color: "var(--sage)", border: "1px solid var(--sage-light)" }}
+                style={{ minHeight: 44, backgroundColor: "var(--sage-subtle)", color: "var(--sage)", border: "1px solid var(--sage-light)" }}
                 onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--sage-light)"}
                 onMouseLeave={e => e.currentTarget.style.backgroundColor = "var(--sage-subtle)"}>
-                +{ml}ml
+                {savingWater ? "Saving…" : `+${ml}ml`}
               </button>
             ))}
           </div>
@@ -982,7 +1073,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
 
       {/* Right column */}
       <div className="mt-4 lg:mt-0 lg:sticky lg:top-6">
-        <MacroDashboard meals={meals} hydrationLogs={hydrationLogs} nutritionProfile={nutritionProfile} drinkLogs={drinkLogs} />
+        {!loading && !unavailable && <MacroDashboard meals={meals} hydrationLogs={hydrationLogs} nutritionProfile={nutritionProfile} drinkLogs={drinkLogs} />}
       </div>
     </div>
     </div>

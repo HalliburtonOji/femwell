@@ -67,6 +67,43 @@ describe("Today calendar day actions", () => {
     expect(api.filter).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["partial", "failed", "duplicate", "foreign"])("keeps %s schedule data hidden until verified retry", async type => {
+    const rows = [row];
+    if (type === "duplicate") rows.push(row);
+    else if (type === "foreign") rows.push({ ...row, user_id: "other", id: "other" });
+    else rows[type] = true;
+    api.filter.mockResolvedValueOnce(rows);
+    renderDay();
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
+    expect(screen.queryByText(row.title)).toBeNull();
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByRole("button", { name: /A quiet hour/ })).toBeVisible();
+    expect(api.me).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it("does not close the editor after a failed receipt, then reconciles without another write", async () => {
+    const editor = await edit();
+    api.update.mockImplementationOnce(async (_, patch) => {
+      row = { ...row, ...patch };
+      return { failed: true };
+    });
+    fireEvent.change(editor.getByRole("textbox", { name: "Title" }), { target: { value: "New title" } });
+    fireEvent.click(button("Save", editor));
+    expect(await editor.findByRole("alert")).toHaveTextContent("Your draft is still here");
+    fireEvent.click(button("Save", editor));
+    expect(await screen.findByRole("button", { name: /New title/ })).toBeVisible();
+    expect(api.update).toHaveBeenCalledOnce();
+  });
+
+  it("moves both time fields on a legacy block", async () => {
+    row.start_time = row.time;
+    const editor = await edit();
+    fireEvent.change(editor.getByRole("combobox", { name: "Hour" }), { target: { value: "9" } });
+    fireEvent.click(button("Save", editor));
+    expect(await screen.findByRole("button", { name: /09:00/ })).toBeVisible();
+    expect(row).toMatchObject({ start_time: "09:00", time: "09:00" });
+  });
+
   it.each([
     [{ hour: 10 }, /Add at 10 AM/],
     [{ hour: 10, blockId: "block" }, /A quiet hour/],

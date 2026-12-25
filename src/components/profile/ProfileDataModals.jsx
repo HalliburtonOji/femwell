@@ -90,7 +90,7 @@ export default function ProfileDataModals({ showExport, showDelete, onCloseExpor
             <Dialog.Description style={{ fontFamily: UI, fontSize: 14, color: "#5C515D", lineHeight: 1.55, margin: "0 0 16px" }}>
               {showExport
                 ? "Settings can prepare a data file. Doctor Export makes a separate health summary."
-                : "To ask for permanent deletion, write to FemWell support. This panel has not sent a request or deleted anything."}
+                : "Review the records Settings can remove, or write to support about permanent account deletion. Nothing is deleted by opening the review."}
             </Dialog.Description>
             {showExport ? (
               <>
@@ -106,9 +106,17 @@ export default function ProfileDataModals({ showExport, showDelete, onCloseExpor
                 </Link>
               </>
             ) : (
-              <a href="mailto:support@femwells.com?subject=FemWell%20data%20deletion%20request" style={{ ...mainLink, background: "#8D303B", marginBottom: 10 }}>
-                Write to support
-              </a>
+              <>
+                <Link to={`${createPageUrl("Settings")}?section=privacy#account-deletion`} state={{ fromProfile: true }}
+                  onClick={onCloseDelete} style={{ ...mainLink, background: "#8D303B", marginBottom: 10 }}>
+                  Review deletion options
+                </Link>
+                <a href="mailto:support@femwells.com?subject=FemWell%20data%20deletion%20request" style={{
+                  ...mainLink, color: "#8D303B", background: "transparent", textDecoration: "underline", textUnderlineOffset: 3,
+                }}>
+                  Write to support
+                </a>
+              </>
             )}
             <Dialog.Close type="button" style={closeButton}>Close</Dialog.Close>
           </Dialog.Content>

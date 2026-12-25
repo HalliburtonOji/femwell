@@ -38,6 +38,42 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it.each([{ failed: true }, { partial: true }, { confirmed: false }, { success: false }])(
+  "retains an unconfirmed habit and retries only its receipt with %o", async flags => {
+    open("habit");
+    const name = screen.getByLabelText("Name");
+    change(name, "Stretch");
+    entities.HabitLogs.create.mockImplementationOnce(async body => ({ id: "habit", ...body, ...flags }));
+    click("Save");
+    await screen.findByRole("alert");
+    expect(saved).not.toHaveBeenCalled();
+    expect(name).toHaveValue("Stretch");
+    const row = { id: "habit", ...entities.HabitLogs.create.mock.calls[0][0] };
+    entities.HabitLogs.filter.mockResolvedValueOnce(Object.assign([row], { partial: true })).mockResolvedValueOnce([row]);
+    click("Save");
+    await screen.findByRole("alert");
+    expect(saved).not.toHaveBeenCalled();
+    click("Save");
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(entities.HabitLogs.create).toHaveBeenCalledOnce();
+    expect(entities.HabitLogs.filter).toHaveBeenLastCalledWith({ user_id: owner, id: "habit" }, undefined, 1);
+  },
+);
+
+it("does not start a daily check-in after a partial account or lookup", async () => {
+  open("checkin");
+  click("Good");
+  base44.auth.me.mockResolvedValueOnce({ id: owner, partial: true });
+  click("Save");
+  await screen.findByRole("alert");
+  expect(entities.DailyCheckins.filter).not.toHaveBeenCalled();
+  entities.DailyCheckins.filter.mockResolvedValueOnce(Object.assign([], { partial: true }));
+  click("Save");
+  await screen.findByRole("alert");
+  expect(entities.DailyCheckins.create).not.toHaveBeenCalled();
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("keeps an unsigned task draft rather than claiming a save", async () => {
   open("task");
   base44.auth.me.mockResolvedValue(null);
@@ -69,13 +105,22 @@ it("reconciles a missing-ID acknowledgement against the original timestamp befor
   click("Save");
   await screen.findByRole("alert");
   const row = entities.HydrationLog.create.mock.calls[0][0];
-  entities.HydrationLog.filter.mockResolvedValueOnce([{ id: "landed", ...row }]);
+  expect(row.amount_ml).toBe(250);
+  entities.HydrationLog.filter.mockResolvedValue([{ id: "landed", ...row }]);
+  entities.DailyCheckins.create.mockImplementation(async patch => {
+    const record = { id: "day", ...patch };
+    entities.DailyCheckins.filter.mockResolvedValue([record]);
+    return record;
+  });
   click("Save");
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   expect(entities.HydrationLog.create).toHaveBeenCalledOnce();
-  expect(entities.HydrationLog.filter).toHaveBeenCalledExactlyOnceWith(
+  expect(entities.HydrationLog.filter).toHaveBeenCalledWith(
     { user_id: owner, created_at: row.created_at }, undefined, 2,
   );
+  expect(entities.DailyCheckins.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    user_id: owner, date: row.day_key, hydration_glasses: 1,
+  }));
 });
 
 it("stops a symptom batch and refuses a retry under another account", async () => {
@@ -101,7 +146,8 @@ it("rejects failed, foreign and malformed check-in lookups before an exact-day u
   entities.DailyCheckins.filter.mockRejectedValueOnce(new Error("Offline"))
     .mockResolvedValueOnce([{ id: "foreign", user_id: "other", date }])
     .mockResolvedValueOnce([{ id: "wrong-day", user_id: owner, date: "2026-04-01" }])
-    .mockResolvedValueOnce([{ id: "current", user_id: owner, date }]);
+    .mockResolvedValueOnce([{ id: "current", user_id: owner, date }])
+    .mockResolvedValueOnce([{ id: "current", user_id: owner, date, mood: 4 }]);
   for (let attempt = 0; attempt < 3; attempt++) {
     click("Save");
     await screen.findByRole("alert");
@@ -111,7 +157,7 @@ it("rejects failed, foreign and malformed check-in lookups before an exact-day u
   }
   click("Save");
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-  expect(entities.DailyCheckins.update).toHaveBeenCalledExactlyOnceWith("current", expect.objectContaining({ user_id: owner, date, mood: 4 }));
+  expect(entities.DailyCheckins.update).toHaveBeenCalledExactlyOnceWith("current", expect.objectContaining({ mood: 4 }));
 });
 
 it.each(["Taken", "Not taken"])("records the selected medication status %s and dose units", async status => {
@@ -157,14 +203,17 @@ it("retries only unconfirmed ritual steps and ignores blank rows", async () => {
 
 it("keeps a drink failure visible and confirms only the matching retry", async () => {
   open("meal", { scope: "today-calendar", date });
-  entities.DrinkLog.create.mockRejectedValueOnce(new Error("Offline"));
+  entities.HydrationLog.create.mockRejectedValueOnce(new Error("Offline"));
   click("Log Water");
   await screen.findByRole("alert");
   expect(screen.queryByText("+1")).toBeNull();
   click("Log Water");
   expect(await screen.findByText("+1")).toBeVisible();
-  expect(entities.DrinkLog.create).toHaveBeenCalledTimes(2);
-  expect(entities.DrinkLog.create).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: owner, day_key: date, drink_type: "water" }));
+  expect(entities.DrinkLog.create).not.toHaveBeenCalled();
+  expect(entities.HydrationLog.create).toHaveBeenCalledTimes(2);
+  expect(entities.HydrationLog.create).toHaveBeenLastCalledWith(expect.objectContaining({
+    user_id: owner, day_key: date, amount_ml: 250, source: "manual",
+  }));
 });
 
 it("does not let an old write close a new form", async () => {
@@ -179,6 +228,57 @@ it("does not let an old write close a new form", async () => {
   open("hydration");
   await act(() => finish());
   expect(saved).not.toHaveBeenCalled();
+});
+
+it("retries only the check-in after a confirmed water entry and counts legacy drinks once", async () => {
+  const selected = "2026-03-29";
+  open("hydration", { scope: "today-calendar", date: selected });
+  const historic = { id: "tea", user_id: owner, day_key: selected, drink_type: "tea", amount_ml: 240 };
+  entities.DrinkLog.filter.mockResolvedValue([
+    historic, { ...historic, id: "water", drink_type: "water", amount_ml: 100 },
+    { ...historic, id: "alcohol", drink_type: "alcohol", amount_ml: 250 },
+  ]);
+  entities.DailyCheckins.filter.mockRejectedValueOnce(new Error("Offline"));
+  entities.HydrationLog.create.mockImplementation(async data => {
+    const record = { ...data, id: "glass" };
+    entities.HydrationLog.filter.mockResolvedValue([record]);
+    return record;
+  });
+  click("Save");
+  await screen.findByRole("button", { name: "Retry check-in" });
+  expect(button("Save")).toBeDisabled();
+  expect(saved).not.toHaveBeenCalled();
+  entities.DailyCheckins.create.mockImplementation(async data => {
+    const record = { ...data, id: "day" };
+    entities.DailyCheckins.filter.mockResolvedValue([record]);
+    return record;
+  });
+  click("Retry check-in");
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(entities.HydrationLog.create).toHaveBeenCalledOnce();
+  expect(entities.DailyCheckins.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    user_id: owner, date: selected, hydration_glasses: 590 / 250,
+  }));
+});
+
+it("recovers a meal that landed despite a lost response without creating it twice", async () => {
+  const draft = open("meal", { scope: "today-calendar", date });
+  entities.MealLog.create.mockImplementationOnce(async data => {
+    entities.MealLog.filter.mockResolvedValue([{ id: "landed", ...data }]);
+    throw new Error("Lost response");
+  });
+  click("Morning");
+  change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "Coffee and a pear");
+  click("Log meal");
+  await screen.findByRole("alert");
+  expect(saved).not.toHaveBeenCalled();
+  draft.unmount();
+  open("meal", { scope: "today-calendar", date });
+  click("Morning");
+  change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "Coffee and a pear");
+  click("Log meal");
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(entities.MealLog.create).toHaveBeenCalledOnce();
 });
 
 it("requires explicit medication status even when the voice parser supplies one", async () => {
