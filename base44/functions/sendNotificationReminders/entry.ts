@@ -103,9 +103,7 @@ Deno.serve(async (req) => {
     const today = todayStr();
     const now = nowHHMM();
     const profiles = await base44.asServiceRole.entities.UserProfile.list();
-    // The workflow only needs aggregate counts. Never return recipients,
-    // reminder types or medication details to the caller.
-    let sent = 0;
+    const results = [];
 
     for (const profile of profiles) {
       if (!profile.user_id) continue;
@@ -120,7 +118,7 @@ Deno.serve(async (req) => {
           const sentToday = existing.some(n => n.sent_at?.startsWith(today));
           if (!sentToday) {
             await logNotification(base44, uid, 'daily_checkin_reminder', "Time to check in 🌸", "Log how you're feeling today. It only takes a moment.", "/Today?open_log=1");
-            sent++;
+            results.push({ uid, type: 'daily_checkin_reminder' });
           }
         }
       }
@@ -133,7 +131,7 @@ Deno.serve(async (req) => {
         const sentToday = existing.some(n => n.sent_at?.startsWith(today) && n.metadata_json?.includes(med.id));
         if (!sentToday) {
           await logNotification(base44, uid, 'medication_reminder', `Time for ${med.medication_name || 'your medication'}`, "Don't forget your scheduled medication.", "/Today", { med_id: med.id });
-          sent++;
+          results.push({ uid, type: 'medication_reminder', med: med.medication_name });
         }
       }
 
@@ -148,7 +146,7 @@ Deno.serve(async (req) => {
             const sentToday = existing.some(n => n.sent_at?.startsWith(today));
             if (!sentToday) {
               await logNotification(base44, uid, 'program_reminder', "Your program is waiting", "You haven't done today's session yet. A few minutes is all it takes.", "/ProgramsHub");
-              sent++;
+              results.push({ uid, type: 'program_reminder' });
             }
           }
         }
@@ -163,7 +161,7 @@ Deno.serve(async (req) => {
           const sentToday = existing.some(n => n.sent_at?.startsWith(today));
           if (!sentToday) {
             await logNotification(base44, uid, 'streak_alert', `Don't break your ${streakProg.streak_count}-day streak! 🔥`, "Complete today's session to keep your momentum going.", "/ProgramsHub");
-            sent++;
+            results.push({ uid, type: 'streak_alert' });
           }
         }
       }
@@ -178,7 +176,7 @@ Deno.serve(async (req) => {
           const sentToday = existing.some(n => n.sent_at?.startsWith(today));
           if (!sentToday) {
             await logNotification(base44, uid, 'hydration_nudge', "Time to hydrate 💧", `You've had ${Math.round(totalMl)}ml today. You're less than halfway to your goal.`, "/Today");
-            sent++;
+            results.push({ uid, type: 'hydration_nudge' });
           }
         }
       }
@@ -187,8 +185,8 @@ Deno.serve(async (req) => {
     // 6. Community — your-turn push sweep (additive; folded here vs a new fn per the 50-fn cap).
     const community = await communityTurnSweep(base44);
 
-    return Response.json({ success: true, sent, community });
-  } catch {
-    return Response.json({ error: 'Unable to process reminders' }, { status: 500 });
+    return Response.json({ success: true, sent: results.length, results, community });
+  } catch (error) {
+    return Response.json({ error: error.message }, { status: 500 });
   }
 });
