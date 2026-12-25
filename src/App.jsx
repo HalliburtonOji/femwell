@@ -168,7 +168,7 @@ const AuthenticatedApp = () => {
   const briefOwner = authUser?.id;
   const briefDay = new Date().toDateString();
   const onboarding = location.pathname === "/Onboarding";
-  const briefVisible = !onboarding && location.pathname !== "/LifestyleDetail";
+  const briefVisible = !onboarding && !["/LifestyleDetail", "/PartnerView"].includes(location.pathname);
   useEffect(() => {
     if (isLoadingAuth || authError || onboarding ||
         briefRequest.current?.owner !== briefOwner || briefRequest.current?.day !== briefDay) {
@@ -190,9 +190,34 @@ const AuthenticatedApp = () => {
     });
     return () => { cancelled = true; };
   }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
+  // Shared links and public pages must not replay a viewer's queued records
+  // or schedule device notifications. Only the signed-in app runs these tasks.
+  const startupOwner = !isLoadingAuth && !isLoadingPublicSettings && !authError &&
+    location.pathname !== "/PartnerView" ? authUser?.id : null;
+  useEffect(() => {
+    if (!startupOwner) return;
+    const replay = () => flushPending(base44, startupOwner).catch(() => {});
+    window.addEventListener("online", replay);
+    if (navigator.onLine) replay();
+    return () => window.removeEventListener("online", replay);
+  }, [startupOwner]);
+
+  useEffect(() => {
+    if (!startupOwner) return;
+    let cancelled = false;
+    async function schedule() {
+      const profiles = await readProfileRows(startupOwner);
+      if (cancelled || !Array.isArray(profiles) || profiles.some(row => row?.user_id !== startupOwner)) return;
+      const profile = pickProfile(profiles);
+      if (profile) await scheduleNotifications(profile, { ownerId: startupOwner, requestPermission: false });
+    }
+    schedule().catch(() => {});
+    return () => { cancelled = true; };
+  }, [startupOwner]);
+
   // One-time onboarding check after auth resolves (sessionStorage survives refreshes within session)
   useEffect(() => {
-    if (isLoadingAuth || authError || !authUser?.id || onboarding) return;
+    if (!startupOwner || onboarding) return;
     const key = 'fw_ob_ok:' + authUser.id;
     try { if (sessionStorage.getItem(key) === '1') return; } catch { /* session storage unavailable */ }
     let cancelled = false;
@@ -228,7 +253,7 @@ const AuthenticatedApp = () => {
       } catch {}
     }, 100);
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [isLoadingAuth, authError, authUser, onboarding, navigate]);
+  }, [startupOwner, authUser, onboarding, navigate]);
 
   // Show loading spinner while checking app public settings or auth
   if (isLoadingPublicSettings || isLoadingAuth) {
@@ -351,40 +376,17 @@ const AuthenticatedApp = () => {
 
 
 function App() {
-  // V3 sprint Task 6 — online/offline tracking + queue flush on reconnect.
+  // The offline banner follows connectivity even before authentication.
   const [online, setOnline] = useState(() => typeof navigator !== "undefined" ? navigator.onLine : true);
   useEffect(() => {
-    const onOnline  = () => { setOnline(true);  flushPending(base44).catch(() => {}); };
+    const onOnline = () => setOnline(true);
     const onOffline = () => setOnline(false);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
-    // Best-effort initial flush in case there's still a queue from a prior
-    // offline session.
-    if (navigator.onLine) flushPending(base44).catch(() => {});
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, []);
-
-  // V3 sprint Task 7 — schedule notifications on profile load. Fires when
-  // the authenticated user's profile resolves and reschedules if the
-  // notification_prefs JSON changes.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const me = await base44.auth.me({ fresh: true }).catch(() => null);
-        if (!me?.id || cancelled) return;
-        const profiles = await readProfileRows(me.id);
-        if (cancelled || !Array.isArray(profiles) || profiles.some(row => row?.user_id !== me.id)) return;
-        const verified = await base44.auth.me({ fresh: true });
-        if (cancelled || verified?.id !== me.id) return;
-        const profile = pickProfile(profiles);
-        if (profile) await scheduleNotifications(profile, { ownerId: me.id, requestPermission: false });
-      } catch { /* silent */ }
-    })();
-    return () => { cancelled = true; };
   }, []);
 
   return (
