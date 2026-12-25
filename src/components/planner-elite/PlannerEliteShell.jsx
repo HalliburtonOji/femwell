@@ -20,7 +20,7 @@ import { differenceInCalendarDays, parseISO } from "date-fns";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/loggerState";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
-import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle } from "./plannerDay";
+import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle, plannerPageSize } from "./plannerDay";
 import { readTools, saveTool } from "./plannerTools";
 import { withTimeout } from "@/utils/safeEntity";
 import {
@@ -35,7 +35,7 @@ import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { cwOf, floraKeyframes, Bouquet, Pollinator } from "@/components/brand/flora";
-import { pickProfile } from "@/utils/userProfile";
+import { readSettingsProfile } from "@/components/profile/profileData";
 import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
 import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import { lifestyleReturnLink } from "@/lib/lifestyleReturns";
@@ -211,6 +211,7 @@ function PlannerDay({ target, back }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [offset, setOffset] = useState(() => target ? differenceInCalendarDays(parseISO(target.date), new Date()) : 0);
   const [pendingTarget, setPendingTarget] = useState(target);
   const [missingTarget, setMissingTarget] = useState(false);
@@ -273,6 +274,10 @@ function PlannerDay({ target, back }) {
   const date = dkOf(offset);
   activeDay.current = user?.id && `${user.id}:${date}`;
   const [blockLoading, setBlockLoading] = useState(true);
+  const [nextPage, setNextPage] = useState(0);
+  const [extraPageError, setExtraPageError] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const pageIds = useRef(new Set());
   const [blockSaveError, setBlockSaveError] = useState("");
   const [blockSaving, setBlockSaving] = useState(false);
   const blockSaveRef = useRef(false);
@@ -300,18 +305,23 @@ function PlannerDay({ target, back }) {
     if (offset === 0) l += intentions.length * 0.5;
     return Math.round(l * 10) / 10;
   }, [blocks, intentions, offset]);
-  const pct = capacity && !blockError && !blockLoading && (offset !== 0 || intentionStatus === "ready") ? Math.round((load / capacity) * 100) : null;
+  const pct = capacity && !blockError && !blockLoading && !nextPage &&
+    (offset !== 0 || intentionStatus === "ready") ? Math.round((load / capacity) * 100) : null;
   const over = pct != null && load > capacity;
 
   // ── loaders ────────────────────────────────────────────────────────────────
   const loadBlocks = useCallback(async (uid, off) => {
     const request = ++blockLoadRef.current;
     setBlockLoading(true);
+    setNextPage(0);
+    setExtraPageError(false);
+    setLoadingMore(false);
     const intentLoad = off === 0 && ++intentRequest.current;
     if (intentLoad) setIntentionStatus("loading");
     try {
       const day = dkOf(off);
       const rows = await readPlannerDay(uid, day);
+      const pageLength = rows.length;
       if (request !== blockLoadRef.current && !intentLoad) return;
       // A full day can omit the selected block from its first page.
       if (request === blockLoadRef.current && target?.date === day && !rows.some(row => row.id === target.item)) {
@@ -327,6 +337,8 @@ function PlannerDay({ target, back }) {
         setIntentionStatus("ready");
       }
       if (request !== blockLoadRef.current) return;
+      pageIds.current = new Set(rows.slice(0, pageLength).map(row => row.id));
+      setNextPage(pageLength === plannerPageSize ? plannerPageSize : 0);
       setBlocks(sortBlocks(rows.filter(row => !isIntent(row.notes)).map(toBlock)));
       setBlockError(false);
     } catch {
@@ -338,6 +350,30 @@ function PlannerDay({ target, back }) {
     }
     finally { if (request === blockLoadRef.current) setBlockLoading(false); }
   }, [target]);
+
+  const loadMoreBlocks = async () => {
+    if (!nextPage || loadingMore || !user) return;
+    const request = blockLoadRef.current;
+    setLoadingMore(true);
+    setExtraPageError(false);
+    try {
+      const rows = await readPlannerDay(user.id, date, undefined, nextPage);
+      if (request !== blockLoadRef.current) return;
+      if (rows.some(row => pageIds.current.has(row.id))) throw new Error("Repeated page");
+      for (const row of rows) pageIds.current.add(row.id);
+      const more = rows.filter(row => !isIntent(row.notes)).map(toBlock);
+      setBlocks(previous => sortBlocks([...previous, ...more.filter(row => !previous.some(item => item.id === row.id))]));
+      if (!offset) {
+        const extra = rows.filter(row => isIntent(row.notes)).map(toIntention);
+        setIntentions(previous => [...previous, ...extra.filter(row => !previous.some(item => item.id === row.id))]);
+      }
+      setNextPage(rows.length === plannerPageSize ? nextPage + plannerPageSize : 0);
+    } catch {
+      if (request === blockLoadRef.current) setExtraPageError(true);
+    } finally {
+      if (request === blockLoadRef.current) setLoadingMore(false);
+    }
+  };
   const loadIntentions = async () => {
     if (offset === 0) return loadBlocks(user.id, 0);
     const request = ++intentRequest.current;
@@ -417,9 +453,8 @@ function PlannerDay({ target, back }) {
     listRequests.current.season = request;
     setListStatus(previous => ({ ...previous, season: "loading" }));
     try {
-      const profileRows = await readTools("UserProfile", uid);
+      const selected = await readSettingsProfile(uid);
       if (request !== listRequests.current.season) return;
-      const selected = pickProfile(profileRows);
       setProfile(selected);
       setListStatus(previous => ({ ...previous, season: "ready" }));
     } catch {
@@ -433,7 +468,7 @@ function PlannerDay({ target, back }) {
     (async () => {
       try {
         const u = await withTimeout(target ? base44.auth.me({ fresh: true }) : base44.auth.me(), 3500, "Account"); if (!alive) return;
-        if (!u?.id) throw new Error("Account unavailable");
+        if (!u?.id || u.error || u.ok === false || u.success === false) throw new Error("Account unavailable");
         setUser(u);
         loadProfile(u.id);
         loadAnchors(u.id);
@@ -449,7 +484,7 @@ function PlannerDay({ target, back }) {
       intentRequest.current++;
       listRequests.current = {};
     };
-  }, [loadProfile, loadAnchors, loadList, target]);
+  }, [loadProfile, loadAnchors, loadList, target, attempt]);
 
   useEffect(() => {
     if (user) loadRecovery(user.id, date);
@@ -728,7 +763,10 @@ function PlannerDay({ target, back }) {
   if (!loading && !user) return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 20 }}>
     <p role="alert">Your plan couldn’t load.</p>
     {back && <button onClick={back}>Back to Lifestyle</button>}
-    <button onClick={() => window.location.reload()}>Try again</button>
+    <button style={{ minHeight: 44 }} onClick={() => {
+      setLoading(true);
+      setAttempt(value => value + 1);
+    }}>Try again</button>
   </div>;
 
   if (loading) {
@@ -761,7 +799,7 @@ function PlannerDay({ target, back }) {
 
         {profileError && <ToolStatus status="failed" name="profile" retry={() => loadProfile(user.id)} />}
         <SummaryCard eyebrow={offset === 0 ? "Today, at a glance" : dayLabel(offset)} rows={[
-          { Icon: CalendarDays, label: "Your day", text: blockError ? "Plans unavailable. Try again below." : blockLoading ? "Opening this day…" : `${blocks.length} on the plan${peakLabel ? ` · estimated peak ${peakLabel}` : ""}`, onClick: () => jumpTo(0) },
+          { Icon: CalendarDays, label: "Your day", text: blockError ? "Plans unavailable. Try again below." : blockLoading ? "Opening this day…" : `${blocks.length}${nextPage ? "+" : ""} on the plan${peakLabel ? ` · estimated peak ${peakLabel}` : ""}`, onClick: () => jumpTo(0) },
           { Icon: Gauge, label: "Reserves", text: pct == null ? "Check your plans and recovery" : `${pct}% of a ${ph.label.toLowerCase()} day — ${over ? "a little full" : "room for more"}`, onClick: () => jumpTo(1) },
           { Icon: Layers, label: "The load", text: listStatus.admin === "failed" || listStatus.invisible === "failed" ? "Load unavailable. Try again in Reserves."
             : listStatus.admin !== "ready" || listStatus.invisible !== "ready" ? "Opening your load…"
@@ -788,14 +826,23 @@ function PlannerDay({ target, back }) {
                 {planMessage && !voiceOpen && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Deck accent={gold}>
-                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>{blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}{blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph} offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor} anchorState={anchorState} />}</Panel>
+                    <Panel label="Agenda" Icon={ListChecks} accent={gold}>
+                      {blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}
+                      {blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph}
+                        offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor}
+                        anchorState={anchorState} linkedDay={target?.date === date} />}
+                      {extraPageError && <p role="alert">The rest of this day couldn’t load.</p>}
+                      {nextPage > 0 && <button style={actionButton} disabled={loadingMore} onClick={loadMoreBlocks}>
+                        {loadingMore ? "Loading more…" : extraPageError ? "Try again" : "Load earlier blocks"}
+                      </button>}
+                    </Panel>
                     <Panel label="Hour by hour" Icon={Clock} accent={gold}>
                       {blockLoading ? <p role="status">Opening this day…</p> : blockError
                         ? <p>Plans unavailable. Retry in Agenda.</p>
-                        : <Hours blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
+                        : <Hours key={date} blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
                     </Panel>
                     <Panel label="The week" Icon={CalendarDays} accent={gold}>
-                      <Week active={offset} onPick={setOffset} blockCount={blockLoading || blockError ? null : blocks.length} profile={profile} />
+                      <Week active={offset} onPick={setOffset} blockCount={blockLoading || blockError || nextPage ? null : blocks.length} profile={profile} />
                     </Panel>
                   </Deck>
                 </div>
@@ -863,7 +910,7 @@ function PlannerDay({ target, back }) {
         onClose={() => setScheduleDate(null)} restoreFocus={() => document.querySelector("[data-open-schedule]")?.focus()}>
         {blockLoading || date !== scheduleDate ? <p role="status">Opening this day…</p>
           : blockError ? <p role="alert">Your blocks couldn’t load. <button onClick={() => loadBlocks(user.id, offset)}>Try again</button></p>
-          : <Hours blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
+          : <Hours key={date} blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
       </SheetShell>}
       {easeOpen && <SheetShell title="Ease your load" eyebrowText={dayLabel(offset)} onClose={() => setEaseOpen(false)}>
         <p>Select one task to review. You can edit it or choose Remove.</p>
@@ -992,9 +1039,11 @@ function AddInline({ onAdd, dayName, busy }) {
     </div>
   );
 }
-function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, anchorState, dataUnavailable = false }) {
+function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onAnchor, anchorState, dataUnavailable = false, linkedDay }) {
+  const [visible, setVisible] = useState(24);
+  const shown = linkedDay ? blocks : blocks.slice(0, visible);
   const groups = ["Morning", "Afternoon", "Evening", "Any time"];
-  const byGroup = groups.map((g) => ({ g, items: blocks.filter((b) => partOfDay(b.hour) === g) })).filter((x) => x.items.length);
+  const byGroup = groups.map((g) => ({ g, items: shown.filter((b) => partOfDay(b.hour) === g) })).filter((x) => x.items.length);
   return (
     <div style={{ flex: 1 }}>
       {offset === 0 && (
@@ -1038,25 +1087,42 @@ function Agenda({ blocks, anchors, peakIdx, phase, offset, onToggle, onEdit, onA
           </div>
         </div>
       ))}
+      {shown.length < blocks.length && <button type="button" style={actionButton}
+        onClick={() => setVisible(value => value + 24)}>Show more of this day</button>}
       <p style={{ marginTop: "auto", paddingTop: 8, fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: T.muted }}>Tap a block to edit · tick to complete · the dot is its energy.</p>
     </div>
   );
 }
 function Hours({ blocks, peakHour, onEdit, onAddHour }) {
+  const [visible, setVisible] = useState({});
+  const byHour = useMemo(() => {
+    const map = new Map();
+    for (const block of blocks) {
+      if (!map.has(block.hour)) map.set(block.hour, []);
+      map.get(block.hour).push(block);
+    }
+    return map;
+  }, [blocks]);
   return (
     <div style={{ flex: 1 }}>
       {HOURS.map((h) => {
-        const here = blocks.filter((b) => b.hour === h); const isPeak = h === peakHour;
+        const here = byHour.get(h) || [];
+        const shown = visible[h] || 8;
+        const isPeak = h === peakHour;
         return (
           <div key={h} style={{ display: "grid", gridTemplateColumns: "42px 1fr", gap: 8, alignItems: "start", minHeight: 30, padding: "2px 0", borderTop: `1px solid ${T.paperDeep}55` }}>
             <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: isPeak ? PHASE.follicular.hue : T.muted, paddingTop: 5, textAlign: "right" }}>{fmtHour(h)}</span>
             <div style={{ display: "flex", flexDirection: "column", gap: 4, paddingBottom: 3 }}>
               {here.length === 0
                 ? <button data-planner-hour={h} aria-label={`Add at ${fmtHour(h)}`} onClick={() => onAddHour(h)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 999, border: `1px dashed ${T.paperDeep}`, background: "transparent", color: T.muted, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><Plus size={11} /> Add</button>
-                : here.map((b) => { const tm = TYPE_META[b.type] || TYPE_META.task, tcw = cwOf(tm.cw).petal; return (
+                : here.slice(0, shown).map((b) => { const tm = TYPE_META[b.type] || TYPE_META.task, tcw = cwOf(tm.cw).petal; return (
                     <button key={b.id} data-planner-block={b.id} onClick={event => onEdit(b, event.currentTarget)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 9px", borderRadius: 10, background: `${tcw}1A`, borderLeft: `3px solid ${tcw}`, border: "none", cursor: "pointer", textAlign: "left" }}>
                       <tm.Icon size={12} color={tcw} style={{ flexShrink: 0 }} /><span style={{ fontFamily: SERIF, fontSize: 14, fontWeight: 600, color: T.ink, textDecoration: b.done ? "line-through" : "none" }}>{fmtBlockTime(b)} · {b.title}</span>
                       <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.muted, marginLeft: "auto" }}>{b.dur}m</span></button>); })}
+              {here.length > shown && <button type="button" style={actionButton}
+                onClick={() => setVisible(previous => ({ ...previous, [h]: shown + 8 }))}>
+                Show more at {fmtHour(h)}
+              </button>}
             </div>
           </div>
         );

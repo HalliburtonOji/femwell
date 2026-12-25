@@ -6,6 +6,7 @@
 //
 // Brand: Editorial cream/plum tokens. Phone-first. No emoji. Lucide + SVG only.
 // Bottom sheets carry: backdrop + drag-handle + dusk header + close button + Escape.
+import { useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
 import {
   T, UI, SERIF, Eyebrow, Script, SHEET_BG, useEscape,
@@ -17,9 +18,19 @@ import { useScrollLock } from "@/utils/useScrollLock";
 // Slides up from the bottom over a dimmed backdrop. Dusk header with a script
 // title + close. Escape closes (useEscape). Body scrolls; the real surface
 // component renders inside as children.
-export function HubSheet({ title, eyebrow, onClose, children }) {
+export function HubSheet({ title, eyebrow, onClose, children, fallbackFocus }) {
   useEscape(onClose);
   useScrollLock(true);   // lock the background page while the sheet is open (no scroll-bleed)
+  const close = useRef(null);
+  useLayoutEffect(() => {
+    if (!fallbackFocus) return;
+    const opener = document.activeElement;
+    close.current?.focus({ preventScroll: true });
+    return () => {
+      const target = opener?.isConnected && opener !== document.body ? opener : fallbackFocus.current;
+      target?.focus({ preventScroll: true });
+    };
+  }, [fallbackFocus]);
   return (
     <div
       onClick={onClose}
@@ -58,10 +69,11 @@ export function HubSheet({ title, eyebrow, onClose, children }) {
               <Script size={34} color={T.paper} carve={false}>{title}</Script>
             </div>
             <button
+              ref={close}
               onClick={onClose}
               aria-label="Close"
               style={{
-                width: 34, height: 34, borderRadius: 999, flexShrink: 0,
+                width: 44, height: 44, borderRadius: 999, flexShrink: 0,
                 background: "rgba(244,239,227,0.12)", border: "1px solid rgba(244,239,227,0.3)",
                 color: T.paper, display: "grid", placeItems: "center", cursor: "pointer",
               }}

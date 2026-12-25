@@ -24,6 +24,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
+import MealEstimate from "./nutrition/MealEstimate";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { computeStreaks } from "@/utils/habitStreaks";
 import { addToPending, genQueueId, getPending, withPendingLock, flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
@@ -886,7 +887,7 @@ function BodyCard({ ownerId, showToast }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CARD 2 — Nourish (full Nutrition-page pipeline: meal logger with analyzeMeal,
+// CARD 2 — Nourish (meal logger with optional estimates,
 // drinks with size scaling, hydration tracker, daily calorie + macro totals)
 // ─────────────────────────────────────────────────────────────────────────────
 const NOURISH_MEAL_TYPES = [
@@ -926,28 +927,12 @@ const DRINK_KCAL = {
 const DRINK_SIZE_MULT = { small: 0.6, medium: 1.0, large: 1.6 };
 const HYDRATION_DRINK_TYPES = new Set(["water", "tea", "coffee", "juice", "smoothie", "milk"]);
 const PORTION_MULT_MAP = { small: 0.7, medium: 1.0, large: 1.4 };
-const DISCLAIMER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-
-function deriveCyclePhase(profile) {
-  if (!profile?.last_period_start_date) return null;
-  const cycleLen = profile.cycle_avg_length || 28;
-  const periodLen = profile.period_length || 5;
-  const daysSince = Math.floor(
-    (Date.now() - new Date(profile.last_period_start_date).getTime()) / 86_400_000
-  );
-  const dayOfCycle = (daysSince % cycleLen) + 1;
-  if (dayOfCycle <= periodLen) return "menstrual";
-  if (dayOfCycle <= Math.round(cycleLen * 0.4))  return "follicular";
-  if (dayOfCycle <= Math.round(cycleLen * 0.55)) return "ovulatory";
-  return "luteal";
-}
-
 function NourishCard({ showToast, ownerId }) {
+  const analysisRequest = useRef(0);
+  useLayoutEffect(() => () => { analysisRequest.current++; }, [ownerId]);
   // ── Loaded data ───────────────────────────────────────────────────────────
   const [userId, setUserId]             = useState(null);
-  const [profile, setProfile]           = useState(null);
   const [nutProfile, setNutProfile]     = useState(null);
-  const [checkin, setCheckin]           = useState(null);
   const [meals, setMeals]               = useState([]);
   const [drinkLogs, setDrinkLogs]       = useState([]);
   const [hydrationLogs, setHydrationLogs] = useState([]);
@@ -960,6 +945,7 @@ function NourishCard({ showToast, ownerId }) {
   const [selectedGoal, setSelectedGoal] = useState(null);
   const [showGoalPicker, setShowGoalPicker] = useState(false);
   const [logging, setLogging]           = useState(false);
+  const [estimateTarget, setEstimateTarget] = useState(null);
   const [quickCheck, setQuickCheck]     = useState(null); // last analysis result
   const [showTimeline, setShowTimeline] = useState(true);
 
@@ -978,10 +964,8 @@ function NourishCard({ showToast, ownerId }) {
         const me = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (!me?.id || me.id !== ownerId || cancelled) return;
         const date = todayISO();
-        const [profiles, nutProfiles, checkins, mealLogs, drinks, hydration] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: me.id }).catch(() => []),
+        const [nutProfiles, mealLogs, drinks, hydration] = await Promise.all([
           base44.entities.NutritionProfile.filter({ user_id: me.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: me.id, date }, "-updated_at", 1).catch(() => []),
           base44.entities.MealLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
           base44.entities.DrinkLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
           base44.entities.HydrationLog.filter({ user_id: me.id, day_key: date }).catch(() => []),
@@ -989,12 +973,10 @@ function NourishCard({ showToast, ownerId }) {
         await checkOwner(ownerId);
         if (cancelled) return;
         setUserId(me.id);
-        setProfile(profiles[0] || null);
-        setNutProfile(nutProfiles[0] || null);
-        setCheckin(checkins.find(row => row.user_id === ownerId && row.date === date) || null);
-        setMeals((mealLogs || []).filter(Boolean));
-        setDrinkLogs((drinks || []).filter(Boolean));
-        setHydrationLogs((hydration || []).filter(Boolean));
+        setNutProfile(nutProfiles.find(row => row.user_id === ownerId) || null);
+        setMeals((mealLogs || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setDrinkLogs((drinks || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setHydrationLogs((hydration || []).filter(row => row?.user_id === ownerId && row.day_key === date));
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
@@ -1029,8 +1011,7 @@ function NourishCard({ showToast, ownerId }) {
   // ── Auto-mirror hydration_glasses to today's DailyCheckins ───────────────
   const mirrorHydration = async (newTotalMl) => {
     if (!userId) return;
-    const confirmed = await writeCheckin(userId, { hydration_glasses: Math.round(newTotalMl / 250) }, false);
-    if (confirmed && !confirmed.queued) setCheckin(confirmed);
+    await writeCheckin(userId, { hydration_glasses: Math.round(newTotalMl / 250) }, false);
   };
 
   // ── logMeal pipeline (mirrors NutritionTodayTab) ─────────────────────────
@@ -1038,156 +1019,52 @@ function NourishCard({ showToast, ownerId }) {
     const trimmed = mealText.trim();
     if (!trimmed || !userId || logging) return;
     setLogging(true);
+    setQuickCheck(null);
+    const request = ++analysisRequest.current;
+    const active = () => request === analysisRequest.current && userId === ownerId;
 
     const resolvedType = userToggledType ? mealType : inferMealTypeFromTime();
-    const cyclePhase = deriveCyclePhase(profile);
-    const shortInput = trimmed.length <= 8;
     const date = todayISO();
 
     let log;
     try {
+      await checkOwner(ownerId);
+      if (!active()) return;
       log = await base44.entities.MealLog.create({
         user_id: userId, day_key: date, logged_at: nowISO(),
         meal_type: resolvedType, method: "text", raw_text: trimmed,
         wellness_goal: selectedGoal || undefined,
         portion_size: portionSize,
-        cycle_phase_at_log: cyclePhase,
       });
+      await checkOwner(ownerId);
+      if (!active()) return;
+      if (!log?.id || log.user_id !== ownerId || log.day_key !== date || log.raw_text !== trimmed ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
       setMeals(prev => [...prev, log]);
       setMealText("");
+      setEstimateTarget(log.ai_analysis ? null : log);
       showToast("Meal logged");
     } catch {
-      setLogging(false);
+      if (active()) showToast("We couldn’t confirm your meal. Try again.", false);
       return;
+    } finally {
+      if (active()) setLogging(false);
     }
 
-    // Background analyzeMeal — never blocks the user.
-    try {
-      // Dedupe smart-swaps against recent 7 meals.
-      let excluded = [];
-      try {
-        const recent = await base44.entities.MealLog.filter({ user_id: userId }, "-created_date", 7);
-        excluded = (recent || [])
-          .flatMap(m => {
-            const a = readAiAnalysis(m);
-            const list = [...(a?.smart_swaps || [])];
-            if (a?.insight?.smart_swap) list.push(a.insight.smart_swap);
-            return list;
-          })
-          .filter(Boolean).map(s => String(s).trim().toLowerCase());
-      } catch { /* ignore */ }
+  };
 
-      const phasePromptAppend = cyclePhase ? ` The user is currently in their ${cyclePhase} phase.` : "";
-      const response = await base44.functions.invoke("analyzeMeal", {
-        raw_text: trimmed,
-        energy_level: checkin?.energy,
-        digestion_score: checkin?.digestion,
-        wellness_goal: selectedGoal || "general wellness",
-        prompt_append: phasePromptAppend,
-        short_input: shortInput,
-        meal_log_id: log.id,
-        cycle_phase: cyclePhase,
-        excluded_swaps: excluded,
-      });
-      const res = response?.data || response;
-      if (!res || typeof res !== "object") { setLogging(false); return; }
-      if (!(res.summary || res.nutritional_summary || res.items)) { setLogging(false); return; }
-
-      const structured = { ...res, summary: res.summary || res.nutritional_summary };
-      delete structured.nutritional_summary;
-
-      // Zero-fallback macro recompute.
-      const s = structured.summary || {};
-      const zeroish = !(s.calories || s.protein_g || s.carbs_g || s.fat_g);
-      if (zeroish && (structured.items || []).length > 0) {
-        const summed = structured.items.reduce((acc, it) => ({
-          calories:  acc.calories  + (Number(it.calories) || 0),
-          protein_g: acc.protein_g + (Number(it.protein_g) || 0),
-          carbs_g:   acc.carbs_g   + (Number(it.carbs_g)   || 0),
-          fat_g:     acc.fat_g     + (Number(it.fat_g)     || 0),
-          fiber_g:   acc.fiber_g   + (Number(it.fiber_g)   || 0),
-        }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
-        structured.summary = {
-          calories:  Math.round(summed.calories),
-          protein_g: Math.round(summed.protein_g),
-          carbs_g:   Math.round(summed.carbs_g),
-          fat_g:     Math.round(summed.fat_g),
-          fiber_g:   Math.round(summed.fiber_g),
-        };
-      }
-
-      // Smart-swap dedupe.
-      if (Array.isArray(structured.smart_swaps)) {
-        structured.smart_swaps = structured.smart_swaps.filter(
-          sw => sw && !excluded.includes(String(sw).trim().toLowerCase())
-        );
-      }
-      if (structured.insight?.smart_swap
-          && excluded.includes(String(structured.insight.smart_swap).trim().toLowerCase())) {
-        structured.insight = { ...structured.insight, smart_swap: null };
-      }
-
-      // Normalize meal_score → 1-10.
-      let overall = null;
-      if (typeof structured.meal_score === "number") {
-        overall = structured.meal_score <= 5
-          ? Math.min(10, Math.round(structured.meal_score * 2))
-          : Math.round(structured.meal_score);
-      } else if (structured.meal_score && typeof structured.meal_score === "object") {
-        const vals = ["protein", "veg_fiber", "balance"]
-          .map(k => Number(structured.meal_score[k]))
-          .filter(Number.isFinite);
-        if (vals.length) {
-          const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-          overall = Math.min(10, Math.max(1, Math.round(avg * 2)));
-        }
-      }
-
-      // Disclaimer throttle (7-day window per user).
-      const lastShown = profile?.last_disclaimer_shown_at ? new Date(profile.last_disclaimer_shown_at).getTime() : 0;
-      const withinWindow = lastShown && (Date.now() - lastShown) < DISCLAIMER_WINDOW_MS;
-      if (withinWindow) {
-        if (structured.tone_safety_note) structured.tone_safety_note = null;
-        if (structured.insight?.tone_safety_note) {
-          structured.insight = { ...structured.insight, tone_safety_note: null };
-        }
-      } else if (structured.tone_safety_note || structured.insight?.tone_safety_note) {
-        if (profile?.id) {
-          base44.entities.UserProfile
-            .update(profile.id, { last_disclaimer_shown_at: new Date().toISOString() })
-            .catch(() => {});
-        }
-      }
-
-      // Update the MealLog row + local state.
-      const updatePayload = { ai_analysis: structured };
-      if (overall != null) updatePayload.meal_score = overall;
-      await base44.entities.MealLog.update(log.id, updatePayload);
-      setMeals(prev => prev.map(m => m.id === log.id ? { ...m, ...updatePayload } : m));
-
-      // Inline Quick Check result.
-      setQuickCheck({
-        headline: structured.insight?.headline,
-        smart_swap: structured.insight?.smart_swap,
-        wellness_impact: structured.insight?.wellness_impact,
-        overall,
-      });
-
-      // Side-row NutritionInsight write.
-      if (structured.insight) {
-        const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
-        await base44.entities.NutritionInsight.create({
-          user_id: userId, meal_log_id: log.id, day_key: date,
-          meal_description: trimmed, wellness_goal: selectedGoal || "general wellness",
-          headline, wellness_impact, action_items, smart_swap,
-          confidence: confidence || "medium", tone_safety_note, user_feedback: "none",
-        }).catch(() => {});
-      }
-    } catch { /* silent */ }
-    setLogging(false);
+  const applyEstimate = ({ update }) => {
+    setMeals(prev => prev.map(m => m.id === estimateTarget.id ? { ...m, ...update } : m));
+    const { insight } = update.ai_analysis;
+    setQuickCheck({
+      headline: insight?.headline, smart_swap: insight?.smart_swap,
+      wellness_impact: insight?.wellness_impact, overall: update.meal_score,
+    });
+    setEstimateTarget(null);
   };
 
   const deleteMeal = async (id) => {
+    if (id === estimateTarget?.id) setEstimateTarget(null);
     try { await base44.entities.MealLog.delete(id); } catch {}
     setMeals(prev => prev.filter(m => m.id !== id));
   };
@@ -1368,8 +1245,12 @@ function NourishCard({ showToast, ownerId }) {
         minHeight: 40, marginBottom: 10,
         display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
       }}>
-        {logging ? "Analysing…" : "Log meal"}
+        {logging ? "Saving…" : "Log meal"}
       </button>
+
+      {estimateTarget && estimateTarget.user_id === ownerId && (
+        <MealEstimate key={estimateTarget.id} meal={estimateTarget} onEstimated={applyEstimate} />
+      )}
 
       {/* ── Quick Check result ───────────────────────────────────────────── */}
       {quickCheck && (

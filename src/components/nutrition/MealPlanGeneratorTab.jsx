@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { generateMeal, generationError, mealRestrictions, mealScope, useMealOwner } from "./mealGeneration";
 import { motion } from "framer-motion";
 import { Loader2, X, CalendarDays, Plus, CheckCircle, Copy, BookmarkPlus } from "lucide-react";
 import { format, startOfWeek } from "date-fns";
-import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { changeKitchenRow, createKitchenRow, readKitchenRows, saveShopping } from "@/components/nutrition-elite/nutritionWrites";
 
 const WELLNESS_GOALS = [
   { id: "energy",    label: "Energy"          },
@@ -24,7 +26,6 @@ const MEAL_TYPES   = ["breakfast", "lunch", "dinner", "snack"];
 const MEAL_LABELS  = { breakfast: "Morning", lunch: "Midday", dinner: "Evening", snack: "Snack" };
 const DIETARY      = ["Vegetarian", "Vegan", "Gluten-Free", "Dairy-Free", "Keto", "High-Protein"];
 const QUICK_INGREDIENTS = ["chicken", "eggs", "oats", "spinach", "sweet potato", "salmon", "lentils", "chickpeas", "avocado", "banana", "Greek yoghurt", "brown rice", "broccoli", "tofu"];
-const SHOPPING_CATEGORIES = ["Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Frozen", "Bakery", "Beverages", "Snacks", "Other"];
 
 const card = {
   backgroundColor: "var(--surface)",
@@ -225,7 +226,12 @@ function MealPlanCard({ mealPlan, onSaveToPlan, saving }) {
   );
 }
 
-export default function MealPlanGeneratorTab({ user, nutritionProfile }) {
+export default function MealPlanGeneratorTab(props) {
+  return <OwnerForm key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function OwnerForm({ user, nutritionProfile, preferencesReady = true }) {
+  const activeOwner = useMealOwner(user?.id);
   const [goal, setGoal]                     = useState("");
   const [ingredients, setIngredients]       = useState([]);
   const [usualMeals, setUsualMeals]         = useState([]);
@@ -241,24 +247,33 @@ export default function MealPlanGeneratorTab({ user, nutritionProfile }) {
   const toggleDietary = (d) => setDietary(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d]);
   const toggleMeal    = (m) => setIncludedMeals(prev => prev.includes(m) ? prev.filter(x => x !== m) : [...prev, m]);
 
+  const request = () => ({
+    mode: "meal_plan", wellness_goal: goal || undefined, ingredients, usual_meals: usualMeals,
+    duration_days: duration, dietary_preferences: mealRestrictions(nutritionProfile, dietary), included_meal_types: includedMeals,
+    calorie_target: nutritionProfile?.calories_target, protein_target: nutritionProfile?.protein_target_g,
+  });
   const generate = async () => {
-    setGenerating(true); setResult(null); setSaved(false); setError(null);
-    try {
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "meal_plan", wellness_goal: goal || undefined,
-        ingredients, usual_meals: usualMeals,
-        duration_days: duration, dietary_preferences: dietary,
-        included_meal_types: includedMeals,
-        calorie_target: nutritionProfile?.calories_target,
-        protein_target: nutritionProfile?.protein_target_g,
-      }), 18000, "meal plan");
-      if (res.data?.error) setError(res.data.error);
-      else setResult(res.data);
-    } catch (e) {
-      console.error(e);
-      setError("Couldn't generate your plan just now. Please try again.");
+    if (generating || !activeOwner()) return;
+    if (!preferencesReady || (nutritionProfile && nutritionProfile.user_id !== user.id)) {
+      setError("Check your food preferences before generating.");
+      return;
     }
-    setGenerating(false);
+    if (!includedMeals.length) {
+      setError("Check your meal choices and account.");
+      return;
+    }
+    setGenerating(true);
+    setResult(null);
+    setError(null);
+    setSaved(false);
+    try {
+      const receipt = await generateMeal(user.id, request(), activeOwner);
+      if (activeOwner()) setResult(receipt);
+    } catch (error) {
+      if (activeOwner()) setError(generationError(error));
+    } finally {
+      if (activeOwner()) setGenerating(false);
+    }
   };
 
   const handleSaveMealPlan = async (mealPlan) => {
@@ -276,51 +291,23 @@ export default function MealPlanGeneratorTab({ user, nutritionProfile }) {
         snack: d.meals?.snack?.name ? [d.meals.snack.name] : [],
       };
     });
-    const existing = await base44.entities.MealPlans.filter({ user_id: user.id, week_start: weekStart });
-    let planId;
-    if (existing[0]) {
-      const updated = await withTimeout(base44.entities.MealPlans.update(existing[0].id, {
-        plan_days,
-        wellness_goal: goal || undefined, is_active: true,
-        updated_at: new Date().toISOString(),
-      }), 6000, "save");
-      planId = updated.id;
-    } else {
-      const created = await withTimeout(base44.entities.MealPlans.create({
-        user_id: user.id, week_start: weekStart,
-        plan_days,
-        wellness_goal: goal || undefined, is_active: true,
-        created_at: new Date().toISOString(),
-      }), 6000, "save");
-      planId = created.id;
+    await requireAiConsent(user.id, activeOwner);
+    const existing = await readKitchenRows(base44.entities.MealPlans, user.id, { week_start: weekStart });
+    if (!activeOwner() || existing.length > 1) throw new Error("Check week");
+    const patch = { plan_days, wellness_goal: goal || undefined, is_active: true };
+    const matches = row => row.week_start === weekStart && JSON.stringify(row.plan_days) === JSON.stringify(plan_days);
+    const plan = existing.length
+      ? await changeKitchenRow(base44.entities.MealPlans, user.id, { id: existing[0].id, week_start: weekStart },
+        patch, (row, saved) => saved ? matches(row) : JSON.stringify(row.plan_days) === JSON.stringify(existing[0].plan_days))
+      : await createKitchenRow(base44.entities.MealPlans, user.id, { ...patch, week_start: weekStart }, matches);
+    if (!activeOwner()) return;
+    if (mealPlan.shopping_list?.length) {
+      await saveShopping(user.id, weekStart, mealPlan.shopping_list.map(name => ({ name })), plan.id, true);
     }
-    const shoppingItems = mealPlan.shopping_list || [];
-    if (shoppingItems.length > 0) {
-      let categorized = shoppingItems.map(i => ({ ingredient: i, category: "Other", quantity: "" }));
-      try {
-        const catRes = await withTimeout(base44.integrations.Core.InvokeLLM({
-          prompt: `Categorize these grocery items into: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Frozen, Bakery, Beverages, Snacks, Other.
-Items: ${shoppingItems.join(", ")}
-Return JSON: {"items": [{"ingredient": "name", "category": "CategoryName", "quantity": "estimated amount or empty"}]}`,
-          response_json_schema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { ingredient: { type: "string" }, category: { type: "string" }, quantity: { type: "string" } } } } } }
-        }), 18000, "categorisation");
-        if (catRes.items?.length) categorized = catRes.items;
-      } catch {}
-      const oldItems = await base44.entities.ShoppingList.filter({ user_id: user.id, week_start: weekStart, source: "meal_plan" });
-      await withTimeout(Promise.all(oldItems.map(i => base44.entities.ShoppingList.delete(i.id))), 6000, "save");
-      await withTimeout(base44.entities.ShoppingList.bulkCreate(
-        categorized.map(ci => ({
-          user_id: user.id, week_start: weekStart,
-          ingredient_name: ci.ingredient, quantity_text: ci.quantity || "",
-          category: SHOPPING_CATEGORIES.includes(ci.category) ? ci.category : "Other",
-          is_checked: false, source: "meal_plan", meal_plan_id: planId,
-        }))
-      ), 6000, "save");
-    }
+    if (!activeOwner()) return;
     setSaved(true);
-    } catch (e) {
-      console.error(e);
-      setError("Couldn't save your plan. Please try again.");
+    } catch {
+      if (activeOwner()) setError("Couldn't save your plan. Please try again.");
     }
     setSaving(false);
   };
@@ -447,6 +434,7 @@ Return JSON: {"items": [{"ingredient": "name", "category": "CategoryName", "quan
           <TagInput tags={usualMeals} setTags={setUsualMeals} placeholder="e.g. jollof rice, pasta…" />
         </div>
 
+        <p className="text-sm break-words">{mealScope(request())}</p>
         <button onClick={generate} disabled={generating}
           className="w-full py-3 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all"
           style={{ backgroundColor: "var(--plum)", color: "white", opacity: generating ? 0.7 : 1 }}>

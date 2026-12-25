@@ -38,6 +38,36 @@ beforeEach(() => {
     ? [record(user_id, { display_name: user_id === "a" ? "Audrey" : "Beth" })] : []);
 });
 
+it("keeps every section usable while limiting offscreen artwork", async () => {
+  const observers = new Map();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { observers.set(target, this.callback); }
+    disconnect() {}
+  });
+  try {
+    localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+    const { container, unmount } = render(view(true));
+    await ready();
+    const track = container.querySelector("#t-section-track");
+    const cards = track.querySelectorAll("section");
+    const corners = card => card.querySelectorAll('svg[width="46"]').length;
+    expect(cards).toHaveLength(9);
+    expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
+    expect(corners(cards[0])).toBe(0);
+    act(() => observers.get(track)([{ isIntersecting: true }]));
+    expect(corners(cards[0])).toBe(4);
+    expect(corners(cards[8])).toBe(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Companion" })[0]);
+    expect(corners(cards[8])).toBe(4);
+    expect(corners(cards[0])).toBe(0);
+    expect(track.querySelector('a[href="/Garden"]')).toBeVisible();
+    unmount();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("checks ownership again after the last private request and before showing Today", async () => {
   let finish;
   mocks.rows.mockImplementation(async name => name === "JournalEntries"

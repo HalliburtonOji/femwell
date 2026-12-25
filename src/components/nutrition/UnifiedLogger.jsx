@@ -17,7 +17,7 @@
 // Brand: Editorial cream/plum tokens, Lucide icons, NO EMOJI, phone-first.
 //
 // Props: { user, profile, onLogged }
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { toast } from "sonner";
 import {
@@ -27,6 +27,9 @@ import {
 import { T, UI, SERIF } from "@/components/journal/Editorial";
 import { format } from "date-fns";
 import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { confirmedAnalysis } from "./mealAnalysis";
+import { settingsAccount } from "@/components/profile/profileData";
 import { inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { offMicrosFromNutriments } from "@/utils/foodModel";
 import { mealEstimate, cofidFloorMicros } from "@/utils/cofid";
@@ -264,6 +267,12 @@ function EditableDraft({ numbersOff, draft, onChange, onConfirm, saving, mealTyp
 }
 
 export default function UnifiedLogger({ user, profile, onLogged, initialView, numbersOff = false }) {
+  return <MealLogger key={user?.id} user={user} profile={profile} onLogged={onLogged} initialView={initialView} numbersOff={numbersOff} />;
+}
+
+function MealLogger({ user, profile, onLogged, initialView, numbersOff }) {
+  const request = useRef(0);
+  useLayoutEffect(() => () => { request.current++; }, []);
   // view: home | search | scan | say | type | photo | draft | done
   const [view, setView] = useState(["recents", "favourites"].includes(initialView) ? "home" : initialView || "home");
   const [mealType, setMealType] = useState(() => inferMealTypeFromTime());
@@ -294,7 +303,9 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
   const recognitionRef = useRef(null);
 
   // photo
-  const [photoState, setPhotoState] = useState("idle"); // idle | reading | error
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoState, setPhotoState] = useState("idle");
+  const [estimateError, setEstimateError] = useState(false);
   const photoInputRef = useRef(null);
 
   // draft + save
@@ -373,7 +384,14 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
       raw_text: rawText,
     };
     if (analysis) payload.ai_analysis = analysis;
-    return withTimeout(base44.entities.MealLog.create(payload), 6000, "save");
+    const generation = request.current;
+    await settingsAccount(user.id);
+    if (generation !== request.current) throw new Error("Meal closed");
+    const saved = await withTimeout(base44.entities.MealLog.create(payload), 6000, "save");
+    await settingsAccount(user.id);
+    if (generation !== request.current || !saved?.id || saved.user_id !== user.id || saved.day_key !== dayKey ||
+      saved.raw_text !== rawText || saved.error || saved.ok === false || saved.success === false) throw new Error("Meal unconfirmed");
+    return saved;
   }, [user, mealType]);
 
   // turn an editable draft → ai_analysis shape the app understands.
@@ -425,11 +443,18 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
       const hasMacros = num(draft.kcal) || num(draft.protein_g) || num(draft.carbs_g) || num(draft.fat_g)
         || num(draft.iron_mg) || num(draft.folate_ug) || num(draft.calcium_mg);
       const rawText = draft.portion?.trim() ? `${draft.name.trim()} (${draft.portion.trim()})` : draft.name.trim();
-      // For a photo draft, keep the rich returned analysis (items / smart_swaps)
-      // but overlay the (possibly edited) summary macros so the user's edits win.
       let analysis = hasMacros ? draftToAnalysis(draft) : null;
+      if (analysis && draft.fromAi) {
+        const generation = request.current;
+        await requireAiConsent(user.id, () => generation === request.current).catch(() => { analysis = null; });
+        if (generation !== request.current) return;
+      }
       if (analysis && draft.source === "photo" && draft.ai_analysis) {
-        analysis = { ...draft.ai_analysis, summary: analysis.summary, source: "photo" };
+        // Keep the original item suggestions only while the food and macros still match.
+        const original = draft.ai_analysis;
+        if (rawText === original.items[0].name && Object.entries(analysis.summary).every(([key, value]) => value === original.summary[key])) {
+          analysis = original;
+        }
       }
       await createMeal({ rawText, type: mealType, analysis });
       toast.success("Added to today");
@@ -458,7 +483,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
     setSearching(false);
   };
 
-  // OFF empty/timeout → fall back to the existing analyzeMeal free-text parser
+  // Offer an explicit estimate when the food database has no match.
   const searchFallbackToLLM = async () => {
     const q = query.trim();
     if (!q) return;
@@ -521,17 +546,28 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
   };
 
   // ── VOICE + TYPE (analyzeMeal, the real existing fn) ─────────────────────────
+  const manualDraft = () => {
+    setDraft({ name: freeText.trim(), portion: "", kcal: "", protein_g: "", carbs_g: "", fat_g: "", source: "manual" });
+    setView("draft");
+  };
+
   const parseFreeText = async (text) => {
+    if (parsing) return;
+    setEstimateError(false);
     const trimmed = (text || "").trim();
     if (!trimmed) return;
+    const generation = ++request.current;
+    const active = () => generation === request.current;
     setParsing(true);
     try {
+      await requireAiConsent(user?.id, active);
       const response = await withTimeout(
-        base44.functions.invoke("analyzeMeal", { raw_text: trimmed }),
+        base44.functions.invoke("analyzeMeal", { user_id: user.id, raw_text: trimmed }),
         18000, "analysis"
       );
-      const res = response?.data || response;
-      const summary = res?.summary || res?.nutritional_summary;
+      await requireAiConsent(user.id, active);
+      const res = confirmedAnalysis(response, user.id);
+      const summary = res.summary;
       const firstItem = Array.isArray(res?.items) ? res.items[0] : null;
       // Build a draft from whatever the parser returned; macros are real or blank
       // (never invented). User edits before confirming.
@@ -549,13 +585,14 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
         folate_ug: micro("folate_ug"),
         calcium_mg: micro("calcium_mg"),
         source: "manual",
+        fromAi: true,
       });
       setView("draft");
     } catch {
-      // analyzeMeal slow/errored — still let the user log the text with blank macros
-      setDraft({ name: trimmed, portion: "", kcal: "", protein_g: "", carbs_g: "", fat_g: "", source: "manual" });
-      setView("draft");
-      toast("Logged as text — add details if you like");
+      if (!active()) return;
+      setFreeText(trimmed);
+      setEstimateError(true);
+      setView("type");
     }
     setParsing(false);
   };
@@ -572,7 +609,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
         const said = e.results?.[0]?.[0]?.transcript || "";
         setFreeText(said);
         setListening(false);
-        if (said) parseFreeText(said);
+        if (said) setView("type");
       };
       rec.onerror = () => { setListening(false); toast("Didn't catch that — try typing it"); };
       rec.onend = () => setListening(false);
@@ -620,36 +657,41 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
       reader.readAsDataURL(file);
     });
 
-  const handlePhotoPicked = async (e) => {
+  const handlePhotoPicked = (e) => {
     const file = e.target.files?.[0];
     // allow re-picking the same file next time
     if (e.target) e.target.value = "";
     if (!file) return;
+    setPhotoFile(file);
+    setPhotoState("picked");
+  };
+
+  const analysePhoto = async () => {
+    if (!photoFile || photoState === "reading") return;
+    const generation = ++request.current;
+    const active = () => generation === request.current;
     setPhotoState("reading");
     let imageBase64;
     try {
-      imageBase64 = await downscaleToDataUrl(file);
+      await requireAiConsent(user?.id, active);
+      imageBase64 = await withTimeout(downscaleToDataUrl(photoFile), 8000, "Photo");
     } catch {
-      setPhotoState("error");
+      if (active()) setPhotoState("error");
       return;
     }
     try {
+      await requireAiConsent(user.id, active);
       const response = await withTimeout(
         base44.functions.invoke("analyzeMealPhoto", {
+          user_id: user.id,
           image_base64: imageBase64,
-          cycle_phase: profile?.cycle_phase,
-          wellness_goal: profile?.wellness_goal,
         }),
         28000, "photo"
       );
-      const res = response?.data || response;
-      const summary = res?.summary;
-      const firstItem = Array.isArray(res?.items) ? res.items[0] : null;
-      // Clean degrade: explicit unavailable flag, or nothing usable came back.
-      if (res?.analysis_unavailable || (!summary && !firstItem)) {
-        setPhotoState("error");
-        return;
-      }
+      await requireAiConsent(user.id, active);
+      const res = confirmedAnalysis(response, user.id);
+      const summary = res.summary;
+      const firstItem = res.items[0];
       const lowConfidence =
         typeof res.photo_confidence === "number" && res.photo_confidence < 0.5;
       const name = (firstItem?.name || "").trim() || "Photographed meal";
@@ -686,6 +728,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
         folate_ug: micro("folate_ug"),
         calcium_mg: micro("calcium_mg"),
         source: "photo",
+        fromAi: true,
         ai_analysis: { ...res, source: "photo" },
         lowConfidence,
       });
@@ -693,12 +736,16 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
       setView("draft");
     } catch {
       // timeout / network / function error — calm degrade, never crash
-      setPhotoState("error");
+      if (active()) setPhotoState("error");
     }
   };
 
   // ── views ────────────────────────────────────────────────────────────────────
   const goHome = () => {
+    setPhotoFile(null);
+    setEstimateError(false);
+    request.current++;
+    setParsing(false);
     stopCameraScan();
     try { recognitionRef.current?.stop(); } catch { /* no-op */ }
     setResults([]); setSearched(false); setScanState("idle"); setPhotoState("idle");
@@ -807,7 +854,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
             </div>
             <button onClick={searchFallbackToLLM} disabled={parsing}
               style={{ width: "100%", background: T.crimson, color: T.paper, border: "none", borderRadius: 10, padding: "11px", fontFamily: UI, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, cursor: parsing ? "default" : "pointer", opacity: parsing ? 0.6 : 1 }}>
-              {parsing ? "Estimating…" : `Estimate "${query.trim()}" from text`}
+              {parsing ? "Estimating…" : `Estimate "${query.trim()}" with AI`}
             </button>
           </div>
         ) : (
@@ -945,22 +992,28 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
         <BackBar onBack={goHome} title="Type it" />
         <textarea
           value={freeText}
-          onChange={(e) => setFreeText(e.target.value)}
+          onChange={(e) => { setFreeText(e.target.value); setEstimateError(false); }}
+          disabled={parsing}
           placeholder="What did you eat? Describe it naturally…"
           rows={3}
           autoFocus
           style={{ width: "100%", padding: "14px", borderRadius: 14, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.ink, fontSize: 14, fontFamily: SERIF, lineHeight: 1.5, resize: "none", outline: "none", boxSizing: "border-box", marginBottom: 12 }}
         />
-        <button onClick={() => parseFreeText(freeText)} disabled={!freeText.trim() || parsing}
+        {estimateError && <p role="alert">We couldn’t estimate this meal. Check AI insights in Settings or continue manually.</p>}
+        <button onClick={manualDraft} disabled={!freeText.trim() || parsing}
           style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, background: T.crimson, color: T.paper, border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 12.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, cursor: !freeText.trim() || parsing ? "default" : "pointer", opacity: !freeText.trim() || parsing ? 0.5 : 1 }}>
           {parsing ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-          {parsing ? "Estimating…" : "Continue to draft"}
+          Continue to draft
+        </button>
+        <button onClick={() => parseFreeText(freeText)} disabled={!freeText.trim() || parsing}
+          style={{ width: "100%", minHeight: 44, marginTop: 8, color: T.ink, fontWeight: 600 }}>
+          {parsing ? "Estimating…" : estimateError ? "Retry AI estimate" : "Estimate with AI"}
         </button>
       </div>
     );
   }
 
-  // PHOTO — real: capture → downscale → analyzeMealPhoto → editable draft.
+  // PHOTO — choose a local image, request analysis, then review the draft.
   if (view === "photo") {
     return (
       <div>
@@ -982,6 +1035,14 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
               This can take a few seconds — hang tight.
             </div>
           </div>
+        ) : photoState === "picked" ? (
+          <div style={{ ...sheetCard, padding: 20, textAlign: "center" }}>
+            <p style={{ overflowWrap: "anywhere", marginBottom: 12 }}>{photoFile.name}</p>
+            <button onClick={analysePhoto} style={{ width: "100%", minHeight: 44, background: T.ink, color: T.paper, borderRadius: 12 }}>
+              Analyse photo with AI
+            </button>
+            <button onClick={() => photoInputRef.current?.click()} style={{ minHeight: 44 }}>Choose another photo</button>
+          </div>
         ) : photoState === "error" ? (
           <div style={{ ...sheetCard, padding: 20, textAlign: "center" }}>
             <div style={{ width: 56, height: 56, borderRadius: 999, margin: "0 auto 14px", display: "grid", placeItems: "center", background: T.paperHi, border: `1px solid ${T.paperDeep}` }}>
@@ -989,10 +1050,10 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
             </div>
             <div style={{ fontFamily: SERIF, fontSize: 15.5, color: T.ink, marginBottom: 6, fontWeight: 600 }}>Couldn't read that photo</div>
             <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, fontStyle: "italic", lineHeight: 1.5, marginBottom: 16 }}>
-              Try again with a clearer shot, or type it instead.
+              Check AI insights in Settings, try a clearer photo or type your meal instead.
             </div>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => { setPhotoState("idle"); photoInputRef.current?.click(); }}
+              <button onClick={analysePhoto}
                 style={{ flex: 1, background: T.ink, color: T.paper, border: "none", borderRadius: 12, padding: "11px", fontFamily: UI, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, cursor: "pointer" }}>
                 Try again
               </button>
@@ -1001,6 +1062,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
                 Type it instead
               </button>
             </div>
+            <button onClick={() => photoInputRef.current?.click()} style={{ minHeight: 44 }}>Choose another photo</button>
           </div>
         ) : (
           <div style={{ ...sheetCard, padding: 22, textAlign: "center" }}>
@@ -1009,7 +1071,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView, nu
             </div>
             <div style={{ fontFamily: SERIF, fontSize: 16, color: T.ink, marginBottom: 6, fontWeight: 600 }}>Snap your meal</div>
             <div style={{ fontFamily: SERIF, fontSize: 13.5, color: T.muted, fontStyle: "italic", lineHeight: 1.5, marginBottom: 16 }}>
-              Take a photo of your plate — we'll estimate it, and you can check every number before logging.
+              Photo estimates need AI insights in Settings. Check every number before logging.
             </div>
             <button onClick={() => photoInputRef.current?.click()}
               style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, background: T.ink, color: T.paper, border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, cursor: "pointer" }}>

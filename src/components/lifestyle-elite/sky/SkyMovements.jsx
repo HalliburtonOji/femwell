@@ -7,13 +7,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Sparkles, Send, Copy, Check, Lock, ChevronRight } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { askSky, readSkyHistory } from "@/components/horoscope/askSky";
 import { SERIF, UI } from "@/components/journal/Editorial";
 import { C, PHASE_CLEAN } from "@/components/brand/cleanTokens";
 import { Eyebrow, Title, Body, Card, Block, Cta, Quiet, Chip, Meta } from "@/components/brand/cleanKit";
 import { decodeSkyPairing, sanitiseSkyLetter, validSkyBirthday } from "./skyCompletion";
+import { pairingDisclosure, pairingError, pairingLink, pairingLinkDisclosure, readPairing } from "@/components/horoscope/compatibility";
 import { PLUS_PARKED } from "@/config/plusTier";
 import SkyMeaning from "./SkyMeaning";
-import { skyCheckoutResult, skyPairingValue, skyParagraphs } from "./skySourceContracts";
+import { skyPairingValue, skyParagraphs } from "./skySourceContracts";
+import { useOneShotCheckout } from "@/lib/oneShotCheckout";
 
 const clean = (s) => String(s || "").replace(/<[^>]+>/g, "").replace(/\*(.+?)\*/g, "$1").replace(/\s+/g, " ").trim();
 const cap = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);
@@ -150,50 +153,55 @@ export function AskTheSky({ userId, inputRef, celestial = false, human=false, co
   const [showHistory, setShowHistory] = useState(false);
   const owner = useRef(userId); owner.current = userId;
   const inFlight=useRef(false);
-  useEffect(()=>{if(complete){setQ("");setAnswer("");setAnswerStatus("");setHistory([]);setError("");setHistoryError("");setAsking(false);inFlight.current=false;}},[userId,complete]);
+  useEffect(() => {
+    owner.current = userId;
+    setQ(""); setAnswer(""); setAnswerStatus(""); setHistory([]); setError(""); setHistoryError("");
+    setAsking(false);
+    inFlight.current = false;
+    return () => { owner.current = null; };
+  }, [userId, complete]);
 
   useEffect(() => {
-    let dead = false;
-    if (complete) setHistoryError("");
-    (async () => {
-      if (!userId) return;
-      try {
-        const threads = await base44.entities.AdviceThreads.filter({ user_id: userId, topic: "horoscope" }, "-created_date", 5);
-        if (dead || !Array.isArray(threads)) return;
-        const out = [];
-        for (const t of threads.filter(thread=> !complete || thread.user_id === userId).slice(0, 5)) {
-          try {
-            const fetched = await base44.entities.AdviceMessages.filter(complete ? {thread_id:t.id,user_id:userId} : { thread_id: t.id }, "created_date", 4);
-            const msgs = complete ? fetched?.filter(message=>message.user_id === userId && message.thread_id === t.id) : fetched;
-            const question = msgs?.find((m) => m.role === "user")?.content;
-            const ans = msgs?.find((m) => m.role === "assistant")?.content;
-            if (question) out.push({ id: t.id, question, answer: ans || "" });
-          } catch { if (complete && !dead) setHistoryError("Some earlier answers didn't load. Try again?"); }
-        }
-        if (!dead) setHistory(previous=>complete ? [...previous.filter(item=>item._fromVisit && !out.some(entry=>entry.id===item.id)),...out].slice(0,5) : out);
-      } catch { if (complete && !dead) setHistoryError("Your earlier answers didn't load. Try again?"); }
-    })();
-    return () => { dead = true; };
+    if (!userId) return;
+    let cancelled = false;
+    setHistoryError("");
+    readSkyHistory(userId, () => !cancelled).then(result => {
+      if (!result || cancelled) return;
+      setHistory(previous => {
+        const fresh = result.history;
+        const retained = previous.filter(item => (result.partial || item._fromVisit) &&
+          !fresh.some(entry => entry.id === item.id));
+        return [...retained, ...fresh].slice(0, 5);
+      });
+      if (result.partial) setHistoryError("Some earlier answers didn’t load. Try again?");
+    }).catch(() => {
+      if (!cancelled) setHistoryError("Your earlier answers didn’t load. Try again?");
+    });
+    return () => { cancelled = true; };
   }, [userId, complete, historyRevision]);
 
   const submit = async (text) => {
     const question = (text || q).trim();
-    if (!question || asking || (complete && inFlight.current)) return;
+    if (!question || asking || inFlight.current) return;
     if (!userId) { setError("Sign in to ask."); return; }
-    inFlight.current=true;setError("");setAnswerStatus(""); setAsking(true); setAnswer("");
+    const active = () => owner.current === userId;
+    inFlight.current = true;
+    setError(""); setAnswerStatus(""); setAsking(true); setAnswer("");
     try {
-      const res = await base44.functions.invoke("askStars", { user_id: userId, question });
-      if (complete && owner.current !== userId) return;
-      const ans = res?.data?.answer || res?.answer || "";
-      if (!ans) setError(res?.data?.error || res?.error || "No answer came through.");
-      else {
-        setAnswer(ans); setQ(question);
-        const data=res?.data || res;const threadId=data?.thread_id;
-        if(complete && (!threadId || data.question_msg===null || data.answer_msg===null))setAnswerStatus("Your answer is here, but it couldn’t be kept in earlier answers.");
-        setHistory((prev) => [{ id: threadId || `t-${Date.now()}`, question, answer: ans,_fromVisit:true }, ...prev].slice(0, 5));
+      const result = await askSky(userId, question, active);
+      if (!active() || !result) return;
+      setAnswer(result.answer);
+      setQ(question);
+      if (result.id) {
+        setHistory(previous => [{ ...result, question, _fromVisit:true }, ...previous].slice(0, 5));
+      } else {
+        setAnswerStatus("Your answer is here, but it couldn’t be kept in earlier answers.");
       }
-    } catch (e) { if(!complete || owner.current===userId)setError(e?.message || "Couldn't reach the sky."); }
-    finally { if(!complete || owner.current===userId){inFlight.current=false;setAsking(false);} }
+    } catch (failure) {
+      if (active()) setError(failure.message || "Couldn't reach the sky.");
+    } finally {
+      if (active()) { inFlight.current = false; setAsking(false); }
+    }
   };
 
   return (
@@ -202,10 +210,10 @@ export function AskTheSky({ userId, inputRef, celestial = false, human=false, co
       {!calmLayout && <Title align="left" size={21}>Ask it anything</Title>}
       {celestial && <p className="sky-note">{human ? "Take a new angle. The deciding vote is still yours." : "A question for the sky. You still get the deciding vote."}</p>}
       {/* notebook-ruled input — the original's signature */}
-      <textarea ref={inputRef} aria-label="Your question for the sky" readOnly={complete && asking} maxLength={complete ? 2000 : undefined} value={q} onChange={(e) => setQ(e.target.value)} rows={3} placeholder="What's on your mind?"
+      <textarea ref={inputRef} aria-label="Your question for the sky" readOnly={asking} maxLength={2000} value={q} onChange={(e) => setQ(e.target.value)} rows={3} placeholder="What's on your mind?"
         style={{ ...input, resize: "vertical", lineHeight: "1.7em", backgroundImage: `repeating-linear-gradient(${C.surface} 0px, ${C.surface} calc(1.7em - 1px), ${C.hair} calc(1.7em - 1px), ${C.hair} 1.7em)`, backgroundAttachment: "local" }} />
       <fieldset aria-label="Question starters" disabled={complete && asking} style={{ display: "flex", flexWrap: "wrap", gap: 7, margin: "10px 0 12px",border:0,padding:0,minWidth:0 }}>
-        {(complete ? [...ASK_CHIPS,"What could I try differently at work?","What might help a friendship grow?"] : ASK_CHIPS).map((c,i) => <Chip key={c} onClick={() => { if(complete && inFlight.current)return;setQ(c); if (!celestial) submit(c); else inputRef?.current?.focus(); }} style={{ fontSize: celestial ? 12 : 11.5, fontWeight: 600 }}>{complete ? ASK_LABELS[i] : celestial ? c : c.length > 34 ? c.slice(0, 32) + "…" : c}</Chip>)}
+        {(complete ? [...ASK_CHIPS,"What could I try differently at work?","What might help a friendship grow?"] : ASK_CHIPS).map((c,i) => <Chip key={c} onClick={() => { if(inFlight.current)return;setQ(c);inputRef?.current?.focus(); }} style={{ fontSize: celestial ? 12 : 11.5, fontWeight: 600 }}>{complete ? ASK_LABELS[i] : celestial ? c : c.length > 34 ? c.slice(0, 32) + "…" : c}</Chip>)}
       </fieldset>
       <Cta Icon={Send} filled={complete} onClick={() => submit()} disabled={asking}>{asking ? "Asking…" : "Ask the sky"}</Cta>
       {error ? <div role={complete ? "alert" : undefined} style={{ fontFamily: UI, fontSize: 12, color: C.crimson, marginTop: 10, textAlign: "center" }}>{error}</div> : null}
@@ -213,7 +221,7 @@ export function AskTheSky({ userId, inputRef, celestial = false, human=false, co
         <div style={{ marginTop: 14, paddingTop: 14, borderTop: `1px solid ${C.hair}` }}>
           <div className="sky-ui-label" style={{ fontFamily: UI, fontSize: 11, fontWeight: 800, letterSpacing: ".16em", textTransform: "uppercase", color: C.gold, marginBottom: 5 }}>The sky says</div>
           {complete ? skyParagraphs(answer).map((paragraph,i)=><Body key={i} size={16.5}>{paragraph}</Body>) : <Body size={16.5} style={{ margin: 0 }}>{clean(answer)}</Body>}
-          {complete && answerStatus && <p role="status" className="daily-sky-status">{answerStatus}</p>}
+          {answerStatus && <p role="status" className="daily-sky-status">{answerStatus}</p>}
         </div>
       ) : null}
       {history.length ? (
@@ -244,7 +252,11 @@ const Bar = ({ label, val,scale=10 }) => {
     <div style={{ height: 4, borderRadius: 99, background: C.hair, overflow: "hidden" }}><div style={{ width: `${Math.max(0, Math.min(scale, value || 0)) * 100/scale}%`, height: "100%", background: C.ink }} /></div>
   </div>
 );};
-export function Compatibility({ userId, celestial = false, human=false, complete=false, calmLayout=false }) {
+export function Compatibility(props) {
+  return <Pairing key={props.userId || "signed-out"} {...props} />;
+}
+
+function Pairing({ userId, celestial = false, human=false, complete=false, calmLayout=false }) {
   const [name, setName] = useState("");
   const [d, setD] = useState(""); const [m, setM] = useState(""); const [y, setY] = useState("");
   const [reading, setReading] = useState(null);
@@ -253,50 +265,78 @@ export function Compatibility({ userId, celestial = false, human=false, complete
   const [copied, setCopied] = useState(false);
   const [manualLink, setManualLink] = useState("");
   const [resultPair, setResultPair] = useState(null);
-  const owner = useRef(userId); owner.current = userId;
-  const running=useRef(false);
-  useEffect(() => { if(complete) {setName("");setD("");setM("");setY("");setReading(null);setResultPair(null);setManualLink("");setError("");setLoading(false);running.current=false;} }, [userId, complete]);
-
-  // a shared ?compat= link pre-fills and auto-runs once (the original's shareable-link feature)
+  const running = useRef(false);
+  const current = useRef(false);
+  const timer = useRef(null);
   useEffect(() => {
+    current.current = true;
+    return () => {
+      current.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+
+  // Shared links only populate the fields. A reading needs a separate tap.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("compat");
+    if (!raw) return;
     try {
-      const raw = new URLSearchParams(window.location.search).get("compat");
-      if (!raw) return;
-      const {name:n,birthday:bd} = complete ? decodeSkyPairing(raw) : (()=>{const [name,birthday]=atob(raw).split("|");return {name,birthday};})();
-      if (n) setName(n);
-      if (bd) { const [yy, mm, dd] = bd.split("-"); setY(yy); setM(String(Number(mm))); setD(String(Number(dd))); }
-    } catch (failure) { if(complete) setError(failure.message || "This pairing link couldn't be opened."); }
-  }, [complete]);
+      const pair = decodeSkyPairing(raw);
+      const [year, month, day] = pair.birthday.split("-");
+      setName(pair.name);
+      setY(year);
+      setM(String(Number(month)));
+      setD(String(Number(day)));
+    } catch {
+      setError("This pairing link couldn’t be opened. Enter the birthday below.");
+    }
+  }, []);
 
   const birthday = y && m && d ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : "";
   const run = async () => {
-    if (loading || (complete && running.current)) return;
+    if (running.current) return;
     setError("");
-    if (!userId) { setError("Sign in to run a reading."); return; }
-    if (!birthday) { setError("Their birthday is needed."); return; }
-    if (complete && !validSkyBirthday(birthday)) { setError("That birthday isn't a real past date. Check the day, month and year."); return; }
-    const pair = {name:name.trim(), birthday};
-    if (complete) {setReading(null);setCopied(false);setManualLink("");}
-    running.current=true;setLoading(true);
+    if (!birthday || !validSkyBirthday(birthday)) {
+      setError("Check the day, month and year.");
+      return;
+    }
+    const pair = { name: name.trim(), birthday };
+    setReading(null);
+    setCopied(false);
+    setManualLink("");
+    running.current = true;
+    setLoading(true);
     try {
-      const res = await base44.functions.invoke("generateCompatibility", { user_id: userId, their_name: name.trim(), their_birthday: birthday });
-      if (complete && owner.current !== userId) return;
-      const row = res?.data?.reading || res?.reading || null;
-      if (!row || (complete && row.user_id!==userId)) setError(res?.data?.error || res?.error || "Couldn't read this pairing.");
-      else {setReading(row);setResultPair(pair);}
-    } catch (e) { if(!complete || owner.current===userId)setError(e?.message || "Couldn't read this pairing."); }
-    finally { if(!complete || owner.current===userId){running.current=false;setLoading(false);} }
+      const row = await readPairing(userId, pair, () => current.current);
+      if (row && current.current) {
+        setReading(row);
+        setResultPair(pair);
+      }
+    } catch (error) {
+      if (current.current) setError(pairingError(error));
+    } finally {
+      if (current.current) {
+        running.current = false;
+        setLoading(false);
+      }
+    }
   };
   const copyLink = async () => {
-    let url = "";
+    const url = pairingLink(resultPair);
     try {
-      const link = new URL(window.location.href);
-      if(!human)link.search="";
-      link.hash="";link.searchParams.set("compat",complete ? JSON.stringify(resultPair) : btoa(`${name}|${birthday}`));
-      url=link.toString();
-      await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1600);
-      if(complete){setManualLink("");setError("");}
-    } catch { if(complete){setError("Couldn't copy automatically. Select the link below.");setManualLink(url);} }
+      await navigator.clipboard.writeText(url);
+      if (!current.current) return;
+      clearTimeout(timer.current);
+      setCopied(true);
+      timer.current = setTimeout(() => setCopied(false), 1600);
+      setManualLink("");
+      setError("");
+    } catch {
+      if (current.current) {
+        setError("Couldn’t copy automatically. Select the link below.");
+        setManualLink(url);
+      }
+    }
   };
 
   return (
@@ -305,18 +345,19 @@ export function Compatibility({ userId, celestial = false, human=false, complete
       {!calmLayout && <Title align="left" size={21}>{human ? "You two, under the stars." : "How you two run"}</Title>}
       {celestial && <p className="sky-note">{complete ? "Two Sun signs, one conversation starter. Chemistry still has to show up." : human ? "Two charts, one conversation starter. Chemistry still has to show up." : "Two charts, plenty to talk about. A conversation starter, never a verdict on someone you love."}</p>}
       {calmLayout && <span className="fw-calm-field-label">Their name · optional</span>}
-      <input aria-label="Their name" readOnly={complete && loading} maxLength={complete ? 100 : undefined} value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" style={{ ...input, marginBottom: 9 }} />
+      <input aria-label="Their name" readOnly={loading} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" style={{ ...input, marginBottom: 9 }} />
       {calmLayout && <span className="fw-calm-field-label">Their birthday</span>}
       <div role={calmLayout ? "group" : undefined} aria-label={calmLayout ? "Their birthday" : undefined} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-        <input readOnly={complete && loading} value={d} onChange={(e) => setD(e.target.value.replace(/\D/g, "").slice(0, 2))} placeholder="Day" inputMode="numeric" aria-label="Day" style={{ ...input, flex: 1, textAlign: "center" }} />
-        <select disabled={complete && loading} value={m} onChange={(e) => setM(e.target.value)} aria-label="Month" style={{ ...input, flex: 1.3, fontFamily: UI, fontSize: 14 }}>
+        <input readOnly={loading} value={d} onChange={(e) => setD(e.target.value.replace(/\D/g, "").slice(0, 2))} placeholder="Day" inputMode="numeric" aria-label="Day" style={{ ...input, flex: 1, textAlign: "center" }} />
+        <select disabled={loading} value={m} onChange={(e) => setM(e.target.value)} aria-label="Month" style={{ ...input, flex: 1.3, fontFamily: UI, fontSize: 14 }}>
           <option value="">Month</option>
           {MONTHS.map((mo, i) => <option key={mo} value={i + 1}>{mo}</option>)}
         </select>
-        <input readOnly={complete && loading} value={y} onChange={(e) => setY(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Year" inputMode="numeric" aria-label="Year" style={{ ...input, flex: 1.2, textAlign: "center" }} />
+        <input readOnly={loading} value={y} onChange={(e) => setY(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Year" inputMode="numeric" aria-label="Year" style={{ ...input, flex: 1.2, textAlign: "center" }} />
       </div>
+      <p style={{ fontFamily: UI, fontSize: 12, color: C.slate }}>{pairingDisclosure}</p>
       <Cta Icon={Sparkles} onClick={run} disabled={loading}>{loading ? "Reading…" : "Read this pairing"}</Cta>
-      {error ? <div role={complete ? "alert" : undefined} style={{ fontFamily: UI, fontSize: 12, color: C.crimson, marginTop: 10, textAlign: "center" }}>{error}</div> : null}
+      {error ? <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: C.crimson, marginTop: 10, textAlign: "center" }}>{error}</div> : null}
       {reading ? (
         <div style={{ marginTop: 16, paddingTop: 14, borderTop: `1px solid ${C.hair}` }}>
           {complete && <SkyMeaning label="this pairing" explanation="A Sun-sign conversation starter. These four numbers describe the reading’s interpretation, not a measured relationship. Your actual chemistry gets the last word."><p className="sky-kicker">You &amp; {resultPair?.name || "them"}</p></SkyMeaning>}
@@ -329,8 +370,8 @@ export function Compatibility({ userId, celestial = false, human=false, complete
             <abbr title="Synastry — comparing two charts to each other, the traditional way of reading a pairing." style={{ textDecoration: "none", borderBottom: `1px dotted ${C.faint}`, cursor: "help" }}>Synastry</abbr>, held lightly — never a verdict on a person.
           </div>
           <Quiet onClick={copyLink}>{copied ? <><Check size={13} style={{ verticalAlign: -2 }} /> Link copied</> : <><Copy size={13} style={{ verticalAlign: -2 }} /> {complete ? "Copy pairing link" : "Copy a link to this reading"}</>}</Quiet>
-          {complete && <p style={{fontFamily:UI,fontSize:12,color:C.slate}}>The link includes the name and birthday you entered. It opens those details for a new pairing, not your private answer.</p>}
-          {complete && manualLink && <input aria-label="Pairing link to copy" readOnly value={manualLink} onFocus={event=>event.target.select()} style={input}/>}
+          <p style={{fontFamily:UI,fontSize:12,color:C.slate}}>{pairingLinkDisclosure}</p>
+          {manualLink && <input aria-label="Pairing link to copy" readOnly value={manualLink} onFocus={event=>event.target.select()} style={input}/>}
         </div>
       ) : null}
     </Card>
@@ -344,25 +385,8 @@ const PRODUCTS = [
   { key: "choose_the_day", title: "Choose the day", price: "£55", line: "A date chosen with you — a move, a launch, a conversation." },
 ];
 export function Atelier({ userId, hasAtelier, letter, celestial = false, complete = false, loading, error, onRetry }) {
-  const [busy, setBusy] = useState("");
-  const [checkoutError, setCheckoutError] = useState("");
-  const pending=useRef(false);const owner=useRef(userId);owner.current=userId;
-  useEffect(()=>{if(complete){pending.current=false;setBusy("");setCheckoutError("");}},[complete,userId]);
+  const { busy, error: checkoutError, checkout } = useOneShotCheckout(userId);
   const bodyHtml = complete ? sanitiseSkyLetter(letter?.body_html) : "";
-  const checkout = async (fn, payload) => {
-    if(complete && (!userId || pending.current)) {if(!userId)setCheckoutError("Sign in to continue.");return;}
-    pending.current=true;
-    setCheckoutError("");
-    setBusy(payload.product || payload.product_key || "plus");
-    try {
-      const res = await base44.functions.invoke(fn, { user_id: userId, ...payload });
-      if(complete && owner.current!==userId)return;
-      const url = complete ? skyCheckoutResult(res).url : res?.data?.url || res?.url;
-      if (url) window.location.assign(url);
-      else {if(complete)setCheckoutError(res?.data?.error || res?.error || "Checkout isn't available right now.");else console.warn("[atelier] checkout returned no url — price id likely missing in env", res);}
-    } catch (e) { if(complete){if(owner.current===userId)setCheckoutError("Couldn't open checkout. Try again?");}else console.warn("[atelier] checkout failed", e); }
-    finally { if(!complete || owner.current===userId){pending.current=false;setBusy("");} }
-  };
   return (
     <Block>
       <Eyebrow cw="gold">The atelier</Eyebrow>
@@ -384,9 +408,9 @@ export function Atelier({ userId, hasAtelier, letter, celestial = false, complet
             <Body size={16.5} style={{ fontStyle: "italic", color: C.slate }}>
               {complete ? "A longer look at the month, using your chart." : "“The year you're in doesn't ask you to become someone else. It asks you to stop rehearsing the person you already stopped being…”"}
             </Body>
-            <Cta Icon={Lock} onClick={() => checkout("stripeCheckout", { plan: "plus" })} disabled={!!busy}>
+            {!PLUS_PARKED && <Cta Icon={Lock} onClick={() => checkout("plus")} disabled={!!busy}>
               {busy === "plus" ? "Opening…" : "Unlock the Atelier · £8.99/month"}
-            </Cta>
+            </Cta>}
           </>
         )}
       </Card>
@@ -397,14 +421,15 @@ export function Atelier({ userId, hasAtelier, letter, celestial = false, complet
               <div className="sky-atelier-product-title" style={{ fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: C.ink }}>{p.title}</div>
               <div className="sky-atelier-product-desc" style={{ fontFamily: SERIF, fontSize: 14.5, color: C.slate, lineHeight: 1.4, marginTop: 2 }}>{complete ? ({year_ahead:"Your twelve months, house by house.",chart_atelier:"Your whole chart, in one reading.",choose_the_day:"A date for a move, a launch or a conversation."}[p.key]) : p.line}</div>
             </div>
-            <button onClick={() => checkout("createOneShotCheckout", complete ? { product: p.key } : { product_key: p.key })} disabled={!!busy} className="fw-elite-press"
+            <button onClick={() => checkout(p.key)} disabled={!complete || !!busy} className="fw-elite-press"
               style={{ flexShrink: 0, background: "transparent", border: `1px solid ${C.ink}`, borderRadius: 999, padding: "8px 14px", fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: C.ink, cursor: "pointer" }}>
               {busy === p.key ? "…" : p.price}
             </button>
           </div>
         ))}
       </div>
-      {complete && checkoutError && <p role="alert" style={{fontFamily:UI,fontSize:13,color:C.crimson}}>{checkoutError}</p>}
+      {!complete && <p style={{fontFamily:UI,fontSize:13,color:C.slate}}>Checkout is unavailable in this preview.</p>}
+      {checkoutError && <p role="alert" style={{fontFamily:UI,fontSize:13,color:C.crimson}}>{checkoutError}</p>}
     </Block>
   );
 }

@@ -30,6 +30,7 @@
 // scoreboards, phone-first.
 import { useState, useEffect, useCallback, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { generateMeal, generationError, mealRestrictions, mealScope, useMealOwner } from "./mealGeneration";
 import { format, startOfWeek } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -650,7 +651,12 @@ const ghostBtn = {
 // MAIN COMPONENT
 // ════════════════════════════════════════════════════════════════════════════
 // views: "home" (saved + cook-from) · "recipe" (the scrollable object) · "cook" (guided)
-export default function UnifiedRecipesTab({ user, profile, nutritionProfile }) {
+export default function UnifiedRecipesTab(props) {
+  return <OwnerForm key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function OwnerForm({ user, nutritionProfile, preferencesReady = true }) {
+  const activeOwner = useMealOwner(user?.id);
   const [view, setView] = useState("home");
 
   // saved recipes (real, persisted on MealTemplates rows, category "recipe")
@@ -678,7 +684,7 @@ export default function UnifiedRecipesTab({ user, profile, nutritionProfile }) {
         4000, "saved recipes"
       );
       const recipes = (rows || [])
-        .filter((r) => r && r.category === "recipe" && r.recipe_json)
+        .filter((r) => r?.user_id === user.id && r.category === "recipe" && r.recipe_json)
         .map((r) => {
           let parsed = null;
           try { parsed = JSON.parse(r.recipe_json); } catch { parsed = null; }
@@ -699,38 +705,34 @@ export default function UnifiedRecipesTab({ user, profile, nutritionProfile }) {
   useEffect(() => { loadSaved(); }, [loadSaved]);
 
   // ── generate: cook from what you have (real fn invoke, guarded) ──────────────
+  const recipeRequest = {
+    mode: "recipe",
+    wellness_goal: goal || undefined,
+    ingredients,
+    cuisine_preference: cuisine !== "Any" ? cuisine : undefined,
+    dietary_preferences: mealRestrictions(nutritionProfile, budget === "low"
+      ? ["budget-friendly, store-cupboard staples, under £3 per serving"]
+      : budget === "medium" ? ["mid-budget, around £3 to £6 per serving"] : []),
+  };
+
   const findRecipe = async () => {
-    setGenerating(true); setGenError(null);
+    if (!activeOwner() || generating) return;
+    if (!preferencesReady || (nutritionProfile && nutritionProfile.user_id !== user.id)) {
+      setGenError("Check your food preferences before generating.");
+      return;
+    }
+    setGenerating(true);
+    setGenError(null);
     try {
-      const res = await withTimeout(
-        base44.functions.invoke("generateMealPlan", {
-          mode: "recipe",
-          wellness_goal: goal || undefined,
-          ingredients,
-          cuisine_preference: cuisine !== "Any" ? cuisine : undefined,
-          // budget framing folded into usual_meals-style context the fn already reads
-          dietary_preferences: budget === "low"
-            ? ["budget-friendly, store-cupboard staples, under £3 per serving"]
-            : budget === "medium"
-              ? ["mid-budget, around £3 to £6 per serving"]
-              : [],
-        }),
-        18000, "recipe"
-      );
-      if (res?.data?.error) {
-        setGenError(res.data.error);
-      } else if (res?.data?.data) {
-        const joyLine = JOY_LINES[Math.floor(Math.random() * JOY_LINES.length)];
-        setActive({ recipe: res.data.data, joyLine, savedId: null, rating: 0 });
-        setView("recipe");
-      } else {
-        setGenError("That didn't return a recipe — please try again.");
-      }
-    } catch (e) {
-      console.error("findRecipe failed", e);
-      setGenError("Couldn't reach the kitchen just now. Please try again in a moment.");
+      const receipt = await generateMeal(user.id, recipeRequest, activeOwner);
+      if (!activeOwner()) return;
+      const joyLine = JOY_LINES[Math.floor(Math.random() * JOY_LINES.length)];
+      setActive({ recipe: receipt.data, joyLine, savedId: null, rating: 0 });
+      setView("recipe");
+    } catch (error) {
+      if (activeOwner()) setGenError(generationError(error));
     } finally {
-      setGenerating(false);
+      if (activeOwner()) setGenerating(false);
     }
   };
 
@@ -972,6 +974,7 @@ export default function UnifiedRecipesTab({ user, profile, nutritionProfile }) {
           </div>
         </div>
 
+        <p style={{ fontSize: 13, overflowWrap: "anywhere" }}>{mealScope(recipeRequest)}</p>
         {/* find */}
         <button onClick={findRecipe} disabled={generating}
           style={{

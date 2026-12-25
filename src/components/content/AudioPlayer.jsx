@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Play, Pause, RotateCcw, Loader2 } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { resolveSessionAudio, verifySessionOwner } from "./sessionAudio";
+import { withTimeout } from "@/utils/safeEntity";
 
 const PHASE_COLORS = {
   BREATHWORK: { from: "#e8a4b0", to: "#c97b8a", text: "#c97b8a" },
@@ -38,7 +39,7 @@ function WaveAnimation({ playing, color }) {
   );
 }
 
-function BreathOrb({ playing, color, phase }) {
+function BreathOrb({ playing, color }) {
   const [scale, setScale] = useState(1);
   const [phaseLabel, setPhaseLabel] = useState("Breathe");
   const phaseRef = useRef(null);
@@ -144,7 +145,12 @@ function PulseOrb({ playing, color }) {
   );
 }
 
-export default function AudioPlayer({ item }) {
+export default function AudioPlayer({ item, ownerId }) {
+  return <AudioSession key={JSON.stringify([ownerId, item?.id, item?.audio_file_url, item?.voice_script_key])}
+    item={item} ownerId={ownerId} />;
+}
+
+function AudioSession({ item, ownerId }) {
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -156,79 +162,102 @@ export default function AudioPlayer({ item }) {
   const isBreathwork = item?.content_type === "BREATHWORK";
   const isMeditation = item?.content_type === "MEDITATION";
 
-  useEffect(() => {
+  const sequence = useRef(0);
+  const pending = useRef(false);
+  const [error, setError] = useState("");
+
+  function release() {
+    sequence.current++;
+    pending.current = false;
+    const audio = audioRef.current;
+    audioRef.current = null;
+    if (!audio) return;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.onloadedmetadata = null;
+    audio.ontimeupdate = null;
+    audio.onpause = null;
+    audio.pause();
+    audio.removeAttribute?.("src");
+  }
+  function reset() {
+    release();
+    setLoading(false);
+    setPlaying(false);
+    setFinished(false);
+    setProgress(0);
+    setDuration(0);
+  }
+  useLayoutEffect(() => {
+    const hide = () => { if (document.visibilityState === "hidden") reset(); };
+    window.addEventListener("pagehide", reset);
+    document.addEventListener("visibilitychange", hide);
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
+      release();
+      window.removeEventListener("pagehide", reset);
+      document.removeEventListener("visibilitychange", hide);
     };
   }, []);
 
-  const resolveAudioUrl = async () => {
-    const raw = item?.audio_file_url;
-    if (!raw) return null;
-    // script:// pointer — fetch actual audio from voiceTTS (which may return cached URL)
-    if (raw.startsWith('script://')) {
-      const scriptKey = raw.replace('script://', '');
-      const res = await base44.functions.invoke('voiceTTS', {
-        voice_script_key: scriptKey,
-        content_key: item?.content_key || '',
-      });
-      return res.data?.audio_data_url || null;
-    }
-    // Plain https:// URL (directly uploaded audio file)
-    return raw;
-  };
-
   const handlePlayPause = async () => {
-    if (finished) {
-      // Restart
-      if (audioRef.current) {
-        audioRef.current.currentTime = 0;
-        audioRef.current.play();
-        setPlaying(true);
-        setFinished(false);
-      }
+    if (pending.current) {
+      reset();
       return;
     }
-
-    if (!audioRef.current) {
-      if (!item?.audio_file_url) return;
-      setLoading(true);
-      const resolvedUrl = await resolveAudioUrl();
-      if (!resolvedUrl) { setLoading(false); return; }
-      const audio = new Audio(resolvedUrl);
-      audioRef.current = audio;
-
-      audio.addEventListener("loadedmetadata", () => {
-        setDuration(audio.duration);
-        setLoading(false);
-        audio.play();
-        setPlaying(true);
-      });
-
-      audio.addEventListener("timeupdate", () => {
-        setProgress(audio.currentTime / audio.duration);
-      });
-
-      audio.addEventListener("ended", () => {
+    if (playing) {
+      audioRef.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    const request = ++sequence.current;
+    const active = () => request === sequence.current;
+    const failed = () => {
+      if (!active()) return;
+      reset();
+      setError("We couldn’t play this audio. Try again.");
+    };
+    pending.current = true;
+    setLoading(true);
+    setError("");
+    try {
+      let audio = audioRef.current;
+      if (audio) await verifySessionOwner(ownerId);
+      else {
+        const source = await resolveSessionAudio(item, ownerId, active);
+        if (!active()) return;
+        audio = new Audio(source);
+        audioRef.current = audio;
+      }
+      if (!active()) return;
+      audio.onerror = failed;
+      audio.onloadedmetadata = () => {
+        if (active() && Number.isFinite(audio.duration) && audio.duration > 0) setDuration(audio.duration);
+      };
+      audio.ontimeupdate = () => {
+        if (active() && Number.isFinite(audio.duration) && audio.duration > 0) {
+          setProgress(Math.min(1, Math.max(0, audio.currentTime / audio.duration)));
+        }
+      };
+      audio.onpause = () => { if (active()) setPlaying(false); };
+      audio.onended = () => {
+        if (!active()) return;
         setPlaying(false);
         setFinished(true);
         setProgress(1);
-      });
-
-      audio.addEventListener("error", () => {
+      };
+      if (finished) {
+        audio.currentTime = 0;
+        setProgress(0);
+        setFinished(false);
+      }
+      await withTimeout(audio.play(), 12000, "Audio playback");
+      if (active()) setPlaying(!audio.ended);
+    } catch { failed(); }
+    finally {
+      if (active()) {
+        pending.current = false;
         setLoading(false);
-      });
-      return;
-    }
-
-    if (playing) {
-      audioRef.current.pause();
-      setPlaying(false);
-    } else {
-      audioRef.current.play();
-      setPlaying(true);
+      }
     }
   };
 
@@ -260,6 +289,7 @@ export default function AudioPlayer({ item }) {
         />
       )}
       <style>{`
+        @media (prefers-reduced-motion: reduce) { .fw-session * { animation: none !important; transition: none !important; } }
         @keyframes ambient-pulse {
           0%, 100% { opacity: 0.5; }
           50% { opacity: 1; }
@@ -292,7 +322,7 @@ export default function AudioPlayer({ item }) {
           className="w-full h-1 rounded-full cursor-pointer overflow-hidden"
           style={{ background: `${colors.from}33` }}
           onClick={(e) => {
-            if (!audioRef.current) return;
+            if (!audioRef.current || !duration) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = (e.clientX - rect.left) / rect.width;
             audioRef.current.currentTime = ratio * audioRef.current.duration;
@@ -315,7 +345,8 @@ export default function AudioPlayer({ item }) {
       {/* Play button */}
       <button
         onClick={handlePlayPause}
-        disabled={loading || !item?.audio_file_url}
+        aria-label={loading ? "Cancel loading audio" : playing ? "Pause audio" : finished ? "Replay audio" : "Play audio"}
+        disabled={!item?.audio_file_url}
         className="z-10 w-14 h-14 rounded-full flex items-center justify-center shadow-lg transition-all hover:scale-105 active:scale-95 disabled:opacity-50"
         style={{
           background: `linear-gradient(135deg, ${colors.from}, ${colors.to})`,
@@ -332,6 +363,7 @@ export default function AudioPlayer({ item }) {
         )}
       </button>
 
+      {error && <p role="alert" style={{ color: "#51444e" }}>{error}</p>}
       {!item?.audio_file_url && (
         <p className="text-xs z-10" style={{ color: "var(--mauve)" }}>Audio not yet generated</p>
       )}

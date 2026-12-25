@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn() }));
@@ -102,6 +102,55 @@ async function begin(item = episode()) {
   return { promise: result };
 }
 async function event(name) { await act(async () => { audio.dispatchEvent(new Event(name)); await flush(); }); }
+
+it('keeps playback and focus through the sleep menu, expanded player and mini player', async () => {
+  const { default: ExpandedPlayer } = await import('./ExpandedPlayer');
+  const { default: MiniPlayer } = await import('./MiniPlayer');
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  try {
+    const view = render(<Provider>
+      <ReaderOfPlayer />
+      <button type="button" onClick={() => context.play(episode())}>Play from Listen</button>
+      <MiniPlayer />
+      <ExpandedPlayer />
+    </Provider>);
+    const button = name => view.getByRole('button', { name });
+    const opener = button('Play from Listen');
+    opener.focus();
+    fireEvent.click(opener);
+    await act(flush);
+    act(() => audio.metadata());
+    fireEvent.click(button('Expand player'));
+    const dialog = view.getByRole('dialog', { name: 'Podcast player' });
+    expect(button('Close player')).toHaveFocus();
+    fireEvent.change(view.getByRole('slider'), { target: { value: 37 } });
+    fireEvent.click(button('Skip forward 30 seconds'));
+    expect(audio.currentTime).toBe(67);
+    const sleep = button('Set sleep timer');
+    sleep.focus();
+    fireEvent.keyDown(sleep, { key: 'ArrowDown' });
+    const menu = await view.findByRole('menu', { name: 'Sleep timer options' });
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(view.getByRole('menuitem', { name: 'End of story' })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    await waitFor(() => expect(sleep).toHaveFocus());
+    expect(dialog).toBeVisible();
+    expect(context.sleepAtEnd).toBe(false);
+    fireEvent.keyDown(sleep, { key: 'Enter' });
+    fireEvent.click(await view.findByRole('menuitem', { name: '15 min' }));
+    await waitFor(() => expect(sleep).toHaveFocus());
+    expect(context.sleepTimerMin).toBe(15);
+    fireEvent.keyDown(sleep, { key: 'Escape' });
+    expect(button('Expand player')).toHaveFocus();
+    expect(audio.currentTime).toBe(67);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Close player'));
+    expect(opener).toHaveFocus();
+    expect(audio.paused).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('latest episode intent and cached metadata', () => {
   it('releases a static short before AccountResume hides the app after an owner change', async () => {

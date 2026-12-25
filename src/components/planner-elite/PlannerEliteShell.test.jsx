@@ -68,6 +68,40 @@ it.each([{user_id:"other"}, {date:"2027-01-11"}, {id:"different"}])("rejects an 
   expect(document.querySelector('[data-planner-block="selected"]')).toBeNull();
 });
 
+it("limits initial rendering on a busy day while keeping later pages reachable", async () => {
+  const page = Array.from({ length: 200 }, (_, i) => ({ ...block, source: undefined, id: "busy-" + i }));
+  const tail = { ...block, source: undefined, id: "added", time: "23:00", title: "Later appointment" };
+  mock.blocks.mockImplementation(async (_, sort, limit, skip) => skip ? [tail] : page);
+  render(<PlannerEliteShell />);
+  const more = await screen.findByRole("button", { name: "Show more of this day" }, { timeout: 5000 });
+  expect(document.querySelectorAll("[data-planner-block]")).toHaveLength(32);
+  fireEvent.click(more);
+  expect(document.querySelectorAll("[data-planner-block]")).toHaveLength(56);
+  fireEvent.click(screen.getByRole("button", { name: "Load earlier blocks" }));
+  await waitFor(() => expect(mock.blocks).toHaveBeenCalledWith({ user_id: "owner", date: today }, "-created_date", 200, 200));
+  expect(await screen.findByText(/201 on the plan/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Load earlier blocks" })).toBeNull();
+  expect(mock.blocks).toHaveBeenCalledTimes(2);
+});
+
+it("rejects partial schedule reads and recovers on retry", async () => {
+  mock.blocks.mockResolvedValueOnce(Object.assign([block], { partial: true }));
+  render(<PlannerEliteShell />);
+  const alert = await screen.findByText(/Your blocks couldn’t load/);
+  expect(document.querySelector("[data-planner-block]")).toBeNull();
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(document.querySelector('[data-planner-block="block"]')).toBeInTheDocument());
+});
+
+it("retries unavailable sign-in locally without discarding the destination", async () => {
+  mock.me.mockRejectedValueOnce(new Error("offline"));
+  render(<PlannerEliteShell />);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(mock.blocks).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(document.querySelector('[data-planner-block="block"]')).toBeInTheDocument());
+});
+
 it("runs the focus countdown locally, pauses it and restores the launcher on stop", async () => {
   render(<PlannerEliteShell />);
   const start = await screen.findByRole("button", { name: "Start a 25-min focus" });

@@ -31,10 +31,10 @@ import {
 import { base44 } from "@/api/base44Client";
 import { plannerBlockPatch } from "@/components/planner-v2/plannerItems";
 import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { closeLogger, getLoggerState, isCalendarRequest, openLogger, subscribeLoggerState } from "./loggerState";
 import {
   inferMealTypeFromTime,
-  readAiAnalysis,
 } from "@/utils/nutritionAiAnalysis";
 
 // ── Tokens ─────────────────────────────────────────────────────────────────
@@ -481,7 +481,6 @@ async function saveVoiceIntent(intent, session) {
       const log = await confirmWrite(session, "MealLog", {
         user_id, day_key: date, raw_text: title, logged_at: stamp, method: "text", meal_type, portion_size: "medium",
       }, ["day_key", "raw_text"]);
-      base44.functions.invoke("analyzeMeal", { raw_text: title, meal_log_id: log.id }).catch(() => {});
       return log;
     }
     case "log_water": {
@@ -574,7 +573,19 @@ export function TypeGrid({ onPick, ownerId, onSavingChange }) {
       setVoiceState("processing");
       setInterim("");
       if (!session.active) return;
-      const parsed = await loggerOwner(session).then(() => parseVoiceIntent(text)).catch(() => null);
+      let parsed;
+      try {
+        const owner = await loggerOwner(session);
+        const active = () => session.active && session.owner === owner;
+        await requireAiConsent(owner, active);
+        parsed = await withTimeout(parseVoiceIntent(text), 12000, "Voice");
+        await requireAiConsent(owner, active);
+      } catch {
+        if (!session.active) return;
+        setVoiceState("error");
+        setTranscript("Voice needs AI insights in Settings. You can still pick a type below.");
+        return;
+      }
       if (!session.active) return;
       if (!parsed || parsed.intent === "unknown") {
         setIntent(parsed || null);
@@ -847,140 +858,19 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           break;
         }
         case "meal": {
-          // Match the Nourish card pipeline: immediate write + background
-          // analyzeMeal + ai_analysis update + NutritionInsight side row.
           const LABEL_TO_ID = { Morning: "breakfast", Midday: "lunch", Evening: "dinner", Snack: "snack" };
           const meal_type = LABEL_TO_ID[values.kind] || inferMealTypeFromTime();
           const portion_size = (values.portion_size || "Medium").toLowerCase();
           const raw_text = (values.raw_text || "").trim();
           if (!raw_text) throw new Error("Missing meal");
 
-          // Resolve cycle phase from UserProfile (same inline derivation).
-          let cyclePhase = null;
-          try {
-            const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id }));
-            const p = profiles?.find(row => row.user_id === user_id);
-            if (p?.last_period_start_date) {
-              const cycleLen = p.cycle_avg_length || 28;
-              const periodLen = p.period_length || 5;
-              const date = selectedDay ? new Date(selectedDay + "T12:00:00Z").getTime() : Date.now();
-              const daysSince = Math.floor((date - new Date(p.last_period_start_date).getTime()) / 86_400_000);
-              const dayOfCycle = (daysSince % cycleLen) + 1;
-              cyclePhase = dayOfCycle <= periodLen ? "menstrual"
-                : dayOfCycle <= Math.round(cycleLen * 0.4)  ? "follicular"
-                : dayOfCycle <= Math.round(cycleLen * 0.55) ? "ovulatory"
-                : "luteal";
-            }
-          } catch { /* silent */ }
-
-          // 1. Immediate write.
           await loggerOwner(session);
-          const log = await confirmWrite(session, "MealLog", {
+          await confirmWrite(session, "MealLog", {
             user_id, logged_at: nowISO, day_key: logDay,
             meal_type, method: "text",
             raw_text, portion_size,
-            cycle_phase_at_log: cyclePhase,
           }, ["day_key", "raw_text", "meal_type", "portion_size"]);
 
-          // 2. Background analyzeMeal — never blocks close.
-          (async () => {
-            try {
-              let excluded = [];
-              try {
-                const recent = await base44.entities.MealLog
-                  .filter({ user_id }, "-created_date", 7);
-                excluded = (recent || []).filter(m => m.user_id === user_id)
-                  .flatMap(m => {
-                    const a = readAiAnalysis(m);
-                    const list = [...(a?.smart_swaps || [])];
-                    if (a?.insight?.smart_swap) list.push(a.insight.smart_swap);
-                    return list;
-                  })
-                  .filter(Boolean).map(s => String(s).trim().toLowerCase());
-              } catch { /* ignore */ }
-
-              const phasePromptAppend = cyclePhase
-                ? ` The user is currently in their ${cyclePhase} phase.` : "";
-              const shortInput = raw_text.length <= 8;
-              await checkAccount(user_id);
-              const response = await base44.functions.invoke("analyzeMeal", {
-                raw_text,
-                wellness_goal: "general wellness",
-                prompt_append: phasePromptAppend,
-                short_input: shortInput,
-                meal_log_id: log.id,
-                cycle_phase: cyclePhase,
-                excluded_swaps: excluded,
-              });
-              const res = response?.data || response;
-              if (!res || typeof res !== "object") return;
-              if (!(res.summary || res.nutritional_summary || res.items)) return;
-
-              const structured = { ...res, summary: res.summary || res.nutritional_summary };
-              delete structured.nutritional_summary;
-
-              // Zero-fallback macro recompute.
-              const s = structured.summary || {};
-              const zeroish = !(s.calories || s.protein_g || s.carbs_g || s.fat_g);
-              if (zeroish && (structured.items || []).length > 0) {
-                const summed = structured.items.reduce((acc, it) => ({
-                  calories:  acc.calories  + (Number(it.calories)  || 0),
-                  protein_g: acc.protein_g + (Number(it.protein_g) || 0),
-                  carbs_g:   acc.carbs_g   + (Number(it.carbs_g)   || 0),
-                  fat_g:     acc.fat_g     + (Number(it.fat_g)     || 0),
-                  fiber_g:   acc.fiber_g   + (Number(it.fiber_g)   || 0),
-                }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
-                structured.summary = {
-                  calories:  Math.round(summed.calories),
-                  protein_g: Math.round(summed.protein_g),
-                  carbs_g:   Math.round(summed.carbs_g),
-                  fat_g:     Math.round(summed.fat_g),
-                  fiber_g:   Math.round(summed.fiber_g),
-                };
-              }
-
-              if (Array.isArray(structured.smart_swaps)) {
-                structured.smart_swaps = structured.smart_swaps.filter(
-                  sw => sw && !excluded.includes(String(sw).trim().toLowerCase())
-                );
-              }
-              if (structured.insight?.smart_swap
-                  && excluded.includes(String(structured.insight.smart_swap).trim().toLowerCase())) {
-                structured.insight = { ...structured.insight, smart_swap: null };
-              }
-
-              let overall = null;
-              if (typeof structured.meal_score === "number") {
-                overall = structured.meal_score <= 5
-                  ? Math.min(10, Math.round(structured.meal_score * 2))
-                  : Math.round(structured.meal_score);
-              } else if (structured.meal_score && typeof structured.meal_score === "object") {
-                const vals = ["protein", "veg_fiber", "balance"]
-                  .map(k => Number(structured.meal_score[k]))
-                  .filter(Number.isFinite);
-                if (vals.length) {
-                  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-                  overall = Math.min(10, Math.max(1, Math.round(avg * 2)));
-                }
-              }
-
-              const updatePayload = { ai_analysis: structured };
-              if (overall != null) updatePayload.meal_score = overall;
-              await checkAccount(user_id);
-              await base44.entities.MealLog.update(log.id, updatePayload);
-
-              if (structured.insight) {
-                const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
-                await checkAccount(user_id);
-                await base44.entities.NutritionInsight.create({
-                  user_id, meal_log_id: log.id, day_key: logDay,
-                  meal_description: raw_text, wellness_goal: "general wellness",
-                  headline, wellness_impact, action_items, smart_swap,
-                  confidence: confidence || "medium", tone_safety_note, user_feedback: "none",
-                }).catch(() => {});
-              }
-            } catch { /* silent */ }
-          })();
           break;
         }
         case "event": {
@@ -1191,7 +1081,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           minHeight: 40,
           display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
         }}>
-          {saving ? (fromCalendar ? "Saving…" : "Analysing…") : "Log meal"}
+          {saving ? "Saving…" : "Log meal"}
         </button>
 
         {/* V3 Task 1 + Task 3f: DRINKS row — one-tap log + +1 toast animation. */}

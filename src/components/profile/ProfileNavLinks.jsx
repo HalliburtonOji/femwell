@@ -1,6 +1,6 @@
 import { ChevronRight, Heart, Activity, Bookmark, Ticket, CalendarDays, Stethoscope, Users, Settings, LogOut, Trash2, Feather, Mail } from "lucide-react";
 import { createPageUrl } from "@/utils";
-import { useState } from "react";
+import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 
 const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: "20px", boxShadow: "var(--shadow-sm)" };
@@ -10,9 +10,6 @@ const rowItem = { display: "flex", alignItems: "center", gap: "12px", padding: "
 const iconBox = (bg) => ({ width: "34px", height: "34px", borderRadius: "10px", backgroundColor: bg, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 });
 
 export default function ProfileNavLinks({ profile, daysLoggedSkin, skinConditionMode }) {
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-
   return (
     <>
       {/* Life Stage */}
@@ -140,38 +137,11 @@ export default function ProfileNavLinks({ profile, daysLoggedSkin, skinCondition
       </button>
 
       {/* Delete Account */}
-      {!showDeleteConfirm ? (
-        <button onClick={() => setShowDeleteConfirm(true)}
-          style={{ ...card, cursor: "pointer", border: "1px solid #FCDCDC", backgroundColor: "#FFF8F8", padding: "16px", marginBottom: "32px", display: "flex", alignItems: "center", gap: "12px", width: "100%" }}>
-          <div style={iconBox("#FFF0F0")}><Trash2 className="w-4 h-4" style={{ color: "#D94F4F" }} /></div>
-          <p style={{ fontSize: "14px", fontWeight: 600, color: "#D94F4F", }}>Delete account</p>
-        </button>
-      ) : (
-        <div style={{ ...card, border: "1px solid #FCDCDC", backgroundColor: "#FFF8F8", padding: "20px", marginBottom: "32px" }}>
-          <p style={{ fontSize: "14px", fontWeight: 700, color: "#D94F4F", marginBottom: "8px" }}>Are you sure?</p>
-          <p style={{ fontSize: "13px", color: "var(--mauve)", lineHeight: 1.6, marginBottom: "16px" }}>
-            This will permanently delete your profile, cycle data, check-ins, and all personalisation. This cannot be undone.
-          </p>
-          <div style={{ display: "flex", gap: 10 }}>
-            <button onClick={() => setShowDeleteConfirm(false)}
-              style={{ flex: 1, padding: "11px", borderRadius: 9999, border: "1.5px solid var(--border)", backgroundColor: "var(--surface)", fontSize: 13, fontWeight: 600, color: "var(--plum)", cursor: "pointer" }}>
-              Cancel
-            </button>
-            <button disabled={deleting}
-              onClick={async () => {
-                setDeleting(true);
-                try {
-                  if (profile) await base44.entities.UserProfile.delete(profile.id);
-                  await base44.auth.logout();
-                  window.location.href = "/";
-                } catch { setDeleting(false); }
-              }}
-              style={{ flex: 1, padding: "11px", borderRadius: 9999, border: "none", backgroundColor: "#D94F4F", fontSize: 13, fontWeight: 600, color: "white", cursor: deleting ? "default" : "pointer", opacity: deleting ? 0.6 : 1 }}>
-              {deleting ? "Deleting..." : "Yes, delete"}
-            </button>
-          </div>
-        </div>
-      )}
+      <Link to="/Settings?section=privacy#account-deletion"
+        style={{ ...card, border: "1px solid #FCDCDC", backgroundColor: "#FFF8F8", padding: "16px", marginBottom: "32px", display: "flex", alignItems: "center", gap: "12px", width: "100%" }}>
+        <div style={iconBox("#FFF0F0")}><Trash2 className="w-4 h-4" style={{ color: "#D94F4F" }} /></div>
+        <p style={{ fontSize: "14px", fontWeight: 600, color: "#D94F4F" }}>Delete account</p>
+      </Link>
     </>
   );
 }

@@ -1,12 +1,13 @@
 import React, { useRef, useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { base44 } from "@/api/base44Client";
 import MenuSheet from "./MenuSheet";
 import MobileBottomNav from "./MobileBottomNav";
 
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { logout: vi.fn() } } }));
+vi.mock("@/api/base44Client", () => ({ base44: { auth: { logout: vi.fn(), me: vi.fn() } } }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
 vi.mock("@/utils/useScrollLock", () => ({ useScrollLock: vi.fn() }));
 
 function MenuHost() {
@@ -32,6 +33,27 @@ function press(key, shiftKey = false) {
 }
 
 describe("Menu sheet", () => {
+  it("does not sign out an account that changed while confirmation was open", async () => {
+    base44.auth.me.mockResolvedValueOnce({ id: "different" });
+    fireEvent.click(renderMenu());
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, sign out" }));
+    await screen.findByRole("alert");
+    expect(base44.auth.logout).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending account check on exit", async () => {
+    let release;
+    base44.auth.me.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    fireEvent.click(renderMenu());
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, sign out" }));
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => release({ id: "owner" }));
+    expect(base44.auth.logout).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign out" })).toHaveFocus();
+  });
   it("toggles on a second tap, shields page and player controls and releases them on route changes", () => {
     function Shell() {
       const navigate = useNavigate();

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { settingsAccount } from "@/components/profile/profileData";
 import { getSunSign, prettyBirthday } from "@/utils/astrology";
 import { useScrollLock } from "@/utils/useScrollLock";
 
@@ -141,107 +142,74 @@ function DatePicker({ value, onChange }) {
 }
 
 // ── Location autocomplete ────────────────────────────────────────────────────
-function PlaceAutocomplete({ value, onChange }) {
-  const [query, setQuery] = useState(value || "");
+function PlaceAutocomplete({ value, onChange, userId }) {
   const [suggestions, setSuggestions] = useState([]);
-  const [open, setOpen] = useState(false);
   const [fetching, setFetching] = useState(false);
-  const timerRef = useRef(null);
-  const wrapRef = useRef(null);
+  const [message, setMessage] = useState("");
+  const request = useRef(null);
 
-  // Sync external value
-  useEffect(() => { setQuery(value || ""); }, [value]);
+  useEffect(() => () => request.current?.abort(), [userId]);
 
-  // Close on outside click
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  const search = useCallback((q) => {
-    if (!q || q.length < 2) { setSuggestions([]); setOpen(false); return; }
-    clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(async () => {
-      setFetching(true);
-      try {
-        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5&featuretype=city,town,village`;
-        const res = await fetch(url, { headers: { "Accept-Language": "en" } });
-        const data = await res.json();
-        const items = (Array.isArray(data) ? data : []).map((r) => {
-          // Build a clean "City, Country" label
-          const parts = (r.display_name || "").split(",").map((p) => p.trim());
-          const city = parts[0] || "";
-          const country = parts[parts.length - 1] || "";
-          return { label: city && country ? `${city}, ${country}` : r.display_name, raw: r };
-        });
-        // Deduplicate labels
-        const seen = new Set();
-        const unique = items.filter((it) => {
-          if (seen.has(it.label)) return false;
-          seen.add(it.label);
-          return true;
-        });
-        setSuggestions(unique.slice(0, 5));
-        setOpen(unique.length > 0);
-      } catch {
-        setSuggestions([]);
-        setOpen(false);
-      } finally {
-        setFetching(false);
-      }
-    }, 350);
-  }, []);
-
-  const handleInput = (e) => {
-    const v = e.target.value;
-    setQuery(v);
-    onChange(v); // keep parent in sync as user types
-    search(v);
+  const change = text => {
+    request.current?.abort();
+    request.current = null;
+    setSuggestions([]);
+    setMessage("");
+    setFetching(false);
+    onChange(text);
   };
 
-  const handleSelect = (label) => {
-    setQuery(label);
-    onChange(label);
-    setSuggestions([]);
-    setOpen(false);
+  const search = async () => {
+    const place = value.trim();
+    if (!userId || place.length < 2 || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setFetching(true);
+    setMessage("");
+    try {
+      await settingsAccount(userId);
+      if (controller.signal.aborted) return;
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(place)}&format=json&limit=5&featuretype=city,town,village`;
+      const response = await fetch(url, {
+        signal: controller.signal, referrerPolicy: "no-referrer", credentials: "omit",
+        headers: { "Accept-Language": "en" },
+      });
+      if (!response.ok) throw new Error("Lookup unavailable");
+      const rows = await response.json();
+      if (!Array.isArray(rows)) throw new Error("Invalid lookup");
+      const labels = rows.map(row => {
+        const parts = String(row?.display_name || "").split(",").map(part => part.trim());
+        return parts.length > 1 ? `${parts[0]}, ${parts.at(-1)}` : parts[0];
+      }).filter(Boolean);
+      if (controller.signal.aborted) return;
+      setSuggestions([...new Set(labels)].slice(0, 5));
+      if (!labels.length) setMessage("No matches. You can keep the place you typed.");
+    } catch {
+      if (!controller.signal.aborted) setMessage("Search unavailable. You can keep the place you typed.");
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setFetching(false);
+      }
+    }
   };
 
   return (
-    <div ref={wrapRef} style={{ position: "relative" }}>
-      <div style={placeInputWrapStyle}>
-        <input
-          id="bd-place"
-          type="text"
-          autoComplete="off"
-          placeholder="e.g. Westminster, UK"
-          value={query}
-          onChange={handleInput}
-          onFocus={() => { if (suggestions.length > 0) setOpen(true); }}
-          style={inputStyle}
-          aria-autocomplete="list"
-          aria-expanded={open}
-        />
-        {fetching && (
-          <span style={placeSpinnerStyle} aria-hidden="true" />
-        )}
-      </div>
-      {open && suggestions.length > 0 && (
-        <ul style={suggestionsListStyle} role="listbox">
-          {suggestions.map((s, i) => (
-            <li
-              key={i}
-              role="option"
-              aria-selected={false}
-              onClick={() => handleSelect(s.label)}
-              style={suggestionItemStyle}
-              onMouseEnter={(e) => { e.currentTarget.style.background = "var(--cream-2, rgba(43,30,22,0.06))"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-            >
-              {s.label}
+    <div style={{ position: "relative" }}>
+      <input id="bd-place" type="text" autoComplete="off" placeholder="e.g. Westminster, UK"
+        value={value} onChange={event => change(event.target.value)} style={inputStyle} />
+      <p style={hintStyle}>Search sends the place you typed to OpenStreetMap. You can enter it yourself instead.</p>
+      <button type="button" onClick={search} style={{ ...secondaryBtnStyle, minHeight: 44 }}
+        disabled={!userId || value.trim().length < 2 || fetching}>
+        {fetching ? "Searching…" : "Search for a place"}
+      </button>
+      {message && <p role="status" style={hintStyle}>{message}</p>}
+      {suggestions.length > 0 && (
+        <ul style={suggestionsListStyle}>
+          {suggestions.map(label => (
+            <li key={label}>
+              <button type="button" style={{ ...suggestionItemStyle, minHeight: 44, width: "100%" }}
+                onClick={() => change(label)}>{label}</button>
             </li>
           ))}
         </ul>
@@ -293,7 +261,7 @@ export default function BirthDataSheet({ open, onClose, onSaved, userId, initial
         sun_sign: getSunSign(date),
       };
       const assertOwner = async () => {
-        const current = await base44.auth.me();
+        const current = await settingsAccount(userId).catch(() => null);
         if (ownerRef.current !== userId || current?.id !== userId) throw new Error("Your account changed. Reopen your chart before saving.");
       };
       await assertOwner();
@@ -326,7 +294,7 @@ export default function BirthDataSheet({ open, onClose, onSaved, userId, initial
       if (!matches(saved, id)) saved = await readExact(id);
       if (!matches(saved, id)) throw new Error("Your chart save could not be confirmed. Try again.");
       pendingCreateRef.current = null;
-      base44.functions.invoke("generateHoroscopeReading", { user_id: userId }).catch(() => {});
+      // Saving birth details updates the chart only. A reading needs its own request.
       onSaved?.(saved);
       onClose?.();
     } catch (e) {
@@ -382,7 +350,7 @@ export default function BirthDataSheet({ open, onClose, onSaved, userId, initial
           <label style={labelStyle} htmlFor="bd-place">
             Birth place <span style={optionalStyle}>(optional · city, country)</span>
           </label>
-          <PlaceAutocomplete value={place} onChange={setPlace} />
+          <PlaceAutocomplete key={userId} userId={userId} value={place} onChange={setPlace} />
         </div>
 
         {error && <p style={errorStyle}>{error}</p>}
@@ -489,24 +457,15 @@ const dpInputStyle = {
 };
 
 // Place autocomplete styles
-const placeInputWrapStyle = { position: "relative" };
-const placeSpinnerStyle = {
-  position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)",
-  width: 14, height: 14, borderRadius: "50%",
-  border: "2px solid rgba(43,30,22,0.12)",
-  borderTopColor: "var(--rose-primary, #D45E52)",
-  animation: "horo-toast-in 0.6s linear infinite",
-  display: "inline-block",
-};
+
 const suggestionsListStyle = {
-  position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0,
-  zIndex: 50,
   background: "var(--cream, #FAF4EA)",
   border: "1px solid var(--ink-line, rgba(43,30,22,0.12))",
   borderRadius: 12,
   boxShadow: "0 4px 18px rgba(43,30,22,0.12)",
-  listStyle: "none", margin: 0, padding: "6px 0",
+  listStyle: "none", margin: "8px 0 0", padding: "6px 0",
   maxHeight: 220, overflowY: "auto",
+  overflowWrap: "anywhere",
 };
 const suggestionItemStyle = {
   fontSize: 13,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { checkGardenOwner } from "./gardenRecords";
+import { checkGardenOwner, ownedGardenRows } from "./gardenRecords";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
 import { getCompanion, loadCompanionState, readCompanionRow, saveGardenCompanion } from "@/components/nurture/companion";
@@ -8,7 +8,7 @@ import { loadMilestones, localMilestones } from "@/components/nurture/milestones
 import { loadGardenChapters, localChapters } from "@/components/nurture/garden";
 import { loadShareTier } from "@/components/nurture/companionShare";
 
-export default function useGardenIdentity() {
+export default function useGardenIdentity(ownerId) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [companion, setCompanion] = useState(null);
@@ -56,7 +56,9 @@ export default function useGardenIdentity() {
       try {
         const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Garden");
         if (!active) return;
-        if (!owner?.id) throw new Error("Account changed");
+        if (!owner?.id || owner.id !== ownerId || owner.error || owner.ok === false || owner.success === false) {
+          throw new Error("Account changed");
+        }
         const uid = owner.id;
         const results = await Promise.allSettled([
           withTimeout(readProfileRows(uid), 6000, "Profile"),
@@ -74,8 +76,7 @@ export default function useGardenIdentity() {
         }
         if (!active) return;
         setUser(owner);
-        const validProfile = profiles.status === "fulfilled" && Array.isArray(profiles.value) &&
-          profiles.value.every(row => row?.user_id === uid && row.id);
+        const validProfile = profiles.status === "fulfilled" && ownedGardenRows(profiles.value, uid);
         setProfile(validProfile ? pickProfile(profiles.value) : null);
         setCompanion(getCompanion(uid));
         setMilestones(localMilestones(uid));
@@ -91,7 +92,7 @@ export default function useGardenIdentity() {
     };
     load();
     return () => { active = false; };
-  }, [attempt, invalidate]);
+  }, [attempt, invalidate, ownerId]);
 
   const saveCompanion = useCallback(async (action, value) => {
     if (saving.current || !user?.id || failed.includes("companion")) return false;

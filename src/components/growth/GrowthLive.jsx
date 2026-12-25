@@ -489,10 +489,13 @@ function GrowthSection({ id, ready }) {
     }
     let alive = true;
     setLoading(true);
-    Promise.allSettled([
-      readGardenRecords("Goal", id),
-      readGardenRecords("BucketItem", id),
-    ]).then(async ([goalsResult, bucketResult]) => {
+    checkGardenOwner(id).then(() => {
+      if (!alive) return [];
+      return Promise.allSettled([
+        readGardenRecords("Goal", id),
+        readGardenRecords("BucketItem", id),
+      ]);
+    }).then(async ([goalsResult, bucketResult]) => {
       if (!alive) return;
       await checkGardenOwner(id);
       if (!alive) return;

@@ -218,12 +218,21 @@ async function estimateChart(astro: any) {
   }
 }
 
+function confirmed(value: any) {
+  return value && !value.error && !value.failed && !value.partial && value.ok !== false && value.success !== false;
+}
+
+function ownedRows(rows: any, userId: string) {
+  return Array.isArray(rows) && confirmed(rows) &&
+    rows.every(row => confirmed(row) && typeof row.id === 'string' && row.id.trim() && row.user_id === userId) &&
+    new Set(rows.map(row => row.id)).size === rows.length;
+}
+
 // ── Main handler ────────────────────────────────────────────────────────────
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
-  const me = await base44.auth.me().catch(() => null);
-  // Allow service-role (orchestrator) and any signed-in user requesting their
-  // own reading. Admin can request any user_id.
+  const me = await withTimeout(base44.auth.me(), 4000, 'auth').catch(() => null);
+  if (!confirmed(me) || typeof me.id !== 'string' || !me.id.trim()) return Response.json({ error: 'Sign in to continue' }, { status: 401 });
   let payload: any;
   try {
     payload = await req.json();
@@ -232,23 +241,38 @@ Deno.serve(async (req) => {
   }
   const { user_id: requestedUserId, force } = payload || {};
   if (!requestedUserId) return Response.json({ error: 'user_id required' }, { status: 400 });
-  if (me && me.role !== 'admin' && me.id !== requestedUserId) {
+  if (me.id !== requestedUserId) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
 
   const sb = base44.asServiceRole;
   const today = todayISO();
+  const denied = () => Response.json({ error: 'Account or AI consent unavailable' }, { status: 403 });
+  async function consent() {
+    const rows = await withTimeout(sb.entities.UserProfile.filter(
+      { user_id: requestedUserId }, '-updated_date', 100,
+    ), 4000, 'consent').catch(() => null);
+    if (!ownedRows(rows, requestedUserId) || !rows.length || rows.length >= 100 ||
+        !rows.every(row => row.consent_ai_processing === true)) return null;
+    const fresh = await withTimeout(base44.auth.me(), 4000, 'auth').catch(() => null);
+    return confirmed(fresh) && fresh.id === requestedUserId ? rows : null;
+  }
 
   // Load AstroProfile
   let aps;
   try {
     aps = await withTimeout(sb.entities.AstroProfile.filter({ user_id: requestedUserId }, undefined, 1), 2500, 'read');
-    if (!Array.isArray(aps)) throw new Error('Chart lookup not confirmed');
+    if (!ownedRows(aps, requestedUserId)) {
+      throw new Error('Chart lookup not confirmed');
+    }
   } catch {
     return Response.json({ error: 'Your chart could not be checked. Please try again.', retryable: true }, { status: 503 });
   }
   const astro = aps[0];
   if (!astro) return Response.json({ error: 'No AstroProfile — user has not onboarded.' }, { status: 422 });
+  const chartUnavailable = () => Response.json({ error: 'Your chart update could not be confirmed.', retryable: true }, { status: 503 });
+  const verifiedChart = (row: any) => ownedRows([row], requestedUserId) && row.id === astro.id &&
+    row.birth_date === astro.birth_date && row.birth_time === astro.birth_time && row.birth_place === astro.birth_place;
 
   // Idempotency: existing reading — but only short-circuit when the chart is
   // already complete enough that re-running wouldn't add anything new.
@@ -266,7 +290,9 @@ Deno.serve(async (req) => {
         '-created_date',
         1,
       ), 2500, 'read');
-      if (!Array.isArray(existing)) throw new Error('Existing reading not confirmed');
+      if (!ownedRows(existing, requestedUserId) || existing.some(row => row.reading_date !== today)) {
+        throw new Error('Existing reading not confirmed');
+      }
     } catch {
       return Response.json({ error: 'Your existing reading could not be checked. Please try again.', retryable: true }, { status: 503 });
     }
@@ -281,16 +307,13 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Load UserProfile for cycle phase + display name
-  const ups = await withTimeout(sb.entities.UserProfile.filter({ user_id: requestedUserId }, undefined, 1), 2500, 'read').catch(() => []);
-  const userProfile = ups[0] || {};
-  const cyclePhase = getCyclePhase(userProfile);
-  const name = userProfile.preferred_name || userProfile.first_name || userProfile.display_name || '';
+  // Cache hits above remain readable without requesting a new AI response.
+  if (!await consent()) return denied();
 
   // Load UserPreferences for Quiet Mode + Soft Sky (A3) tone flags.
   // Soft Sky is only honoured when Quiet Mode is also on (see composeSystemPrompt).
   const prefsRows = await withTimeout(sb.entities.UserPreferences.filter({ user_id: requestedUserId }, '-updated_at', 1), 2500, 'read').catch(() => []);
-  const prefs = prefsRows[0] || {};
+  const prefs = ownedRows(prefsRows, requestedUserId) ? prefsRows[0] || {} : {};
   const quietMode = !!prefs.horoscope_quiet_mode;
   const softSky = !!prefs.horoscope_soft_sky;
 
@@ -301,6 +324,7 @@ Deno.serve(async (req) => {
   // Estimate moon / rising / mercury if missing (only once per profile)
   let astroUpdated = astro;
   if ((!astro.moon_sign || !astro.mercury_sign) && astro.birth_date) {
+    if (!await consent()) return denied();
     const estimated = await estimateChart(astro);
     if (estimated) {
       const patch: any = {};
@@ -310,10 +334,14 @@ Deno.serve(async (req) => {
       if (!astro.mercury_sign && estimated.mercury_sign) patch.mercury_sign = estimated.mercury_sign;
       if (!astro.sun_degree && typeof estimated.sun_degree === 'number') patch.sun_degree = estimated.sun_degree;
       if (Object.keys(patch).length > 0) {
+        if (!await consent()) return denied();
         try {
           astroUpdated = await withTimeout(sb.entities.AstroProfile.update(astro.id, patch), 6000, 'write');
         } catch {
-          astroUpdated = { ...astro, ...patch };
+          return chartUnavailable();
+        }
+        if (!verifiedChart(astroUpdated) || Object.keys(patch).some(key => astroUpdated[key] !== patch[key])) {
+          return chartUnavailable();
         }
       }
     }
@@ -326,14 +354,17 @@ Deno.serve(async (req) => {
     const asteroidSigns = estimateAsteroidsFromBirth(astroUpdated.birth_date);
     const hasAny = Object.values(asteroidSigns).some((v) => !!v);
     if (hasAny) {
+      if (!await consent()) return denied();
       try {
         astroUpdated = await withTimeout(sb.entities.AstroProfile.update(astroUpdated.id, {
           asteroid_signs: asteroidSigns,
           asteroids_computed_at: new Date().toISOString(),
         }), 6000, 'write');
       } catch {
-        astroUpdated = { ...astroUpdated, asteroid_signs: asteroidSigns };
+        return chartUnavailable();
       }
+      if (!verifiedChart(astroUpdated) || Object.keys(asteroidSigns).some(key =>
+        astroUpdated.asteroid_signs?.[key] !== asteroidSigns[key])) return chartUnavailable();
     }
   }
 
@@ -357,7 +388,11 @@ Deno.serve(async (req) => {
     ? `\nGoddess Bench (asteroid placements — Lilith here is Black Moon Lilith, the lunar apogee): ${asteroidParts.join(', ')}.`
     : '';
 
-  const narrPrompt = `The reader is ${name || 'a FemWell user'}. ${chartLine}. Today is ${datePretty}. Their cycle phase is ${cyclePhase || 'unknown'}. The moon is ${moonLine}.${asteroidLine}
+  const profiles = await consent();
+  if (!profiles) return denied();
+  const cyclePhase = profiles.length === 1 && profiles[0].consent_cycle_data === true && prefs.cycle_tracking_enabled !== false
+    ? getCyclePhase(profiles[0]) : null;
+  const narrPrompt = `${chartLine}. Today is ${datePretty}. Their cycle phase is ${cyclePhase || 'unknown'}. The moon is ${moonLine}.${asteroidLine}
 
 Write a daily reading in JSON with exactly these keys:
 - "headline" (max 9 words, use *word* italics for 1-2 words, e.g. "Mercury *steadies*, the moon *listens*")
@@ -386,10 +421,14 @@ Return only valid JSON.`;
     const systemPrompt = composeSystemPrompt(NARRATIVE_SYSTEM, quietMode, softSky);
     narrative = await withTimeout(callOpenAI(systemPrompt, narrPrompt), 20000, 'llm');
   } catch (err: any) {
-    return Response.json({ error: err?.message || 'LLM failed' }, { status: 502 });
+    return Response.json({ error: 'Your reading could not be made just yet.' }, { status: 502 });
   }
 
   // Compose reading row (deterministic moon/cycle + LLM narrative)
+  const currentProfiles = await consent();
+  if (!currentProfiles || (cyclePhase && (currentProfiles.length !== 1 || currentProfiles[0].consent_cycle_data !== true))) {
+    return denied();
+  }
   const reading = {
     user_id: requestedUserId,
     astro_profile_id: astroUpdated.id,
@@ -443,8 +482,11 @@ Return only valid JSON.`;
       saved = await withTimeout(sb.entities.HoroscopeReading.create(reading), 6000, 'write');
     }
   } catch (err: any) {
-    return Response.json({ error: err?.message || 'Save failed' }, { status: 500 });
+    return Response.json({ error: 'Your reading could not be saved.' }, { status: 500 });
   }
 
+  if (!ownedRows([saved], requestedUserId) || saved.reading_date !== today) {
+    return Response.json({ error: 'Your reading could not be confirmed.' }, { status: 503 });
+  }
   return Response.json({ ok: true, reading: saved });
 });

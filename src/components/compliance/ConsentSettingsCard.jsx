@@ -7,41 +7,66 @@
 // (called with the merged updated row so the parent Settings page can
 // update its in-memory profile).
 
-import { useEffect, useMemo, useState } from "react";
-import { saveSettingsProfile } from "@/components/profile/profileData";
+import { useEffect, useRef, useState } from "react";
+import { consentConflict, saveConsent } from "./saveConsent";
 import { Check, Info } from "lucide-react";
 import { CONSENT_FIELDS, emptyConsentRow } from "@/utils/consent";
 
 export default function ConsentSettingsCard({ user, profile, onChange }) {
-  const initial = useMemo(() => {
+  const getValues = () => {
     const row = emptyConsentRow();
-    if (profile) for (const f of CONSENT_FIELDS) row[f.key] = profile[f.key] === true;
+    if (profile?.user_id === user?.id) {
+      for (const field of CONSENT_FIELDS) row[field.key] = profile[field.key] === true;
+    }
     return row;
-  }, [profile?.id]);
-
-  const [values, setValues] = useState(initial);
+  };
+  const [values, setValues] = useState(getValues);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const request = useRef(null);
+  const timer = useRef(null);
 
-  useEffect(() => { setValues(initial); }, [initial]);
+  useEffect(() => {
+    setValues(getValues());
+    setSaving(false);
+    setError("");
+    setSaved(false);
+    return () => {
+      request.current = null;
+      clearTimeout(timer.current);
+    };
+  }, [user?.id]);
 
-  const toggle = (key) => setValues((p) => ({ ...p, [key]: !p[key] }));
+  const toggle = key => {
+    if (request.current) return;
+    setSaved(false);
+    setError("");
+    setValues(previous => ({ ...previous, [key]: !previous[key] }));
+  };
 
   const save = async () => {
-    if (!user) return;
+    if (!user?.id || request.current) return;
+    const token = {};
+    request.current = token;
+    const active = () => request.current === token;
+    clearTimeout(timer.current);
     setError("");
     setSaved(false);
     setSaving(true);
     try {
-      const updated = await saveSettingsProfile(user, profile, values);
+      const updated = await saveConsent(user, profile, values, active);
+      if (!active()) return;
       onChange?.(updated);
       setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    } catch {
-      setError("Couldn’t confirm your changes. Try again.");
+      timer.current = setTimeout(() => setSaved(false), 2000);
+    } catch (failure) {
+      if (active()) setError(failure.message === consentConflict ? consentConflict : "Couldn’t confirm your changes. Try again.");
     } finally {
-      setSaving(false);
+      if (active()) {
+        request.current = null;
+        setSaving(false);
+      }
     }
   };
 
@@ -139,7 +164,7 @@ export default function ConsentSettingsCard({ user, profile, onChange }) {
       <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
         {error && <span role="alert" style={{ color: "#8D303B", fontSize: 14 }}>{error}</span>}
         {saved && (
-          <span style={{
+          <span role="status" style={{
             fontSize: 12, color: "#059669", display: "inline-flex", alignItems: "center", gap: 4,
           }}>
             <Check className="w-3.5 h-3.5" /> Saved

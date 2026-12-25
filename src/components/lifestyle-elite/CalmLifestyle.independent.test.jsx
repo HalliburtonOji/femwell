@@ -8,7 +8,7 @@ vi.mock('@/components/horoscope/hooks/useBirthChart',()=>({useBirthChart:()=>dat
 vi.mock('@/components/horoscope/hooks/useProfections',()=>({default:()=>({profection:null,saturn:null})}));
 vi.mock('@/components/horoscope/hooks/useAsteroids',()=>({default:()=>({ceres:'Virgo'})}));
 vi.mock('@/components/community/readingActivity',()=>({recordProgress:data.progress,hasReadLocally:()=>false}));
-vi.mock('@/api/base44Client',()=>({base44:{auth:{me:vi.fn(async()=>({id:'a'}))},entities:new Proxy({},{get:(_,name)=>({filter:(...args)=>data.filter(name,...args),create:data.create,update:data.update,subscribe:()=>()=>{}})}),functions:{invoke:data.invoke}}}));
+vi.mock('@/api/base44Client',()=>({base44:{auth:{me:vi.fn(async()=>({id:data.state.user.id}))},entities:new Proxy({},{get:(_,name)=>({filter:(...args)=>data.filter(name,...args),create:data.create,update:data.update,subscribe:()=>()=>{}})}),functions:{invoke:data.invoke}}}));
 import SkyFocus from './SkyFocus';
 import {FirstFoldSummary} from './FirstFold';
 const props={artDirection:'sky-worlds',direction:'petal-press',continuous:true,celestial:true,dailyLessons:true,contentRoute:'/CalmLifestyleDemo',focusedPreview:true,calmLayout:true};

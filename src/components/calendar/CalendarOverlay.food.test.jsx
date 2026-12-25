@@ -3,8 +3,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { format } from "date-fns";
 
-const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), read: vi.fn() }));
-vi.mock("@/api/base44Client", () => ({ base44: { functions: { invoke: api.invoke }, auth: { me: api.me } } }));
+const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), profiles: vi.fn(), read: vi.fn() }));
+vi.mock("@/api/base44Client", () => ({ base44: {
+  auth: { me: api.me }, entities: { UserProfile: { filter: api.profiles } }, functions: { invoke: api.invoke },
+} }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
 vi.mock("./loggerWrites", () => ({ loadMonthEntries: api.read, loadProfile: async () => null }));
 import CalendarOverlay, { FoodLogSheet, cycleDayFor, cyclePhase, setLiveProfile } from "./CalendarOverlay";
@@ -15,7 +17,7 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-afterEach(() => { vi.restoreAllMocks(); api.invoke.mockReset(); setLiveProfile(null); });
+afterEach(() => { vi.restoreAllMocks(); api.invoke.mockReset(); api.me.mockReset(); api.profiles.mockReset(); setLiveProfile(null); });
 
 it("releases the calendar and ignores a late month read when browser Back leaves its page", async () => {
   const read = deferred();
@@ -32,6 +34,38 @@ it("releases the calendar and ignores a late month read when browser Back leaves
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("returns to the original calendar action and keeps a typed note after Back", async () => {
+  api.me.mockResolvedValue({ id: "owner" });
+  api.read.mockResolvedValue({});
+  render(<CalendarOverlay launch={{}} />);
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  await screen.findByRole("dialog", { name: "Calendar" });
+  click("Log a period");
+  click("Back");
+  expect(screen.getByRole("button", { name: "Log a period" })).toHaveFocus();
+  click("Log for today");
+  const note = () => screen.getByRole("textbox", { name: "What do you want to note?" });
+  fireEvent.change(note(), { target: { value: "My private draft" } });
+  click("Continue");
+  click("Back");
+  expect(note()).toHaveFocus();
+  expect(note()).toHaveValue("My private draft");
+  click("Back to calendar");
+  expect(screen.getByRole("button", { name: "Log for today" })).toHaveFocus();
+});
+
+it("retries unavailable calendar data without dismissing the selected day", async () => {
+  api.read.mockClear();
+  api.me.mockResolvedValueOnce({ id: "owner", success: false }).mockResolvedValue({ id: "owner" });
+  api.read.mockResolvedValue({});
+  render(<CalendarOverlay launch={{ logToday: true }} />);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(api.read).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+  expect(screen.getByRole("dialog", { name: /^Log / })).toBeVisible();
+});
+
 it("counts UK spring clock-change dates as separate calendar days", () => {
   const previousTimezone = process.env.TZ;
   process.env.TZ = "Europe/London";
@@ -45,6 +79,8 @@ it("counts UK spring clock-change dates as separate calendar days", () => {
 });
 
 it("keeps reviewed food words and ignores a removed photo's late analysis", async () => {
+  api.me.mockResolvedValue({ id: "owner" });
+  api.profiles.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: true }]);
   const previousImage = globalThis.Image;
   globalThis.Image = class {
     width = 1;
@@ -56,14 +92,20 @@ it("keeps reviewed food words and ignores a removed photo's late analysis", asyn
   api.invoke.mockReturnValueOnce(oldPhoto.promise).mockReturnValueOnce(newPhoto.promise);
   const onConfirm = vi.fn();
   try {
-    const { container } = render(<FoodLogSheet sheet={{ date: format(new Date(), "yyyy-MM-dd"), mode: "log", initialMeal: "lunch", photoUrl: "data:image/png;base64,QQ==", suggested: "Reviewed soup", initialWords: "Soup I made at home" }} onBack={vi.fn()} onClose={vi.fn()} onConfirm={onConfirm} />);
+    const { container } = render(<FoodLogSheet ownerId="owner" sheet={{ date: format(new Date(), "yyyy-MM-dd"), mode: "log", initialMeal: "lunch", photoUrl: "data:image/png;base64,QQ==", suggested: "Reviewed soup", initialWords: "Soup I made at home" }} onBack={vi.fn()} onClose={vi.fn()} onConfirm={onConfirm} />);
     expect(screen.getByText("Reviewed soup")).toBeVisible();
     expect(screen.getByPlaceholderText("Anything to remember about this meal…")).toHaveValue("Soup I made at home");
     expect(screen.queryByText("Favourites")).not.toBeInTheDocument();
     expect(screen.queryByText("Recent")).not.toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Analyse photo with AI" }));
     await waitFor(() => expect(api.invoke).toHaveBeenCalledTimes(1));
+    expect(api.invoke).toHaveBeenCalledWith("analyzeMealPhoto", expect.objectContaining({ user_id: "owner", mode: "meal" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove food photo" }));
     fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [new File(["new plate"], "plate.png", { type: "image/png" })] } });
+    const analyse = await screen.findByRole("button", { name: "Analyse photo with AI" });
+    expect(api.invoke).toHaveBeenCalledTimes(1);
+    fireEvent.click(analyse);
     await waitFor(() => expect(api.invoke).toHaveBeenCalledTimes(2));
     await act(async () => newPhoto.resolve({ data: { items: [{ name: "Rice" }] } }));
     await act(async () => oldPhoto.resolve({ data: { items: [{ name: "Old peanuts" }] } }));
@@ -71,5 +113,25 @@ it("keeps reviewed food words and ignores a removed photo's late analysis", asyn
     expect(screen.queryByText("Old peanuts")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Log lunch/ }));
     expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ mealType: "lunch", notes: "Soup I made at home", items: [{ name: "Reviewed soup", portion: "Medium" }, { name: "Rice", portion: "Medium" }] }));
+  } finally { globalThis.Image = previousImage; }
+});
+
+it("allows a manual food entry without sending a photo when consent is off", async () => {
+  api.me.mockResolvedValue({ id: "owner" });
+  api.profiles.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: false }]);
+  const onConfirm = vi.fn();
+  const previousImage = globalThis.Image;
+  const resize = vi.fn();
+  globalThis.Image = class { set src(_) { resize(); queueMicrotask(() => this.onerror?.()); } };
+  try {
+    render(<FoodLogSheet ownerId="owner" sheet={{ date: format(new Date(), "yyyy-MM-dd"), mode: "log",
+      initialMeal: "lunch", photoUrl: "data:image/png;base64,QQ==", suggested: "Reviewed soup" }}
+      onBack={vi.fn()} onClose={vi.fn()} onConfirm={onConfirm} />);
+    fireEvent.click(screen.getByRole("button", { name: "Analyse photo with AI" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Photo analysis is unavailable");
+    expect(api.invoke).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Log lunch/ }));
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ items: [{ name: "Reviewed soup", portion: "Medium" }] }));
   } finally { globalThis.Image = previousImage; }
 });

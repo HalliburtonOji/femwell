@@ -9,7 +9,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, mem
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
-import { scheduleNotifications } from '@/utils/notifications';
+import { pageScrollY } from '@/utils/useScrollLock';
+import { needsStartupSchedule, scheduleNotifications } from '@/utils/notifications';
 // next-themes removed — caused duplicate React instance (invalid hook call)
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
@@ -88,15 +89,32 @@ function markMorningBriefSeen(uid) {
   try { window.localStorage.setItem(k, "seen"); } catch { /* swallow */ }
 }
 
+function confirmedStartupRecord(row) {
+  return typeof row?.id === "string" && !!row.id.trim() && !row.error && !row.failed &&
+    !row.partial && row.ok !== false && row.success !== false;
+}
+
+function confirmedStartupRows(rows, ownerId) {
+  return Array.isArray(rows) && !rows.error && !rows.failed && !rows.partial &&
+    rows.ok !== false && rows.success !== false &&
+    rows.every(row => confirmedStartupRecord(row) && row.user_id === ownerId) &&
+    new Set(rows.map(row => row.id)).size === rows.length;
+}
+
+async function verifyStartupOwner(ownerId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (!confirmedStartupRecord(account) || account.id !== ownerId) throw new Error("Account unavailable");
+  return account;
+}
+
 async function loadMorningBrief(authUser) {
-  const user = authUser || await base44.auth.me().catch(() => null);
-  if (!user?.id || hasSeenMorningBrief(user.id)) return null;
+  const user = authUser;
+  if (!confirmedStartupRecord(user) || hasSeenMorningBrief(user.id)) return null;
   // A newer, empty profile row can sit above the user's completed one.
-  const profiles = await readProfileRows(user.id).catch(() => []);
-  if (!Array.isArray(profiles) || profiles.some(profile => profile?.user_id !== user.id)) return null;
-  const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (verified?.id !== user.id) return null;
-  return { user, profile: pickProfile(profiles) };
+  const profiles = await withTimeout(readProfileRows(user.id), 6000, "Profile");
+  if (!confirmedStartupRows(profiles, user.id)) return null;
+  const verified = await verifyStartupOwner(user.id);
+  return { user: verified, profile: pickProfile(profiles) };
 }
 
 const AuthenticatedApp = () => {
@@ -116,7 +134,7 @@ const AuthenticatedApp = () => {
     window.history.scrollRestoration = 'manual';
     const remember = () => {
       const memory = scrollMemory.current;
-      memory.y = window.scrollY;
+      memory.y = pageScrollY();
       if (memory.route) {
         memory.byKey.set(memory.route.key, memory.y);
         if (KEEP_ALIVE.includes(memory.route.page)) memory.byTab.set(memory.route.page, memory.y);
@@ -202,7 +220,7 @@ const AuthenticatedApp = () => {
   }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
   // Shared links and public pages must not replay a viewer's queued records
   // or schedule device notifications. Only the signed-in app runs these tasks.
-  const startupOwner = !isLoadingAuth && !isLoadingPublicSettings && !authError &&
+  const startupOwner = confirmedStartupRecord(authUser) && !isLoadingAuth && !isLoadingPublicSettings && !authError &&
     location.pathname !== "/PartnerView" ? authUser?.id : null;
   useEffect(() => {
     if (!startupOwner) return;
@@ -213,11 +231,11 @@ const AuthenticatedApp = () => {
   }, [startupOwner]);
 
   useEffect(() => {
-    if (!startupOwner) return;
+    if (!needsStartupSchedule(startupOwner)) return;
     let cancelled = false;
     async function schedule() {
       const profiles = await readProfileRows(startupOwner);
-      if (cancelled || !Array.isArray(profiles) || profiles.some(row => row?.user_id !== startupOwner)) return;
+      if (cancelled || !confirmedStartupRows(profiles, startupOwner)) return;
       const profile = pickProfile(profiles);
       if (profile) await scheduleNotifications(profile, { ownerId: startupOwner, requestPermission: false });
     }
@@ -231,19 +249,22 @@ const AuthenticatedApp = () => {
     const key = 'fw_ob_ok:' + authUser.id;
     try { if (sessionStorage.getItem(key) === '1') return; } catch { /* session storage unavailable */ }
     let cancelled = false;
-    // Run onboarding check in background — never blocks page render
+    // Start the profile read alongside the morning brief and reminders so
+    // overlapping startup consumers share one request. Navigation still waits
+    // for the background check and a fresh account after the private reads.
+    const profileRequest = withTimeout(readProfileRows(startupOwner)).catch(() => null);
     const timeout = setTimeout(async () => {
       try {
         const user = authUser;
-        const [profiles, checkins] = await Promise.all([
-          withTimeout(readProfileRows(user.id)),
-          withTimeout(base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)),
-        ]);
-        if (cancelled || [profiles, checkins].some(rows =>
-          !Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== user.id))) return;
-        const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-        if (cancelled || account?.id !== user.id) return;
+        const profiles = await profileRequest;
+        if (cancelled || !confirmedStartupRows(profiles, user.id)) return;
         const isComplete = profiles.some(p => p?.onboarding_complete === true);
+        const checkins = isComplete ? [] : await withTimeout(
+          base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)
+        );
+        if (cancelled || !confirmedStartupRows(checkins, user.id)) return;
+        await verifyStartupOwner(user.id);
+        if (cancelled) return;
         const hasData = checkins.length > 0;
         if (isComplete || hasData) {
           const primary = pickProfile(profiles);
@@ -251,10 +272,9 @@ const AuthenticatedApp = () => {
             const saved = await withTimeout(primary
               ? base44.entities.UserProfile.update(primary.id, { onboarding_complete: true })
               : base44.entities.UserProfile.create({ user_id: user.id, onboarding_complete: true }));
-            if (cancelled || !saved?.id || saved.user_id !== user.id || (primary && primary.id !== saved.id) ||
+            if (cancelled || !confirmedStartupRecord(saved) || saved.user_id !== user.id || (primary && primary.id !== saved.id) ||
                 saved.onboarding_complete !== true) return;
-            const current = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-            if (current?.id !== user.id) return;
+            await verifyStartupOwner(user.id);
           }
           if (!cancelled) sessionStorage.setItem(key, '1');
         } else {
@@ -401,7 +421,7 @@ function ToolSession() {
   useLayoutEffect(() => {
     const openCalendar = event => setCalendarRequest({
       logToday: event.detail?.logToday === true,
-      opener: document.activeElement,
+      opener: event.detail?.opener || document.activeElement,
     });
     window.addEventListener("fw_open_calendar", openCalendar);
     return () => {
@@ -414,7 +434,8 @@ function ToolSession() {
       {(loggerLoaded || request.open) && <LazyTool loader={loadLogger} name="log"
         close={() => { setLoggerLoaded(false); closeLogger(); }} />}
       {calendarRequest && <LazyTool loader={loadCalendar} name="calendar"
-        launch={calendarRequest} close={() => setCalendarRequest(null)} />}
+        launch={calendarRequest} close={() => setCalendarRequest(null)}
+        onDismiss={() => setCalendarRequest(current => current === calendarRequest ? null : current)} />}
     </>
   );
 }

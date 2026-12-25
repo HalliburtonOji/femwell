@@ -65,10 +65,7 @@ export default function BirthDataSheet({ open, onClose, onSaved, userId, initial
       } else {
         saved = await base44.entities.AstroProfile.create(payload);
       }
-      // Optimistically trigger a daily reading generation so the user sees a
-      // hero on first open. Function is idempotent — re-runs on the next cron
-      // pass anyway.
-      base44.functions.invoke("generateHoroscopeReading", { user_id: userId }).catch(() => {});
+      // Chart setup is independent of a reading request.
       onSaved?.(saved);
       onClose?.();
     } catch (e) {

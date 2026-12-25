@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { Play, Pause, X, RotateCw } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
 import { mediaUrl } from './episode';
@@ -7,7 +8,7 @@ import './ExpandedPlayer.css';
 // bottom nav. Null-renders when no episode is loaded. Tap anywhere except
 // controls → expand to the full ExpandedPlayer modal. Spec §2.2.
 //
-// Layout sits 80px above the viewport bottom on mobile to clear the nav.
+// Use the shared mobile nav clearance, including the device safe area.
 // On wider screens (≥768px) we drop the offset since the nav is not in
 // that position.
 
@@ -15,6 +16,15 @@ const MINI_HEIGHT = 56;
 
 export default function MiniPlayer() {
   const player = usePodcastPlayer({ live: false });
+  const opener = useRef(null);
+  const episodeId = player?.currentEpisode?.id;
+  useLayoutEffect(() => {
+    const target = document.activeElement;
+    if (!episodeId) opener.current = null;
+    else if (target !== document.body && !target?.closest('.fw-listen-mini, .fw-listen-expanded')) {
+      opener.current = target;
+    }
+  }, [episodeId]);
   if (!player) return null;
   const { currentEpisode, isPlaying, togglePlay, close, expand, error, playbackStatus, progressError } = player;
   if (!currentEpisode) return null;
@@ -25,8 +35,8 @@ export default function MiniPlayer() {
   const openPlayer = (event) => {
     const control = event.target.closest('[data-mini-player-control]');
     if (control && control !== event.currentTarget) return;
-    event.currentTarget.querySelector('[aria-label="Expand player"]')?.focus({ preventScroll: true });
-    if (control) control.focus({ preventScroll: true });
+    const trigger = control || event.currentTarget.querySelector('[aria-label="Expand player"]');
+    trigger?.focus({ preventScroll: true });
     expand();
   };
 
@@ -40,7 +50,7 @@ export default function MiniPlayer() {
         position: 'fixed',
         left: 0,
         right: 0,
-        bottom: 'calc(80px + env(safe-area-inset-bottom, 0px))',
+        bottom: 'var(--fw-nav-h)',
         zIndex: 90,
         margin: '0 12px',
         height: MINI_HEIGHT,
@@ -53,7 +63,7 @@ export default function MiniPlayer() {
         gap: 12,
         padding: '0 8px 0 8px',
         cursor: 'pointer',
-        }}
+      }}
     >
       <style>{`
         @media (min-width: 768px) {
@@ -149,7 +159,14 @@ export default function MiniPlayer() {
       <button
         type="button"
         data-mini-player-control
-        onClick={(e) => { e.stopPropagation(); close(); }}
+        onClick={(e) => {
+          e.stopPropagation();
+          close();
+          const target = opener.current;
+          if (target?.isConnected && !target.closest('[inert], [aria-hidden="true"]')) {
+            target.focus({ preventScroll: true });
+          }
+        }}
         aria-label="Close player"
         style={{
           width: 44,

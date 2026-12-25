@@ -55,11 +55,72 @@ describe("Sky completion exact input and source safety",()=>{
 });
 
 describe("promoted main preserves the existing daily-reading fallback",()=>{
+  const requestReading = async result => {
+    await waitFor(() => expect(result.current.canRequestReading).toBe(true));
+    expect(mock.invoke).not.toHaveBeenCalled();
+    act(() => result.current.requestReading());
+  };
   const chart={id:"chart-a",user_id:"a"};
+  const consented = {id:"profile-a",user_id:"a",consent_ai_processing:true};
+  beforeEach(() => { mock.profiles.mockImplementation(({user_id}) => Promise.resolve([{...consented,user_id}])); });
+
+  it.each([false, undefined, "true", 1])("keeps a chart visible without generation for consent %j", async value => {
+    mock.charts.mockResolvedValue([chart]);
+    mock.profiles.mockResolvedValue([{...consented, consent_ai_processing:value}]);
+    const {result} = renderHook(() => useSelectedSkyChart(consented,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(result.current.error).toContain("Enable AI insights"));
+    expect(result.current.astro).toEqual(chart);
+    expect(result.current.generatingReading).toBe(false);
+    expect(mock.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [],
+    [{...consented,user_id:"other"}],
+    [consented,{...consented,id:"second",consent_ai_processing:false}],
+    [consented,consented],
+    [{...consented,ok:false}],
+  ])("blocks missing, foreign, conflicting or invalid settings %j", async (...rows) => {
+    mock.charts.mockResolvedValue([chart]);
+    mock.profiles.mockResolvedValue(rows);
+    const {result} = renderHook(() => useSelectedSkyChart(consented,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.astro).toEqual(chart);
+    expect(mock.invoke).not.toHaveBeenCalled();
+  });
+
+  it("uses the fresh setting on retry after the user enables AI insights", async () => {
+    mock.charts.mockResolvedValue([chart]);
+    mock.profiles.mockResolvedValueOnce([{...consented,consent_ai_processing:false}]);
+    mock.invoke.mockResolvedValue({reading:reading()});
+    const {result} = renderHook(() => useSelectedSkyChart(consented,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(result.current.error).toContain("Enable AI insights"));
+    expect(mock.invoke).not.toHaveBeenCalled();
+    act(() => result.current.requestReading());
+    await waitFor(() => expect(result.current.reading?.id).toBe("made-a"));
+    expect(mock.invoke).toHaveBeenCalledExactlyOnceWith("generateHoroscopeReading",{user_id:"a"});
+  });
+
+  it("clears the old chart if the account changes during the consent lookup", async () => {
+    mock.charts.mockResolvedValue([chart]);
+    const pending = deferred();
+    mock.profiles.mockReturnValue(pending.promise);
+    const {result} = renderHook(() => useSelectedSkyChart(consented,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(mock.profiles).toHaveBeenCalled());
+    mock.me.mockResolvedValue({id:"b"});
+    await act(async () => pending.resolve([consented]));
+    await waitFor(() => expect(result.current.astro).toBeNull());
+    expect(mock.invoke).not.toHaveBeenCalled();
+  });
   const reading=()=>({id:"made-a",user_id:"a",reading_date:new Date().toISOString().slice(0,10),narrative:"An actual produced reading."});
-  it("lets current tools render while the same existing generator produces an absent daily reading",async()=>{
+  it("lets current tools render while a requested generator produces an absent daily reading",async()=>{
     mock.charts.mockResolvedValue([chart]);const pending=deferred();mock.invoke.mockReturnValue(pending.promise);
     const {result}=renderHook(()=>useSelectedSkyChart(undefined,null,true));
+    await requestReading(result);
     await waitFor(()=>expect(result.current.generatingReading).toBe(true));expect(result.current.loading).toBe(false);expect(result.current.astro).toEqual(chart);expect(result.current.reading).toBeNull();
     expect(mock.invoke).toHaveBeenCalledExactlyOnceWith("generateHoroscopeReading",{user_id:"a"});
     await act(async()=>pending.resolve({data:{reading:reading()}}));await waitFor(()=>expect(result.current.generatingReading).toBe(false));expect(result.current.reading).toEqual(reading());
@@ -93,22 +154,48 @@ describe("promoted main preserves the existing daily-reading fallback",()=>{
   });
   it.each([{user_id:"b"},{reading_date:"1990-01-01"},{id:null}])("rejects an unconfirmed generated result %j",async patch=>{
     mock.charts.mockResolvedValue([chart]);mock.invoke.mockResolvedValue({data:{reading:{...reading(),...patch}}});const {result}=renderHook(()=>useSelectedSkyChart(undefined,null,true));
+    await requestReading(result);
     await waitFor(()=>expect(result.current.error).toContain("couldn’t be made"));expect(result.current.generatingReading).toBe(false);expect(result.current.reading).toBeNull();
   });
   it("offers retry after failure and repeats the existing idempotent call without a force flag",async()=>{
     mock.charts.mockResolvedValue([chart]);mock.invoke.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({reading:reading()});const {result}=renderHook(()=>useSelectedSkyChart(undefined,null,true));
-    await waitFor(()=>expect(result.current.error).toContain("try again"));act(()=>result.current.refresh());await waitFor(()=>expect(result.current.reading?.id).toBe("made-a"));
+    await requestReading(result);
+    await waitFor(()=>expect(result.current.error).toContain("try again"));act(()=>result.current.requestReading());await waitFor(()=>expect(result.current.reading?.id).toBe("made-a"));
     expect(mock.invoke.mock.calls).toEqual([["generateHoroscopeReading",{user_id:"a"}],["generateHoroscopeReading",{user_id:"a"}]]);expect(result.current.error).toBe("");
   });
+  it("withholds a newly generated reading and its subscription copy after consent withdrawal", async () => {
+    const pending = deferred();
+    mock.charts.mockResolvedValue([chart]);
+    mock.invoke.mockReturnValue(pending.promise);
+    const {result} = renderHook(() => useSelectedSkyChart(undefined,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(mock.invoke).toHaveBeenCalled());
+    mock.profiles.mockResolvedValue([{...consented,consent_ai_processing:false}]);
+    act(() => mock.subscribe.mock.calls.at(-1)[0]({ type:"create", data:reading() }));
+    await act(async () => pending.resolve({data:{ok:true,reading:reading()}}));
+    await waitFor(() => expect(result.current.error).toContain("Enable AI insights"));
+    expect(result.current.reading).toBeNull();
+    expect(result.current.astro).toEqual(chart);
+  });
   it("does not let a former owner's delayed generation overwrite the next account",async()=>{
-    const pending=deferred();mock.me.mockResolvedValueOnce({id:"a"}).mockResolvedValue({id:"b"});mock.charts.mockImplementation(({user_id})=>Promise.resolve([{...chart,user_id}]));
+    const pending=deferred();mock.charts.mockImplementation(({user_id})=>Promise.resolve([{...chart,user_id}]));
     mock.invoke.mockImplementation((_,{user_id})=>user_id==="a" ? pending.promise : Promise.resolve({reading:{...reading(),id:"made-b",user_id:"b"}}));
-    const {result,rerender}=renderHook(({profile})=>useSelectedSkyChart(profile,null,true),{initialProps:{profile:{user_id:"a"}}});await waitFor(()=>expect(result.current.generatingReading).toBe(true));
-    rerender({profile:{user_id:"b"}});await waitFor(()=>expect(result.current.reading?.id).toBe("made-b"));await act(async()=>pending.resolve({reading:reading()}));expect(result.current.user.id).toBe("b");expect(result.current.reading.id).toBe("made-b");
+    const {result,rerender}=renderHook(({profile})=>useSelectedSkyChart(profile,null,true),{initialProps:{profile:{user_id:"a"}}});await requestReading(result);await waitFor(()=>expect(result.current.generatingReading).toBe(true));
+    await waitFor(() => expect(mock.invoke).toHaveBeenCalled());
+    mock.me.mockResolvedValue({id:"b"});
+    rerender({profile:{user_id:"b"}});
+    await waitFor(() => expect(result.current.user?.id).toBe("b"));
+    expect(result.current.reading).toBeNull();
+    expect(mock.invoke).toHaveBeenCalledTimes(1);
+    act(() => result.current.requestReading());
+    await waitFor(() => expect(result.current.reading?.id).toBe("made-b"));
+    await act(async () => pending.resolve({reading:reading()}));
+    expect(result.current.user.id).toBe("b");
+    expect(result.current.reading.id).toBe("made-b");
   });
   it("keeps an exact historical return after a delayed current-reading generation finishes",async()=>{
     const pending=deferred(),older={...reading(),id:"older-reading",reading_date:"2026-09-04"};mock.charts.mockResolvedValue([chart]);mock.readings.mockImplementation(query=>Promise.resolve(query.id ? [older] : []));mock.invoke.mockReturnValue(pending.promise);
-    const {result,rerender}=renderHook(({id})=>useSelectedSkyChart(undefined,id,true),{initialProps:{id:null}});await waitFor(()=>expect(result.current.generatingReading).toBe(true));
+    const {result,rerender}=renderHook(({id})=>useSelectedSkyChart(undefined,id,true),{initialProps:{id:null}});await requestReading(result);await waitFor(()=>expect(mock.invoke).toHaveBeenCalled());
     rerender({id:"older-reading"});await waitFor(()=>expect(result.current.reading?.id).toBe("older-reading"));await act(async()=>pending.resolve({reading:reading()}));expect(result.current.reading).toEqual(older);expect(result.current.generatingReading).toBe(false);expect(mock.invoke).toHaveBeenCalledTimes(1);
   });
 });

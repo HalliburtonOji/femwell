@@ -6,10 +6,10 @@
   content: "";
   position: absolute;
   top: -34px;
-  right: -42px;
+  right: 0;
   width: min(62vw, 270px);
   height: 245px;
-  background: url('/images/flora-dream/specimen-bluebell-v2.webp') right top / contain no-repeat;
+  background: url('/images/flora-dream/specimen-bluebell-v2.webp') right -42px top / contain no-repeat;
   opacity: .27;
   mask-image: linear-gradient(180deg, #000 8%, transparent 96%);
   pointer-events: none;
@@ -27,6 +27,49 @@
 .fw-listen-mini :is(button,a):focus-visible {
   outline: 3px solid #42634c;
   outline-offset: 3px;
+}
+.fw-listen-mini button:focus-visible {
+  outline-color: #fff;
+  outline-offset: 1px;
+}
+.fw-listen-sleep {
+  width: 192px;
+  max-height: min(420px, var(--radix-dropdown-menu-content-available-height));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  padding: 6px;
+  border: 1px solid #dfe5e1;
+  background: #fff;
+  color: #51444e;
+  box-shadow: 0 12px 24px -10px rgb(43 30 22 / 20%);
+  font: 600 14px/1.4 system-ui, sans-serif;
+  outline: none;
+}
+.fw-listen-sleep [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  cursor: pointer;
+  border-radius: 12px;
+  outline: none;
+}
+.fw-listen-sleep [data-highlighted] {
+  background: #e8eee9;
+  color: #191510;
+}
+.fw-listen-sleep [data-selected]::after {
+  content: "✓";
+  color: #42634c;
+  margin-left: auto;
+}
+.fw-listen-sleep__cancel { color: #7a1a12; }
+.fw-listen-sleep__note {
+  border-top: 1px solid #dfe5e1;
+  padding: 8px;
+  text-align: center;
+  font-weight: 400;
 }
 .fw-listen-expanded input[type="range"] {
   min-height: 44px;

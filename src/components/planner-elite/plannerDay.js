@@ -54,14 +54,23 @@ export async function readDaySchedule(ownerId, date, active) {
   throw new Error("Incomplete schedule");
 }
 
-export async function readPlannerDay(userId, date, id) {
+export const plannerPageSize = 200;
+
+export async function readPlannerDay(userId, date, id, skip = 0) {
   await checkPlannerOwner(userId);
-  const rows = await withTimeout(base44.entities.PlannerItems.filter({
-    user_id: userId, date, ...(id ? { id } : {}),
-  }, "-created_date", id ? 2 : 200), 5000, "Planner");
+  const query = { user_id: userId, date, ...(id ? { id } : {}) };
+  const limit = id ? 2 : plannerPageSize;
+  const rows = await withTimeout(skip
+    ? base44.entities.PlannerItems.filter(query, "-created_date", limit, skip)
+    : base44.entities.PlannerItems.filter(query, "-created_date", limit), 5000, "Planner");
   await checkPlannerOwner(userId);
-  if (!Array.isArray(rows)) throw new Error("Plan unavailable");
+  if (!Array.isArray(rows) || rows.length > limit || rows.error || rows.failed || rows.partial ||
+      rows.ok === false || rows.success === false) throw new Error("Plan unavailable");
   const owned = rows.filter(row => row?.id && row.user_id === userId && row.date === date && (!id || id === row.id));
+  if (owned.some(row => row.error || row.failed || row.partial || row.ok === false || row.success === false) ||
+      new Set(owned.map(row => row.id)).size !== owned.length || (rows.length && !owned.length)) {
+    throw new Error("Plan unavailable");
+  }
   if (id && (rows.length !== owned.length || owned.length > 1)) throw new Error("Plan changed");
   return owned;
 }

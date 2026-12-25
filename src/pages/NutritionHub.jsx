@@ -26,7 +26,7 @@ import { toast } from "sonner";
 import {
   UtensilsCrossed, Target, BookOpen, CalendarDays,
   ShoppingBasket, TrendingUp, Sparkles, ChevronLeft, ChevronRight, Leaf, Plus, Star,
-  Search, Clock, Camera, Mic, ScanLine, Check, X,
+  Search, Clock, Camera, Mic, ScanLine, Check, X, Lock,
 } from "lucide-react";
 import {
   T, UI, SERIF, Eyebrow, Rule, Script, Hand, Heart, InkFilter, useEditorialFonts, PAPER_BG,
@@ -39,6 +39,10 @@ import { deriveTargets } from "@/utils/nutritionTargets";
 import { nutritionCycleMemory } from "@/utils/nutritionSummary";
 import { getCurrentCyclePhase, phaseLabel } from "@/utils/cyclePhase";
 import { withTimeout } from "@/utils/safeEntity";
+import { useAuth } from "@/lib/AuthContext";
+import { useLocation, useNavigate } from "react-router-dom";
+import { readSettingsProfile, settingsAccount, ownedRows } from "@/components/profile/profileData";
+import { changeKitchenRow, createKitchenRow, readKitchenRows, removeKitchenRow } from "@/components/nutrition-elite/nutritionWrites";
 import { HubSheet, SoftBar, SurfaceCard, Ring } from "@/components/nutrition/hub/HubShell";
 import NutritionHubSheet from "@/components/nutrition/NutritionHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
@@ -231,10 +235,26 @@ function suggestedDinner(mealPlan, savedRecipes, profile) {
 }
 
 export default function NutritionHub() {
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your kitchen.</p>;
+  return <Hub key={user.id} owner={user.id} />;
+}
+
+function Hub({ owner }) {
   useEditorialFonts();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [attempt, setAttempt] = useState(0);
+  const [summaryDay, setSummaryDay] = useState(null);
+  const [summaryError, setSummaryError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const summaryRequest = useRef(0);
+  const pending = useRef(new Set());
+  const homeAction = useRef(null);
 
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [nutritionProfile, setNutritionProfile] = useState(null);
   const [checkin, setCheckin] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -267,26 +287,39 @@ export default function NutritionHub() {
   const trackRef = useRef(null);
   const last = SURFACES.length - 1;
 
-  // ── deep-link: parse ?tab= on mount and open the matching surface ──────────
+  // Open only a recognised surface, including after browser navigation.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tabParam = params.get("tab");
-    if (tabParam && TAB_MAP[tabParam]) {
-      const id = TAB_MAP[tabParam];
-      setOpenSheet(id);
-      const idx = SURFACES.findIndex((s) => s.id === id);
-      if (idx >= 0) setActive(idx);
+    if (loading || !user) return;
+    const tab = new URLSearchParams(location.search).get("tab");
+    const id = Object.hasOwn(TAB_MAP, tab) ? TAB_MAP[tab] : null;
+    setOpenSheet(id);
+    setOpenLogger(tab === "log");
+    setHubMenuOpen(false);
+    const idx = SURFACES.findIndex(s => s.id === id);
+    if (idx >= 0) {
+      setActive(idx);
+      if (trackRef.current) trackRef.current.scrollLeft = idx * (CARD_W + GAP);
     }
-  }, []);
+  }, [location.key, location.search, loading, user]);
 
   // ── load the home summary for the selected day (real entities, guarded) ────
   const loadSummary = useCallback(async (u, key) => {
     if (!u) return;
-    const [meals, hydration] = await Promise.all([
-      base44.entities.MealLog.filter({ user_id: u.id, day_key: key }).catch(() => []),
-      base44.entities.HydrationLog.filter({ user_id: u.id, day_key: key }).catch(() => []),
-    ]);
-    const safeMeals = (meals || []).filter(Boolean);
+    const request = ++summaryRequest.current;
+    setSummaryDay(null);
+    setSummaryError(false);
+    let safeMeals, hydration;
+    try {
+      [safeMeals, hydration] = await Promise.all([
+        readKitchenRows(base44.entities.MealLog, u.id, { day_key: key }),
+        readKitchenRows(base44.entities.HydrationLog, u.id, { day_key: key }),
+      ]);
+    } catch {
+      if (request === summaryRequest.current) setSummaryError(true);
+      return;
+    }
+    if (request !== summaryRequest.current) return;
+    setSummaryDay(key);
     // ENERGY via the spine WITH the CoFID floor, so the ring moves the moment you log —
     // a recents/text meal with no macros still gets a sensible estimated kcal.
     const kcal = dayNutrition(safeMeals, { floor: true }).kcal;
@@ -318,7 +351,7 @@ export default function NutritionHub() {
       .catch(() => []);
     const seen = new Set();
     const distinct = [];
-    for (const m of (rows || []).filter(Boolean)) {
+    for (const m of (rows || []).filter(row => row?.user_id === u.id)) {
       const text = (m.raw_text || "").trim();
       const key = text.toLowerCase();
       if (!text || seen.has(key)) continue;
@@ -326,7 +359,7 @@ export default function NutritionHub() {
       distinct.push({ id: m.id, name: text, kcal: getMealSummary(m).summary?.calories || 0 });
       if (distinct.length >= 6) break;
     }
-    setRecents(distinct);
+    if (await settingsAccount(u.id).catch(() => null)) setRecents(distinct);
   }, []);
 
   // last 7 days' energy (real, guarded) — feeds the Progress card's weekly trend so it
@@ -334,7 +367,7 @@ export default function NutritionHub() {
   const loadWeek = useCallback(async (u) => {
     if (!u) return;
     const rows = await base44.entities.MealLog.filter({ user_id: u.id }, "-day_key", 250).catch(() => []);
-    const safe = (rows || []).filter(Boolean);
+    const safe = (rows || []).filter(row => row?.user_id === u.id);
     const out = [];
     for (let i = 6; i >= 0; i--) {
       const dt = new Date(); dt.setDate(dt.getDate() - i);
@@ -343,7 +376,7 @@ export default function NutritionHub() {
       const kcal = meals.length ? Math.round(dayNutrition(meals, { floor: true }).kcal) : 0;
       out.push({ label: DOW_SHORT[(dt.getDay() + 6) % 7], key, kcal });
     }
-    setWeekKcal(out);
+    if (await settingsAccount(u.id).catch(() => null)) setWeekKcal(out);
   }, []);
 
   // re-log a recent meal for real (guarded write + refresh), one tap from the Log card.
@@ -361,87 +394,67 @@ export default function NutritionHub() {
       summary: { calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g, fiber_g: est.fiber_g, iron_mg: est.iron_mg, folate_ug: est.folate_ug, calcium_mg: est.calcium_mg },
       estimated: true,
     } : undefined;
-    // optimistic: move the header now, reconcile after the write
-    if (est) setSummary((s) => ({ ...s, kcal: Math.round((s.kcal || 0) + est.kcal), meals: (s.meals || 0) + 1 }));
+    if (pending.current.has("meal")) return;
+    pending.current.add("meal");
     try {
-      await withTimeout(
-        base44.entities.MealLog.create({
-          user_id: user.id,
-          day_key: todayKey,
-          logged_at: new Date().toISOString(),
-          meal_type: mealType || inferMealTypeFromTime(),
-          method: "text",
-          raw_text: text,
-          ai_analysis,
-        }),
-        6000, "save"
-      );
+      await createKitchenRow(base44.entities.MealLog, user.id, {
+        day_key: todayKey, logged_at: new Date().toISOString(),
+        meal_type: mealType || inferMealTypeFromTime(), method: "text", raw_text: text, ai_analysis,
+      }, row => row.day_key === todayKey && row.raw_text === text);
       toast.success(est ? `Added — about ${est.kcal} kcal` : "Added to today");
-      loadSummary(user, todayKey);
+    } catch {
+      toast.error("Couldn’t confirm this meal. Check today’s log before retrying.");
+    } finally {
+      pending.current.delete("meal");
+      setRefresh(value => value + 1);
       loadRecents(user);
-    } catch (err) {
-      console.error("re-log recent failed:", err);
-      toast.error("Couldn’t add that just now — try again.");
-      loadSummary(user, todayKey); // roll back the optimistic bump to the true total
     }
-  }, [user, loadSummary, loadRecents]);
+  }, [user, loadRecents]);
 
-  // inline water quick-add — one direct tap on the card logs it (no sheet). Optimistic.
-  const addWater = useCallback(async (ml) => {
-    if (!user || !ml) return;
+  const addWater = useCallback(async ml => {
+    if (!user || !ml || pending.current.has("water")) return;
+    pending.current.add("water");
     const todayKey = format(new Date(), "yyyy-MM-dd");
-    setSummary((s) => ({ ...s, hydrationMl: (s.hydrationMl || 0) + ml })); // optimistic — moves now
     try {
-      await withTimeout(base44.entities.HydrationLog.create({
-        user_id: user.id, day_key: todayKey, amount_ml: ml, logged_at: new Date().toISOString(), source: "quick",
-      }), 6000, "save");
+      await createKitchenRow(base44.entities.HydrationLog, user.id, {
+        day_key: todayKey, amount_ml: ml, logged_at: new Date().toISOString(), source: "quick",
+      }, row => row.day_key === todayKey && row.amount_ml === ml);
       toast.success(`+${ml} ml water`);
-      loadSummary(user, todayKey);
-    } catch (e) {
-      console.error("add water failed:", e);
-      toast.error("Couldn’t add water — try again.");
-      loadSummary(user, todayKey);
+    } catch {
+      toast.error("Couldn’t confirm the water. Check today’s log before retrying.");
+    } finally {
+      pending.current.delete("water");
+      setRefresh(value => value + 1);
     }
-  }, [user, loadSummary]);
+  }, [user]);
 
-  // remove a logged meal INLINE from the Today card — optimistic energy/meals drop +
-  // guarded MealLog.delete, then reconcile from the server. Lets you undo a mislog in
-  // one tap, right on the card, with the totals (ring + energy) easing down immediately.
-  const removeMeal = useCallback(async (meal) => {
-    if (!user || !meal?.id) return;
-    const key = dayKey;
-    // optimistic: drop the row + ease the totals down NOW (the ring/energy move on tap)
-    setDayMeals((list) => list.filter((m) => m.id !== meal.id));
-    setDayMealRows((rows) => rows.filter((r) => r.id !== meal.id));
-    setSummary((s) => ({
-      ...s,
-      kcal: Math.max(0, Math.round((s.kcal || 0) - (meal.kcal || 0))),
-      meals: Math.max(0, (s.meals || 0) - 1),
-    }));
+  const removeMeal = useCallback(async meal => {
+    if (!user || !meal?.id || pending.current.has(meal.id)) return;
+    pending.current.add(meal.id);
     try {
-      await withTimeout(base44.entities.MealLog.delete(meal.id), 6000, "remove");
-      toast.success("Removed from today");
-      loadSummary(user, key);   // reconcile to the true totals (also re-derives macros)
+      await removeKitchenRow(base44.entities.MealLog, user.id, { id: meal.id, day_key: dayKey });
+      toast.success("Meal removed");
+    } catch {
+      toast.error("Couldn’t confirm the removal. Check your log before retrying.");
+    } finally {
+      pending.current.delete(meal.id);
+      setRefresh(value => value + 1);
       loadRecents(user);
-    } catch (e) {
-      console.error("remove meal failed:", e);
-      toast.error("Couldn’t remove that — try again.");
-      loadSummary(user, key);   // restore the real row + totals on failure
     }
-  }, [user, dayKey, loadSummary, loadRecents]);
+  }, [user, dayKey, loadRecents]);
 
-  // tick / untick a shopping item INLINE on the card (direct, no sheet). Optimistic +
-  // guarded; reconciles from the server on success/failure.
-  const toggleShopItem = useCallback(async (item) => {
-    if (!user || !item?.id) return;
+  const toggleShopItem = useCallback(async item => {
+    if (!user || !item?.id || pending.current.has(item.id)) return;
+    pending.current.add(item.id);
     const next = !item.is_checked;
-    setShopItems((list) => list.map((r) => (r.id === item.id ? { ...r, is_checked: next } : r)));
     try {
-      await withTimeout(base44.entities.ShoppingList.update(item.id, { is_checked: next }), 6000, "save");
-    } catch (e) {
-      console.error("toggle shop item failed:", e);
-      setShopItems((list) => list.map((r) => (r.id === item.id ? { ...r, is_checked: !next } : r))); // rollback
-      toast.error("Couldn’t update that — try again.");
+      const saved = await changeKitchenRow(base44.entities.ShoppingList, user.id, { id: item.id },
+        { is_checked: next }, (row, after) => Boolean(row.is_checked) === (after ? next : !next));
+      setShopItems(list => list.map(row => row.id === saved.id ? saved : row));
+    } catch {
+      toast.error("Couldn’t confirm that change.");
+    } finally {
+      pending.current.delete(item.id);
     }
   }, [user]);
 
@@ -454,13 +467,14 @@ export default function NutritionHub() {
       base44.entities.ShoppingList.filter({ user_id: u.id, week_start: weekStart }).catch(() => []),
       base44.entities.MealTemplates.filter({ user_id: u.id }, "-created_date", 50).catch(() => []),
     ]);
-    setMealPlan((plans || []).filter(Boolean)[0] || null);
-    setShopItems((shopping || []).filter(Boolean));
+    if (!await settingsAccount(u.id).catch(() => null)) return;
+    setMealPlan((plans || []).find(item => item?.user_id === u.id) || null);
+    setShopItems((shopping || []).filter(item => item?.user_id === u.id));
     // SAVED RECIPES (real): only MealTemplates rows the UnifiedRecipesTab persists
     // (category "recipe" + recipe_json). Title comes from the parsed recipe, rated
     // ones first. Falls back to the row title so it never shows blank.
     const savedRecipeRows = (recipes || [])
-      .filter((r) => r && r.category === "recipe" && r.recipe_json)
+      .filter((r) => r?.user_id === u.id && r.category === "recipe" && r.recipe_json)
       .map((r) => {
         let title = r.title;
         try { title = JSON.parse(r.recipe_json)?.recipe_name || r.title; } catch { /* keep row title */ }
@@ -472,53 +486,64 @@ export default function NutritionHub() {
 
   const loadNutritionProfile = useCallback(async () => {
     if (!user) return;
-    const profiles = await base44.entities.NutritionProfile.filter({ user_id: user.id }).catch(() => []);
-    setNutritionProfile(profiles[0] || null);
+    try {
+      const profiles = await readKitchenRows(base44.entities.NutritionProfile, user.id, {});
+      await settingsAccount(user.id);
+      if (profiles.length > 1) throw new Error("Conflicting preferences");
+      setNutritionProfile(profiles[0] || null);
+      setPreferencesReady(true);
+    } catch {
+      setPreferencesReady(false);
+      toast.error("Couldn’t refresh your nutrition preferences.");
+    }
   }, [user]);
 
-  // ── init: auth + profiles + today's check-in + subscriptions ───────────────
   useEffect(() => {
+    let active = true;
     let unsubHydration;
     let unsubMeals;
+    const reload = () => { if (active) setRefresh(value => value + 1); };
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [profiles, nutProfiles, checkins, metrics] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id, date: format(new Date(), "yyyy-MM-dd") }).catch(() => []),
-          // latest BodyMetrics row (real, guarded) — for the derived energy/protein guide
-          base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1).catch(() => []),
+        const u = await settingsAccount(owner);
+        if (!active) return;
+        const [picked, nutProfiles, checkins, metrics] = await Promise.all([
+          readSettingsProfile(owner),
+          readKitchenRows(base44.entities.NutritionProfile, owner, {}),
+          readKitchenRows(base44.entities.DailyCheckins, owner, { date: format(new Date(), "yyyy-MM-dd") }),
+          withTimeout(base44.entities.BodyMetrics.filter({ user_id: owner }, "-day_key", 1), 6000, "Measurements"),
         ]);
-        if (profiles[0]) setProfile(profiles[0]);
-        if (nutProfiles[0]) setNutritionProfile(nutProfiles[0]);
-        if (checkins[0]) setCheckin(checkins[0]);
-        if ((metrics || []).filter(Boolean)[0]) setBodyMetrics((metrics || []).filter(Boolean)[0]);
-        // richer-card data (real, guarded — never blocks the page)
+        const body = ownedRows(metrics, owner);
+        await settingsAccount(owner);
+        if (!active) return;
+        setUser(u);
+        setProfile(picked);
+        setNutritionProfile(nutProfiles.length === 1 ? nutProfiles[0] : null);
+        setPreferencesReady(nutProfiles.length <= 1);
+        setCheckin(checkins[0] || null);
+        setBodyMetrics(body[0] || null);
         loadRecents(u);
-        loadWeek(u);
         loadKitchen(u);
-        // a new log anywhere → nudge selectedDate so the summary effect re-runs
-        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => setSelectedDate((d) => new Date(d))); } catch { /* no-op */ }
-        try { unsubMeals = base44.entities.MealLog.subscribe(() => { setSelectedDate((d) => new Date(d)); loadRecents(u); }); } catch { /* no-op */ }
-      } catch (err) {
-        console.error("NutritionHub init failed:", err);
+        try { unsubHydration = base44.entities.HydrationLog.subscribe(reload); } catch { /* manual refresh */ }
+        try { unsubMeals = base44.entities.MealLog.subscribe(() => { reload(); if (active) loadRecents(u); }); } catch { /* manual refresh */ }
+      } catch {
+        if (active) setUser(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     })();
     return () => {
+      active = false;
       unsubHydration?.();
       unsubMeals?.();
     };
-  }, []);
+  }, [owner, attempt, loadKitchen, loadRecents]);
 
-  // refresh the home summary whenever the user or the day changes (subscriptions
-  // bump selectedDate, so this also catches a new meal/hydration log)
   useEffect(() => {
-    if (user) { loadSummary(user, dayKey); loadWeek(user); }
-  }, [user, dayKey, loadSummary, loadWeek]);
+    if (user) loadSummary(user, dayKey);
+    return () => { summaryRequest.current++; };
+  }, [user, dayKey, refresh, loadSummary]);
+  useEffect(() => { if (user) loadWeek(user); }, [user, refresh, loadWeek]);
 
   const changeDay = (offset) => {
     const d = new Date(selectedDate);
@@ -575,8 +600,8 @@ export default function NutritionHub() {
     switch (id) {
       case "today":    return <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin} />;
       case "plan":     return <NutritionPlanTab user={user} nutritionProfile={nutritionProfile} />;
-      case "recipes":  return <UnifiedRecipesTab user={user} profile={profile} nutritionProfile={nutritionProfile} />;
-      case "mealgen":  return <UnifiedMealPlanTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
+      case "recipes":  return <UnifiedRecipesTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} />;
+      case "mealgen":  return <UnifiedMealPlanTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
       case "shopping": return <UnifiedShoppingTab user={user} profile={profile} />;
       case "progress": return <UnifiedProgressTab user={user} profile={profile} nutritionProfile={nutritionProfile} onProfileUpdated={loadNutritionProfile} />;
       case "insights": return <UnifiedInsightsTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
@@ -591,9 +616,28 @@ export default function NutritionHub() {
     setOpenSheet(id);
   };
 
+  const closeSurface = () => {
+    setOpenSheet(null);
+    setOpenLogger(false);
+    const query = new URLSearchParams(location.search);
+    if (query.has("tab")) {
+      query.delete("tab");
+      navigate({ pathname: location.pathname, search: query.toString(), hash: location.hash },
+        { replace: true, state: location.state });
+    }
+  };
+
   // openSheet never holds "log" (it routes to the logger), so this only ever
   // resolves to a real entity surface.
   const openMeta = openSheet ? SURFACES.find((s) => s.id === openSheet) : null;
+
+  if (!loading && !user) return <div style={{ ...PAPER_BG, padding: 24 }}>
+    <p role="alert">Your kitchen couldn’t open.</p>
+    <button style={{ minHeight: 44 }} onClick={() => {
+      setLoading(true);
+      setAttempt(value => value + 1);
+    }}>Try again</button>
+  </div>;
 
   if (loading) {
     return (
@@ -657,13 +701,18 @@ export default function NutritionHub() {
             <FlowerGlyph variant="sunflower" size={24} color={cwOf("sage").petal} color2={cwOf("sage").tip} idx="nh-hdr" />
           </div>
 
-          {/* 3 · big energy ring — real summary.kcal of calorieTarget, room for more */}
+          {summaryDay !== dayKey ? (
+            <div role={summaryError ? "alert" : "status"} style={{ marginTop: 20, fontFamily: UI }}>
+              {summaryError ? "Couldn’t refresh this day." : "Checking this day…"}
+              {summaryError && <button onClick={() => setRefresh(value => value + 1)} style={{ minHeight: 44 }}>Try again</button>}
+            </div>
+          ) : (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: 12 }}>
             <div style={{ position: "relative", width: 184, height: 184 }}>
               <Ring value={summary.kcal} guide={calorieTarget} size={184} label="" />
               <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", textAlign: "center" }}>
                 <div>
-                  <Script size={44} carve>today</Script>
+                  <Script size={44} carve>{isToday ? "today" : format(selectedDate, "d MMM")}</Script>
                   <div style={{ fontFamily: UI, fontSize: 12, letterSpacing: 0.8, color: T.muted, marginTop: -4 }}>
                     {summary.kcal} of {calorieTarget} kcal
                   </div>
@@ -699,6 +748,7 @@ export default function NutritionHub() {
             </div>
           </div>
 
+          )}
           {/* 5 · Jess card — warm, cycle-aware (dusk surface, leaf chip + JESS) */}
           <div style={{ background: T.dusk, color: T.paper, borderRadius: 16, padding: "15px 16px", marginTop: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 7 }}>
@@ -711,7 +761,7 @@ export default function NutritionHub() {
           </div>
 
           {/* 6 · red LOG A MEAL button — the prominent logger entry */}
-          <button onClick={() => setOpenLogger(true)} style={{
+          <button ref={homeAction} onClick={() => openSurface("log")} style={{
             width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 10,
             background: T.crimson, color: T.paper, border: "none", borderRadius: 16, padding: "17px 18px",
             fontFamily: UI, fontSize: 14, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", cursor: "pointer",
@@ -782,7 +832,7 @@ export default function NutritionHub() {
                 primaryLabel={s.id === "log" ? "Open logger" : `Open ${s.label}`}
                 primaryIcon={s.Icon}
               >
-                <CardSummary
+                {["today", "progress"].includes(s.id) && summaryDay !== dayKey ? <p>Day summary unavailable</p> : <CardSummary
                   surface={s}
                   user={user}
                   summary={summary}
@@ -799,14 +849,14 @@ export default function NutritionHub() {
                   hydrationTarget={hydrationTarget}
                   kcalLeft={kcalLeft}
                   jess={jessLine(profile)}
-                  onOpen={setOpenSheet}
-                  onLog={() => setOpenLogger(true)}
+                  onOpen={openSurface}
+                  onLog={() => openSurface("log")}
                   onReLog={reLogRecent}
                   onWater={addWater}
                   onRemove={removeMeal}
                   onToggleShop={toggleShopItem}
                   isToday={isToday}
-                />
+                />}
               </SurfaceCard>
             ))}
 
@@ -853,18 +903,18 @@ export default function NutritionHub() {
 
         {/* ── the bottom sheet — the FULL real surface ───────────────────── */}
         {openMeta && (
-          <HubSheet title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} onClose={() => setOpenSheet(null)}>
+          <HubSheet title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} onClose={closeSurface} fallbackFocus={homeAction}>
             {renderSurface(openMeta.id)}
           </HubSheet>
         )}
 
         {/* ── the UnifiedLogger sheet — the new heart of logging ─────────── */}
         {openLogger && user && (
-          <HubSheet title="log a meal" eyebrow="Snap · Say · Scan · Search · Recents" onClose={() => setOpenLogger(false)}>
+          <HubSheet title="log a meal" eyebrow="Snap · Say · Scan · Search · Recents" onClose={closeSurface} fallbackFocus={homeAction}>
             <UnifiedLogger
               user={user}
               profile={profile}
-              onLogged={() => { loadSummary(user, dayKey); loadRecents(user); }}
+              onLogged={() => { setRefresh(value => value + 1); loadRecents(user); }}
             />
           </HubSheet>
         )}

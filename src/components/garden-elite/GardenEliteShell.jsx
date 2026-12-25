@@ -1,4 +1,5 @@
-import GardenArt from "@/components/garden-elite/GardenArt";
+import GardenArt, { useGardenReveal } from "@/components/garden-elite/GardenArt";
+import { useAuth } from "@/lib/AuthContext";
 // GardenEliteShell — the ELEVATED, FULLY-WIRED /Garden (the flora showcase + the
 // Nurture Companion's home). Elite analogue of Pulse/Programs/Nutrition/Lifestyle:
 // self-loads real entities, oxblood script headings, lush flora (lifecycle · 64-species
@@ -66,8 +67,14 @@ const stageByPhase = { menstrual: "rest (cane)", follicular: "bud", ovulatory: "
 const BOUQUET = ["rose", "sunflower", "hibiscus", "iris", "lily", "peony", "dahlia", "foxglove", "daisy", "lavender"];
 
 export default function GardenEliteShell() {
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your garden.</p>;
+  return <GardenSession key={user.id} ownerId={user.id} />;
+}
+
+function GardenSession({ ownerId }) {
   useEditorialFonts();
-  const garden = useGardenIdentity();
+  const garden = useGardenIdentity(ownerId);
   const { user, profile, companion, milestones, failed, loading, retry } = garden;
   const uid = user?.id;
   const cycle = useCycleDay(profile);
@@ -234,13 +241,17 @@ const GardenBoards = memo(function GardenBoards({ sliderRef, uid, profile, curre
 
 const GardenFeed = memo(function GardenFeed({ garden, shareOpen, setShareOpen, shareOpener }) {
   const uid = garden.user.id;
+  const [companionRef, showCompanion] = useGardenReveal(shareOpen);
+  const [growthRef, showGrowth] = useGardenReveal();
   return <>
     <div style={{ marginBottom: 14 }}><BloomprintCard garden={garden} userId={uid} /></div>
-    <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />
-    <div style={{ marginTop: 8 }}>
-      <Suspense fallback={<p role="status">Opening your goals and quests…</p>}>
+    <div ref={companionRef} style={{ minHeight: 600 }}>
+      {showCompanion && <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />}
+    </div>
+    <div ref={growthRef} style={{ marginTop: 8, minHeight: 180 }}>
+      {showGrowth && <Suspense fallback={<p role="status">Opening your goals and quests…</p>}>
         <GardenGrowth ownerId={uid} />
-      </Suspense>
+      </Suspense>}
     </div>
   </>;
 });
