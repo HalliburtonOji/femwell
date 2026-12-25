@@ -35,8 +35,10 @@
 // Touches only this file. Orchestrator (NutritionHub) wires it; the legacy
 // NutritionInsightsTab.jsx is left in the repo untouched.
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { changeKitchenRow, createKitchenRow, readKitchenRows, verifyNutritionOwner } from "@/components/nutrition-elite/nutritionWrites";
 import {
   Leaf, ChevronDown, ChevronUp, Sparkles, RefreshCw, Loader2,
 } from "lucide-react";
@@ -204,8 +206,9 @@ function buildLocalStory({ weekMeals, weekHydration, weekCheckins, profile }) {
     : 0;
 
   // energy / mood rhythm (only from days that were checked in)
-  const energyVals = weekCheckins.map((c) => c.energy).filter((v) => typeof v === "number");
-  const moodVals = weekCheckins.map((c) => c.mood).filter((v) => typeof v === "number");
+  const daily = [...new Map(weekCheckins.map(row => [row.date, row])).values()];
+  const energyVals = daily.map(c => c.energy).filter(Number.isFinite);
+  const moodVals = daily.map(c => c.mood).filter(Number.isFinite);
   const avgEnergy = energyVals.length
     ? energyVals.reduce((s, v) => s + v, 0) / energyVals.length : null;
   const avgMood = moodVals.length
@@ -255,7 +258,7 @@ function buildLocalStory({ weekMeals, weekHydration, weekCheckins, profile }) {
   }
   paragraphs.push(openingLine);
 
-  if (avgEnergy != null) {
+  if (avgEnergy != null && energyVals.length > 1) {
     const energyTone =
       avgEnergy >= 7 ? "your energy mostly held steady"
       : avgEnergy >= 4 ? "your energy moved up and down, which is completely normal"
@@ -475,7 +478,22 @@ function microNudgeFromRefs(refs, nutrition) {
   return { hasData: true, leaning };
 }
 
-export default function UnifiedInsightsTab({ user, profile, nutritionProfile, targets }) {
+export default function UnifiedInsightsTab(props) {
+  return <Insights key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function Insights({ user, profile, targets }) {
+  const owner = user?.id;
+  const mounted = useRef(false);
+  const busy = useRef(false);
+  const [failure, setFailure] = useState("");
+  const [partial, setPartial] = useState(false);
+  const [storyError, setStoryError] = useState("");
+  const [savedStory, setSavedStory] = useState(null);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [polishing, setPolishing] = useState(false);
   const [mealLogs, setMealLogs] = useState([]);
@@ -496,31 +514,60 @@ export default function UnifiedInsightsTab({ user, profile, nutritionProfile, ta
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!user?.id) { setLoading(false); return; }
+    if (!owner) {
+      setLoading(false);
+      setFailure("Sign in to open your insights.");
+      return;
+    }
     setLoading(true);
-    // every read is guarded — a stalled/failed read yields [] and never crashes
-    const [ml, hl, ci, ins] = await Promise.all([
-      base44.entities.MealLog.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.HydrationLog.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.DailyCheckins.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.NutritionInsight.filter({ user_id: user.id }).catch(() => []),
-    ]);
-    const safe = (arr) => (Array.isArray(arr) ? arr.filter(Boolean) : []);
-    setMealLogs(safe(ml).filter((x) => x.day_key && x.day_key >= sinceKey));
-    setHydrationLogs(safe(hl).filter((x) => x.day_key && x.day_key >= sinceKey));
-    setCheckins(safe(ci).filter((x) => x.date && x.date >= sinceKey));
-    setSavedInsights(
-      safe(ins)
-        .filter((x) => x.day_key && x.day_key >= sinceKey)
-        .sort((a, b) => (b.day_key || "").localeCompare(a.day_key || ""))
-    );
-    // a previously-polished story for this week, if one was saved (guarded)
-    const saved = await base44.entities.WeeklyInsights
-      .filter({ user_id: user.id, week_start: weekStartKey })
-      .catch(() => []);
-    if (Array.isArray(saved) && saved[0]?.insight_text) setPolishedStory(saved[0].insight_text);
-    setLoading(false);
-  }, [user?.id, sinceKey, weekStartKey]);
+    setFailure("");
+    try {
+      await verifyNutritionOwner(owner);
+      if (!mounted.current) return;
+      const today = format(new Date(), "yyyy-MM-dd");
+      const read = async (entity, field) => {
+        const rows = [];
+        const ids = new Set();
+        while (mounted.current) {
+          const query = { user_id: owner, [field]: { $gte: sinceKey, $lte: today } };
+          const page = await withTimeout(entity.filter(query, "-" + field, 100, rows.length), 6000, "Insights");
+          if (!Array.isArray(page) || page.length > 100 || page.error || page.partial || page.failed ||
+              page.ok === false || page.success === false) throw new Error("Unavailable");
+          for (const row of page) {
+            if (!row?.id || ids.has(row.id) || row.user_id !== owner || row.error ||
+                row[field] < sinceKey || row[field] > today || !row[field]) throw new Error("Unavailable");
+            ids.add(row.id);
+            rows.push(row);
+          }
+          if (page.length < 100) return rows;
+        }
+        throw new Error("Closed");
+      };
+      const results = await Promise.allSettled([
+        read(base44.entities.MealLog, "day_key"), read(base44.entities.HydrationLog, "day_key"),
+        read(base44.entities.DailyCheckins, "date"), read(base44.entities.NutritionInsight, "day_key"),
+        readKitchenRows(base44.entities.WeeklyInsights, owner, { week_start: weekStartKey }),
+      ]);
+      await verifyNutritionOwner(owner);
+      if (!mounted.current) return;
+      if (results[0].status === "rejected") throw new Error("Meals unavailable");
+      setPartial(results.some(result => result.status === "rejected"));
+      const [meals, water, daily, notes, weekly] = results.map(result => result.value || []);
+      setMealLogs(meals);
+      setHydrationLogs(water);
+      setCheckins(daily);
+      setSavedInsights(notes);
+      const existing = weekly.find(row => row.summary_type === "nutrition");
+      const legacy = weekly.find(row => !row.summary_type && !row.structured_summary &&
+        row.avg_mood == null && row.avg_energy == null && !row.top_symptoms && !row.ai_suggestion);
+      setSavedStory(existing || null);
+      setPolishedStory(existing?.insight_text || legacy?.insight_text || null);
+    } catch {
+      if (mounted.current) setFailure("We couldn’t verify your weekly records.");
+    } finally {
+      if (mounted.current) setLoading(false);
+    }
+  }, [owner, sinceKey, weekStartKey]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -590,84 +637,71 @@ export default function UnifiedInsightsTab({ user, profile, nutritionProfile, ta
     const lead = nudges.filter((m) => leaningKeys.has(m.key));
     const rest = nudges.filter((m) => !leaningKeys.has(m.key));
     return [...lead, ...rest];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [microNudge, nudges]);
   const leaningCardKeys = useMemo(
     () => new Set((microNudge.leaning || []).map((l) => SPINE_TO_NUDGE[l.key] || l.key)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [microNudge]
   );
 
-  // Optional guarded LLM polish of the story phrasing. The LOCAL story is the source
-  // of truth + fallback; the LLM only restyles it. withTimeout means it can never
-  // hang; any failure silently keeps the local story. Honesty guardrail baked into
-  // the prompt: no targets, no diagnoses, no cycle-syncing claims.
-  const polishStory = useCallback(async () => {
-    if (polishing) return;
+  // Keep the original reflection on device. Only aggregate counts go to AI.
+  const { mealCount, loggedDays, distinctFoods } = localStory.meta;
+  const polishStory = async () => {
+    if (busy.current || !mealCount || !owner || partial) return;
+    busy.current = true;
     setPolishing(true);
-    const localText = localStory.paragraphs.join("\n\n");
-    const prompt = `You are Jess, a warm, plain-spoken UK women's wellness companion (NOT a clinician).
-Rewrite the weekly nutrition story below so it reads naturally and kindly, in British English.
-STRICT RULES:
-- Keep every factual claim EXACTLY as given — invent no numbers, foods, patterns, or advice.
-- Motivational-interviewing tone: curious and encouraging, never a verdict, never a score.
-- No calorie/weight talk, no numeric targets, no "should". No medical claims or diagnoses.
-- Do NOT mention cycle-syncing macros or microbiome personalisation.
-- 110 words max. Plain paragraphs separated by a blank line. No headings, no lists, no emoji.
-
-Story to rewrite:
-${localText}`;
+    setStoryError("");
+    const active = () => mounted.current;
     try {
-      const res = await withTimeout(
-        base44.integrations.Core.InvokeLLM({ prompt }),
-        15000,
-        "weekly story"
-      );
-      const text = typeof res === "string" ? res : res?.text || res?.output;
-      if (text && text.trim()) {
-        setPolishedStory(text.trim());
-        // persist (guarded) so a refresh doesn't re-spend the call — never blocks UI
-        try {
-          const existing = await withTimeout(
-            base44.entities.WeeklyInsights.filter({ user_id: user.id, week_start: weekStartKey }),
-            6000, "story load"
-          ).catch(() => []);
-          if (Array.isArray(existing) && existing[0]?.id) {
-            await withTimeout(
-              base44.entities.WeeklyInsights.update(existing[0].id, {
-                insight_text: text.trim(), generated_at: new Date().toISOString(),
-              }), 6000, "story save"
-            );
-          } else {
-            await withTimeout(
-              base44.entities.WeeklyInsights.create({
-                user_id: user.id, week_start: weekStartKey, week_end: weekEndKey,
-                insight_text: text.trim(), generated_at: new Date().toISOString(),
-              }), 6000, "story save"
-            );
-          }
-        } catch { /* persistence is best-effort; the polished story still shows */ }
-      }
-    } catch {
-      /* LLM stalled or failed — silently keep the local story, never hang */
+      await requireAiConsent(owner, active);
+      const prompt = `Write one short, warm British English paragraph reflecting these counts.
+Meals logged: ${mealCount}. Days with meals: ${loggedDays}. Distinct meal descriptions: ${distinctFoods}.
+Keep numbers exact. Do not infer health, habits, goals or nutritional adequacy. No advice, diagnosis or headings.`;
+      const result = await withTimeout(base44.integrations.Core.InvokeLLM({ prompt }), 15000, "weekly story");
+      const text = typeof result === "string" ? result : result?.text || result?.output;
+      if (result?.error || typeof text !== "string" || !text.trim() || text.length > 1000) throw new Error("Story unavailable");
+      await requireAiConsent(owner, active);
+      const entity = base44.entities.WeeklyInsights;
+      const scope = { week_start: weekStartKey, summary_type: "nutrition" };
+      const current = await readKitchenRows(entity, owner, scope);
+      if (!active() || current.length > 1 || current[0]?.id !== savedStory?.id ||
+          current[0]?.insight_text !== savedStory?.insight_text) throw new Error("Story changed");
+      const patch = { insight_text: text.trim(), generated_at: new Date().toISOString() };
+      await requireAiConsent(owner, active);
+      const saved = current.length
+        ? await changeKitchenRow(entity, owner, { ...scope, id: current[0].id }, patch,
+          (row, confirmed) => row.insight_text === (confirmed ? patch.insight_text : savedStory.insight_text))
+        : await createKitchenRow(entity, owner, { ...scope, ...patch, week_end: weekEndKey },
+          row => row.week_start === weekStartKey && row.summary_type === "nutrition" && row.insight_text === patch.insight_text);
+      if (!active()) return;
+      setSavedStory(saved);
+      setPolishedStory(saved.insight_text);
+    } catch (error) {
+      if (active()) setStoryError(error?.message === "AI insights are off"
+        ? "Turn on AI insights in Settings to refine your story."
+        : "We couldn’t confirm the new wording. Your existing story is still here.");
     } finally {
-      setPolishing(false);
+      busy.current = false;
+      if (active()) setPolishing(false);
     }
-  }, [polishing, localStory, user?.id, weekStartKey, weekEndKey]);
+  };
 
-  const handleFeedback = useCallback(async (insight, feedback) => {
-    // optimistic; guarded write with rollback so a stalled write can't hang the UI
-    setSavedInsights((prev) => prev.map((i) => (i.id === insight.id ? { ...i, user_feedback: feedback } : i)));
+  const handleFeedback = async (insight, feedback) => {
+    if (busy.current || insight.user_id !== owner) return;
+    busy.current = true;
+    setStoryError("");
     try {
-      await withTimeout(
-        base44.entities.NutritionInsight.update(insight.id, { user_feedback: feedback }),
-        6000, "feedback"
-      );
+      const saved = await changeKitchenRow(base44.entities.NutritionInsight, owner,
+        { id: insight.id }, { user_feedback: feedback },
+        (row, confirmed) => row.user_feedback === (confirmed ? feedback : insight.user_feedback));
+      if (mounted.current) setSavedInsights(previous => previous.map(row => row.id === saved.id ? saved : row));
     } catch {
-      setSavedInsights((prev) => prev.map((i) => (i.id === insight.id ? { ...i, user_feedback: insight.user_feedback || "none" } : i)));
+      if (mounted.current) setStoryError("We couldn’t confirm your feedback. Try again.");
+    } finally {
+      busy.current = false;
     }
-  }, []);
+  };
 
+  if (failure) return <p role="alert">{failure} {owner && <button onClick={loadData}>Try again</button>}</p>;
   if (loading) {
     return (
       <div style={{ display: "flex", justifyContent: "center", padding: "60px 0" }}>
@@ -678,7 +712,7 @@ ${localText}`;
 
   // the story paragraphs to render: polished (if present) split on blank lines, else local
   const storyParagraphs = polishedStory
-    ? polishedStory.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean)
+    ? [...polishedStory.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean), ...localStory.paragraphs.slice(1)]
     : localStory.paragraphs;
 
   return (
@@ -693,7 +727,7 @@ ${localText}`;
           </div>
           <button
             onClick={polishStory}
-            disabled={polishing}
+            disabled={polishing || !mealCount || partial}
             aria-label="Refine wording"
             style={{
               display: "inline-flex", alignItems: "center", gap: 6, background: "transparent",
@@ -708,6 +742,11 @@ ${localText}`;
           </button>
         </div>
 
+        {partial && <p role="alert">Some records couldn’t load. <button onClick={loadData}>Try again</button></p>}
+        {mealCount > 0 && !partial && <p style={{ fontSize: 13, color: T.inkSoft, marginBottom: 10 }}>
+          Refine wording sends only meal, day and distinct-description counts to AI.
+        </p>}
+        {storyError && <p role="alert">{storyError}</p>}
         <div style={{ display: "grid", gap: 10 }}>
           {storyParagraphs.map((p, i) => (
             <Hand key={i} size={16} color={T.ink}>{p}</Hand>

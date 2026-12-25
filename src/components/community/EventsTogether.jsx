@@ -12,7 +12,8 @@
 //
 // Grounded in workspace/research_events_2026-07-08.md.
 
-import { useEffect, useMemo, useState, useCallback, useLayoutEffect, useRef } from "react";
+import { useContext, useEffect, useMemo, useState, useCallback, useLayoutEffect, useRef } from "react";
+import { format } from "date-fns";
 import {
   ChevronLeft, CalendarDays, MapPin, Ticket, Users, ShieldCheck, ShieldAlert,
   Check, Share2, Flag, Globe, Heart, ExternalLink, UserPlus, Bell, ShieldHalf,
@@ -22,7 +23,10 @@ import { SERIF, UI, useEditorialFonts } from "@/components/journal/Editorial";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { Card, Eyebrow, Body, Title } from "@/components/brand/cleanKit";
 import * as Dialog from "@radix-ui/react-dialog";
-import { findSavedItem, saveItem, removeSavedItem } from "@/lib/savedItems";
+import { readSavedItemsForType, saveItem, removeSavedItem } from "@/lib/savedItems";
+import { listingIsAvailable, validListingRows } from "@/lib/eventListings";
+import { withTimeout } from "@/utils/safeEntity";
+import { CommunitySafetyContext } from "./CommunitySafetyContext";
 import { communityHash, botanicalAlias } from "@/components/community/communityAnon";
 import { joinPod, reportPod } from "@/components/community/eventExtras";
 import { confirmedReport } from "./communityReport";
@@ -40,6 +44,7 @@ const action = { ...button, flex: "1 1 130px" };
 const caption = { fontFamily: UI, color: C.slate, fontSize: 14, lineHeight: 1.5 };
 
 function ticketUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\u0000-\u0020\\]/.test(value)) return null;
   try {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
@@ -47,7 +52,44 @@ function ticketUrl(value) {
 }
 
 async function checkOwner(owner) {
-  if (!owner || (await base44.auth.me({ fresh: true }))?.id !== owner) throw new Error("Account changed");
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (!owner || user?.id !== owner || user.error || user.ok === false || user.success === false) {
+    throw new Error("Account changed");
+  }
+}
+
+const failedReceipt = row => row?.error || row?.partial || row?.truncated || row?.ok === false || row?.success === false;
+const attendanceWrites = new Map();
+
+function submitAttendance(payload) {
+  const key = JSON.stringify([payload.user_id, payload.event_id]);
+  if (!attendanceWrites.has(key)) {
+    const write = base44.entities.EventRSVP.create(payload).finally(() => attendanceWrites.delete(key));
+    attendanceWrites.set(key, write);
+  }
+  return withTimeout(attendanceWrites.get(key), 6000, "Attendance");
+}
+
+async function readAttendance(owner, eventId) {
+  const query = { user_id: owner, ...(eventId ? { event_id: eventId } : {}) };
+  const rows = new Map();
+  await checkOwner(owner);
+  for (let skip = 0; skip < 2000; skip += 200) {
+    const page = await withTimeout(base44.entities.EventRSVP.filter(query, "-created_date", 200, skip));
+    if (!Array.isArray(page) || page.length > 200 || failedReceipt(page)) throw new Error("Attendance unavailable");
+    for (const row of page) {
+      if (!row?.id || failedReceipt(row) || row.user_id !== owner || !row.event_id ||
+          (eventId && row.event_id !== eventId) || rows.has(row.id) || !["going", "maybe"].includes(row.status)) {
+        throw new Error("Attendance unavailable");
+      }
+      rows.set(row.id, row);
+    }
+    if (page.length < 200) {
+      await checkOwner(owner);
+      return [...rows.values()].filter(row => row.status === "going");
+    }
+  }
+  throw new Error("Incomplete attendance list");
 }
 
 // The old unscoped keys cannot tell us whose plans they contain.
@@ -189,7 +231,7 @@ function EventCard({ ev, going, saved, onGoing, onSave, onTickets, onShare, onRe
       <div style={{ ...row, ...caption, marginTop: 0 }}>
         <span>{online ? <Globe size={16} /> : <MapPin size={16} />} {online ? "Online" : "In person"}</span>
         {!ev.curated && ev.verified === true && <span><ShieldCheck size={16} /> Verified organiser</span>}
-        {ev.verified === false && <span><ShieldAlert size={16} /> Unverified</span>}
+        {!ev.curated && ev.verified !== true && <span><ShieldAlert size={16} /> Unverified</span>}
         {ev.is_free && <span>Free</span>}
       </div>
       <Title align="left" style={{ margin: "10px 0" }}>{ev.title}</Title>
@@ -230,6 +272,7 @@ function EventCard({ ev, going, saved, onGoing, onSave, onTickets, onShare, onRe
 }
 
 function PodSheet({ ev, user, onClose, flash, onCheckin }) {
+  const { ready, ownerId, blocked } = useContext(CommunitySafetyContext);
   const [pod, setPod] = useState(null);
   const [myHash, setMyHash] = useState(null);
   const [joined, setJoined] = useState(false);
@@ -253,20 +296,25 @@ function PodSheet({ ev, user, onClose, flash, onCheckin }) {
     setFailed(false);
     setPod(null);
     try {
+      if (!ready || ownerId !== user?.id || !(blocked instanceof Set)) throw new Error();
+      await checkOwner(ownerId);
+      if (id !== request.current) return;
       const [rows, hash] = await Promise.all([
-        base44.entities.EventPod.filter({ event_id: String(ev.id), hidden: false }, "-created_date", 60),
+        withTimeout(base44.entities.EventPod.filter({ event_id: String(ev.id), hidden: false }, "-created_date", 60)),
         communityHash(user?.id),
       ]);
-      if (!Array.isArray(rows)) throw new Error();
+      await checkOwner(ownerId);
+      if (!Array.isArray(rows) || failedReceipt(rows) || !hash) throw new Error();
       if (id !== request.current) return;
-      const visible = rows.filter(row => row.event_id === ev.id && row.hidden === false && row.id && row.author_hash);
+      const visible = rows.filter(row => row.event_id === ev.id && row.hidden === false && row.id &&
+        row.author_hash && !failedReceipt(row) && !blocked.has(row.author_hash));
       setPod(visible);
       setMyHash(hash);
-      if (hash && visible.some(row => row.author_hash === hash)) setJoined(true);
+      setJoined(visible.some(row => row.author_hash === hash));
     } catch {
       if (id === request.current) setFailed(true);
     }
-  }, [ev.id, user?.id]);
+  }, [ev.id, user?.id, ready, ownerId, blocked]);
   useEffect(() => { load(); }, [load]);
 
   const activeN = new Set((pod || []).map(p => p.author_hash)).size;
@@ -281,7 +329,8 @@ function PodSheet({ ev, user, onClose, flash, onCheckin }) {
       if (!active.current) return;
       if (result?.intercept) { onClose(); return; }
       const record = result?.row;
-      if (!result?.ok || !record?.id || record.event_id !== ev.id || record.author_hash !== myHash) throw new Error();
+      if (!result?.ok || !record?.id || failedReceipt(record) || record.event_id !== ev.id ||
+          record.author_hash !== myHash || record.hidden !== false || blocked.has(record.author_hash)) throw new Error();
       await checkOwner(user.id);
       if (!active.current) return;
       setHeld(result.note_held);
@@ -384,7 +433,7 @@ function AccountEvents({ user, onBack, embedded = false }) {
   const [events, setEvents] = useState(null);
   const [savedIds, setSavedIds] = useState(null);
   const [rsvpIds, setRsvpIds] = useState(null);
-  const [local, setLocal] = useState(() => localEvents(owner));
+  const [local, setLocal] = useState(null);
   const [mode, setMode] = useState("all");
   const [cat, setCat] = useState("all");
   const [freeOnly, setFreeOnly] = useState(false);
@@ -399,6 +448,7 @@ function AccountEvents({ user, onBack, embedded = false }) {
   const timer = useRef(null);
   const listRequest = useRef(0);
   const ownerRequest = useRef(0);
+  const writing = useRef(false);
   const heading = useRef(null);
 
   useLayoutEffect(() => {
@@ -423,15 +473,12 @@ function AccountEvents({ user, onBack, embedded = false }) {
     setFailed(false);
     setEvents(null);
     try {
-      const rows = await base44.entities.EventsItems.list("date", 120);
-      if (!Array.isArray(rows)) throw new Error();
+      const rows = await withTimeout(base44.entities.EventsItems.list("date", 120));
+      if (!validListingRows(rows)) throw new Error();
       if (request === listRequest.current) {
         const ids = new Set(CURATED_ONLINE.map(event => event.id));
-        setEvents(rows.filter(event => {
-          if (!event?.id || !event.title || ids.has(event.id)) return false;
-          ids.add(event.id);
-          return true;
-        }));
+        const today = format(new Date(), "yyyy-MM-dd");
+        setEvents(rows.filter(event => !ids.has(event.id) && listingIsAvailable(event, today, true)));
       }
     } catch {
       if (request === listRequest.current) setFailed(true);
@@ -444,18 +491,19 @@ function AccountEvents({ user, onBack, embedded = false }) {
     setAccountFailed(false);
     setRsvpIds(null);
     setSavedIds(null);
+    setLocal(null);
     try {
       await checkOwner(owner);
       if (request !== ownerRequest.current) return;
       const [rsvps, saved] = await Promise.all([
-        base44.entities.EventRSVP.filter({ user_id: owner }, "-created_date", 200),
-        base44.entities.SavedItems.filter({ user_id: owner, item_type: "EVENT" }, "-created_at", 120),
+        readAttendance(owner),
+        readSavedItemsForType("EVENT", owner),
       ]);
       await checkOwner(owner);
       if (request !== ownerRequest.current) return;
-      if (!Array.isArray(rsvps) || !Array.isArray(saved)) throw new Error();
-      setRsvpIds(new Set(rsvps.filter(row => row.user_id === owner && row.status === "going" && row.event_id).map(row => row.event_id)));
-      setSavedIds(new Set(saved.filter(row => row.user_id === owner && row.item_type === "EVENT").map(row => row.item_id)));
+      setLocal(localEvents(owner));
+      setRsvpIds(new Set(rsvps.map(row => row.event_id)));
+      setSavedIds(new Set(saved.map(row => row.item_id)));
     } catch {
       if (request === ownerRequest.current) setAccountFailed(true);
     }
@@ -491,33 +539,32 @@ function AccountEvents({ user, onBack, embedded = false }) {
   };
 
   const onGoing = async ev => {
-    if (busy || !rsvpIds) return;
+    if (writing.current || !rsvpIds) return;
+    writing.current = true;
     setBusy(true);
     const going = !rsvpIds.has(ev.id);
     const filter = { user_id: owner, event_id: ev.id };
     try {
-      await checkOwner(owner);
+      const current = await readAttendance(owner, ev.id);
       if (!active.current) return;
-      const rows = await base44.entities.EventRSVP.filter(filter, "-created_date", 200);
-      await checkOwner(owner);
-      if (!active.current) return;
-      if (!Array.isArray(rows) || rows.some(row => !row.id || row.user_id !== owner || row.event_id !== ev.id)) throw new Error();
-      const current = rows.filter(row => row.status === "going");
+      let created;
       if (going && !current.length) {
         const now = new Date().toISOString();
-        const created = await base44.entities.EventRSVP.create({ ...filter, title: ev.title, status: "going", created_at: now, updated_at: now });
-        if (!created?.id || created.user_id !== owner || created.event_id !== ev.id || created.status !== "going") throw new Error();
+        created = await submitAttendance({ ...filter, title: ev.title, status: "going", created_at: now, updated_at: now });
+        if (!created?.id || failedReceipt(created) || created.user_id !== owner || created.event_id !== ev.id ||
+            created.status !== "going" || created.title !== ev.title) throw new Error();
       } else if (!going) {
         for (const row of current) {
           await checkOwner(owner);
           if (!active.current) return;
-          await base44.entities.EventRSVP.delete(row.id);
+          const removed = await withTimeout(base44.entities.EventRSVP.delete(row.id));
+          if (failedReceipt(removed) || (removed?.id && removed.id !== row.id)) throw new Error();
         }
-        const remaining = await base44.entities.EventRSVP.filter({ ...filter, status: "going" }, "-created_date", 1);
-        if (!Array.isArray(remaining) || remaining.length) throw new Error();
       }
-      await checkOwner(owner);
+      const verified = await readAttendance(owner, ev.id);
       if (!active.current) return;
+      if (going ? verified.length !== 1 || (created && (verified[0].id !== created.id || verified[0].title !== ev.title))
+        : verified.length !== 0) throw new Error();
       const device = updateLocal(owner, ev.id, { going });
       if (device) setLocal(device);
       setRsvpIds(previous => {
@@ -533,25 +580,27 @@ function AccountEvents({ user, onBack, embedded = false }) {
         loadAccount();
       }
     } finally {
+      writing.current = false;
       if (active.current) setBusy(false);
     }
   };
 
   const onSave = async ev => {
-    if (busy || !savedIds) return;
+    if (writing.current || !savedIds) return;
+    writing.current = true;
     setBusy(true);
     const saving = !savedIds.has(ev.id);
     try {
-      const existing = await findSavedItem("EVENT", ev.id, owner);
-      if (!active.current) return;
-      if (saving && !existing) {
+      if (saving) {
         const record = await saveItem({
           itemType: "EVENT", itemId: ev.id, title: ev.title, expectedOwnerId: owner,
           previewText: `${ev.is_online ? "Online" : (ev.location || ev.city || "")} · ${ev.price || (ev.is_free ? "Free" : "Paid")}`,
-          meta: { url: ticketUrl(ev.link) || "/Events" },
+          meta: ev.curated ? { url: "/Events" } : {
+            route: "/Events?event=" + encodeURIComponent(ev.id), url: ticketUrl(ev.link),
+          },
         });
         if (!record?.id || record.user_id !== owner || record.item_type !== "EVENT" || record.item_id !== ev.id) throw new Error();
-      } else if (!saving && existing) {
+      } else {
         await removeSavedItem("EVENT", ev.id, owner);
       }
       if (!active.current) return;
@@ -568,6 +617,7 @@ function AccountEvents({ user, onBack, embedded = false }) {
         loadAccount();
       }
     } finally {
+      writing.current = false;
       if (active.current) setBusy(false);
     }
   };
@@ -633,8 +683,8 @@ function AccountEvents({ user, onBack, embedded = false }) {
         </div>
 
         {!owner && <p style={caption}>Sign in to save, mark attendance or manage reminders.</p>}
-        {owner && !local && <div role="alert">Device reminders and check-ins are unavailable.
-          <button onClick={() => setLocal(localEvents(owner))} style={button}>Try again</button>
+        {owner && rsvpIds && !local && <div role="alert">Device reminders and check-ins are unavailable.
+          <button onClick={loadAccount} style={button}>Try again</button>
         </div>}
         {accountFailed && <div role="alert">Couldn't load your saved events and attendance.
           <button onClick={loadAccount} style={button}>Try again</button>

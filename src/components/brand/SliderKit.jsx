@@ -5,14 +5,16 @@
 //
 // Reused by /PlannerNewDemo (inline today), /NutritionNewDemo, /LifestyleNewDemo. Brand: oxblood
 // (#7A1A12 == bible --fw-heading-color) script headings, paper surfaces, Lucide only, no emoji.
-import { useState, useRef, forwardRef, useImperativeHandle, Children, useEffect } from "react";
+import { useState, useRef, forwardRef, useImperativeHandle, Children, useEffect, useLayoutEffect } from "react";
 import { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, X, Grid2x2, CalendarRange } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
 import { cwOf } from "@/components/brand/flora";
 
-export const OXBLOOD = "#7A1A12";   // deep-red script heading colour
+import { OXBLOOD } from "./sliderTokens";
+
+export { OXBLOOD };
 export const CARD_H = 432;          // legacy single-panel height (kept for back-compat)
 export const BOARD_BODY_H = 820;    // FULL-LENGTH board body → split 50/50, each half fits its lens (no internal scroll)
 
@@ -198,20 +200,53 @@ export function JumpSheet({ boards, onClose, onJump, clean = false }) {
 
 // CalendarOverlay — the UNIFIED app-wide calendar (same MonthlyCalendarCard + DayDetailSheet Today uses)
 export function makeCalendarOverlay(MonthlyCalendarCard, DayDetailSheet) {
-  return function CalendarOverlay({ user, profile, onClose }) {
+  return function CalendarOverlay({ user, profile, onClose, opener }) {
     const [selectedDay, setSelectedDay] = useState(null);
     const [refreshKey, setRefreshKey] = useState(0);
-    useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+    const calendar = useRef(null);
+    const dayTrigger = useRef(null);
+    useLayoutEffect(() => {
+      if (!opener) return;
+      const frame = requestAnimationFrame(() => {
+        const target = dayTrigger.current || calendar.current?.querySelector('[aria-label="Close calendar"]');
+        if (!selectedDay && target?.isConnected) target.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [opener, selectedDay]);
+    function dismiss() {
+      if (opener && selectedDay) {
+        setSelectedDay(null);
+        return;
+      }
+      onClose();
+      if (opener?.isConnected) {
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body && opener.isConnected) opener.focus({ preventScroll: true });
+        });
+      }
+    }
+    useEffect(() => {
+      const k = event => {
+        if (event.defaultPrevented || event.key !== "Escape" || event.repeat) return;
+        if (opener) event.preventDefault();
+        dismiss();
+      };
+      window.addEventListener("keydown", k);
+      return () => window.removeEventListener("keydown", k);
+    }, [onClose, opener, selectedDay]);
     return (
-      <div style={{ position: "fixed", inset: 0, zIndex: 9990, background: T.paper, overflowY: "auto" }} role="dialog" aria-modal="true" aria-label="Calendar">
+      <div ref={calendar} style={{ position: "fixed", inset: 0, zIndex: 9990, background: T.paper, overflowY: "auto" }} role="dialog" aria-modal="true" aria-label="Calendar">
         <div style={{ position: "sticky", top: 0, zIndex: 1, display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", background: T.paperHi, borderBottom: `1px solid ${T.paperDeep}` }}>
-          <button onClick={onClose} aria-label="Close calendar" style={{ width: 32, height: 32, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.inkSoft, display: "grid", placeItems: "center", cursor: "pointer" }}><X size={16} /></button>
+          <button onClick={dismiss} aria-label="Close calendar" style={{ width: opener ? 44 : 32, height: opener ? 44 : 32, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.inkSoft, display: "grid", placeItems: "center", cursor: "pointer" }}><X size={16} /></button>
           <div style={{ flex: 1 }}><div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: T.gold }}>Across FemWell</div><div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 22, fontWeight: 600, color: OXBLOOD }}>Calendar</div></div>
           <CalendarRange size={20} color={T.gold} />
         </div>
         <div style={{ maxWidth: 480, margin: "0 auto", padding: "14px 16px 40px" }}>
           <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "0 0 14px" }}>Tap any day to plan or log it. This is the one calendar across FemWell — the same month view your Today page uses.</p>
-          <MonthlyCalendarCard userId={user?.id} profile={profile} refreshKey={refreshKey} onDayPress={(day, dayData) => setSelectedDay({ day, dayData })} />
+          <MonthlyCalendarCard userId={user?.id} profile={profile} refreshKey={refreshKey} onDayPress={(day, dayData) => {
+            if (opener) dayTrigger.current = calendar.current?.querySelector(`[data-planner-date="${dayData.ds}"]`);
+            setSelectedDay({ day, dayData });
+          }} />
           {selectedDay && <DayDetailSheet date={selectedDay.day} dayData={selectedDay.dayData} userId={user?.id} onClose={() => setSelectedDay(null)} onDataChanged={() => setRefreshKey((k) => k + 1)} />}
         </div>
       </div>

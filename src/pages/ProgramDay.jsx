@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Bell, BookOpen, Check, Clock, Flame, Lock, Menu, Sparkles } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { Heart } from "@/components/journal/Editorial";
 import ProgramTaskCard from "../components/programs/ProgramTaskCard";
 import ProgramProgressBar from "../components/programs/ProgramProgressBar";
 import { getMilestoneKey } from "../components/programs/MilestoneCelebrationModal";
-import { programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
+import { failedProgramRecord, programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
 
 import { canAccessContent } from "@/utils/contentAccess";
 
@@ -51,8 +52,8 @@ async function accessFor(userId, key) {
     readProgramRows("Entitlements", { user_id: userId }),
   ]);
   const program = single(programs);
-  if (!program) return null;
-  const plan = entitlements[0]?.plan || "free";
+  if (!program || program.is_active === false) return null;
+  const plan = single(entitlements)?.plan || "free";
   return { program, plan, locked: !accessible(program, plan) };
 }
 
@@ -75,9 +76,9 @@ function accessible(item, plan) {
   return canAccessContent(tier, plan);
 }
 
-async function loadDay(key, dayNumber) {
+async function loadDay(key, dayNumber, owner) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4000);
-  if (!user?.id) throw new Error("Account required");
+  if (!owner || user?.id !== owner || failedProgramRecord(user)) throw new Error("Account required");
   const access = await accessFor(user.id, key);
   if (!access) return null;
   const { program, locked, plan } = access;
@@ -109,7 +110,9 @@ async function loadDay(key, dayNumber) {
     Promise.all(keys.map(async content_key => single(await readProgramRows("ContentItems", { content_key })))),
   ]);
   await requireProgramOwner(user.id);
-  const contentMap = new Map(content.filter(item => item && accessible(item, plan)).map(item => [item.content_key, item]));
+  checkCompletions(tasks, completions);
+  const contentMap = new Map(content.filter(item => item && accessible(item, plan) &&
+    (!item.user_id || item.user_id === user.id) && item.is_active !== false).map(item => [item.content_key, item]));
   return { ...data, membership, completions, entry, contentMap, taskQuery, noteQuery };
 }
 
@@ -133,11 +136,23 @@ function dayComplete(tasks, completions) {
   return required.length > 0 && required.every(task => completions.some(row => row.task_id === task.id));
 }
 
+function checkCompletions(tasks, rows) {
+  const ids = new Set(tasks.map(task => task.id));
+  const seen = new Set();
+  for (const row of rows) {
+    if (!ids.has(row.task_id) || seen.has(row.task_id) ||
+        (row.skipped != null && typeof row.skipped !== "boolean")) {
+      throw new Error("Progress changed");
+    }
+    seen.add(row.task_id);
+  }
+}
+
 async function confirmWrite(entity, query, original, patch, read) {
   const store = base44.entities[entity];
   await requireProgramOwner(query.user_id);
   const result = await withTimeout(original ? store.update(original.id, patch) : store.create({ ...query, ...patch }));
-  if (!result?.id || (original && original.id !== result.id) ||
+  if (!result?.id || failedProgramRecord(result) || (original && original.id !== result.id) ||
       Object.entries(query).some(([key, value]) => result[key] !== value)) {
     throw new Error("Write could not be confirmed");
   }
@@ -155,6 +170,7 @@ const secondary = { background: C.surface, color: C.ink, border: `1px solid ${C.
 
 export default function ProgramDay() {
   const { search } = useLocation();
+  const owner = useAuth().user?.id;
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     document.body.classList.add("fw-clean-page");
@@ -193,7 +209,7 @@ export default function ProgramDay() {
         @media (max-height: 480px) { .fw-program-day nav { position: static; } }
       `}</style>
       <div className="mx-auto max-w-4xl px-4 md:px-6">
-        <header className="flex flex-wrap items-center gap-2 py-4">
+        <header className="flex flex-wrap items-center gap-2 py-4" style={{ paddingRight: 56 }}>
           <a href={back} className={control} style={secondary}><ArrowLeft size={17} /> Back</a>
           <a href="/ProgramsHub" className={control} style={secondary}>Programmes</a>
           <a href="/Today" className="hidden min-h-11 items-center rounded-full px-4 text-sm font-semibold sm:inline-flex" style={secondary}>Today</a>
@@ -204,7 +220,7 @@ export default function ProgramDay() {
           </button>
         </header>
         {valid ? (
-          <Day key={`${search}:${attempt}`} programKey={key} dayNumber={Number(day)} href={href} back={back}
+          <Day key={JSON.stringify([owner, search, attempt])} owner={owner} programKey={key} dayNumber={Number(day)} href={href} back={back}
             retry={() => setAttempt(value => value + 1)} />
         ) : <p role="alert">This programme day isn’t available.</p>}
       </div>
@@ -212,7 +228,11 @@ export default function ProgramDay() {
   );
 }
 
-function Day({ programKey, dayNumber, back, href, retry }) {
+function Day({ programKey, dayNumber, back, href, retry, owner }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returning = useRef(location.state?.programmeTask);
+  const taskList = useRef(null);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -231,17 +251,37 @@ function Day({ programKey, dayNumber, back, href, retry }) {
 
   useEffect(() => {
     let active = true;
-    loadDay(programKey, dayNumber).then(result => {
+    loadDay(programKey, dayNumber, owner).then(result => {
       if (!active) return;
       if (!result) return setError("This programme day isn’t available.");
       setData(result);
       setNote(result.entry?.text || "");
+      const source = returning.current;
+      if (source?.owner === result.userId && source.program === result.program.id && source.day === dayNumber &&
+          source.content && source.contentId &&
+          result.tasks.some(task => task.id === source.task && task.content_key === source.content) &&
+          result.contentMap?.get(source.content)?.id === source.contentId) {
+        setOpened([source.task]);
+      } else returning.current = null;
       setShowMilestone(Boolean(getMilestoneKey(result.membership)));
     }).catch(() => {
       if (active) setError("We couldn’t load this day. Please try again.");
     });
     return () => { active = false; };
-  }, [programKey, dayNumber]);
+  }, [programKey, dayNumber, owner]);
+
+  useEffect(() => {
+    const source = returning.current;
+    if (!source || !opened.includes(source.task)) return;
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      const task = [...(taskList.current?.querySelectorAll("[data-programme-task]") || [])]
+        .find(element => element.dataset.programmeTask === source.task);
+      task?.querySelector("a[href^='/ContentPlayer']")?.focus({ preventScroll: true });
+      if (Number.isFinite(source.scroll)) window.scrollTo(0, source.scroll);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [opened]);
 
   const done = data && !data.locked && dayComplete(data.tasks, data.completions);
   const plan = data?.plan;
@@ -250,10 +290,12 @@ function Day({ programKey, dayNumber, back, href, retry }) {
     let active = true;
     const types = new Date().getHours() >= 18 ? ["MEDITATION", "BREATHWORK"] : ["WORKOUT", "BREATHWORK", "MEDITATION"];
     withTimeout(base44.entities.ContentItems.list("-created_date", 200)).then(items => {
-      if (active) setSuggestions(items.filter(item => item.content_key && types.includes(item.content_type) && accessible(item, plan)).slice(0, 3));
+      if (active && !failedProgramRecord(items)) setSuggestions(items.filter(item =>
+        item?.id && item.content_key && !failedProgramRecord(item) && (!item.user_id || item.user_id === data.userId) &&
+        item.is_active !== false && types.includes(item.content_type) && accessible(item, plan)).slice(0, 3));
     }).catch(() => { if (active) setSuggestions([]); });
     return () => { active = false; };
-  }, [done, plan]);
+  }, [done, plan, data?.userId]);
 
   useEffect(() => {
     if (showMilestone) dialog.current?.showModal();
@@ -276,6 +318,7 @@ function Day({ programKey, dayNumber, back, href, retry }) {
   const resolved = tasks.filter(task => completions?.some(row => row.task_id === task.id));
   const skipped = resolved.filter(task => completions.some(row => row.task_id === task.id && row.skipped)).length;
   const progress = tasks.length ? resolved.length / tasks.length * 100 : 0;
+  const future = dayNumber > (membership?.current_day || 1);
   const minutes = task => contentMap?.get(task.content_key)?.duration_minutes || task.duration_minutes || 0;
   const remaining = tasks.every(task => minutes(task) > 0)
     ? tasks.filter(task => !resolved.includes(task)).reduce((total, task) => total + minutes(task), 0)
@@ -317,6 +360,8 @@ function Day({ programKey, dayNumber, back, href, retry }) {
       ]);
       let member = current;
       if (membership && membership.id !== member?.id) throw new Error("Membership changed");
+      if (dayNumber > (member?.current_day || 1)) throw new Error("Programme day unavailable");
+      checkCompletions(tasks, rows);
       if (!taskId && !dayComplete(tasks, rows)) throw new Error("Progress changed");
       if (!member) {
         member = await saveProgramme(userId, program, null, {
@@ -324,7 +369,9 @@ function Day({ programKey, dayNumber, back, href, retry }) {
         });
       }
       const query = { ...taskQuery, task_id: taskId };
-      if (taskId && !rows.some(row => row.task_id === taskId)) {
+      const previousTask = rows.find(row => row.task_id === taskId);
+      if (previousTask && Boolean(previousTask.skipped) !== skippedTask) throw new Error("Progress changed");
+      if (taskId && !previousTask) {
         const saved = await confirmWrite("UserTaskCompletions", query, null, {
           completed_at: new Date().toISOString(), skipped: skippedTask,
         }, async () => single(await readProgramRows("UserTaskCompletions", query)));
@@ -341,6 +388,21 @@ function Day({ programKey, dayNumber, back, href, retry }) {
       }
       status.current?.focus({ preventScroll: true });
     }, () => setFailedTask({ taskId, skippedTask }));
+  }
+
+  function openTask(event, task, content) {
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!content) {
+      setOpened(ids => [...new Set([...ids, task.id])]);
+      return;
+    }
+    event.preventDefault();
+    const programmeTask = {
+      owner: userId, program: program.id, day: dayNumber, task: task.id,
+      content: task.content_key, contentId: content.id, scroll: window.scrollY,
+    };
+    navigate(location, { replace: true, preventScrollReset: true, state: { ...location.state, programmeTask } });
+    navigate(event.currentTarget.getAttribute("href"));
   }
 
   function saveNote() {
@@ -469,28 +531,30 @@ function Day({ programKey, dayNumber, back, href, retry }) {
             </div>
           )}
           {busy === "task" && <p role="status" className="mt-4">Saving progress…</p>}
-          <div className="mt-6 space-y-4">
+          {future && <p role="status" className="mt-4">Preview this day. Finish your current day to save progress here.</p>}
+          <div ref={taskList} className="mt-6 space-y-4">
             {!tasks.length && <p>There are no tasks for this day yet.</p>}
             {tasks.map((task, index) => {
-              const content = contentMap.get(task.content_key);
+              const item = contentMap.get(task.content_key);
+              const content = task.content_ref_id && task.content_ref_id !== item?.id ? null : item;
               if (task.content_key && !content && !task.external_url && !resolved.includes(task)) return (
                 <div key={task.id} className="rounded-2xl p-4" style={surface}>
                   <p>{task.label || task.title || `Task ${index + 1}`}</p>
                   <p style={{ color: C.slate }}>This session is currently unavailable.</p>
-                  <button type="button" className={control + " mt-2"} style={secondary} disabled={!!busy}
+                  <button type="button" className={control + " mt-2"} style={secondary} disabled={!!busy || future}
                     onClick={() => finishTask(task.id, true)}>Skip</button>
                 </div>
               );
               return (
-                <fieldset key={task.id} className="day-task min-w-0" disabled={!!busy}>
+                <fieldset key={task.id} data-programme-task={task.id} className="day-task min-w-0" disabled={!!busy || future}>
                   <legend className="sr-only">{task.label || task.title || `Task ${index + 1}`}</legend>
                   <ProgramTaskCard
                     task={task}
-                    content={content && { ...content, content_key: encodeURIComponent(content.content_key) }}
+                    content={content}
                     done={resolved.includes(task)}
                     opened={opened.includes(task.id)}
                     index={index}
-                    onOpen={() => setOpened(ids => [...ids, task.id])}
+                    onOpen={event => openTask(event, task, content)}
                     onComplete={() => finishTask(task.id)}
                     onSkip={() => finishTask(task.id, true)}
                   />

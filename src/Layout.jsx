@@ -9,7 +9,6 @@ import MobileBottomNav from "./components/layout/MobileBottomNav";
 import LazyTool from "./components/common/LazyTool";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 
-import { MilestoneEventListener } from "./components/programs/MilestoneCelebrationModal";
 import { PodcastPlayerProvider } from "./components/lifestyle/listen/PodcastPlayerProvider";
 import { PAPER_BG, InkFilter, Heart as BrandHeart } from "./components/journal/Editorial";
 import { C, CLEAN_BG } from "./components/brand/cleanTokens";
@@ -54,8 +53,8 @@ export default function Layout({ children, currentPageName }) {
     "SkyWorldsDemo", "FocusedLifestyleDemo", "CalmLifestyleDemo",
     "LifestyleDetail", "Saved", "WatchListen", "BookReader", "FictionReader",
   ].includes(currentPageName) ? "Lifestyle" : currentPageName;
-  const showNav = !HIDE_NAV.includes(currentPageName) || LITE_NAV.includes(currentPageName);
-  const navMode = LITE_NAV.includes(currentPageName) ? "lite" : "full";
+  const showNav = !HIDE_NAV.includes(currentPageName);
+  const hasProgrammeDrawer = LITE_NAV.includes(currentPageName);
 
   const [quickLog, setQuickLog] = useState(null);
   const activeQuickLog = useRef(null);
@@ -83,6 +82,7 @@ export default function Layout({ children, currentPageName }) {
     };
   }, [user?.id]);
   useEffect(() => {
+    if (!hasProgrammeDrawer) return;
     const leave = () => { activeQuickLog.current = null; setQuickLog(null); };
     leave();
     window.addEventListener("popstate", leave);
@@ -90,7 +90,7 @@ export default function Layout({ children, currentPageName }) {
       activeQuickLog.current = null;
       window.removeEventListener("popstate", leave);
     };
-  }, [currentPageName, user?.id]);
+  }, [currentPageName, user?.id, hasProgrammeDrawer]);
 
   const openQuickLog = (tabId = "cycle", trigger) => {
     if (!user?.id || activeQuickLog.current) return;
@@ -139,7 +139,7 @@ export default function Layout({ children, currentPageName }) {
           <CalendarDays size={20} color="#7A1A12" strokeWidth={1.9} />
         </button>
       )}
-      {showNav && <FloatingSidebar currentPageName={navPageName} mode={navMode} openQuickLog={openQuickLog} />}
+      {hasProgrammeDrawer && <FloatingSidebar currentPageName={navPageName} mode="lite" openQuickLog={openQuickLog} />}
       <main
         id="main-content"
         data-clean-ground={cleanPreview || undefined}
@@ -215,8 +215,7 @@ export default function Layout({ children, currentPageName }) {
         initialDraft={assistant?.initialDraft}
         initialView={assistant?.initialView}
       />
-      <MilestoneEventListener />
-      {quickLog && quickLog.owner === user?.id && (
+      {hasProgrammeDrawer && quickLog && quickLog.owner === user?.id && (
         <LazyTool loader={() => loadQuickLog(quickLog)} name="quick log" close={quickLog.close} launch={quickLog} />
       )}
       <MiniPlayer />

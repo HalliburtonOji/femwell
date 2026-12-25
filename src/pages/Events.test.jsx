@@ -66,6 +66,38 @@ beforeEach(() => {
 });
 
 describe("Events", () => {
+  it("filters explicit drafts and elapsed dates while retaining today and recurring events", async () => {
+    const today = new Date().toLocaleDateString("sv-SE");
+    list.list.mockResolvedValue([
+      { ...event, id: "old", title: "Past", date: "2021-01-21" },
+      { ...event, id: "draft", title: "Draft", status: "DRAFT" },
+      { ...event, id: "active", title: "On today", date: today },
+      { ...event, id: "weekly", title: "Weekly", date: "Weekly · online" },
+    ]);
+    open();
+    await screen.findByText("On today");
+    expect(screen.getByText("Weekly")).toBeVisible();
+    expect(screen.queryByText("Past")).toBeNull();
+    expect(screen.queryByText("Draft")).toBeNull();
+  });
+
+  it("does not surface an expired event through a saved exact link", async () => {
+    list.filter.mockResolvedValue([{ ...event, date: "12 January 2021" }]);
+    open("/Events?event=walk");
+    await screen.findByText("This event is no longer available.");
+    expect(screen.queryByText(event.title)).toBeNull();
+  });
+
+  it("recognises Resident Advisor without matching unrelated words containing ra", async () => {
+    list.list.mockResolvedValue([
+      { ...event, ticket_platform: "Resident Advisor" },
+      { ...talk, ticket_platform: "Travel club" },
+    ]);
+    open("/Events?platform=RA");
+    await screen.findByText(event.title);
+    expect(screen.queryByText(talk.title)).toBeNull();
+  });
+
   it("applies each filter immediately and returns to the same discussion entry", async () => {
     const router = open();
     await screen.findByText(event.title);

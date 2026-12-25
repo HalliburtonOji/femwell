@@ -20,7 +20,7 @@ import { differenceInCalendarDays, parseISO } from "date-fns";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/loggerState";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
-import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle, plannerPageSize } from "./plannerDay";
+import { changePlannerRow, checkPlannerOwner, createPlannerRow, readPlannerDay, plannerCycle, plannerPageSize } from "./plannerDay";
 import { readTools, saveTool } from "./plannerTools";
 import { withTimeout } from "@/utils/safeEntity";
 import {
@@ -275,6 +275,11 @@ function PlannerDay({ target, back, openSource }) {
   const [scheduleDate, setScheduleDate] = useState(null);
   const [easeOpen, setEaseOpen] = useState(false);
   const calendarOpener = useRef(null);
+  const calendarTrigger = useRef(null);
+  const openCalendar = event => {
+    calendarTrigger.current = event?.currentTarget || document.activeElement;
+    setCalOpen(true);
+  };
   const [calendarDay, setCalendarDay] = useState(null);
   const closeCalendar = () => {
     setCalendarDay(null);
@@ -444,11 +449,20 @@ function PlannerDay({ target, back, openSource }) {
     setRecovery(null);
     const [wearable, checkin] = await Promise.allSettled([
       readTools("WearableSync", uid, { date: day }, 1),
-      readTools("DailyCheckins", uid, { date: day }, 1),
+      readTools("DailyCheckins", uid, { date: day }, 2),
     ]);
+    try {
+      await checkPlannerOwner(uid);
+    } catch {
+      if (request === listRequests.current.recovery) {
+        setRecoveryDate(day);
+        setListStatus(previous => ({ ...previous, recovery: "failed" }));
+      }
+      return;
+    }
     if (request !== listRequests.current.recovery) return;
     const wearableRow = wearable.value?.[0];
-    const checkinRow = checkin.value?.[0];
+    const checkinRow = checkin.value?.length === 1 ? checkin.value[0] : null;
     const sleepParts = [wearableRow?.sleep_deep_hours, wearableRow?.sleep_rem_hours, wearableRow?.sleep_light_hours];
     const total = sleepParts.filter(Number.isFinite).reduce((sum, value) => sum + value, 0);
     const sleep = total > 0 ? Math.round(total * 10) / 10 : checkinRow?.sleep_hours;
@@ -458,7 +472,7 @@ function PlannerDay({ target, back, openSource }) {
       readiness: wearableRow?.readiness_score,
       hrv: wearableRow?.hrv_ms,
     });
-    const failed = wearable.status === "rejected" || checkin.status === "rejected";
+    const failed = wearable.status === "rejected" || checkin.status === "rejected" || checkin.value?.length > 1;
     setListStatus(previous => ({ ...previous, recovery: failed ? "failed" : "ready" }));
     setRecoveryDate(day);
   }, []);
@@ -502,7 +516,22 @@ function PlannerDay({ target, back, openSource }) {
   }, [loadProfile, loadAnchors, loadList, target, attempt]);
 
   useEffect(() => {
-    if (user) loadRecovery(user.id, date);
+    if (!user) return;
+    loadRecovery(user.id, date);
+    let timer;
+    const refresh = event => {
+      if (event.detail?.ownerId !== user.id ||
+          (event.type === "femwell:offline-confirmed" && !event.detail.entities?.includes("DailyCheckins"))) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => loadRecovery(user.id, date), 250);
+    };
+    window.addEventListener("femwell:offline-confirmed", refresh);
+    window.addEventListener("femwell:checkin-saved", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("femwell:offline-confirmed", refresh);
+      window.removeEventListener("femwell:checkin-saved", refresh);
+    };
   }, [user, date, loadRecovery]);
 
   useEffect(() => {
@@ -803,7 +832,7 @@ function PlannerDay({ target, back, openSource }) {
       <TopChrome onJump={event => {
         jumpOpener.current = event.currentTarget;
         setJumpOpen(true);
-      }} onCalendar={() => setCalOpen(true)} />
+      }} onCalendar={openCalendar} />
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
         {/* lush flora hero — phase bloom + bouquet + resting creature */}
@@ -824,7 +853,7 @@ function PlannerDay({ target, back, openSource }) {
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
           <button onClick={event => { voiceOpener.current = event.currentTarget; setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
-          <button onClick={() => setCalOpen(true)} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
+          <button onClick={openCalendar} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
         </div>
 
         <div ref={sliderRef} style={{ marginTop: 16, position: "relative" }}>
@@ -921,6 +950,7 @@ function PlannerDay({ target, back, openSource }) {
         </div>
       </SheetShell>}
       {calOpen && !logger.open && !scheduleDate && <CalendarOverlay user={user} profile={profile} onClose={closeCalendar}
+        restoreFocus={() => calendarTrigger.current?.focus({ preventScroll: true })}
         selectedDay={calendarDay} setSelectedDay={setCalendarDay} onSchedule={openSchedule} opener={calendarOpener} />}
       {scheduleDate && !logger.open && <SheetShell title="Day schedule" eyebrowText={scheduleDate}
         onClose={() => setScheduleDate(null)} restoreFocus={() => document.querySelector("[data-open-schedule]")?.focus()}>
@@ -999,14 +1029,15 @@ function SheetShell({ title, eyebrowText, onClose, restoreFocus, children }) {
   );
 }
 
-function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, onSchedule, opener }) {
+function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, onSchedule, opener, restoreFocus }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const back = () => {
     setSelectedDay(null);
     requestAnimationFrame(() => document.querySelector(`[data-planner-date="${opener.current}"]`)?.focus());
   };
   return (
-    <SheetShell title="Calendar" eyebrowText="Plan a day" onClose={selectedDay ? back : onClose}>
+    <SheetShell title="Calendar" eyebrowText="Plan a day" onClose={selectedDay ? back : onClose}
+      restoreFocus={selectedDay ? undefined : restoreFocus}>
       <div inert={selectedDay ? true : undefined}>
         <MonthlyCalendarCard initialDate={selectedDay?.day} userId={user.id} profile={profile} refreshKey={refreshKey}
           onDayPress={(day, dayData) => {

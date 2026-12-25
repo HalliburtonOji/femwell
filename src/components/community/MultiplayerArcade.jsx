@@ -1,96 +1,187 @@
 // Community Games multiplayer (#7) — "play a real woman". Async, turn-based (Connect 4 · Tic-tac-toe)
 // vs an anonymous opponent. Server-authoritative moves, no free-text (preset emotes only), block/
 // report/forfeit, no-shame framing. Sits ALONGSIDE the single-player arcade (nothing stripped).
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { Users, ChevronLeft, Flag, LogOut, Copy, Check, Swords, Clock, MessageCircle, Send, ShieldCheck, Ban } from "lucide-react";
 import { T, UI, Hand } from "@/components/journal/Editorial";
 import PresenceBloom from "@/components/brand/PresenceBloom";
 import { gameApi, GAME_EMOTES, GAMES_MP } from "@/components/community/gamematch";
-import { dmApi } from "@/components/community/dm";
-import { communityHash } from "@/components/community/communityAnon";
+import { checkedMessages, delivered, dmApi, readChatAccess } from "@/components/community/dm";
+import { checkCommunityOwner } from "./communityRooms";
+import { CommunitySafetyContext } from "./CommunitySafetyContext";
+import { C, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { submitReport } from "./communityReport";
 import { withTimeout } from "@/utils/safeEntity";
 
 const OXBLOOD = "#7A1A12";
 function fmtT(iso) { const d = new Date(iso || 0); if (isNaN(d.getTime())) return ""; let h = d.getHours(); const m = d.getMinutes(); const ap = h >= 12 ? "pm" : "am"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")}${ap}`; }
 
-// ── IN-GAME CHAT — routes through the DM PIPELINE (not a separate game chat). game.chat establishes
-// the moderated Conversation; from here every message uses dm.send (screen-BEFORE-deliver), and
+// ── IN-GAME CHAT — game.chat opens an existing accepted thread. Every message uses dm.send, and
 // block/report/leave use the DM actions. Same veiled alias identity + all DM safety rails.
-function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
-  const [convId, setConvId] = useState(null);
-  const [state, setState] = useState("loading");   // loading | ready | blocked | error
+function GameChat({ user, matchId, onClose, onCrisis }) {
+  const safety = useContext(CommunitySafetyContext);
+  const [thread, setThread] = useState(null);
+  const [state, setState] = useState("loading");
   const [myHash, setMyHash] = useState(null);
   const [msgs, setMsgs] = useState([]);
   const [draft, setDraft] = useState("");
   const [held, setHeld] = useState(null);
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [retry, setRetry] = useState(0);
   const endRef = useRef(null);
-  const timer = useRef(null);
-
-  useEffect(() => { let a = true; communityHash(user?.id).then((h) => { if (a) setMyHash(h); }).catch(() => {}); return () => { a = false; }; }, [user?.id]);
+  const request = useRef(0);
+  const running = useRef(false);
+  const loading = useRef(false);
+  const convId = thread?.id;
+  const ownerId = user?.id;
+  const access = useCallback(async () => {
+    if (!safety.ready || safety.ownerId !== ownerId) throw new Error("Chat unavailable");
+    const current = await readChatAccess(ownerId);
+    if (!current.messaging) throw new Error("Chat unavailable");
+    return current;
+  }, [ownerId, safety.ready, safety.ownerId]);
+  const read = useCallback(async (id, expected, current) => {
+    const prefs = await access();
+    if (request.current !== current) throw new Error("Chat closed");
+    const reply = await withTimeout(dmApi.messages({ id: ownerId }, id), 8000, "Conversation");
+    const next = reply?.conversation;
+    if (next?.id !== id || next.status !== "active" || safety.blocked.has(next.other_hash)) throw new Error("Chat unavailable");
+    const confirmed = checkedMessages(reply, expected, prefs);
+    await checkCommunityOwner(ownerId);
+    if (request.current !== current) throw new Error("Chat closed");
+    return { ...confirmed, author: prefs.author };
+  }, [access, ownerId, safety.blocked]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const r = await gameApi.chat(user, matchId);
-        if (r?.blocked) { setState("blocked"); return; }
-        if (!r?.conversation_id) { setState("error"); return; }
-        setConvId(r.conversation_id); setState("ready");
-      } catch { setState("error"); }
-    })();
-  }, [user, matchId]);
-
-  const load = useCallback(async () => {
-    if (!convId) return;
-    try { const r = await dmApi.messages(user, convId); if (r?.messages) setMsgs(r.messages); } catch { /* ignore */ }
-  }, [user, convId]);
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => { if (!convId) return; timer.current = setInterval(load, 6000); return () => { if (timer.current) clearInterval(timer.current); }; }, [convId, load]);
-  useEffect(() => { try { endRef.current?.scrollIntoView({ behavior: "smooth" }); } catch { /* ignore */ } }, [msgs]);
-
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || sending || !convId) return;
-    setSending(true); setHeld(null);
-    try {
-      const r = await dmApi.send(user, convId, body);
-      if (r?.intercept) { onCrisis?.(); setDraft(""); }
-      else if (r?.delivered && r?.message) { setMsgs((p) => [...(p || []), r.message]); setDraft(""); }
-      else if (r?.held) setHeld(r.message || "That message wasn’t sent.");
-    } catch { setHeld("Couldn’t send just now — try again."); }
-    finally { setSending(false); }
-  };
-  const endThread = async (kind) => {
-    if (!convId || sending) return;
+    let accepted;
+    setThread(null);
+    setMsgs([]);
+    setDraft("");
+    setHeld(null);
     setMenu(false);
-    if (kind === "report") {
-      setSending(true);
-      setHeld(null);
+    setSending(false);
+    setState("loading");
+
+    const load = async () => {
+      if (running.current || loading.current || document.hidden) return;
+      loading.current = true;
+      const current = ++request.current;
       try {
-        await submitReport(user, "dm", convId, () => dmApi.report(user, convId));
-        setHeld("Your report was received. You can also block or leave from the menu.");
+        if (!accepted) {
+          await access();
+          if (request.current !== current) return;
+          const response = await withTimeout(gameApi.chat({ id: ownerId }, matchId), 10000, "Game chat");
+          if (request.current !== current) return;
+          if (response?.blocked) { setState("blocked"); return; }
+          if (response?.ok !== true || response.error || typeof response.conversation_id !== "string" ||
+              !response.conversation_id.trim() || typeof response.other_hash !== "string" ||
+              !response.other_hash.trim() || safety.blocked.has(response.other_hash)) throw new Error("Chat unavailable");
+          accepted = { id: response.conversation_id, other_hash: response.other_hash, status: "active" };
+        }
+        const reply = await read(accepted.id, accepted, current);
+        if (request.current !== current) return;
+        accepted = reply.conversation;
+        setThread(accepted);
+        setMyHash(reply.author);
+        setMsgs(reply.messages);
+        setState("ready");
       } catch {
-        setHeld("We couldn't confirm your report. Please try again.");
+        if (request.current !== current) return;
+        accepted = undefined;
+        setState("error");
+        setThread(null);
+        setMsgs([]);
+        setMenu(false);
       } finally {
+        if (request.current === current) loading.current = false;
+      }
+    };
+    load();
+    const timer = setInterval(() => { if (accepted?.other_hash) load(); }, 12000);
+    return () => {
+      request.current++;
+      clearInterval(timer);
+      running.current = false;
+      loading.current = false;
+    };
+  }, [access, matchId, ownerId, read, retry, safety.blocked]);
+  const lastMessage = msgs.at(-1)?.id;
+  useEffect(() => { endRef.current?.scrollIntoView?.({ behavior: "auto" }); }, [lastMessage]);
+
+  const run = async (action, error) => {
+    if (running.current || !thread) return;
+    const current = ++request.current;
+    loading.current = false;
+    running.current = true;
+    setSending(true);
+    setHeld(null);
+    try {
+      await action(current);
+    } catch {
+      if (request.current === current) setHeld(error);
+    } finally {
+      if (request.current === current) {
+        running.current = false;
         setSending(false);
       }
-      return;
     }
-    try { await dmApi[kind](user, convId); } catch { /* ignore */ }
-    onClose?.();
+  };
+  const send = () => {
+    const body = draft.trim();
+    if (!body || sending || !convId) return;
+    run(async current => {
+      const snapshot = await read(convId, thread, current);
+      if (request.current !== current) return;
+      if (snapshot.author !== myHash) throw new Error("Account changed");
+      const result = await withTimeout(dmApi.send(user, convId, body), 12000, "Message");
+      await checkCommunityOwner(ownerId);
+      if (request.current !== current) return;
+      if (result?.intercept) { onCrisis?.(); setDraft(""); return; }
+      if (result?.held) { setHeld(result.message || "That message wasn’t sent."); return; }
+      const message = result?.message;
+      if (result?.ok !== true || result.delivered !== true || !delivered(message, convId) ||
+          message.sender_hash !== myHash || message.body !== body || snapshot.messages.some(row => row.id === message.id)) {
+        throw new Error("Unconfirmed delivery");
+      }
+      setMsgs([...snapshot.messages, message]);
+      setDraft("");
+    }, "We couldn’t confirm delivery. Check the conversation before trying again.");
+  };
+  const endThread = kind => {
+    if (!convId || sending) return;
+    setMenu(false);
+    run(async current => {
+      await checkCommunityOwner(ownerId);
+      if (request.current !== current) return;
+      if (kind === "report") {
+        await submitReport(user, "dm", convId, () => dmApi.report(user, convId));
+        if (request.current === current) setHeld("Your report was received. You can also block or leave from the menu.");
+        return;
+      }
+      const result = await withTimeout(dmApi[kind](user, convId), 8000, "Conversation");
+      await checkCommunityOwner(ownerId);
+      if (request.current !== current) return;
+      const saved = result?.conversation;
+      if (result?.ok !== true || saved?.id !== convId || saved.other_hash !== thread.other_hash ||
+          (kind === "block" ? !saved.i_blocked : !saved.i_left)) throw new Error("Unconfirmed change");
+      onClose?.();
+    }, kind === "report" ? "We couldn't confirm your report. Please try again." : "We couldn’t confirm that change. Try again.");
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(20,14,8,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ background: T.paperHi, width: "100%", maxWidth: 460, borderRadius: "16px 16px 0 0", height: "76vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(25,21,16,.3)" }} />
+        <Dialog.Content className="fw-clean fw-game-chat" aria-describedby={undefined} style={{ position: "fixed", zIndex: 10001, inset: "auto 0 0", margin: "0 auto", background: C.surface, maxWidth: 460, borderRadius: "22px 22px 0 0", height: "76dvh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <style>{CLEAN_CSS}{".fw-game-chat :is(button,textarea){min-height:44px;min-width:44px}.fw-game-chat :is(button,textarea):focus-visible{outline:2px solid #527364;outline-offset:2px}"}</style>
         {/* header */}
         <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "12px 14px", borderBottom: `1px solid ${T.paperDeep}` }}>
           <MessageCircle size={16} color={OXBLOOD} />
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontFamily: UI, fontSize: 13.5, fontWeight: 800, color: T.ink }}>{otherAlias || "Your opponent"}</div>
-            <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted }}>anonymous · every message screened before it arrives</div>
+            <Dialog.Title style={{ fontFamily: UI, fontSize: 16, fontWeight: 600, color: C.ink }}>{thread?.other_alias || "Game chat"}</Dialog.Title>
+            <div style={{ fontFamily: UI, fontSize: 13, color: C.slate }}>Anonymous · screened before delivery</div>
           </div>
           {convId && (
             <div style={{ position: "relative" }}>
@@ -107,14 +198,14 @@ function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
               )}
             </div>
           )}
-          <button onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 12.5, fontWeight: 700, padding: 5 }}>Close</button>
+          <Dialog.Close style={{ background: "transparent", border: "none", cursor: "pointer", color: C.ink, fontFamily: UI, fontSize: 14, fontWeight: 600, padding: 5 }}>Close</Dialog.Close>
         </div>
 
         {/* body */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "14px", background: T.paper }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "14px", background: C.ground }}>
           {state === "loading" && <Hand size={14} color={T.muted}>Opening a safe chat…</Hand>}
-          {state === "blocked" && <Hand size={14} color={T.muted}>Chat isn’t available for this match.</Hand>}
-          {state === "error" && <Hand size={14} color={T.muted}>Couldn’t open the chat just now.</Hand>}
+          {state === "blocked" && <p role="status">Chat is available for accepted conversations. You can still use the game’s quick reactions.</p>}
+          {state === "error" && <div role="alert">We couldn’t confirm access to this chat. <button onClick={() => { setState("loading"); setRetry(n => n + 1); }}>Try again</button></div>}
           {state === "ready" && msgs.length === 0 && <div style={{ textAlign: "center", padding: "20px 10px" }}><Hand size={14} color={T.muted}>Say hello — keep it kind. Every message is checked before it reaches her.</Hand></div>}
           {state === "ready" && msgs.map((m) => {
             const mine = m.sender_hash === myHash;
@@ -135,13 +226,14 @@ function GameChat({ user, matchId, otherAlias, onClose, onCrisis }) {
           <div style={{ borderTop: `1px solid ${T.paperDeep}`, padding: "10px 12px calc(12px + env(safe-area-inset-bottom))" }}>
             {held && <div role="status" style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${T.crimson}0E`, border: `1px solid ${T.crimson}44`, borderRadius: 9, padding: "8px 10px", marginBottom: 8 }}><ShieldCheck size={14} color={T.crimson} style={{ flexShrink: 0, marginTop: 1 }} /><span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.4 }}>{held}</span></div>}
             <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-              <textarea value={draft} onChange={(e) => { setDraft(e.target.value); if (held) setHeld(null); }} placeholder="Message her…" rows={1} style={{ flex: 1, resize: "none", minHeight: 42, maxHeight: 110, fontFamily: UI, fontSize: 16, lineHeight: 1.4, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 20, padding: "10px 14px", outline: "none", boxSizing: "border-box" }} />
-              <button disabled={sending || !draft.trim()} onClick={send} aria-label="Send" style={{ flexShrink: 0, width: 42, height: 42, borderRadius: 999, border: "none", background: draft.trim() ? OXBLOOD : T.paperDeep, color: "#fff", cursor: draft.trim() ? "pointer" : "default", display: "grid", placeItems: "center" }}><Send size={17} /></button>
+              <textarea aria-label="Message" disabled={sending} maxLength={2000} value={draft} onChange={(e) => { setDraft(e.target.value); if (held) setHeld(null); }} placeholder="Message her…" rows={1} style={{ flex: 1, resize: "none", minHeight: 44, maxHeight: 110, fontFamily: UI, fontSize: 16, lineHeight: 1.4, color: C.ink, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 20, padding: "10px 14px", boxSizing: "border-box" }} />
+            <button disabled={sending || !draft.trim()} onClick={send} aria-label="Send" style={{ flexShrink: 0, width: 44, height: 44, borderRadius: 999, border: "none", background: draft.trim() ? C.ink : C.hair, color: draft.trim() ? C.surface : C.slate, cursor: draft.trim() ? "pointer" : "default", display: "grid", placeItems: "center" }}><Send size={17} /></button>
             </div>
           </div>
         )}
-      </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -323,8 +415,8 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
       {/* MESSAGE HER — opens the moderated DM thread for this match (screen-before-deliver) */}
       {match.opponent_alias && (match.status === "active" || match.status === "finished") && (
         <div style={{ textAlign: "center", marginTop: 16 }}>
-          <button onClick={() => setChatOpen(true)} style={{ ...ghost, padding: "9px 15px", color: "#7A1A12", borderColor: "#7A1A12" }}><MessageCircle size={14} /> Message her</button>
-          <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 6 }}>A private, screened chat — every message is checked before it reaches her. Block or report any time.</div>
+          <button onClick={() => setChatOpen(true)} style={{ ...ghost, minHeight: 44, padding: "9px 15px", color: C.ink, borderColor: C.slate }}><MessageCircle size={14} /> Open existing chat</button>
+          <div style={{ fontFamily: UI, fontSize: 13, color: C.slate, marginTop: 6 }}>If you’ve already accepted a chat together, you can open it here. Otherwise, use a quick reaction.</div>
         </div>
       )}
 
@@ -332,7 +424,7 @@ function MatchBoard({ user, matchId, onExit, onCrisis }) {
         <div style={{ textAlign: "center", marginTop: 16 }}><button onClick={onExit} style={{ ...primary }}>Back to games</button></div>
       )}
 
-      {chatOpen && <GameChat user={user} matchId={matchId} otherAlias={match.opponent_alias} onClose={() => setChatOpen(false)} onCrisis={onCrisis} />}
+      {chatOpen && <GameChat key={JSON.stringify([user?.id, matchId])} user={user} matchId={matchId} onClose={() => setChatOpen(false)} onCrisis={onCrisis} />}
     </div>
   );
 }

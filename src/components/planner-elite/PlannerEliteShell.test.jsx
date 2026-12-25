@@ -22,6 +22,18 @@ beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.
   return result;
 });mock.remove.mockResolvedValue();});
 
+it("returns to Plan a day after closing the calendar, even when a tap did not focus its opener", async () => {
+  render(<MemoryRouter initialEntries={["/Planner"]}><PlannerEliteShell /></MemoryRouter>);
+  const opener = await screen.findByRole("button", { name: "Plan a day" });
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole("dialog", { name: "Calendar" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close calendar" }));
+  await waitFor(() => expect(opener).toHaveFocus());
+  fireEvent.click(opener);
+  fireEvent.keyDown(await screen.findByRole("dialog", { name: "Calendar" }), { key: "Escape" });
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
 it("opens the exact saved block on its day and returns to the original Lifestyle section", async () => {
   const date = "2027-01-10";
   const saved = { ...block, date, id: "selected" };
@@ -244,6 +256,22 @@ describe("Planner secondary tools", () => {
     expect(await screen.findByText(/No recovery data for this day/)).toBeVisible();
   });
 
+
+  it("refreshes the selected day once after its owner’s offline check-in is confirmed", async () => {
+    render(<PlannerEliteShell />);
+    await screen.findByText(/No recovery data for this day/);
+    const before = mock.checkin.mock.calls.length;
+    mock.checkin.mockResolvedValue([{ date: today, user_id: "owner", id: "sleep", sleep_hours: 6.5 }]);
+    const notify = (ownerId, entities) => window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId, entities },
+    }));
+    notify("other", ["DailyCheckins"]);
+    notify("owner", ["SymptomLogs"]);
+    notify("owner", ["DailyCheckins"]);
+    notify("owner", ["DailyCheckins"]);
+    expect(await screen.findByText("6.5h")).toBeVisible();
+    expect(mock.checkin).toHaveBeenCalledTimes(before + 1);
+  });
 
   it("keeps an unsaved intention editable and preserves its other notes on retry", async () => {
     const original = { ...block, notes: "intent;dom:self;keep this" };
