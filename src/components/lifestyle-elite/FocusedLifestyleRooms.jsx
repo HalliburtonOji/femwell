@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Bookmark, Sprout, Flower2, Feather, Moon, Trees,
 import { base44 } from "@/api/base44Client";
 import { isClickbait } from "@/utils/clickbait";
 import { cleanTitle } from "@/utils/cleanTitle";
+import { checkingMoneyIntent, keepMoneyIntention } from "./moneyIntention";
 import { FocusedCardContents, focusedSourceParagraphs, resolveCard } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet, { firstSentences, FocusedText } from "./FocusedLifestyleSheet";
 import { visibleLifestyleItems } from "./finishLifestyle";

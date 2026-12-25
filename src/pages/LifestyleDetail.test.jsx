@@ -64,6 +64,25 @@ describe('owned keeps and likes authority',()=>{
   it.each([['profiles',null],['profiles',[owned({saved_item_ids:'invalid'})]],['profiles',[{...owned(),user_id:'other'}]],['physical',{}],['physical',[{...keep,item_id:'another'}]]])('rejects malformed/foreign authority %s %#',async(kind,value)=>{
     api[kind].mockResolvedValue(value);open();await screen.findByRole('heading',{name:article.title});await screen.findByRole('alert');expect(api.create).not.toHaveBeenCalled();expect(screen.getByRole('button',{name:'Like this find'})).toBeDisabled();
   });
+  it.each(["editorial_reviewed_at", "rights_confirmed_at"])("withholds a direct editorial read without %s", async field => {
+    api.items.mockResolvedValue([{ ...reviewedEdition, [field]: null }]);
+    open();
+    await screen.findByText("That article isn't here.");
+    expect(screen.queryByText("Third paragraph & its full ending.")).toBeNull();
+    expect(api.expand).not.toHaveBeenCalled();
+  });
+
+  it("keeps a reviewed archive edition readable but excludes an unreviewed neighbour", async () => {
+    api.items.mockImplementation(async query => query.id ? [reviewedEdition] : [
+      { ...reviewedEdition, id: "draft", title: "Unreleased editorial", editorial_reviewed_at: null },
+      { ...reviewedEdition, id: "other", title: "Reviewed editorial" },
+      { ...article, id: "archived", title: "Older published read" },
+    ]);
+    open();
+    await screen.findByRole("link", { name: /Reviewed editorial/ });
+    expect(screen.queryByRole("link", { name: /Unreleased editorial/ })).toBeNull();
+    expect(screen.getByText("Third paragraph & its full ending.")).toBeVisible();
+  });
   it('keeps controls pending while physical authority is unresolved but shows all prose',async()=>{
     const pending=deferred();api.physical.mockReturnValue(pending.promise);open();await screen.findByRole('heading',{name:article.title});expect(screen.getByRole('button',{name:'Keep this find'})).toBeDisabled();
     expect(screen.getByText('Third paragraph & its full ending.')).toBeVisible();await act(async()=>pending.resolve([keep]));await ready('Remove from keeps');
