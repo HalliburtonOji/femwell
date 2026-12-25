@@ -1,73 +1,24 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { addDays, format, isValid, parseISO } from "date-fns";
+import { addDays, format, parseISO } from "date-fns";
 import { ArrowLeft, Lock, MailOpen, Plus, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
 import { settingsAccount } from "@/components/profile/profileData";
 import { quickChipDates, readyToUnseal, formatLetterDate, formatCountdown } from "@/utils/sealedLetters";
-import { cryptoAvailable, decryptText, encryptText, hasDeviceKey, isEncryptedEnvelope } from "@/utils/journalCrypto";
+import { cryptoAvailable, encryptText, isEncryptedEnvelope } from "@/utils/journalCrypto";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import JournalDialog from "@/components/journal/JournalDialog";
+import { validDay, canRead, readLetters, confirmChange, revealLetter } from "@/components/journal/sealed/verifiedLetters";
 import SealedLettersEmptyState from "@/components/sealedLetters/SealedLettersEmptyState";
 
 const today = () => format(new Date(), "yyyy-MM-dd");
-
-function validDay(day) {
-  return typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && isValid(parseISO(day));
-}
-
-function canRead(letter, ownerId) {
-  return !!letter?.id && letter.user_id === ownerId && validDay(letter.seal_date) &&
-    letter.seal_date <= today() && typeof letter.unsealed_at === "string" &&
-    /^\d{4}-\d{2}-\d{2}T/.test(letter.unsealed_at) && parseISO(letter.unsealed_at) <= new Date();
-}
 
 function summary(letter) {
   // The list never receives the body, including plaintext from old letters.
   const { id, user_id, seal_date, unsealed_at, unseal_seen_at, title, created_at, created_date } = letter;
   return { id, user_id, seal_date, unsealed_at, unseal_seen_at, title: typeof title === "string" ? title.trim() : "", created_at, created_date };
-}
-
-async function readLetters(ownerId, query = {}) {
-  await settingsAccount(ownerId);
-  const exact = Object.keys(query).length > 0;
-  const size = exact ? 2 : 100;
-  const rows = new Map();
-  for (let skip = 0; ; skip += size) {
-    const page = await withTimeout(base44.entities.SealedLetters.filter(
-      { user_id: ownerId, ...query }, "-created_date", size, skip,
-    ), 6000, "Letters");
-    if (!Array.isArray(page) || (exact && page.length > 1)) throw new Error("Letters unavailable");
-    for (const row of page) {
-      if (!row?.id || rows.has(row.id) || row.user_id !== ownerId || row.error || row.success === false ||
-          !Object.entries(query).every(([key, value]) => row[key] === value)) throw new Error("Letters unavailable");
-      rows.set(row.id, row);
-    }
-    if (page.length < size) break;
-    if (skip >= 900) throw new Error("Incomplete letters");
-  }
-  await settingsAccount(ownerId);
-  return [...rows.values()];
-}
-
-async function confirmChange(ownerId, letter, field, active) {
-  const [before] = await readLetters(ownerId, { id: letter.id });
-  if (!active() || !before || before.seal_date !== letter.seal_date) throw new Error("Letter changed");
-  if (field === "unsealed_at") {
-    if (canRead(before, ownerId)) return before;
-    if (!validDay(before.seal_date) || !readyToUnseal(before)) throw new Error("Letter still held");
-  } else if (!canRead(before, ownerId) || before.unsealed_at !== letter.unsealed_at) throw new Error("Letter still held");
-  if (before[field]) return before;
-  const stamp = new Date().toISOString();
-  const result = await withTimeout(base44.entities.SealedLetters.update(letter.id, { [field]: stamp }));
-  if (!active() || result?.id !== letter.id || result.user_id !== ownerId || result[field] !== stamp ||
-      result.error || result.success === false) throw new Error("Change unconfirmed");
-  const [verified] = await readLetters(ownerId, { id: letter.id });
-  if (!active() || !canRead(verified, ownerId) || verified.seal_date !== letter.seal_date ||
-      verified[field] !== stamp) throw new Error("Change unconfirmed");
-  return verified;
 }
 
 function Compose({ ownerId, onClose, onSealed }) {
@@ -202,17 +153,8 @@ function Vault({ ownerId }) {
     setSeenError(false);
     setReader(null);
     try {
-      const [current] = await readLetters(ownerId, { id: letter.id });
-      if (!active() || !canRead(current, ownerId) || current.seal_date !== letter.seal_date ||
-          current.unsealed_at !== letter.unsealed_at || typeof current.body !== "string") throw new Error("Letter unavailable");
-      const encrypted = isEncryptedEnvelope(current.body);
-      if (encrypted && !hasDeviceKey()) throw new Error("Missing key");
-      const text = encrypted
-        ? await withTimeout(decryptText(current.body), 6000, "Open letter")
-        : current.body;
-      await settingsAccount(ownerId);
+      const { current, text } = await revealLetter(ownerId, letter, active);
       if (!active()) return;
-      if (typeof text !== "string" || !text.trim()) throw new Error("Letter unavailable");
       setReader({ ...summary(current), text });
       if (!current.unseal_seen_at) await markSeen(current, active);
     } catch {
