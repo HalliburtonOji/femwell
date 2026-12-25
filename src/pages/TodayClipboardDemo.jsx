@@ -25,20 +25,25 @@ import {
   PHASE_COLORS, PHASE_LABEL,
 } from "@/components/journal/Editorial";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { ownedRows, settingsAccount } from "@/components/profile/profileData";
 import { isReviewedEditorial } from "@/lib/editorialRelease";
 import { eligibleCurrentRead } from "@/data/editorialNews";
 import { firstPlayableEpisode } from "@/data/lifestyleMediaAvailability";
 import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
 import { storyPreview } from "@/utils/chapterProse";
 import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
+import { exactGutenbergId } from "@/components/lifestyle-elite/finishLifestyle";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
 import { Bloom } from "@/components/nurture/NurtureGarden";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
 import { qotdForDay } from "@/components/community/communityConfig";
 
-import { FORM_LIST, getCompanion, tendCompanion, tendedToday, loadCompanionState } from "@/components/nurture/companion";
+import { FORM_LIST, getCompanion, tendedToday, loadCompanionState, readCompanionRow, saveGardenCompanion } from "@/components/nurture/companion";
 import { useScrollLock } from "@/utils/useScrollLock";
+import { withTimeout as bounded } from "@/utils/safeEntity";
+import { changePlannerRow } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState } from "@/components/UniversalLogger";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
@@ -79,11 +84,6 @@ const PHASE_SEGMENTS = [
   { key: "ovulatory", from: 14, to: 16 }, { key: "luteal", from: 17, to: 28 },
 ];
 
-// guard every awaited read so a slow/wedged backend can never wedge the page (hang trap).
-const withTimeout = (p, ms = 7000) => Promise.race([
-  Promise.resolve(p).catch(() => null),
-  new Promise((res) => setTimeout(() => res(null), ms)),
-]);
 function todayKey() { try { return new Date().toISOString().slice(0, 10); } catch { return ""; } }
 function reduceMotion() { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } }
 
@@ -270,7 +270,8 @@ function buildJournalInsight(journal, phase) {
   return { hook: `${journal.count} ${journal.count === 1 ? "entry" : "entries"} so far`, line: `${recency} A prompt for today: “${prompt}”`, inset: journal.lastText ? { eyebrow: "Your last line", quote: clip(journal.lastText, 80) } : null };
 }
 function buildScheduleInsight(planItems, planFocus) {
-  const next = (planItems || []).find((it) => !it.is_completed) || (planItems || [])[0];
+  const next = (planItems || []).find((it) => !it.is_completed);
+  if (!next && planItems?.length) return { hook: "Today’s plan is complete", line: "Your completed items are in Planner.", inset: null, next: null };
   if (!next && !planFocus) return { hook: "Your day, open and unplanned", line: "Nothing scheduled yet — add today's first thing, or let it stay soft.", inset: null, next: null };
   if (next) return { hook: `Next: ${clip(next.title, 40)}`, line: (next.time ? `${next.time} · ` : "") + (planFocus ? `Today's focus: ${clip(planFocus, 46)}` : "Keep it kind — you don't need all of it."), inset: null, next };
   return { hook: clip(planFocus, 46), line: "Today's focus — keep it kind.", inset: null, next: null };
@@ -287,6 +288,12 @@ function buildProgramsInsight(prog) {
 }
 
 export default function TodayClipboardDemo({ routeActive = true }) {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Today.</p>;
+  return <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive} />;
+}
+
+function TodayBoard({ ownerId, routeActive }) {
   useEditorialFonts();
   const [tod] = useState(() => { try { const h = new Date().getHours(); return h < 11 ? "morning" : h < 17 ? "afternoon" : "evening"; } catch { return "afternoon"; } });
   const [first] = useState(false);                    // the empty/first-day state (set by the first-open ceremony)
@@ -318,13 +325,16 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const [symptoms, setSymptoms] = useState([]);        // recent rows
   const [companion, setCompanion] = useState(null);
   const [content, setContent] = useState({});   // real content surfaces (story / foryou / book) — guarded, fail-open
-  const [, setDataReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const wasHidden = useRef(false);
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
   const [growStage, setGrowStage] = useState(0);
 
   useEffect(() => {
     if (!routeActive) {
+      wasHidden.current = true;
       setJumpOpen(false);
       setCalOpen(false);
       setSheet(null);
@@ -332,109 +342,150 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   }, [routeActive]);
 
   useEffect(() => {
+    if (!routeActive || !uid || !wasHidden.current) return;
+    wasHidden.current = false;
     let alive = true;
-    // first-open ceremony decision (before data, so it can play immediately)
-    try { if (!localStorage.getItem(SEEN_KEY)) { setCeremony(true); } } catch { /* ignore */ }
-    (async () => {
-      const me = await withTimeout(base44.auth.me());
-      const id = me?.id || null;
+    settingsAccount(ownerId).catch(() => {
       if (!alive) return;
-      setUid(id);
-      setMe(me);
-      const nm = profileName(profile, me);
-      if (!id) { setDataReady(true); return; }
-      // companion (real bloom) — load then resolve from cache
-      loadCompanionState(id).catch(() => {});
-      try { setCompanion(getCompanion(id)); } catch { /* ignore */ }
-      // profile → cycle
-      // THIS is the live /Today profile load (pages.config maps "Today" -> this file).
-      // pickProfile, not [0]: the test user has 5 rows and only index 3 carries her cycle
-      // anchor, so [0] read an empty row and /Today fell to its no-cycle branch while
-      // Lifestyle, Planner and Pulse all showed a real Day 8. Guarded + retried because an
-      // unguarded reject here aborts the rest of this loader with no pageerror to show.
-      let profs = [];
-      try {
-        profs = await withTimeout(readProfileRows(id), 12000, "profile");
-      } catch {
-        try { profs = await base44.entities.UserProfile.filter({ user_id: id }); } catch { profs = []; }
-      }
-      const prof = pickProfile(profs);
-      if (!alive) return;
-      setProfile(prof);
-      void nm;
-      // nutrition today (already guarded + fail-open inside)
-      nutritionToday(id, prof).then((n) => { if (alive) setNut(n); }).catch(() => {});
-      // journal — count + last entry recency
-      withTimeout(base44.entities.JournalEntries.filter({ user_id: id }, "-created_date", 80)).then((rows) => {
-        if (!alive) return;
-        const arr = (rows || []).filter(Boolean);
-        const last = arr[0];
-        const lastDate = last ? (last.session_date || (last.created_date ? String(last.created_date).slice(0, 10) : null)) : null;
-        const lastDays = lastDate ? Math.max(0, Math.round((new Date(todayKey()) - new Date(lastDate)) / 86400000)) : null;
-        setJournal({ count: arr.length, lastDays, lastText: last?.text || "" });
-      }).catch(() => {});
-      // recent symptoms (for the calendar peek)
-      withTimeout(base44.entities.SymptomLogs.filter({ user_id: id }, "-date", 40)).then((rows) => {
-        if (alive) setSymptoms((rows || []).filter(Boolean));
-      }).catch(() => {});
-      // ── REAL content surfaces (global/user content; each guarded + fail-open → graceful curated fallback) ──
-      // ONE gating contract (dailyStory.js) — this used to take the newest chapter published
-      // on-or-before today, which presented a long-finished chapter as "today's".
-      withTimeout(loadStoryChapters()).then((chapters) => {
-        if (!alive) return;
-        const s = chapterForDay(chapters)?.chapter;
-        if (s) setContent((c) => ({ ...c, story: s }));
-      }).catch(() => {});
-      Promise.all([
-        withTimeout(base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)).catch(() => []),
-        withTimeout(base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8), 2500).catch(() => []),
-      ]).then(([rows, editorial]) => {
-        const seen = new Set();
-        const arr = [...(editorial || []), ...(rows || [])].filter(row => eligibleCurrentRead(row) && !seen.has(row.id) && seen.add(row.id));
-        const followed = new Set((Array.isArray(prof?.followed_categories) ? prof.followed_categories : []).map(value => String(value).toLowerCase()));
-        const reviewed = arr.filter(isReviewedEditorial);
-        const preferred = reviewed.find(row => followed.has(String(row.category || '').toLowerCase())) || reviewed[0];
-        const ordered = preferred ? [preferred, ...arr.filter(row => row.id !== preferred.id)] : arr;
-        if (alive && ordered.length) setContent((c) => ({ ...c, foryou: ordered }));
-      }).catch(() => {});
-      withTimeout(base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)).then((rows) => {
-        const b = (rows || []).filter(Boolean)[0]; if (alive && b) setContent((c) => ({ ...c, book: b }));
-      }).catch(() => {});
-      // ── PLANNER — today's real plan (DailyPlan narrative + PlannerItems list) ──
-      withTimeout(base44.entities.DailyPlan.filter({ user_id: id, day_key: todayKey() }, null, 1)).then((rows) => {
-        const p = (rows || []).filter(Boolean)[0]; if (alive && p) setContent((c) => ({ ...c, plan: p }));
-      }).catch(() => {});
-      withTimeout(base44.entities.PlannerItems.filter({ user_id: id, date: todayKey() }, "-created_date", 12)).then((rows) => {
-        const arr = (rows || []).filter((r) => r && r.title); if (alive && arr.length) setContent((c) => ({ ...c, planItems: arr }));
-      }).catch(() => {});
-      // ── PULSE — real weekly narrative + recent pattern cards ──
-      withTimeout(base44.entities.WeeklyInsights.filter({ user_id: id }, "-week_start", 1)).then((rows) => {
-        const w = (rows || []).filter(Boolean)[0]; if (alive && w) setContent((c) => ({ ...c, weekly: w }));
-      }).catch(() => {});
-      withTimeout(base44.entities.InsightCards.filter({ user_id: id }, "-insight_date", 6)).then((rows) => {
-        const arr = (rows || []).filter((r) => r && (r.insight_text || r.content || r.title)); if (alive && arr.length) setContent((c) => ({ ...c, insights: arr }));
-      }).catch(() => {});
-      // ── HOROSCOPE — today's real reading (graceful empty if none for this user) ──
-      withTimeout(base44.entities.HoroscopeReading.filter({ user_id: id, reading_date: todayKey() }, "-created_date", 1)).then((rows) => {
-        const h = (rows || []).filter(Boolean)[0]; if (alive && h) setContent((c) => ({ ...c, horoscope: h }));
-      }).catch(() => {});
-      // ── LISTEN — a real published podcast episode (the Lifestyle Listen source: LifestyleItems media_type PODCAST) ──
-      withTimeout(base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)).then((rows) => {
-        const a = firstPlayableEpisode(rows); if (alive && a) setContent((c) => ({ ...c, listen: a }));
-      }).catch(() => {});
-      // ── PROGRAMS — the user's active programme (real); title/day/length resolved from Programs by program_key ──
-      withTimeout(base44.entities.UserPrograms.filter({ user_id: id }, "-last_activity_date", 8)).then(async (rows) => {
-        const arr = (rows || []).filter(Boolean);
-        const up = arr.find((r) => r.status && r.status !== "completed") || arr[0];
-        if (!alive || !up) return;
-        let prog = null;
-        if (up.program_key) { const pr = await withTimeout(base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)).catch(() => null); prog = (pr || []).filter(Boolean)[0] || null; }
-        if (alive) setContent((c) => ({ ...c, program: { up, prog } }));
-      }).catch(() => {});
-      if (alive) setDataReady(true);
-    })();
+      setLoadError("We couldn’t verify your account.");
+      setUid(null);
+    });
     return () => { alive = false; };
-  }, []);
+  }, [ownerId, routeActive, uid]);
+
+  useEffect(() => {
+    let alive = true;
+    const day = todayKey();
+    const query = { user_id: ownerId };
+    const failures = [];
+    const read = async (name, task) => {
+      try {
+        return await bounded(Promise.resolve().then(task), 6000, name);
+      } catch {
+        failures.push(name);
+        return null;
+      }
+    };
+    const owned = async (entity, fields, sort, limit) => {
+      const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit);
+      const result = ownedRows(rows, ownerId);
+      if (result.length !== rows.length || result.some(row =>
+        Object.entries(fields).some(([key, value]) => row[key] !== value))) {
+        throw new Error("Unverified " + entity);
+      }
+      return result;
+    };
+    const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
+      if (!row?.id || row.is_active === false ||
+        (row.user_id && row.user_id !== ownerId) || (row.owner_id && row.owner_id !== ownerId)) return false;
+      const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
+      if (tags.length) return tags.length === 1 && tags[0] === "user:" + ownerId;
+      return !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(row.provider);
+    });
+    const activeProgram = async () => {
+      const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
+      const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
+      if (!up) return null;
+      const matches = up.program_key
+        ? await base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)
+        : [];
+      const prog = visible(matches).find(row => row.program_key === up.program_key && (!up.program_id || row.id === up.program_id));
+      return { up, prog: prog || null };
+    };
+
+    async function load() {
+      try {
+        await settingsAccount(ownerId);
+        if (!alive) return;
+        // Launch together, but a slow catalogue or programme should not hold up her day.
+        const essentials = Promise.all([
+          read("profile", async () => {
+            const rows = await readProfileRows(ownerId);
+            const checked = ownedRows(rows, ownerId);
+            if (checked.length !== rows.length) throw new Error("Unverified profile");
+            return checked;
+          }),
+          read("companion", () => readCompanionRow(ownerId)),
+          read("meals", () => owned("MealLog", { day_key: day })),
+          read("water", () => owned("HydrationLog", { day_key: day })),
+          read("journal", () => owned("JournalEntries", {}, "-created_date", 80)),
+          read("symptoms", () => owned("SymptomLogs", {}, "-date", 40)),
+          read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
+          read("schedule", () => owned("PlannerItems", { date: day }, "-created_date", 12)),
+        ]);
+        const extras = Promise.all([
+          read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
+          read("insight cards", () => owned("InsightCards", {}, "-insight_date", 6)),
+          read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
+          read("programme", activeProgram),
+          read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
+          read("story", () => loadStoryChapters()),
+          read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
+          read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
+          read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
+          read("listen", () => base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)),
+        ]);
+        const [profiles, companionRow, meals, hydration, entries, recent, plans, items] = await essentials;
+        if (!alive) return;
+        const verified = await settingsAccount(ownerId);
+        if (!alive) return;
+
+        const prof = pickProfile(profiles);
+        setProfile(prof);
+        setMe(verified);
+        setUid(ownerId);
+        if (companionRow) loadCompanionState(ownerId, companionRow);
+        try { setCompanion(getCompanion(ownerId)); } catch { setCompanion(null); }
+        try { setCeremony(!localStorage.getItem(SEEN_KEY + ":" + ownerId)); } catch { /* local storage unavailable */ }
+
+        const snapshot = await nutritionToday(ownerId, prof, day, { rows: { meals, hydration } });
+        if (!alive) return;
+        setNut(snapshot);
+        const last = entries?.[0];
+        const lastDate = last?.session_date || String(last?.created_date || "").slice(0, 10);
+        const lastDays = lastDate ? Math.max(0, Math.round((new Date(day) - new Date(lastDate)) / 86400000)) : null;
+        setJournal(entries ? { count: entries.length, lastDays, lastText: last?.text || "" } : null);
+        setSymptoms(recent || []);
+        setContent({
+          plan: plans?.[0],
+          planItems: (items || []).filter(row => row.title),
+        });
+        setLoadError(failures.length ? "Some details couldn’t load." : "");
+
+        const [weeks, insights, readings, program, books, chapters, picks, catalogue, editorial, episodes] = await extras;
+        if (!alive) return;
+        await settingsAccount(ownerId);
+        if (!alive) return;
+        const seen = new Set();
+        const reads = [...visible(editorial), ...visible(catalogue)]
+          .filter(row => eligibleCurrentRead(row) && !seen.has(row.id) && seen.add(row.id));
+        const followed = new Set((Array.isArray(prof?.followed_categories) ? prof.followed_categories : [])
+          .map(value => String(value).toLowerCase()));
+        const reviewed = reads.filter(isReviewedEditorial);
+        const preferred = reviewed.find(row => followed.has(String(row.category || "").toLowerCase())) || reviewed[0];
+        setContent(current => ({
+          ...current,
+          story: chapterForDay(visible(chapters))?.chapter,
+          foryou: preferred ? [preferred, ...reads.filter(row => row.id !== preferred.id)] : reads,
+          book: visible(picks).find(row => row.active === true),
+          continueRead: books?.[0],
+          weekly: weeks?.[0],
+          insights: (insights || []).filter(row => row.insight_text || row.content || row.title),
+          horoscope: readings?.[0],
+          listen: firstPlayableEpisode(visible(episodes).filter(row => row.status === "PUBLISHED" && row.media_type === "PODCAST")),
+          program,
+        }));
+        setLoadError(failures.length ? "Some details couldn’t load." : "");
+      } catch {
+        if (alive) {
+          setUid(null);
+          setLoadError("We couldn’t verify your account.");
+        }
+      }
+    }
+    load();
+    return () => { alive = false; };
+  }, [ownerId, attempt]);
 
   // sticky Jump-to: pin a slim bar once the masthead has scrolled past. An IntersectionObserver on a
   // sentinel (placed ~200px down) is robust to window-vs-container scrolling and needs no scrollY math
@@ -475,24 +526,31 @@ export default function TodayClipboardDemo({ routeActive = true }) {
 
   // first-open ceremony animation: grow the bloom 0→4, then mark seen + dismiss.
   useEffect(() => {
-    if (!ceremony || !routeActive) return;
-    try { localStorage.setItem(SEEN_KEY, "1"); } catch { /* ignore */ }
+    if (!ceremony || !routeActive || !uid) return;
+    try { localStorage.setItem(SEEN_KEY + ":" + uid, "1"); } catch { /* ignore */ }
     if (reduceMotion()) { setGrowStage(4); const t = setTimeout(() => setCeremony(false), 1600); return () => clearTimeout(t); }
     let s = 0; setGrowStage(0);
     const iv = setInterval(() => { s += 1; setGrowStage(Math.min(4, s)); if (s >= 4) clearInterval(iv); }, 480);
     const done = setTimeout(() => setCeremony(false), 3000);
     return () => { clearInterval(iv); clearTimeout(done); };
-  }, [ceremony, routeActive]);
+  }, [ceremony, routeActive, uid]);
 
-  // persisted checklist
+  // Older device-only ticks have no owner. Keep them intact and scope new
+  // checklists to the verified account and day.
+  const checklistKey = uid ? JSON.stringify([CHECKS_KEY, uid, todayKey()]) : null;
+  const [loadedKey, setLoadedKey] = useState(null);
   useEffect(() => {
-    try { const v = JSON.parse(localStorage.getItem(CHECKS_KEY) || "{}"); if (v.done) setDone(v.done); if (v.custom) setCustom(v.custom); } catch { /* ignore */ }
-  }, []);
-  const firstPersist = useRef(true);
+    if (!checklistKey) return;
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(checklistKey) || "{}"); } catch { saved = {}; }
+    setDone(saved?.done || {});
+    setCustom(Array.isArray(saved?.custom) ? saved.custom : []);
+    setLoadedKey(checklistKey);
+  }, [checklistKey]);
   useEffect(() => {
-    if (firstPersist.current) { firstPersist.current = false; return; }
-    try { localStorage.setItem(CHECKS_KEY, JSON.stringify({ done, custom })); } catch { /* ignore */ }
-  }, [done, custom]);
+    if (!checklistKey || loadedKey !== checklistKey) return;
+    try { localStorage.setItem(checklistKey, JSON.stringify({ done, custom })); } catch { /* storage unavailable */ }
+  }, [done, custom, checklistKey, loadedKey]);
 
   // ── derived (real, with graceful fallbacks) ────────────────────────────────────────────────────
   const cycle = useMemo(() => computeCycleDay(profile), [profile]);
@@ -506,25 +564,70 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const cAccent = companion?.accent || T.blush;
 
   const tended = useMemo(() => Object.values(done).filter(Boolean).length + loggedCount, [done, loggedCount]);
-  const feedGarden = () => {
-    setLoggedCount((n) => n + 1); setJustFed(true); setTimeout(() => setJustFed(false), 2200);
-    try { if (uid) tendCompanion(uid, "Tended from Today"); } catch { /* ignore */ }
-  };
-  const toggle = (id) => setDone((prev) => {
-    const turningOn = !prev[id];
-    const next = { ...prev, [id]: turningOn };
-    if (turningOn) {
-      setJustFed(true); setTimeout(() => setJustFed(false), 2200);
-      const label = (allItems.find((x) => x.id === id)?.label) || "A kind thing";
-      // REAL: nourish the companion (CompanionState, cross-device) + persist the tick to HabitLogs.
-      try { if (uid) tendCompanion(uid, `Today: ${label}`); } catch { /* ignore */ }
-      if (uid) {
-        const day = todayKey(); const nowISO = new Date().toISOString();
-        base44.entities.HabitLogs.create({ user_id: uid, habit_type: label, habit_name: label, habit_category: "today", date: day, day_key: day, completed: true, is_completed: true, source: "today", created_at: nowISO, updated_at: nowISO }).catch(() => { /* fail-open: localStorage mirror still holds it */ });
-      }
+  const feedGarden = async (plannerItem, note = "Tended from Today", active = () => true, count = true) => {
+    await verifyTodayOwner(uid);
+    if (!active()) throw new Error("Closed");
+    if (!await saveGardenCompanion(uid, "tend", note)) throw new Error("Companion unconfirmed");
+    await verifyTodayOwner(uid);
+    if (!active()) throw new Error("Closed");
+    if (plannerItem?.id) {
+      setContent(current => ({
+        ...current,
+        planItems: current.planItems?.map(row => row.id === plannerItem.id ? plannerItem : row),
+      }));
     }
-    return next;
-  });
+    if (count) setLoggedCount((n) => n + 1);
+    setJustFed(true);
+    setTimeout(() => setJustFed(false), 2200);
+  };
+  const [tickStatus, setTickStatus] = useState("");
+  const tickPending = useRef(false);
+  const tickActive = useRef(false);
+  const tickAttempts = useRef(new Map());
+  useLayoutEffect(() => {
+    tickActive.current = true;
+    return () => { tickActive.current = false; };
+  }, []);
+  const toggle = async (item) => {
+    if (tickPending.current || !uid) return;
+    tickPending.current = true;
+    setTickStatus("saving");
+    const active = () => tickActive.current;
+    const completed = !done[item.id];
+    const scope = { user_id: uid, date: todayKey(), habit_type: item.label };
+    try {
+      await verifyTodayOwner(uid);
+      const rows = await bounded(base44.entities.HabitLogs.filter(scope, "-created_date", 2));
+      await verifyTodayOwner(uid);
+      if (!active() || !Array.isArray(rows) || rows.length > 1 || rows.some(row => !matchesTodayEntry(row, scope))) {
+        throw new Error("Habit changed");
+      }
+      const previous = rows[0];
+      if (!previous && completed) {
+        await createTodayEntry("HabitLogs", uid, {
+          date: scope.date, habit_type: item.label, habit_category: "other", completed,
+        }, tickAttempts.current, active);
+      } else if (previous && previous.completed !== completed) {
+        const result = await bounded(base44.entities.HabitLogs.update(previous.id, { completed }));
+        await verifyTodayOwner(uid);
+        if (!active() || !matchesTodayEntry(result, { ...scope, id: previous.id, completed })) throw new Error("Habit unconfirmed");
+        const verified = await bounded(base44.entities.HabitLogs.filter({ ...scope, id: previous.id }, undefined, 2));
+        await verifyTodayOwner(uid);
+        if (!Array.isArray(verified) || verified.length !== 1 ||
+            !matchesTodayEntry(verified[0], { ...scope, id: previous.id, completed })) throw new Error("Habit unconfirmed");
+      }
+      if (!active()) return;
+      if (completed) await feedGarden(null, `Today: ${item.label}`, active, false);
+      if (!active()) return;
+      tickAttempts.current.clear();
+      setDone(previous => ({ ...previous, [item.id]: completed }));
+      setTickStatus("");
+    } catch {
+      if (active()) setTickStatus("failed");
+    } finally {
+      tickPending.current = false;
+    }
+  };
   const addCustom = () => { const v = draft.trim(); if (!v) return; setCustom((prev) => [...prev, { id: "c" + Date.now(), label: v, kind: "outapp" }]); setDraft(""); };
 
   const ITEMS = [
@@ -553,20 +656,8 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   const qotd = qotdForDay(todayKey());
   const storyTitle = content.story ? (content.story.series_title || "Today's chapter") : "Today's instalment";
   const bookHref = content.book?.gutenberg_id ? `/BookReader?gutenberg_id=${content.book.gutenberg_id}` : "/Lifestyle?tab=books";
-  // "continue reading" — Today has never had one. Device-local reader positions (fw_reader_pos_*),
-  // the same source the Lifestyle corner uses; deep-links into the Books section (?tab= resolves now).
-  const continueRead = (() => {
-    try {
-      let best = null;
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (!k || !k.startsWith("fw_reader_pos_")) continue;
-        const v = JSON.parse(localStorage.getItem(k) || "null");
-        if (v && typeof v.ts === "number" && (!best || v.ts > best.ts)) best = { ...v, id: k.slice(14) };
-      }
-      return best;
-    } catch { return null; }
-  })();
+  // Device-wide reading offsets cannot establish ownership. Use the account’s current shelf.
+  const continueRead = content.continueRead;
   const planItems = content.planItems || [];
   const planFocus = content.plan?.focus_for_today || null;
   const weekly = content.weekly;
@@ -618,7 +709,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
     // SCHEDULE — the actual next thing on today's plan, with an inline check-off
     (() => {
       const accent = "#8E6E8E";
-      const action = schedI.next ? { type: "check", Icon: Check, label: "Mark it done", note: `Planner: ${clip(schedI.next.title, 36)}`, doneLabel: "Done — nicely paced." }
+      const action = schedI.next ? { type: "check", plannerItem: schedI.next, Icon: Check, label: "Mark it done", note: `Planner: ${clip(schedI.next.title, 36)}`, doneLabel: "Done — nicely paced." }
         : { type: "deeplink", Icon: CalendarDays, label: "Plan your day", href: "/Planner" };
       return { key: "planner", section: "Schedule", accent, Icon: CalendarDays, tag: "Today's schedule", flower: "iris", open: { href: "/Planner", label: "Open Planner" }, ...schedI, action };
     })(),
@@ -721,8 +812,12 @@ export default function TodayClipboardDemo({ routeActive = true }) {
       if (sname) out.push({ Icon: Stethoscope, accent: "#8E6E8E", text: `You noted ${sname} today — your Health letters have gentle, phase-aware steps for it.`, href: "/Health" });
     }
     // reading — real book pick
-    // continue reading leads — picking up beats starting (her own saved position)
-    if (continueRead) out.push({ Icon: BookOpen, accent: T.crimson, text: "You're part-way through a chapter — pick it up where you left it.", href: "/Lifestyle?tab=books" });
+    // An owned reading choice can lead to its exact edition when one is available.
+    if (continueRead) {
+      const edition = exactGutenbergId(continueRead.gutenberg_id);
+      out.push({ Icon: BookOpen, accent: T.crimson, text: "Pick up your current book.",
+        href: edition ? `/BookReader?gutenberg_id=${edition}` : "/Lifestyle?tab=books" });
+    }
     if (content.book?.title) out.push({ Icon: BookOpen, accent: T.crimson, text: `The book club is reading ${content.book.title} — read along.`, href: "/Community?view=bookclub" });
     // the Books circle link now actually goes to the circle
     if (content.book?.title) out.push({ Icon: BookOpen, accent: T.crimson, text: "The Books circle is talking about what everyone's reading.", href: "/Community?circle=books" });
@@ -741,10 +836,20 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   // fingerprint colourway is only the fallback before the companion resolves (BRAND_IDENTITY §5.1/§5.2).
   const heroCw = useMemo(() => (cAccent ? { petal: cAccent, tip: lighten(cAccent, 0.34) } : fingerprintColourway(uid)), [cAccent, uid]);
 
+  if (!uid) return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 24 }}>
+    {loadError ? <>
+      <p role="alert">{loadError}</p>
+      <button style={{ minHeight: 44 }} onClick={() => { setLoadError(""); setAttempt(n => n + 1); }}>Try again</button>
+    </> : <p role="status">Opening your day…</p>}
+  </div>;
+
   return (
     <div className="fwc-anim" style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden" }}>
       <InkFilter />
       <style>{CLEAN_CSS}</style>
+      {loadError && <div role="alert" style={{ padding: "12px 16px", color: C.ink }}>
+        {loadError} <button style={{ minHeight: 44 }} onClick={() => setAttempt(n => n + 1)}>Try again</button>
+      </div>}
       <style>{`@keyframes fwSheetIn{from{transform:translateY(100%)}to{transform:translateY(0)}}@keyframes fwScrimIn{from{opacity:0}to{opacity:1}}@keyframes fwFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.fw-hrow{scrollbar-width:none}.fw-hrow::-webkit-scrollbar{display:none}@media (prefers-reduced-motion:reduce){.fw-sheet-anim,.fw-scrim-anim,.fw-fade{animation:none!important}}${floraKeyframes}`}</style>
 
       {/* STICKY JUMP-TO — slides down once the masthead has scrolled away, then follows the scroll so
@@ -859,11 +964,12 @@ export default function TodayClipboardDemo({ routeActive = true }) {
           <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14.5, color: T.muted, margin: "0 0 10px", lineHeight: 1.5 }}>
             {tended > 0 ? "Each one fed your garden." : "Tap a tick when you do one — your garden grows from what you actually do."}
           </p>
+          <SaveFeedback status={tickStatus} />
           {allItems.map((it) => {
             const isDone = !!done[it.id]; const It = it.Icon;
             return (
               <div key={it.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 0", borderBottom: `1px solid ${T.paperDeep}77` }}>
-                <button onClick={() => toggle(it.id)} aria-label="tick" style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 8, border: `1.5px solid ${isDone ? T.sage : T.paperDeep}`, background: isDone ? T.sage : "transparent", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", transition: "all .15s" }}>{isDone && <Check size={16} strokeWidth={3} />}</button>
+                <button onClick={() => toggle(it)} disabled={!uid || tickStatus === "saving"} aria-pressed={isDone} aria-label={it.label} style={{ flexShrink: 0, width: 26, height: 26, borderRadius: 8, border: `1.5px solid ${isDone ? T.sage : T.paperDeep}`, background: isDone ? T.sage : "transparent", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", transition: "all .15s" }}>{isDone && <Check size={16} strokeWidth={3} />}</button>
                 <It size={16} color={T.muted} style={{ flexShrink: 0 }} />
                 {it.kind === "inapp" && it.href
                   ? <a href={it.href} style={{ flex: 1, fontFamily: SERIF, fontSize: 16, color: isDone ? T.muted : T.ink, textDecoration: isDone ? "line-through" : "none", lineHeight: 1.4 }}>{it.label}</a>
@@ -986,7 +1092,7 @@ export default function TodayClipboardDemo({ routeActive = true }) {
         </div>
       </div>
 
-      {routeActive && sheet && <ActionSheet sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
+      {routeActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
       {routeActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
       {routeActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
       {ceremony && routeActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
@@ -1039,29 +1145,135 @@ const SHEETS = {
   symptom: { eyebrow: "Cycle & Health", accent: "#8E6E8E", title: "Note a symptom", kind: "chips", chips: ["Cramps", "Low mood", "Tired", "Headache", "Tender", "Bloated", "Calm"], cta: "Save the note", full: "/Health", done: "Noted, gently. Your companion felt that." },
   practice:{ eyebrow: "Programs", accent: "#8FAF8F", title: "Tonight's practice", prompt: "A 10-minute body-scan to settle.", kind: "begin", cta: "Begin", full: "/ProgramsHub", done: "Begun. Rest is part of it." },
 };
-// real, guarded, fire-and-forget writes — never awaited on the close path.
-function doWrite(kind, { uid, cycle, text, picked, mealType }) {
-  if (!uid) return;   // signed-out preview: confirm in-UI only, no write
-  const day = todayKey();
-  (async () => {
-    try {
-      if (kind === "meal") {
-        const foods = picked.length ? picked : (text.trim() ? [text.trim()] : ["A meal"]);
-        const label = foods.join(", ");
-        await base44.entities.MealLog.create({ user_id: uid, date: day, day_key: day, meal_type: (mealType || "snack").toLowerCase(), food_items: foods, food_name: label, name: label, raw_text: label, cycle_phase_at_log: cycle?.phase }).catch(() => {});
-      } else if (kind === "water") {
-        await base44.entities.HydrationLog.create({ user_id: uid, day_key: day, amount_ml: 250, source: "manual" }).catch(() => {});
-      } else if (kind === "symptom") {
-        for (const s of (picked || [])) { await base44.entities.SymptomLogs.create({ user_id: uid, date: day, symptom_name: s, symptom_type: s }).catch(() => {}); }
-      } else if (kind === "line") {
-        if (text.trim()) await base44.entities.JournalEntries.create({ user_id: uid, session_date: day, text: text.trim(), tags: ["note"], prompt: "From Today", card_type: "free", card_color: "cream" }).catch(() => {});
-      } else if (kind === "practice") {
-        const nowISO = new Date().toISOString();
-        await base44.entities.HabitLogs.create({ user_id: uid, habit_type: "Tonight's practice", habit_name: "Body-scan · 10m", habit_category: "practice", date: day, day_key: day, completed: true, is_completed: true, source: "today", created_at: nowISO, updated_at: nowISO }).catch(() => {});
-      }
-    } catch { /* fail-open */ }
-  })();
+async function verifyTodayOwner(uid) {
+  const owner = await bounded(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (!uid || owner?.id !== uid) throw new Error("Account changed");
 }
+
+function matchesTodayEntry(row, fields) {
+  return !!row?.id && !row.error && row.ok !== false && row.success !== false &&
+    Object.entries(fields).every(([key, value]) => JSON.stringify(row[key]) === JSON.stringify(value));
+}
+
+// Each attempted create keeps its original identity across a timeout, a lost
+// response and a multi-symptom retry. Never submit the same draft twice.
+async function createTodayEntry(entityName, uid, fields, attempts, active) {
+  const key = JSON.stringify([uid, entityName, fields]);
+  const entity = base44.entities[entityName];
+  let attempt = attempts.get(key);
+  if (attempt?.confirmed) return attempt.confirmed;
+  await verifyTodayOwner(uid);
+  if (!active()) throw new Error("Closed");
+  if (!attempt) {
+    const created_at = new Date().toISOString();
+    attempt = { created_at };
+    attempts.set(key, attempt);
+    attempt.request = entity.create({ user_id: uid, ...fields, created_at }).then(row => {
+      if (row?.id && row.user_id === uid && !row.error && row.ok !== false && row.success !== false) attempt.id = row.id;
+      return row;
+    }).catch(() => {
+      attempt.failed = true;
+      return null;
+    });
+  }
+  const receipt = await bounded(attempt.request, 6000, "Save");
+  await verifyTodayOwner(uid);
+  if (!active()) throw new Error("Closed");
+  if (receipt && (receipt.error || receipt.success === false || receipt.ok === false ||
+      (receipt.user_id != null && receipt.user_id !== uid))) throw new Error("Save unconfirmed");
+  const identity = attempt.id ? { id: attempt.id } : {
+    created_at: attempt.created_at,
+    ...(entityName === "SymptomLogs" ? { symptom_type: fields.symptom_type } : {}),
+  };
+  const records = await bounded(entity.filter({ user_id: uid, ...identity }, undefined, 2));
+  await verifyTodayOwner(uid);
+  if (!active()) throw new Error("Closed");
+  if (!Array.isArray(records) || records.length !== 1 ||
+      !matchesTodayEntry(records[0], { user_id: uid, ...identity, ...fields })) {
+    // A definite rejection with a successful empty read can be retried safely.
+    if (attempt.failed && Array.isArray(records) && records.length === 0) attempts.delete(key);
+    throw new Error("Save unconfirmed");
+  }
+  attempt.confirmed = records[0];
+  return attempt.confirmed;
+}
+
+async function doWrite(kind, { uid, text, picked, mealType, note, plannerItem }, attempts, active) {
+  if (!uid || !active()) throw new Error("Account unavailable");
+  const day = todayKey();
+  const create = (entity, fields) => createTodayEntry(entity, uid, fields, attempts, active);
+  if (kind === "meal") {
+    const label = picked.length ? picked.join(", ") : text.trim();
+    if (!label) throw new Error("Missing meal");
+    return create("MealLog", { day_key: day, meal_type: mealType.toLowerCase(), method: "text", raw_text: label });
+  }
+  if (kind === "water") return create("HydrationLog", { day_key: day, amount_ml: 250, source: "manual" });
+  if (kind === "symptom") {
+    for (const symptom_type of picked) await create("SymptomLogs", { date: day, symptom_type });
+    return;
+  }
+  if (kind === "line") {
+    return create("JournalEntries", { session_date: day, text: text.trim(), tags: ["note"], prompt: "From Today", card_type: "free" });
+  }
+  if (kind === "check" || kind === "practice") {
+    let planner;
+    if (plannerItem) {
+      if (plannerItem.user_id !== uid || !plannerItem.id || plannerItem.date !== day) throw new Error("Plan changed");
+      await verifyTodayOwner(uid);
+      planner = await changePlannerRow(plannerItem, { is_completed: true }, attempts, active);
+      await verifyTodayOwner(uid);
+      if (!planner?.is_completed || planner.id !== plannerItem.id || !active()) throw new Error("Plan unconfirmed");
+    }
+    await create("HabitLogs", {
+      date: day, habit_type: note || "Tonight's practice", habit_category: kind === "practice" ? "mindfulness" : "other", completed: true,
+    });
+    return planner;
+  }
+  throw new Error("Unknown entry");
+}
+
+function useTodayWrite(uid, onSaved) {
+  const [status, setStatus] = useState("ready");
+  const mounted = useRef(false);
+  const busy = useRef(false);
+  const attempts = useRef(new Map());
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, [uid]);
+  const save = async (kind, values) => {
+    if (busy.current || status === "saved") return false;
+    busy.current = true;
+    setStatus("saving");
+    const active = () => mounted.current;
+    try {
+      const result = await doWrite(kind, { ...values, uid }, attempts.current, active);
+      if (!active()) return false;
+      await verifyTodayOwner(uid);
+      if (!active()) return false;
+      await onSaved?.(result, values.note, active);
+      if (!active()) return false;
+      if (kind === "water" && !onSaved) {
+        attempts.current.clear();
+        setStatus("ready");
+      } else setStatus("saved");
+      return true;
+    } catch {
+      if (active()) setStatus("failed");
+      return false;
+    } finally {
+      busy.current = false;
+    }
+  };
+  return { save, status, busy: status === "saving", locked: status === "saving" || attempts.current.size > 0 };
+}
+
+function SaveFeedback({ status }) {
+  if (status === "failed") return <p role="alert">We couldn’t confirm this save. Please try again.</p>;
+  if (status === "saving") return <p role="status">Saving…</p>;
+  return null;
+}
+
 // Today's cached page can be hidden or animated while its sheet is open.
 // A viewport portal keeps the sheet's focus and scroll boundary independent.
 function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh" }) {
@@ -1095,7 +1307,7 @@ const sheetCloseStyle = {
   cursor: "pointer", color: C.ink, width: 44, height: 44, display: "grid", placeItems: "center",
 };
 
-// The existing action writes remain guarded and asynchronous.
+// Keep the sheet and its draft open until the save and companion are confirmed.
 function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
   const cfg = SHEETS[sheetKey] || SHEETS.line;
   const [text, setText] = useState("");
@@ -1103,16 +1315,14 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
   const [glasses, setGlasses] = useState(3);
   const [mealType, setMealType] = useState("Breakfast");
   const [method, setMethod] = useState("recents");
-  const [saved, setSaved] = useState(false);
+  const { save, status, busy, locked } = useTodayWrite(uid, onSaved);
+  const saved = status === "saved";
   const closeTimer = useRef(null);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
-  const canSave = saved ? false : (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
-  const save = () => {
-    if (saved) return;
-    setSaved(true);
-    doWrite(sheetKey, { uid, cycle, text, picked, mealType });   // real, guarded, fire-and-forget
-    onSaved && onSaved();
-    closeTimer.current = setTimeout(onClose, 1400);
+  const canSave = !saved && !busy && (cfg.kind === "text" ? text.trim().length > 0 : cfg.kind === "chips" ? picked.length > 0 : cfg.kind === "meal" ? picked.length > 0 || text.trim().length > 0 : true);
+  const submit = async () => {
+    if (!canSave) return;
+    if (await save(sheetKey, { cycle, text, picked, mealType })) closeTimer.current = setTimeout(onClose, 1400);
   };
   const toggleChip = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
   const inputStyle = { width: "100%", boxSizing: "border-box", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 11, padding: "12px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: C.ink, outline: "none" };
@@ -1131,6 +1341,7 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
         </div>
       ) : (
         <>
+          <fieldset disabled={locked} style={{ minWidth: 0, border: 0, padding: 0, margin: 0 }}>
           {cfg.prompt && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 17, color: C.ink, margin: "0 0 12px", lineHeight: 1.45 }}>{cfg.prompt}</p>}
           {cfg.kind === "text" && <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} aria-label={cfg.title} placeholder={cfg.placeholder} style={inputStyle} autoFocus />}
           {cfg.kind === "meal" && (() => {
@@ -1192,8 +1403,10 @@ function ActionSheet({ sheetKey, uid, cycle, onClose, onSaved }) {
           )}
           {cfg.kind === "begin" && <p style={{ fontFamily: SERIF, fontSize: 16, color: C.ink, margin: 0, lineHeight: 1.5 }}>Find a comfortable spot. When you're ready, we'll move slowly from your toes to the crown of your head.</p>}
 
+          </fieldset>
+          <SaveFeedback status={status} />
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
-            <button type="button" onClick={save} disabled={!canSave} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: cfg.accent, color: cfg.accent === C.crimson ? C.surface : C.ink, border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: canSave ? "pointer" : "default", opacity: canSave ? 1 : 0.5 }}><Send size={15} /> {cfg.cta}</button>
+            <button type="button" onClick={submit} disabled={!canSave} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: cfg.accent, color: cfg.accent === C.crimson ? C.surface : C.ink, border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: canSave ? "pointer" : "default", opacity: canSave ? 1 : 0.5 }}><Send size={15} /> {cfg.cta}</button>
             <a href={cfg.full} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 3 }}>or open the full page <ChevronRight size={14} /></a>
           </div>
         </>
@@ -1254,7 +1467,7 @@ function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive }) {
             <TodayCommunityActions view={card.view} routeActive={routeActive} owner={uid} />
           ) : (
             <>
-              <InlineAction action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
+              <InlineAction key={JSON.stringify([uid, card.action.type, card.action.plannerItem?.id])} action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
               <Link to={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
                 {card.open.label} <ChevronRight size={14} />
               </Link>
@@ -1354,50 +1567,58 @@ function AudioAction({ action, accent }) {
 }
 function WaterAction({ action, accent, uid }) {
   const [glasses, setGlasses] = useState(action.startGlasses || 0);
-  const add = () => { setGlasses((g) => Math.min(8, g + 1)); if (uid) base44.entities.HydrationLog.create({ user_id: uid, day_key: todayKey(), amount_ml: 250, source: "today" }).catch(() => {}); };
+  const { save, status, busy } = useTodayWrite(uid);
+  const add = async () => {
+    if (glasses < 8 && await save("water", {})) setGlasses(g => Math.min(8, g + 1));
+  };
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `3px solid ${accent}`, borderRadius: 12, padding: "10px 13px" }}>
-      <button onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer" style={{ width: 44, height: 44, borderRadius: 12, border: `1.5px solid ${accent}`, background: "transparent", color: accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Minus size={20} strokeWidth={2.5} /></button>
+    <><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `3px solid ${accent}`, borderRadius: 12, padding: "10px 13px" }}>
+      <button onClick={() => setGlasses((g) => Math.max(0, g - 1))} aria-label="One fewer" disabled={busy || glasses === 0} style={{ width: 44, height: 44, borderRadius: 12, border: `1.5px solid ${accent}`, background: "transparent", color: accent, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Minus size={20} strokeWidth={2.5} /></button>
       <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of 6 glasses</span>
-      <button onClick={add} aria-label="Add a glass" style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
+      <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= 8} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
     </div>
+    <SaveFeedback status={status} /></>
   );
 }
 function CheckAction({ action, accent, uid, onTend }) {
-  const [done, setDone] = useState(false); const A = action.Icon || Check;
-  const fire = () => {
-    if (done) return; setDone(true); onTend && onTend(action.note);
-    if (uid) { const nowISO = new Date().toISOString(); const day = todayKey(); base44.entities.HabitLogs.create({ user_id: uid, habit_type: action.note || "Today", habit_name: action.note || "Today", habit_category: "today", date: day, day_key: day, completed: true, is_completed: true, source: "today", created_at: nowISO, updated_at: nowISO }).catch(() => {}); }
-  };
-  if (done) return <DoneRow accent={accent} label={action.doneLabel || "Done."} />;
-  return <button onClick={fire} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>;
+  const A = action.Icon || Check;
+  const { save, status, busy } = useTodayWrite(uid, onTend);
+  if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Done."} />;
+  return <>
+    <button onClick={() => save("check", action)} disabled={busy} style={inlineBtn(accent, busy)}><A size={15} /> {action.label}</button>
+    <SaveFeedback status={status} />
+  </>;
 }
 function ComposeAction({ action, accent, uid, cycle, onTend }) {
-  const [text, setText] = useState(""); const [done, setDone] = useState(false); const A = action.Icon || Send;
-  const can = text.trim().length > 0 && !done;
-  const post = () => { if (!can) return; setDone(true); doWrite(action.kind, { uid, cycle, text }); if (action.kind === "line") onTend && onTend("Left a line from Today"); };
-  if (done) return <DoneRow accent={accent} label={action.doneLabel || "Shared. Thank you."} />;
+  const [text, setText] = useState("");
+  const { save, status, busy, locked } = useTodayWrite(uid, onTend);
+  const A = action.Icon || Send;
+  const can = text.trim().length > 0 && !busy;
+  const post = () => { if (can) save(action.kind, { cycle, text, note: "Left a line from Today" }); };
+  if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Kept."} />;
   return (
     <div>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} placeholder={action.placeholder}
+      <textarea disabled={locked} value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} placeholder={action.placeholder}
         style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: T.ink, outline: "none", marginBottom: 10 }} />
+      <SaveFeedback status={status} />
       <button onClick={post} disabled={!can} style={inlineBtn(accent, !can)}><A size={15} /> {action.label}</button>
     </div>
   );
 }
 function ChipsAction({ action, accent, uid, onTend }) {
-  const [picked, setPicked] = useState([]); const [done, setDone] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const { save, status, busy, locked } = useTodayWrite(uid, onTend);
   const toggle = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
-  const save = () => { if (!picked.length || done) return; setDone(true); doWrite("symptom", { uid, picked }); onTend && onTend("Noted a symptom from Today"); };
-  if (done) return <DoneRow accent={accent} label={action.doneLabel || "Noted, gently."} />;
+  if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Noted, gently."} />;
   return (
     <div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 11 }}>
         {action.chips.map((c) => { const on = picked.includes(c); return (
-          <button key={c} onClick={() => toggle(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? accent : T.paperDeep}`, background: on ? accent : "transparent", color: on ? "#fff" : T.muted }}>{c}</button>
+          <button key={c} disabled={locked} aria-pressed={on} onClick={() => toggle(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, padding: "8px 13px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? accent : T.paperDeep}`, background: on ? accent : "transparent", color: on ? "#fff" : T.muted }}>{c}</button>
         ); })}
       </div>
-      <button onClick={save} disabled={!picked.length} style={inlineBtn(accent, !picked.length)}><Stethoscope size={15} /> {action.label}</button>
+      <SaveFeedback status={status} />
+      <button onClick={() => save("symptom", { picked, note: "Noted a symptom from Today" })} disabled={!picked.length || busy} style={inlineBtn(accent, !picked.length || busy)}><Stethoscope size={15} /> {action.label}</button>
     </div>
   );
 }

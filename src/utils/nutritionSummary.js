@@ -50,17 +50,21 @@ async function fetchHydration(userId, limit = 400) {
 export async function nutritionToday(userId, profile, dayKey, opts = {}) {
   const key = dayKey || dayKeyNDaysAgo(0);
   if (!userId) return emptyToday();
-  const [meals, hydration] = await Promise.all([
-    base44.entities.MealLog.filter({ user_id: userId, day_key: key }).catch(() => []),
-    base44.entities.HydrationLog.filter({ user_id: userId, day_key: key }).catch(() => []),
-  ]);
-  const safeMeals = (meals || []).filter(Boolean);
+  // Today supplies its already verified batch. Other callers retain the two-query path.
+  const [meals, hydration] = opts.rows
+    ? [opts.rows.meals, opts.rows.hydration]
+    : await Promise.all([
+      base44.entities.MealLog.filter({ user_id: userId, day_key: key }).catch(() => []),
+      base44.entities.HydrationLog.filter({ user_id: userId, day_key: key }).catch(() => []),
+    ]);
+  const ownedForDay = rows => Array.isArray(rows) ? rows.filter(row => row?.user_id === userId && row.day_key === key) : [];
+  const safeMeals = ownedForDay(meals);
   const n = dayNutrition(safeMeals, { floor: true });
-  const hydrationMl = (hydration || []).filter(Boolean).reduce((s, l) => s + (l.amount_ml || 0), 0);
+  const hydrationMl = ownedForDay(hydration).reduce((s, l) => s + (Number(l.amount_ml) || 0), 0);
 
   // Pick the single most useful macro to surface as "key macro": protein (always
   // relevant), unless this stage leans on calcium/iron strongly — then surface that.
-  const stage = profile?.life_stage || profile?.stage;
+  const stage = profile?.user_id && profile.user_id !== userId ? null : profile?.life_stage || profile?.stage;
   const refs = STAGE_MICRO_TARGETS[stage] || {};
   let keyMacro = { label: "Protein", value: Math.round(n.protein_g || 0), unit: "g" };
   if (refs.iron_mg && (n.iron_mg || 0) > 0) keyMacro = { label: "Iron", value: n.iron_mg, unit: "mg" };

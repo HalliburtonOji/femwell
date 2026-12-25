@@ -1,0 +1,149 @@
+import React from "react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import TodayClipboardDemo from "./TodayClipboardDemo";
+
+const fixture = vi.hoisted(() => ({
+  me: vi.fn(), create: vi.fn(), update: vi.fn(), filter: vi.fn(), garden: vi.fn(), rows: {},
+}));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("@/components/nurture/companion", async original => ({
+  ...await original(), saveGardenCompanion: fixture.garden,
+}));
+vi.mock("@/api/base44Client", () => ({
+  base44: {
+    auth: { me: fixture.me },
+    functions: { invoke: vi.fn() },
+    entities: new Proxy({}, { get: (_, entity) => ({
+      filter: query => fixture.filter(entity, query),
+      list: () => [],
+      create: payload => fixture.create(entity, payload),
+      update: (id, payload) => fixture.update(entity, id, payload),
+    }) }),
+  },
+}));
+
+const day = new Date().toISOString().slice(0, 10);
+const click = (name, target = screen) => fireEvent.click(target.getByRole("button", { name }));
+const show = async () => {
+  render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByRole("button", { name: "A gentle 20-minute walk" })).toBeEnabled());
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
+  fixture.rows = {};
+  fixture.me.mockResolvedValue({ id: "owner" });
+  fixture.garden.mockResolvedValue(true);
+  fixture.filter.mockImplementation(async (entity, query) => (fixture.rows[entity] || []).filter(row =>
+    Object.entries(query).every(([field, value]) => row[field] === value)));
+  fixture.create.mockImplementation(async (entity, data) => {
+    const rows = fixture.rows[entity] ||= [];
+    const record = { ...data, id: entity + rows.length };
+    rows.push(record);
+    return record;
+  });
+  fixture.update.mockImplementation(async (entity, id, data) => {
+    const row = fixture.rows[entity].find(candidate => candidate.id === id);
+    Object.assign(row, data);
+    return row;
+  });
+});
+
+it("retains the journal draft after failure and only tends the garden on a confirmed retry", async () => {
+  await show();
+  const field = screen.getByPlaceholderText("A line is plenty…");
+  fireEvent.change(field, { target: { value: "One small line" } });
+  fixture.create.mockRejectedValueOnce(new Error("Offline"));
+  click("Keep it");
+  expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t confirm this save");
+  expect(field).toHaveValue("One small line");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  click("Keep it");
+  await screen.findByText("Kept. Your companion felt that.");
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+  expect(fixture.garden).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the original journal receipt for a garden retry and rejects stale ownership", async () => {
+  await show();
+  fireEvent.change(screen.getByPlaceholderText("A line is plenty…"), { target: { value: "One small line" } });
+  fixture.garden.mockRejectedValueOnce(new Error("Unavailable"));
+  click("Keep it");
+  await screen.findByRole("alert");
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+  fixture.me.mockResolvedValue({ id: "different" });
+  click("Keep it");
+  await screen.findByRole("alert");
+  expect(fixture.garden).toHaveBeenCalledTimes(1);
+  fixture.me.mockResolvedValue({ id: "owner" });
+  click("Keep it");
+  await screen.findByText("Kept. Your companion felt that.");
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+  expect(fixture.garden).toHaveBeenCalledTimes(2);
+});
+
+it("retries only the unsaved symptom in a two-item sheet", async () => {
+  await show();
+  click("Log a symptom");
+  const sheet = within(screen.getByRole("dialog", { name: "Note a symptom" }));
+  click("Cramps", sheet);
+  click("Tired", sheet);
+  fixture.create.mockImplementationOnce(async (entity, data) => {
+    const row = { id: "first", ...data };
+    fixture.rows[entity] = [row];
+    return row;
+  }).mockRejectedValueOnce(new Error("Offline"));
+  click("Save the note", sheet);
+  await sheet.findByRole("alert");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  click("Save the note", sheet);
+  await sheet.findByText("Noted, gently. Your companion felt that.");
+  expect(fixture.rows.SymptomLogs.map(row => row.symptom_type)).toEqual(["Cramps", "Tired"]);
+  expect(fixture.garden).toHaveBeenCalledTimes(1);
+});
+
+it("never increments water on a rejected receipt", async () => {
+  fixture.rows.HydrationLog = [{ user_id: "owner", day_key: day, amount_ml: 250, id: "initial" }];
+  fixture.rows.MealLog = [{ user_id: "owner", day_key: day, raw_text: "An apple", id: "meal" }];
+  await show();
+  await screen.findByRole("button", { name: "Add a glass" });
+  fixture.create.mockRejectedValueOnce(new Error("Offline"));
+  click("Add a glass");
+  await screen.findByRole("alert");
+  expect(screen.getByText("1 of 6 glasses")).toBeVisible();
+  click("Add a glass");
+  await screen.findByText("2 of 6 glasses");
+  expect(fixture.rows.HydrationLog).toHaveLength(2);
+});
+
+it("completes the exact selected planner row before tending and advances to the next one", async () => {
+  fixture.rows.PlannerItems = ["Walk", "Call"].map((title, i) =>
+    ({ id: "plan" + i, user_id: "owner", title, date: day, is_completed: false }));
+  await show();
+  click("Mark it done");
+  await screen.findByText("Next: Call");
+  expect(fixture.update).toHaveBeenCalledExactlyOnceWith("PlannerItems", "plan0", { is_completed: true });
+  expect(fixture.rows.PlannerItems[1].is_completed).toBe(false);
+  expect(fixture.garden).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the tick clear on failed saves and confirms undo against the same row", async () => {
+  await show();
+  const tick = screen.getByRole("button", { name: "A gentle 20-minute walk" });
+  fixture.create.mockRejectedValueOnce(new Error("Offline"));
+  fireEvent.click(tick);
+  await screen.findByRole("alert");
+  expect(tick).toHaveAttribute("aria-pressed", "false");
+  expect(fixture.garden).not.toHaveBeenCalled();
+  fireEvent.click(tick);
+  await waitFor(() => expect(tick).toHaveAttribute("aria-pressed", "true"));
+  fireEvent.click(tick);
+  await waitFor(() => expect(tick).toHaveAttribute("aria-pressed", "false"));
+  expect(fixture.rows.HabitLogs).toHaveLength(1);
+  expect(fixture.rows.HabitLogs[0].completed).toBe(false);
+  expect(fixture.garden).toHaveBeenCalledTimes(1);
+});
