@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC47 Books | BookReader, daily story and fiction | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
+| Codex | LC47 Positions | Article, reader and garden device position | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
+| Codex | LC47 Keeps | Saved and Lifestyle exact shelf handoff | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
+| Codex | LC47 Listen | Podcast and Watch continuity and ownership | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
+| Codex | LC47 Integration | Shared identity and performance testing | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
 | Codex | LC44 Community | Classic route, CommunityHub and CommunityElite | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
 | Codex | LC44 Journal | JournalHub and JournalClassic sharing gate, Echo, Witness, Sealed Letters | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
 | Codex | LC44 consent | Peer consent, owner safety, gated deep links and direct return verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
