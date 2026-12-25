@@ -65,6 +65,17 @@ describe('Daily reading access', () => {
     run.noGenerationOrWrites();
   });
 
+  it('stops before narrative generation on a mismatched chart receipt', async () => {
+    const run = harness({ profiles: [{ ...astro, moon_sign: null, birth_date: '2000-09-29' }], consents: [allow] });
+    run.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: '{"moon_sign":"Aries"}' } }],
+    }) });
+    run.entities.AstroProfile.update.mockResolvedValue({ ...astro, user_id: 'foreign' });
+    expect((await run.request()).status).toBe(503);
+    expect(run.fetch).toHaveBeenCalledOnce();
+    expect(run.entities.HoroscopeReading.create).not.toHaveBeenCalled();
+  });
+
   it('leaves a reading unsaved after consent is revoked during generation', async () => {
     const run = harness({ consents: [allow] });
     run.entities.UserProfile.filter.mockResolvedValueOnce([allow]).mockResolvedValueOnce([allow]).mockResolvedValue([]);

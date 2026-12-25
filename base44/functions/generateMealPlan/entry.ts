@@ -1,13 +1,70 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.20';
 import OpenAI from 'npm:openai';
 
-const openai = new OpenAI({ apiKey: Deno.env.get("OPENAI_API_KEY") });
+const openai = new OpenAI({ apiKey: Deno.env.get("OPENAI_API_KEY"), maxRetries: 0 });
+const slots = ["breakfast", "lunch", "dinner", "snack"];
+const denied = () => Response.json({ error: "Account or AI consent unavailable" }, { status: 403 });
+const unavailable = () => Response.json({ error: "Meal planning is unavailable. Try again." }, { status: 503 });
+const invalid = () => Response.json({ error: "Check the meal plan choices." }, { status: 400 });
+
+function withTimeout(promise, ms) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Request timed out")), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+function valid(value) {
+  return value && !value.error && !value.failed && !value.partial && value.ok !== false && value.success !== false;
+}
+
+function text(value) {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 240;
+}
+
+function mealList(value) {
+  if (value == null) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "object" || !Object.keys(value).every(key => slots.includes(key)) ||
+      !Object.values(value).every(Array.isArray)) return null;
+  return Object.values(value).flat();
+}
+
+function validResult(data, mode, days, requested) {
+  if (!valid(data) || typeof data !== "object" || Array.isArray(data)) return false;
+  if (mode === "recipe") {
+    return text(data.recipe_name) && Array.isArray(data.ingredients) && data.ingredients.length > 0 &&
+      data.ingredients.every(row => text(row?.name)) && Array.isArray(data.instructions) &&
+      data.instructions.length > 0 && data.instructions.every(line => typeof line === "string" && line.trim());
+  }
+  return Array.isArray(data.days) && data.days.length === days &&
+    new Set(data.days.map(day => day?.day_number)).size === days &&
+    data.days.every(day => Number.isInteger(day?.day_number) && day.day_number > 0 && day.day_number <= days &&
+      requested.every(slot => text(day.meals?.[slot]?.name))) &&
+    (data.shopping_list === undefined || (Array.isArray(data.shopping_list) &&
+      data.shopping_list.length <= 25 && data.shopping_list.every(text)));
+}
 
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    const body = await withTimeout(req.json(), 4000).catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return invalid();
+    const { user_id } = body;
+    if (!text(user_id) || user_id !== user_id.trim()) return denied();
+
+    async function verifyConsent() {
+      const actor = await withTimeout(base44.auth.me(), 4000);
+      if (!valid(actor) || actor.id !== user_id) return false;
+      const rows = await withTimeout(base44.entities.UserProfile.filter({ user_id }, "-updated_date", 100), 5000);
+      if (!valid(rows) || !Array.isArray(rows) || !rows.length || rows.length >= 100 ||
+          rows.some(row => !valid(row) || !text(row.id) || row.user_id !== user_id ||
+            row.consent_ai_processing !== true) || new Set(rows.map(row => row.id)).size !== rows.length) return false;
+      const current = await withTimeout(base44.auth.me(), 4000);
+      return valid(current) && current.id === user_id;
+    }
+    if (!await verifyConsent()) return denied();
 
     const {
       mode,
@@ -23,17 +80,19 @@ Deno.serve(async (req) => {
       protein_target,
       weekly_budget,
       surprise_me = false,
-    } = await req.json();
-
-    // usual_meals / loved_meals may arrive as a flat array OR a per-slot object
-    // ({breakfast:[...], dinner:[...]}). Flatten either shape safely (the old code
-    // assumed an array and threw on the object, silently failing generation).
-    const flattenMeals = (v) => {
-      if (!v) return [];
-      if (Array.isArray(v)) return v.filter(Boolean);
-      if (typeof v === "object") return Object.values(v).flat().filter(Boolean);
-      return [];
-    };
+    } = body;
+    const usual = mealList(usual_meals);
+    const loved = mealList(loved_meals);
+    const requested = included_meal_types ?? slots;
+    const lists = [ingredients ?? [], dietary_preferences, usual, loved];
+    if (!["recipe", "meal_plan"].includes(mode) || ![3, 5, 7].includes(duration_days) ||
+        !Array.isArray(requested) || !requested.length || new Set(requested).size !== requested.length ||
+        !requested.every(slot => slots.includes(slot)) ||
+        !lists.every(list => Array.isArray(list) && list.length <= 100 && list.every(text)) ||
+        ![wellness_goal, cuisine_preference].every(value => value == null || value === "" || text(value)) ||
+        ![calorie_target, protein_target, weekly_budget].every(value => value == null ||
+          (typeof value === "number" && Number.isFinite(value) && value >= 0)) ||
+        typeof surprise_me !== "boolean") return invalid();
 
     const goalDescriptions = {
       energy: "boost energy levels with complex carbs, iron, B vitamins, and balanced blood sugar",
@@ -46,8 +105,8 @@ Deno.serve(async (req) => {
 
     const goalContext = goalDescriptions[wellness_goal] || "support general wellness and balanced nutrition";
     const ingredientList = (ingredients || []).join(", ") || "no specific ingredients provided";
-    const usualMealsList = flattenMeals(usual_meals).join(", ") || "none";
-    const lovedMealsList = flattenMeals(loved_meals).join(", ") || "none";
+    const usualMealsList = usual.join(", ") || "none";
+    const lovedMealsList = loved.join(", ") || "none";
     const dietaryStr = dietary_preferences?.length ? dietary_preferences.join(", ") : "no specific dietary restrictions";
     const cuisineStr = cuisine_preference || "any cuisine";
 
@@ -102,7 +161,7 @@ Deno.serve(async (req) => {
 }`;
 
     } else {
-      const mealTypesStr = (included_meal_types || ["breakfast", "lunch", "dinner", "snack"]).join(", ");
+      const mealTypesStr = requested.join(", ");
 
       prompt = `You are a professional nutritionist creating a ${duration_days}-day meal plan for a women's wellness app.
 
@@ -158,18 +217,30 @@ CRITICAL CUISINE DIVERSITY — follow ALL of these or the plan fails:
 (4) The shopping list must be deduplicated and a maximum of 25 items; prioritise staples used across multiple meals.`;
     }
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages: [
-        { role: "system", content: "You are a professional nutritionist and chef. Always return valid JSON only, no markdown, no extra text." },
-        { role: "user", content: prompt }
-      ],
-      response_format: { type: "json_object" }
+    if (prompt.length > 18000) return invalid();
+    let data;
+    try {
+      const response = await withTimeout(openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [
+          { role: "system", content: "You are a professional nutritionist and chef. Always return valid JSON only, no markdown, no extra text." },
+          { role: "user", content: prompt }
+        ],
+        response_format: { type: "json_object" }
+      }), 40000);
+      const choice = response?.choices?.[0];
+      if (response?.error || response?.choices?.length !== 1 || choice?.finish_reason !== "stop" ||
+          choice?.message?.refusal) throw new Error("Incomplete response");
+      data = JSON.parse(choice.message.content);
+      if (!validResult(data, mode, duration_days, requested)) throw new Error("Incomplete plan");
+    } catch {
+      return Response.json({ error: "Couldn’t prepare your meal choices. Try again." }, { status: 502 });
+    }
+    if (!await verifyConsent()) return denied();
+    return Response.json({ ok: true, user_id, mode, data }, {
+      headers: { "Cache-Control": "private, no-store" },
     });
-
-    const data = JSON.parse(response.choices[0].message.content);
-    return Response.json({ mode, data });
-  } catch (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+  } catch {
+    return unavailable();
   }
 });

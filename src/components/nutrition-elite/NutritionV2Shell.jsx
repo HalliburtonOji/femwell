@@ -46,6 +46,8 @@ import { dayNutrition } from "@/utils/foodModel";
 import { mealEstimate } from "@/utils/cofid";
 import { getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { withTimeout } from "@/utils/safeEntity";
+import { generateMeal, generationError, mealScope, mealSlots } from "@/components/nutrition/mealGeneration";
+import { requireAiConsent } from "@/utils/aiConsent";
 import {
   changeKitchenRow, conflictsWithChoices, createKitchenRow, readKitchenRows,
   removeKitchenRow, saveShopping, validateMenu, verifyNutritionOwner,
@@ -1097,33 +1099,31 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     flash(`Here’s an idea · ${recipe.title}`);
   }
 
-  async function buildMenu(week_start) {
-    const wellness = GOAL_TO_WELLNESS[planGoal] || (profile?.life_stage ? `${stageLabel(profile).toLowerCase()} support` : "a gentle, varied week");
-    const dietary = [...planDietary, ...planAllergens.map(name => /(-|\s)free$/i.test(name) ? name : `No ${name}`)];
-    const ingredients = [...new Set([...planIngredients, ...pantry.map(item => item.name)])]
-      .filter(name => name && isAllowed(name)).slice(0, 16);
+  const mealRequest = {
+    mode: "meal_plan",
+    wellness_goal: GOAL_TO_WELLNESS[planGoal] || "a gentle, varied week",
+    ingredients: [...new Set([...planIngredients, ...pantry.map(item => item.name)])]
+      .filter(name => name && isAllowed(name)).slice(0, 16),
+    duration_days: 7,
+    dietary_preferences: [...planDietary, ...planAllergens.map(name => /(-|\s)free$/i.test(name) ? name : `No ${name}`)],
+    included_meal_types: mealSlots,
+    cuisine_preference: planCuisine !== "Any" ? planCuisine : undefined,
+    calorie_target: numbersOff ? undefined : nutritionProfile?.calories_target || calorieTarget,
+    protein_target: numbersOff ? undefined : nutritionProfile?.protein_target_g || proteinTarget,
+  };
+  const canUseLibrary = !mealRequest.dietary_preferences.length && planCuisine === "Any" &&
+    !planIngredients.length && !planGoal && !allergyInput.trim();
+
+  async function buildMenu(week_start, library) {
+    const { dietary_preferences: dietary, wellness_goal: wellness } = mealRequest;
     let data;
     let plan_days;
-    try {
-      const result = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "meal_plan", wellness_goal: wellness, ingredients, duration_days: 7,
-        dietary_preferences: dietary, included_meal_types: ["breakfast", "lunch", "dinner", "snack"],
-        cuisine_preference: planCuisine !== "Any" ? planCuisine : undefined,
-        calorie_target: nutritionProfile?.calories_target || calorieTarget,
-        protein_target: nutritionProfile?.protein_target_g || proteinTarget,
-      }), 45000, "meal plan");
-      const response = result?.data;
-      if (response?.error || (response?.mode && response.mode !== "meal_plan")) throw new Error("Invalid response");
-      data = response?.data ?? response;
-    } catch {
-      // A local menu is only an option if generation failed before any save
-      // and the user has no dietary, allergy or cuisine requirements.
-      if (dietary.length || planCuisine !== "Any") throw new Error("Menu unavailable");
-    }
-    if (data) {
+    if (!library) {
+      const receipt = await generateMeal(owner, mealRequest, () => mounted.current);
+      data = receipt.data;
       plan_days = validateMenu(data, planDietary, planAllergens);
     } else {
-      if (dietary.length || planCuisine !== "Any") throw new Error("Menu unavailable");
+      if (!canUseLibrary) throw new Error("Menu unavailable");
       const base = generatePlanDays({ stage: profile?.life_stage || profile?.stage, phaseKey, diet: "all" });
       const seed = Math.floor(Date.now() / 86400000);
       plan_days = base.map((day, i) => ({
@@ -1146,14 +1146,14 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     });
   }
 
-  async function generatePlan() {
+  async function generatePlan(library = false) {
     if (!user || busy || actions.current.has("shopping")) return;
     if (failed.includes("preferences") || failed.includes("saved weeks") || profileError || allergyInput.trim()) {
       flash("Check your preferences and saved weeks before building a week.");
       return;
     }
     const week_start = thisMonday();
-    const signature = JSON.stringify([week_start, planDietary, planAllergens, planCuisine, planGoal, planIngredients]);
+    const signature = JSON.stringify([week_start, library, mealRequest]);
     setBusy(true);
     flash("Building your varied week…");
     try {
@@ -1166,6 +1166,7 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
         let menu;
         let saved;
         if (pending) {
+          if (!library) await requireAiConsent(owner, () => mounted.current);
           // A lost acknowledgement is ambiguous. Read back this exact attempt
           // before considering another creation or another generation.
           if (pending.signature !== signature) throw new Error("Confirm the earlier week first");
@@ -1175,7 +1176,11 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
           if (rows.length > 1) throw new Error("Multiple weeks found");
           saved = rows[0];
         } else {
-          menu = await buildMenu(week_start);
+          try {
+            menu = await buildMenu(week_start, library);
+          } catch (error) {
+            return generationError(error);
+          }
         }
         if (!mounted.current) return;
         const matches = row => row.week_start === week_start && sameDays(row.plan_days, menu.values.plan_days);
@@ -1647,7 +1652,8 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
             dietary: planDietary, onToggleDietary: togglePlanDietary, allergens: planAllergens, onAddAllergen: addAllergen, onRemoveAllergen: removeAllergen,
             allergyInput, setAllergyInput,
             ingredients: planIngredients, onToggleIngredient: togglePlanIngredient, onAddIngredient: addIngredient, onRemoveIngredient: removeIngredient,
-            ingredientInput, setIngredientInput, pantryCount: pantryNames.length, onGenerate: generatePlan,
+            ingredientInput, setIngredientInput, pantryCount: pantryNames.length, onGenerate: () => generatePlan(),
+            requestScope: mealScope(mealRequest), onLibrary: canUseLibrary ? () => generatePlan(true) : null,
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
           onUsePlan={usePlan} onOpenWeek={() => { closePlanner(); setCalOpen(true); }}
@@ -1850,7 +1856,7 @@ function PlanOpenerLens({ goal, cuisine, allergens, hasPlan, distinctDinners, on
 }
 // RECOVERED: the meal-plan preferences editor — body goal · cuisine · dietary/allergy · ingredients.
 // Every choice persists (localStorage + NutritionProfile) and feeds the real generateMealPlan fn.
-function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDietary, allergens, onAddAllergen, onRemoveAllergen, allergyInput, setAllergyInput, ingredients, onToggleIngredient, onAddIngredient, onRemoveIngredient, ingredientInput, setIngredientInput, pantryCount, onGenerate, busy }) {
+function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDietary, allergens, onAddAllergen, onRemoveAllergen, allergyInput, setAllergyInput, ingredients, onToggleIngredient, onAddIngredient, onRemoveIngredient, ingredientInput, setIngredientInput, pantryCount, onGenerate, requestScope, onLibrary, busy }) {
   const sage = cwOf("sage").petal, gold = cwOf("gold").petal, crim = cwOf("crimson").petal, plum = cwOf("plum").petal;
   const chip = (on, c) => ({ fontFamily: UI, fontSize: 11.5, fontWeight: 700, padding: "5px 10px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? c : T.paperDeep}`, background: on ? c : `${c}10`, color: on ? "#fff" : T.inkSoft });
   return (
@@ -1897,7 +1903,11 @@ function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDiet
         {(allergens.length > 0 || dietary.length > 0) && <p className="text-sm mb-2">
           Check ingredients and labels before cooking. A dish name alone can’t confirm what it contains.
         </p>}
+        <p className="text-sm mb-2" style={{ overflowWrap: "anywhere" }}>{requestScope}</p>
         <Pill Icon={Sparkles} cw="gold" filled onClick={busy ? undefined : onGenerate}>{busy ? "Building your week…" : "Generate my varied week"}</Pill>
+        {onLibrary && <button type="button" disabled={busy} onClick={onLibrary} className="min-h-11 text-sm underline">
+          Build a week from the recipe library
+        </button>}
       </div>
     </div>
   );

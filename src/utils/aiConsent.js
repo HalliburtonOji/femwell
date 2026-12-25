@@ -8,18 +8,21 @@ import { withTimeout } from "@/utils/safeEntity";
 // writes need a fresh decision, including after a long-running request.
 export async function requireAiConsent(owner, active = () => true) {
   if (typeof owner !== "string" || !owner.trim() || !active()) throw new Error("Account unavailable");
-  await settingsAccount(owner);
+  const account = await settingsAccount(owner);
+  if (account.failed || account.partial) throw new Error("Account unavailable");
   if (!active()) throw new Error("Account changed");
   const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id: owner }), 5000, "AI settings");
-  if (!Array.isArray(profiles) || !profiles.length || profiles.error || profiles.partial || profiles.failed ||
+  if (!Array.isArray(profiles) || !profiles.length || profiles.length >= 100 || profiles.error ||
+      profiles.partial || profiles.failed || profiles.ok === false || profiles.success === false ||
       profiles.some(row => typeof row?.id !== "string" || !row.id.trim() || row.user_id !== owner ||
-        row.error || row.ok === false || row.success === false) ||
+        row.error || row.failed || row.partial || row.ok === false || row.success === false) ||
       new Set(profiles.map(row => row.id)).size !== profiles.length) {
     throw new Error("AI settings unavailable");
   }
   const profile = pickProfile(profiles);
   if (!profiles.every(hasAiConsent)) throw new Error("AI insights are off");
-  await settingsAccount(owner);
+  const fresh = await settingsAccount(owner);
+  if (fresh.failed || fresh.partial) throw new Error("Account unavailable");
   if (!active()) throw new Error("Account changed");
   return profile;
 }

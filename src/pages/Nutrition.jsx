@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
 import { format } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import ContentActionBar from "@/components/common/ContentActionBar";
@@ -30,8 +32,15 @@ const sLabel = {
   };
 
 export default function Nutrition() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Nutrition.</p>;
+  return <OwnedNutrition key={user.id} ownerId={user.id} />;
+}
+
+function OwnedNutrition({ ownerId }) {
   const [user, setUser]                       = useState(null);
   const [profile, setProfile]                 = useState(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [nutritionProfile, setNutritionProfile] = useState(null);
   const [checkin, setCheckin]                 = useState(null);
   const [loading, setLoading]                 = useState(true);
@@ -50,20 +59,27 @@ export default function Nutrition() {
   const isToday = dayKey === format(new Date(), "yyyy-MM-dd");
 
   useEffect(() => {
+    let active = true;
     let unsubscribeHydration;
     let unsubscribeMeals;
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
+        const u = await settingsAccount(ownerId);
+        if (!active) return;
         const [profiles, nutProfiles, checkins] = await Promise.all([
           base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => []),
+          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => null),
           base44.entities.DailyCheckins.filter({ user_id: u.id, date: format(new Date(), "yyyy-MM-dd") }).catch(() => []),
         ]);
-        if (profiles[0]) setProfile(profiles[0]);
-        if (nutProfiles[0]) setNutritionProfile(nutProfiles[0]);
-        if (checkins[0]) setCheckin(checkins[0]);
+        await settingsAccount(ownerId);
+        if (!active) return;
+        setUser(u);
+        setProfile(profiles.find(row => row?.user_id === ownerId) || null);
+        if (Array.isArray(nutProfiles) && nutProfiles.length <= 1 && nutProfiles.every(row => row?.id && row.user_id === ownerId)) {
+          setNutritionProfile(nutProfiles[0] || null);
+          setPreferencesReady(true);
+        }
+        setCheckin(checkins.find(row => row?.user_id === ownerId) || null);
         try { unsubscribeHydration = base44.entities.HydrationLog.subscribe(() => setSelectedDate(d => new Date(d))); } catch {}
         try { unsubscribeMeals = base44.entities.MealLog.subscribe(() => setSelectedDate(d => new Date(d))); } catch {}
       } catch (err) {
@@ -73,10 +89,11 @@ export default function Nutrition() {
       }
     })();
     return () => {
+      active = false;
       unsubscribeHydration?.();
       unsubscribeMeals?.();
     };
-  }, []);
+  }, [ownerId]);
 
   const changeDay = (offset) => {
     const d = new Date(selectedDate);
@@ -87,7 +104,13 @@ export default function Nutrition() {
   const loadNutritionProfile = async () => {
     if (!user) return;
     const profiles = await base44.entities.NutritionProfile.filter({ user_id: user.id });
+    await settingsAccount(user.id);
+    if (!Array.isArray(profiles) || profiles.length > 1 || profiles.some(row => row?.user_id !== user.id)) {
+      setPreferencesReady(false);
+      return;
+    }
     setNutritionProfile(profiles[0] || null);
+    setPreferencesReady(true);
   };
 
   if (loading) return (
@@ -160,8 +183,8 @@ export default function Nutrition() {
         {/* ── Tab Content ─────────────────────────────────────────────── */}
         {activeTab === "today"    && user && <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin} />}
         {activeTab === "plan"     && user && <NutritionPlanTab user={user} nutritionProfile={nutritionProfile} />}
-        {activeTab === "recipes"  && user && <RecipeGeneratorTab user={user} />}
-        {activeTab === "mealgen"  && user && <MealPlanGeneratorTab user={user} nutritionProfile={nutritionProfile} />}
+        {activeTab === "recipes"  && user && <RecipeGeneratorTab preferencesReady={preferencesReady} nutritionProfile={nutritionProfile} user={user} />}
+        {activeTab === "mealgen"  && user && <MealPlanGeneratorTab preferencesReady={preferencesReady} user={user} nutritionProfile={nutritionProfile} />}
         {activeTab === "shopping" && user && <ShoppingListTab user={user} />}
         {activeTab === "progress" && user && <NutritionProgressTab user={user} nutritionProfile={nutritionProfile} onProfileUpdated={loadNutritionProfile} />}
         {activeTab === "insights" && user && <NutritionInsightsTab user={user} profile={profile} />}

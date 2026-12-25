@@ -206,7 +206,7 @@ it("keeps manual meal logging available without sending food details when consen
   change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "A pear");
   click("Log meal");
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-  await waitFor(() => expect(entities.UserProfile.filter).toHaveBeenCalledTimes(2));
+  expect(entities.UserProfile.filter).not.toHaveBeenCalled();
   expect(entities.MealLog.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ raw_text: "A pear", day_key: date }));
   expect(base44.functions.invoke).not.toHaveBeenCalled();
 });
@@ -224,19 +224,15 @@ it("does not send spoken words to the parser without verified AI consent", async
   expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
 });
 
-it("drops an analysis response after consent is revoked before the write", async () => {
-  const profile = { id: "profile", user_id: owner, consent_ai_processing: true };
-  entities.UserProfile.filter.mockResolvedValue([profile]);
-  base44.functions.invoke.mockImplementation(async () => {
-    entities.UserProfile.filter.mockResolvedValue([{ ...profile, consent_ai_processing: false }]);
-    return { data: { summary: { calories: 100 } } };
-  });
+it("keeps manual meals separate from AI and cycle data even with AI enabled", async () => {
+  entities.UserProfile.filter.mockResolvedValue([{
+    id: "profile", user_id: owner, consent_ai_processing: true, consent_cycle_data: false, last_period_start_date: date,
+  }]);
   open("meal", { scope: "today-calendar", date });
   change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "Fruit");
   click("Log meal");
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
-  await waitFor(() => expect(base44.functions.invoke).toHaveBeenCalledExactlyOnceWith("analyzeMeal",
-    expect.objectContaining({ user_id: owner, raw_text: "Fruit", meal_log_id: "new" })));
-  await waitFor(() => expect(entities.UserProfile.filter).toHaveBeenCalledTimes(4));
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
+  expect(entities.MealLog.create.mock.calls[0][0]).not.toHaveProperty("cycle_phase_at_log");
   expect(entities.MealLog.update).not.toHaveBeenCalled();
 });

@@ -23,11 +23,12 @@ function fixture(name, answer = output) {
   const profiles = vi.fn().mockResolvedValue([profile]);
   const logs = vi.fn().mockResolvedValue([meal]);
   const save = vi.fn(async row => ({ ...row, id: "item" }));
+  const items = vi.fn().mockResolvedValue([]);
   const provider = vi.fn().mockResolvedValue({ choices: [{ message: { content: JSON.stringify(answer) } }] });
   const sdk = {
     auth: { me },
     entities: { UserProfile: { filter: profiles }, MealLog: { filter: logs } },
-    asServiceRole: { entities: { MealItems: { create: save } } },
+    asServiceRole: { entities: { MealItems: { create: save, filter: items } } },
   };
   let handler;
   runInNewContext(code[name], {
@@ -39,10 +40,37 @@ function fixture(name, answer = output) {
   const request = body => handler(new Request("https://fixture.invalid", {
     method: "POST", body: JSON.stringify(body),
   }));
-  return { me, profiles, logs, save, provider, request };
+  return { me, profiles, logs, items, save, provider, request };
 }
 
 describe.each(services)("%s", (name, body) => {
+  it.each([{}, { calories: 0 }, { calories: -4 }, { calories: "120" }, { protein_g: null }])(
+    "does not write a malformed or empty estimate %j", async macros => {
+      const f = fixture(name, { items: [{ name: "Oats", ...macros }] });
+      const response = await f.request({ ...body, meal_log_id: meal.id });
+      expect(await response.json()).toMatchObject({ analysis_unavailable: true });
+      expect(f.save).not.toHaveBeenCalled();
+    });
+
+  it("reconciles a prior write without creating duplicate meal items", async () => {
+    const f = fixture(name);
+    f.items.mockResolvedValue([{
+      id: "previous", meal_log_id: meal.id, source: "ai", name: "Oats", quantity_text: "",
+      calories: 120, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0,
+    }]);
+    const response = await f.request({ ...body, meal_log_id: meal.id });
+    expect(await response.json()).toMatchObject({ summary: { calories: 120 }, user_id: owner.id, meal_log_id: meal.id });
+    expect(f.save).not.toHaveBeenCalled();
+  });
+
+  it("does not append a different estimate to an already analysed meal", async () => {
+    const f = fixture(name);
+    f.items.mockResolvedValue([{ id: "previous", meal_log_id: meal.id, source: "ai", name: "Other" }]);
+    const response = await f.request({ ...body, meal_log_id: meal.id });
+    expect(await response.json()).toMatchObject({ analysis_unavailable: true });
+    expect(f.save).not.toHaveBeenCalled();
+  });
+
   it("refuses an account mismatch before reading any profile or meal", async () => {
     const f = fixture(name);
     const response = await f.request({ ...body, user_id: "another", meal_log_id: meal.id });

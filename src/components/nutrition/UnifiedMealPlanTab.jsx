@@ -24,6 +24,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { generateMeal, generationError, mealRestrictions, mealScope, useMealOwner } from "./mealGeneration";
 import { toast } from "sonner";
 import { format, startOfWeek, addDays } from "date-fns";
 import {
@@ -32,6 +33,7 @@ import {
 import { T, UI, SERIF } from "@/components/journal/Editorial";
 import { withTimeout } from "@/utils/safeEntity";
 import { slotSuggestions, lovedMeals } from "@/utils/personalisation";
+import { changeKitchenRow, createKitchenRow, readKitchenRows } from "@/components/nutrition-elite/nutritionWrites";
 
 const SLOTS = ["breakfast", "lunch", "dinner", "snack"];
 const SLOT_LABEL = { breakfast: "Morning", lunch: "Midday", dinner: "Evening", snack: "Snack" };
@@ -93,13 +95,19 @@ const sLabel = {
   textTransform: "uppercase", color: T.muted,
 };
 
-export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, targets }) {
+export default function UnifiedMealPlanTab(props) {
+  return <OwnerForm key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function OwnerForm({ user, profile, nutritionProfile, targets, preferencesReady = true }) {
+  const activeOwner = useMealOwner(user?.id);
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [recents, setRecents] = useState([]);
   const [mealRows, setMealRows] = useState([]); // raw MealLog rows — for per-slot memory
+  const [includeHistory, setIncludeHistory] = useState(false);
 
   const [activeDay, setActiveDay] = useState(0);     // 0..6 (Mon..Sun)
   const [editing, setEditing] = useState(null);      // { day, slot } | null
@@ -126,20 +134,21 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
     setLoadError(null);
     try {
       const [plans, tmpl, recentRows, shopRows] = await Promise.all([
-        base44.entities.MealPlans.filter({ user_id: user.id, week_start: weekKey }).catch(() => []),
+        base44.entities.MealPlans.filter({ user_id: user.id, week_start: weekKey }),
         base44.entities.MealTemplates.filter({ user_id: user.id }).catch(() => []),
         // wider window so per-slot MEMORY (slotSuggestions) has real history to learn from
         base44.entities.MealLog.filter({ user_id: user.id }, "-created_date", 60).catch(() => []),
         // pantry (ShoppingList source:"pantry") → "build on what's already in" for the generator
         base44.entities.ShoppingList.filter({ user_id: user.id }).catch(() => []),
       ]);
-      setTemplates((tmpl || []).filter(Boolean));
+      if (!activeOwner()) return;
+      setTemplates((tmpl || []).filter(row => row?.user_id === user.id));
       // pantry item names — the generator leans on these to minimise shopping
       setPantryNames(
-        (shopRows || []).filter((r) => r && r.source === "pantry")
+        (shopRows || []).filter((r) => r?.user_id === user.id && r.source === "pantry")
           .map((r) => (r.ingredient_name || "").trim()).filter(Boolean)
       );
-      const mealLogRows = (recentRows || []).filter(Boolean);
+      const mealLogRows = (recentRows || []).filter(row => row?.user_id === user.id);
       setMealRows(mealLogRows); // keep raw rows (meal_type intact) for slotSuggestions
       // distinct recent meal texts (real) for the editor's one-tap chips
       const seen = new Set();
@@ -154,7 +163,8 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
       }
       setRecents(distinct);
 
-      let row = (plans || []).filter(Boolean)[0] || null;
+      if (!Array.isArray(plans) || plans.some(row => row?.user_id !== user.id || row.week_start !== weekKey)) throw new Error("Plan unavailable");
+      let row = plans[0] || null;
       if (!row) {
         row = await withTimeout(base44.entities.MealPlans.create({
           user_id: user.id, week_start: weekKey,
@@ -163,6 +173,8 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
         }), 6000, "save").catch((e) => { console.error(e); return null; });
         if (!row) { setLoadError("Couldn't open your plan — pull to retry."); setLoading(false); return; }
       }
+      if (!activeOwner()) return;
+      if (row.user_id !== user.id || row.week_start !== weekKey) throw new Error("Wrong plan");
       setPlan(row);
       if (row.wellness_goal) setGoal(row.wellness_goal);
       if (Array.isArray(row.dietary_preferences)) setDietary(row.dietary_preferences);
@@ -228,7 +240,7 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
   };
 
   // ── persist a whole cells map (optimistic, with rollback) ────────────────────
-  const persistCells = async (nextCells, { successToast } = {}) => {
+  const persistCells = async (nextCells, { successToast, generated } = {}) => {
     if (!plan) return;
     const prev = plan;
     const optimistic = {
@@ -239,16 +251,25 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
     };
     setPlan(optimistic); // optimistic
     try {
-      const updated = await withTimeout(base44.entities.MealPlans.update(plan.id, {
+      const patch = {
         plan_days: optimistic.plan_days,
         locked_cells: optimistic.locked_cells,
         cell_macros: optimistic.cell_macros,
+        ...(generated ? { wellness_goal: goal || undefined, dietary_preferences: request.dietary_preferences } : {}),
         updated_at: new Date().toISOString(),
-      }), 6000, "save");
-      setPlan(updated || optimistic);
+      };
+      const updated = generated
+        ? await changeKitchenRow(base44.entities.MealPlans, user.id, { id: plan.id, week_start: weekKey }, patch,
+          (row, confirmed) => ["plan_days", "locked_cells", "cell_macros"].every(field =>
+            JSON.stringify(row[field]) === JSON.stringify((confirmed ? patch : plan)[field])))
+        : await withTimeout(base44.entities.MealPlans.update(plan.id, patch), 6000, "save");
+      if (!activeOwner()) return;
+      if (updated?.id !== plan.id || updated.user_id !== user.id || updated.week_start !== weekKey) throw new Error("Save unconfirmed");
+      setPlan(updated);
       if (successToast) toast.success(successToast);
-    } catch (e) {
-      console.error(e);
+      return true;
+    } catch {
+      if (!activeOwner()) return;
       setPlan(prev); // rollback
       toast.error("Couldn't save — try again");
     }
@@ -314,76 +335,38 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
 
   // ── shared generator call → maps the function output into a cells map, filling
   //    ONLY the unlocked cells in `targetKeys`. Locked cells are never touched. ──
-  const runGenerate = async (scope, targetKeys) => {
-    if (!plan || regenScope) return;
-    setRegenScope(scope);
-    // persist the chosen goal/dietary onto the plan first (best-effort, non-blocking)
-    try {
-      await withTimeout(base44.entities.MealPlans.update(plan.id, {
-        wellness_goal: goal || undefined,
-        dietary_preferences: dietary,
-        updated_at: new Date().toISOString(),
-      }), 6000, "save");
-    } catch (e) { console.error(e); /* soft — generation can still proceed */ }
-
-    // persist the weekly budget durably to the NutritionProfile (best-effort) so it
-    // sticks across sessions and the generator keeps respecting it.
-    const budgetNum = parseFloat(budget);
-    if (Number.isFinite(budgetNum) && budgetNum > 0 && budgetNum !== Number(nutritionProfile?.budget_weekly)) {
-      try {
-        if (nutritionProfile?.id) {
-          await withTimeout(base44.entities.NutritionProfile.update(nutritionProfile.id, { budget_weekly: budgetNum }), 6000, "save");
-        } else {
-          await withTimeout(base44.entities.NutritionProfile.create({ user_id: user.id, budget_weekly: budgetNum }), 6000, "save");
-        }
-      } catch (be) { console.error(be); /* budget persistence is best-effort */ }
-    }
-
-    // MEMORY: the user's own frequent meals per slot, from their logged history — a
-    // SOFT hint so the generator leans toward what they actually reach for. Only
-    // included when history supports it; guarded so a thin history just omits it.
-    const usualMeals = {};
-    const lovedBySlot = {};
+  const history = useMemo(() => {
+    if (!includeHistory) return {};
+    const usual_meals = {};
+    const loved_meals = {};
     for (const slot of SLOTS) {
-      const picks = slotSuggestions(mealRows, slot, { limit: 4 });
-      if (picks.length) usualMeals[slot] = picks;
-      // LOVED meals (rated highly / returned to) — a stronger lean so favourites resurface
-      const loved = lovedMeals(mealRows, { slot, limit: 3 }).map((f) => f.name).filter(Boolean);
-      if (loved.length) lovedBySlot[slot] = loved;
+      const usual = slotSuggestions(mealRows, slot, { limit: 4 });
+      const loved = lovedMeals(mealRows, { slot, limit: 3 }).map(item => item.name).filter(Boolean);
+      if (usual.length) usual_meals[slot] = usual;
+      if (loved.length) loved_meals[slot] = loved;
     }
-    const hasUsual = Object.keys(usualMeals).length > 0;
-    const hasLoved = Object.keys(lovedBySlot).length > 0;
-
+    return { usual_meals, loved_meals };
+  }, [includeHistory, mealRows]);
+  const request = {
+    ...history,
+    mode: "meal_plan", wellness_goal: goal || undefined, dietary_preferences: mealRestrictions(nutritionProfile, dietary),
+    duration_days: 7, included_meal_types: SLOTS,
+    ingredients: pantryNames.length ? pantryNames : undefined,
+    weekly_budget: Number(budget) > 0 ? Number(budget) : undefined,
+    calorie_target: nutritionProfile?.calories_target || targets?.energy_kcal,
+    protein_target: nutritionProfile?.protein_target_g || targets?.protein_g,
+  };
+  const runGenerate = async (scope, targetKeys) => {
+    if (!activeOwner() || !plan || regenScope || !targetKeys.some(key => !cells[key]?.locked)) return;
+    if (!preferencesReady || plan.user_id !== user.id || plan.week_start !== weekKey ||
+        (nutritionProfile && nutritionProfile.user_id !== user.id)) {
+      toast.error("Check the account and week before generating.");
+      return;
+    }
+    setRegenScope(scope);
     try {
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "meal_plan",
-        wellness_goal: goal || undefined,        // soft weight
-        dietary_preferences: dietary,            // HARD constraints (allergies/exclusions)
-        duration_days: 7,
-        included_meal_types: SLOTS,
-        cuisine_preference: undefined,
-        // SHOP→PLAN: build on what's already in the pantry (minimise shopping)
-        ingredients: pantryNames.length ? pantryNames : undefined,
-        // SHOP→PLAN: keep the week within a gentle weekly £ budget when set
-        weekly_budget: (parseFloat(budget) > 0) ? parseFloat(budget) : undefined,
-        // gentle personalisation: foods this user often logs per slot (soft lean only)
-        usual_meals: hasUsual ? usualMeals : undefined,
-        // stronger lean: meals they've LOVED resurface in the plan (the feedback loop)
-        loved_meals: hasLoved ? lovedBySlot : undefined,
-        // gentle SOFT targets — explicit user value wins, else the derived guide
-        calorie_target: nutritionProfile?.calories_target || targets?.energy_kcal,
-        protein_target: nutritionProfile?.protein_target_g || targets?.protein_g,
-        // a full 7-day plan with the cuisine-diversity ruleset legitimately takes
-        // ~35–45s on gpt-4o-mini even with the slimmed output; 60s headroom so a valid
-        // plan is never discarded mid-flight (observed: 35s clipped real responses).
-      }), 60000, "meal plan");
-
-      const data = res?.data?.data || res?.data; // function returns { mode, data }
-      if (!data || res?.data?.error) {
-        toast.error(res?.data?.error || "Couldn't generate just now — try again");
-        setRegenScope(null);
-        return;
-      }
+      const { data } = await generateMeal(user.id, request, activeOwner);
+      if (!activeOwner()) return;
       const genDays = Array.isArray(data.days) ? data.days : [];
 
       // Build a lookup: dayIdx -> slot -> { name, macros } from the generated plan.
@@ -418,16 +401,34 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
         setRegenScope(null);
         return;
       }
-      await persistCells(next, {
+      const saved = await persistCells(next, {
+        generated: true,
         successToast:
           scope === "week" ? "Week refreshed — locked meals kept" :
           scope.includes("_") ? "Meal swapped" : "Day refreshed — locked meals kept",
       });
-    } catch (e) {
-      console.error(e);
-      toast.error("Couldn't generate just now — try again");
+      const value = request.weekly_budget;
+      if (!saved || !activeOwner() || !value || value === Number(nutritionProfile?.budget_weekly)) return;
+      try {
+        const rows = await readKitchenRows(base44.entities.NutritionProfile, user.id, {});
+        if (!activeOwner() || rows.length > 1) throw new Error("Budget unavailable");
+        if (rows[0]?.budget_weekly === value) return;
+        const patch = { budget_weekly: value };
+        if (rows.length) {
+          await changeKitchenRow(base44.entities.NutritionProfile, user.id, { id: rows[0].id }, patch,
+            (row, confirmed) => row.budget_weekly === (confirmed ? value : nutritionProfile?.budget_weekly));
+        } else {
+          if (nutritionProfile?.id) throw new Error("Profile changed");
+          await createKitchenRow(base44.entities.NutritionProfile, user.id, patch, row => row.budget_weekly === value);
+        }
+      } catch {
+        if (activeOwner()) toast.error("Your plan is saved. We couldn’t confirm the budget.");
+      }
+    } catch (error) {
+      if (activeOwner()) toast.error(generationError(error));
+    } finally {
+      if (activeOwner()) setRegenScope(null);
     }
-    setRegenScope(null);
   };
 
   // Regenerate the whole week (only unlocked cells across all days/slots).
@@ -605,6 +606,12 @@ export default function UnifiedMealPlanTab({ user, profile, nutritionProfile, ta
         </p>
       </div>
 
+      {mealRows.length > 0 && <label style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 44 }}>
+        <input type="checkbox" disabled={!!regenScope} checked={includeHistory}
+          onChange={event => setIncludeHistory(event.target.checked)} />
+        Include usual and favourite meals from my logs
+      </label>}
+      <p style={{ fontSize: 13, overflowWrap: "anywhere" }}>{mealScope(request)}</p>
       {/* ── one Regenerate (fills only UNLOCKED cells) ────────────────────────── */}
       <button onClick={regenerateWeek} disabled={!!regenScope}
         style={{ ...primaryBtn, opacity: regenScope ? 0.7 : 1 }}>

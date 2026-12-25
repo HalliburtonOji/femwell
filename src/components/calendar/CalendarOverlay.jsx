@@ -95,6 +95,11 @@ async function readPhoto(owner, url, payload, active) {
     ...payload, user_id: owner, image_base64,
   }), VISION_TIMEOUT_MS);
   await requireAiConsent(owner, active);
+  const data = response?.data ?? response;
+  if ([response, data].some(row => !row || typeof row !== "object" || Array.isArray(row) ||
+    row.error || row.failed || row.partial || row.ok === false || row.success === false || row.analysis_unavailable ||
+    row.meal_log_id != null ||
+    (row.user_id !== undefined && row.user_id !== owner))) throw new Error("Photo unavailable");
   return response;
 }
 
@@ -1045,6 +1050,7 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
   const [water, setWater] = useState(0);
   const [showFoodIdeas, setShowFoodIdeas] = useState(false);
   const [photoError, setPhotoError] = useState("");
+  const [photoReviewed, setPhotoReviewed] = useState(false);
   const fileRef = useRef(null);
   const foodPhotoGeneration = useRef(0);
 
@@ -1053,9 +1059,6 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
   const removeItem = (i) => setItems((p) => p.filter((_, j) => j !== i));
   const matches = query.trim() ? FOOD_SUGGESTIONS.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase())) : [];
 
-  // photo path INTEGRATED — pick a food photo → the app's existing meal vision names the
-  // items and adds them (8s-timeout + downscale, same safety as everywhere; unauth/slow →
-  // just attaches the photo and you type). This is the photo+intent path inside the logger.
   const readFoodPhoto = async (url, generation) => {
     if (generation !== foodPhotoGeneration.current) return;
     setPhotoUrl(url); setReading(true); setPhotoError("");
@@ -1063,13 +1066,15 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
       const res = await readPhoto(ownerId, url, { mode: "meal" }, () => generation === foodPhotoGeneration.current);
       if (generation !== foodPhotoGeneration.current) return;
       const d = res?.data || res;
-      const names = Array.isArray(d?.items) ? d.items.map((it) => it?.name).filter(Boolean) : [];
+      if (!Array.isArray(d.items) || !d.items.length ||
+        d.items.some(item => typeof item?.name !== "string" || !item.name.trim())) throw new Error("No foods found");
+      const names = [...new Set(d.items.map(it => it.name.trim()))];
+      setPhotoReviewed(true);
       if (names.length) setItems((p) => { const have = new Set(p.map((x) => x.name.toLowerCase())); return [...p, ...names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ name: n, portion: "Medium" }))]; });
     } catch { if (generation === foodPhotoGeneration.current) setPhotoError("Photo analysis is unavailable. Check AI insights in Settings or add foods below."); }
     finally { if (generation === foodPhotoGeneration.current) setReading(false); }
   };
   useLayoutEffect(() => {
-    if (sheet.photoUrl) readFoodPhoto(sheet.photoUrl, ++foodPhotoGeneration.current);
     return () => { foodPhotoGeneration.current++; };
   }, [sheet.photoUrl, ownerId]);
   const onFile = (e) => {
@@ -1079,7 +1084,12 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
     const generation = ++foodPhotoGeneration.current;
     setPhotoError(""); setReading(true);
     const reader = new FileReader();
-    reader.onload = () => { if (generation === foodPhotoGeneration.current) readFoodPhoto(reader.result, generation); };
+    reader.onload = () => {
+      if (generation !== foodPhotoGeneration.current) return;
+      setPhotoUrl(reader.result);
+      setPhotoReviewed(false);
+      setReading(false);
+    };
     reader.onerror = () => { if (generation === foodPhotoGeneration.current) { setReading(false); setPhotoError("That photo didn't open. Try another image."); } };
     reader.readAsDataURL(f);
   };
@@ -1122,12 +1132,19 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
       {photoUrl ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10, ...foodInset, padding: 8, marginBottom: 12 }}>
           <img src={photoUrl} alt="" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 10, border: `1px solid ${FOOD.line}` }} />
-          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Checking your photo…</span> : photoError ? "Photo preview" : "Photo used to suggest foods; it won't be saved."}</div>
+          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Checking your photo…</span> : photoReviewed ? "Suggestions added. Review the foods below." : "Photo preview. Your image won’t be saved."}</div>
           <button onClick={removePhoto} aria-label="Remove food photo" style={{ ...iconBtn, width: 44, height: 44 }}><X size={17} /></button>
         </div>
       ) : (
         <button onClick={() => fileRef.current?.click()} style={{ ...foodGhostBtn, width: "100%", marginBottom: 12, borderColor: T.gold, color: FOOD.plum }}>
           <Camera size={14} style={{ marginRight: 7, verticalAlign: -2, color: T.gold }} />Add a photo of your plate
+        </button>
+      )}
+
+      {photoUrl && !reading && !photoReviewed && (
+        <button onClick={() => readFoodPhoto(photoUrl, ++foodPhotoGeneration.current)}
+          style={{ ...foodGhostBtn, width: "100%", minHeight: 44, marginBottom: 12 }}>
+          {photoError ? "Retry AI photo analysis" : "Analyse photo with AI"}
         </button>
       )}
 
@@ -1570,12 +1587,12 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) 
   // The photo read must NEVER hang. Race the vision call against an 8s timeout; on ANY
   // timeout / error / 503 / unusable payload, fall back to the word classifier and advance.
   // A `finally`-guaranteed route means we always leave the "reading" spinner.
-  async function classify() {
+  async function classify(useAI) {
     const generation = ++photoGeneration.current;
     setStage("reading");
     setDegraded(false);
-    if (sampleKind) {
-      const example = classifyByText(intentText, sampleKind);
+    if (sampleKind || !useAI) {
+      const example = { ...classifyByText(intentText, sampleKind), localOnly: true };
       setCls(example); routeFrom(example); return;
     }
     let c = null, ok = false;
@@ -1589,7 +1606,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) 
       if (d && d.kind === "intent" && !d.analysis_unavailable && d.detected) { c = d; ok = true; }
     } catch { /* timeout / network / auth — fall through to the words */ }
     if (generation !== photoGeneration.current) return;
-    if (!c) c = { ...classifyByText(intentText, sampleKind), notes: "" }; // resilient: user's words drive it
+    if (!c) c = { ...classifyByText(intentText, sampleKind), notes: "", localOnly: true }; // resilient: user's words drive it
     setDegraded(!ok);
     setCls(c);
     routeFrom(c); // always advances (guard or a route) — the spinner can never persist
@@ -1623,7 +1640,11 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) 
   async function proceed(c, t) {
     setCls(c);
     setTarget(t);
-    if (c.detected === "schedule") { await loadSchedule(photoGeneration.current); return; }
+    if (c.detected === "schedule") {
+      if (c.localOnly && sampleKind !== "rota") { setStage("error"); return; }
+      await loadSchedule(photoGeneration.current);
+      return;
+    }
     // set up the follow-up with the most-probable answer pre-selected
     const fu = FOLLOWUPS[c.detected];
     if (fu) {
@@ -1747,7 +1768,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) 
               <button key={lab} onClick={() => setIntentText(val)} style={{ ...photoPill, cursor: "pointer", background: PHOTO.paperHi, borderColor: PHOTO.paperDeep, color: PHOTO.muted }}>{lab}</button>
             ))}
           </div>
-          <button onClick={classify} style={photoSolidBtn}><WandSparkles size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Continue</button>
+          <button onClick={() => classify(true)} style={photoSolidBtn}><WandSparkles size={15} style={{ marginRight: 7, verticalAlign: -2 }} />{sampleKind ? "Continue" : "Analyse photo with AI"}</button>
+          {!sampleKind && <button onClick={() => classify(false)} style={{ ...photoGhostBtn, minHeight: 44 }}>Continue with my words</button>}
         </>
       )}
 

@@ -30,9 +30,17 @@ it.each([
   ["string consent", [{ ...profile, consent_ai_processing: "true" }]],
   ["failed profile receipt", [{ ...profile, error: "Unavailable" }]],
   ["partial result", Object.assign([profile], { partial: true })],
+  ["partially returned row", [{ ...profile, partial: true }]],
+  ["unknown page completeness", Array.from({ length: 100 }, (_, i) => ({ ...profile, id: String(i) }))],
 ])("denies %s", async (_, rows) => {
   api.filter.mockResolvedValue(rows);
   await expect(requireAiConsent("owner")).rejects.toThrow();
+});
+
+it("rejects a partial account receipt", async () => {
+  api.me.mockResolvedValue({ id: "owner", failed: true });
+  await expect(requireAiConsent("owner")).rejects.toThrow("Account unavailable");
+  expect(api.filter).not.toHaveBeenCalled();
 });
 
 it("rejects a switched account or closed session while checking consent", async () => {
