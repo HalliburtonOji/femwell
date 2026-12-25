@@ -257,7 +257,7 @@ function FwCalendar({ month, onMonthChange, onSelectDate, entries }) {
 // (Layout dispatches "fw_open_calendar"). Renders ONLY the overlay layer (no page
 // chrome). Every commit is a REAL base44 write to the tapped date via loggerWrites.
 // ═══════════════════════════════════════════════════════════════════════════════
-export default function CalendarOverlay() {
+export default function CalendarOverlay({ launch = null }) {
   useEditorialFonts();
   const { user: authUser } = useAuth();
   const owner = authUser?.id || null;
@@ -377,6 +377,7 @@ export default function CalendarOverlay() {
   };
 
   // the top-bar calendar icon (in Layout) opens the calendar via this event
+  const lastLaunch = useRef(null);
   useEffect(() => {
     const open = async event => {
       const generation = ++openGeneration.current;
@@ -385,7 +386,7 @@ export default function CalendarOverlay() {
         TODAY_STR = iso(TODAY);
         setMonth(startOfMonth(TODAY));
       }
-      const focused = document.activeElement;
+      const focused = event.detail?.opener || document.activeElement;
       opener.current = focused === document.body
         ? document.querySelector('[aria-label="Open calendar — log or plan"]')
         : focused;
@@ -397,9 +398,16 @@ export default function CalendarOverlay() {
       setSheet(logToday ? { stage: "day", mode: "log", date: TODAY_STR } : null);
       await refreshCalendar(generation);
     };
+    if (launch) {
+      if (lastLaunch.current !== launch) {
+        lastLaunch.current = launch;
+        open({ detail: launch });
+      }
+      return;
+    }
     window.addEventListener("fw_open_calendar", open);
     return () => window.removeEventListener("fw_open_calendar", open);
-  }, [userId]);
+  }, [userId, launch]);
 
   const openDay = (date, isFuture) => { setCalOpen(false); setSheet({ stage: "day", mode: isFuture ? "plan" : "log", date }); };
   const backToCalendar = () => {

@@ -24,6 +24,7 @@ describe("Lifestyle article shell and Jess handoff", () => {
     "Explore", "ContentPlayer", "ProgramsHub", "ProgramsElite", "ProgramDetail", "ProgramDay",
     "CycleSettings", "PartnerSettings", "Upgrade",
     "Events", "Deals", "PartnerSync", "ProgramsHubClassic",
+    "SkinHair",
   ])("uses the clean ground for %s", page => {
     const { container } = render(<MemoryRouter><Layout currentPageName={page}><p>Today</p></Layout></MemoryRouter>);
     expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });

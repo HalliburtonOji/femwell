@@ -42,7 +42,7 @@ import MonthRibbon from "@/components/planner/cycle/MonthRibbon";
 // Universal logger — replaces the demo's inline FAB + Quick Add. The FAB
 // is now mounted at the app root, so the demo just calls openLogger() from
 // every "+ Add" affordance instead of rendering its own.
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 import { base44 } from "@/api/base44Client";
 import { plannerItemToBlock, plannerItemToPlanRow, plannerBlockPatch } from "./plannerItems";
 import PlannerSourceLink from "./PlannerSourceLink";

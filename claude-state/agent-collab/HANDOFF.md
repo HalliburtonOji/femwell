@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC43 Calendar and Logger | Lazy tool mounting, calendar event and Logger state, owner checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Growth | GrowthLive intention and Day Off | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Skin | SkinHairLegacy routine and tracker | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 return | LifestylePlanSheet, Almanac and calendar returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
 | Codex | LC43 Today | Today Clipboard action forms, owner proofs and responsive return | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
 | Codex | LC41 Today and Community | Today sharing, Community gate, Echo receipts and presentation | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
 | Codex | LC41 settings | Settings, profileData, device reminders, notification response minimisation | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |

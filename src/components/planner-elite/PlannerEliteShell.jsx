@@ -17,7 +17,7 @@ import { memo, useState, useMemo, useEffect, useRef, useCallback, useSyncExterna
 import * as Dialog from "@radix-ui/react-dialog";
 import SearchResultTarget from "@/components/SearchResultTarget";
 import { differenceInCalendarDays, parseISO } from "date-fns";
-import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
+import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/loggerState";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { changePlannerRow, createPlannerRow, readPlannerDay, plannerCycle } from "./plannerDay";
 import { readTools, saveTool } from "./plannerTools";

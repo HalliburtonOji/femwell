@@ -2,7 +2,8 @@ import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import UnifiedTabLogger from "./UnifiedTabLogger";
-import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./UniversalLogger";
+import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./loggerState";
+import { openLogger as legacyOpen } from "./UniversalLogger";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), create: vi.fn(), filter: vi.fn(), meal: vi.fn(), symptom: vi.fn(), drink: vi.fn(),
@@ -34,6 +35,7 @@ const context = { date: day, time: "14:00", scope: "today-calendar" };
 const open = (type, ctx = context) => act(() => openLogger(type, ctx));
 const click = name => fireEvent.click(screen.getByRole("button", { name }));
 const fillName = () => fireEvent.change(screen.getByLabelText("Event name"), { target: { value: "Meet Jo" } });
+let view;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -46,12 +48,38 @@ beforeEach(() => {
   for (const create of [api.create, api.meal, api.symptom, api.drink]) {
     create.mockImplementation(async row => ({ id: "new-row", ...row }));
   }
-  render(<UnifiedTabLogger />);
+  view = render(<UnifiedTabLogger />);
 });
 
 afterEach(() => {
   act(() => closeLogger());
   vi.restoreAllMocks();
+});
+
+it("retains the latest request before the logger mounts and shares legacy callers", () => {
+  view.unmount();
+  api.me.mockClear();
+  const first = getLoggerState().sequence;
+  legacyOpen("symptom", context);
+  openLogger("event", { ...context, time: "16:30" });
+  expect(getLoggerState().sequence).toBe(first + 2);
+  expect(api.me).not.toHaveBeenCalled();
+  render(<UnifiedTabLogger />);
+  expect(screen.getByRole("dialog", { name: "Event" })).toBeVisible();
+  expect(screen.getByLabelText("Start time")).toHaveValue("16:30");
+  expect(screen.getByLabelText("Event name")).toHaveFocus();
+  click("Cancel");
+  expect(getLoggerState().open).toBe(false);
+  expect(api.create).not.toHaveBeenCalled();
+});
+
+it("respects an early cancellation before the logger mounts", () => {
+  view.unmount();
+  openLogger("event", context);
+  closeLogger();
+  render(<UnifiedTabLogger />);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(getLoggerState().ctx).toBeNull();
 });
 
 it.each([["event", "Event name"], ["meal", "What did you eat? Describe naturally…"], ["symptom", "Cramps"]])(

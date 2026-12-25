@@ -14,15 +14,15 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  Baby, Stethoscope, Calendar, Activity, Moon as MoonIcon,
+  Baby, Stethoscope, Activity, Moon as MoonIcon,
   Heart, Droplets, Plus, Check, ChevronRight, ListChecks,
-  Thermometer, Sun, Sparkles, Clock, Coffee, Flame, Snowflake,
-  Bone, HeartPulse, Award, Pill, BookOpen, MessageCircle,
+  Thermometer, Sparkles, Clock, Coffee, Flame,
+  Bone, HeartPulse, Pill, BookOpen, MessageCircle,
   TrendingUp, Smile, Frown, Meh, AlertCircle,
 } from "lucide-react";
 import Row from "./Row";
 import { C, PHASE_DEEP, card, kicker, cardTitle, cardSub } from "./tokens";
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 import { base44 } from "@/api/base44Client";
 
 // Phase B follow-up: shared nav helper for "Talk to Jess" CTAs.

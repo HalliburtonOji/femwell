@@ -32,7 +32,7 @@ import { Plus, Check, X, Droplet, Utensils, Search, Mic, Camera, ScanLine, Star,
 import { useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 import JumpToButton from "@/components/layout/JumpToButton";
 import { T, SCRIPT, SERIF, UI, PAPER_BG, Hand } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";

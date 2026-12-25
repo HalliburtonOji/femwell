@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, Plus, X, Check, Trash2, Footprints, Pill, CalendarClock, ListChecks, Stethoscope, CalendarDays, Utensils } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 import { phaseForDay } from "@/hooks/useCycleDay";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
 import { plannerBlockPatch, plannerItemToBlock } from "@/components/planner-v2/plannerItems";

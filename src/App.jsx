@@ -5,7 +5,7 @@ import { queryClientInstance } from '@/lib/query-client'
 import { pagesConfig } from './pages.config'
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 // Sprint 10 — public partner-view route, mounted OUTSIDE the auth gate.
-import { useEffect, useLayoutEffect, useRef, useState, memo, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, memo, lazy, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
@@ -15,8 +15,9 @@ import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
-import UnifiedTabLogger from './components/UnifiedTabLogger';
-import CalendarOverlay from './components/calendar/CalendarOverlay';
+import { getLoggerState, subscribeLoggerState, closeLogger } from './components/loggerState';
+const UnifiedTabLogger = lazy(() => import('./components/UnifiedTabLogger'));
+const CalendarOverlay = lazy(() => import('./components/calendar/CalendarOverlay'));
 import MorningBriefSheet from './components/planner/MorningBriefSheet';
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
 import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
@@ -375,6 +376,42 @@ const AuthenticatedApp = () => {
 };
 
 
+function AppTools() {
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated ? user?.id : null;
+  return <ToolSession key={owner || "guest"} />;
+}
+
+function ToolSession() {
+  const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
+  const [loggerLoaded, setLoggerLoaded] = useState(false);
+  const [calendarRequest, setCalendarRequest] = useState(null);
+  useLayoutEffect(() => {
+    if (request.open) setLoggerLoaded(true);
+  }, [request.open]);
+  useLayoutEffect(() => {
+    const openCalendar = event => setCalendarRequest({
+      logToday: event.detail?.logToday === true,
+      opener: document.activeElement,
+    });
+    window.addEventListener("fw_open_calendar", openCalendar);
+    return () => {
+      window.removeEventListener("fw_open_calendar", openCalendar);
+      if (getLoggerState().open) closeLogger();
+    };
+  }, []);
+  return (
+    <>
+      {(loggerLoaded || request.open) && <Suspense fallback={<PageLoader message="Opening log…" />}>
+        <UnifiedTabLogger />
+      </Suspense>}
+      {calendarRequest && <Suspense fallback={<PageLoader message="Opening calendar…" />}>
+        <CalendarOverlay launch={calendarRequest} />
+      </Suspense>}
+    </>
+  );
+}
+
 function App() {
   // The offline banner follows connectivity even before authentication.
   const [online, setOnline] = useState(() => typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -429,10 +466,7 @@ function App() {
         {/* Universal Logger — the proven programmatic writer for all 50+ openLogger()
             call-sites. Its "+" FAB is now retired (SHOW_LEGACY_FAB=false); the persistent
             top-bar calendar icon (Layout) is the single logging entry. */}
-        <UnifiedTabLogger />
-        {/* GO-LIVE 2026-07: the universal calendar + rebuilt logger. Mounted once at
-            root; opened by the top-bar calendar icon ("fw_open_calendar"). Real writes. */}
-        <CalendarOverlay />
+        <AppTools />
       </QueryClientProvider>
     </AuthProvider>
   );
