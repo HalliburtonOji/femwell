@@ -16,12 +16,16 @@ import {
   ChevronLeft, Send, MoreHorizontal, Flag, Ban, LogOut, ShieldCheck,
   Sparkles, Lock, MessageCircle, Check,
 } from "lucide-react";
-import { T, UI, Hand, PAPER_BG } from "@/components/journal/Editorial";
+import { T as editorial, UI, Hand } from "@/components/journal/Editorial";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import { withTimeout } from "@/utils/safeEntity";
+import { checkCommunityOwner } from "./communityRooms";
 import PresenceBloom from "@/components/brand/PresenceBloom";
 import { communityHash } from "./communityAnon";
 import { dmApi } from "./dm";
 
-const OXBLOOD = "#7A1A12";
+const T = { ...editorial, paper: C.ground, paperHi: C.surface, paperDeep: C.hair, muted: C.slate, ink: C.ink };
+const OXBLOOD = "#51444e";
 const ONBOARD_KEY = "fw_dm_onboarded_v1";
 
 // ── time helpers ─────────────────────────────────────────────────────────────
@@ -152,25 +156,59 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showHow, setShowHow] = useState(false);
   const endRef = useRef(null);
+  const request = useRef(0);
+  const [failed, setFailed] = useState(false);
+  const menuButton = useRef(null);
+  const menu = useRef(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const options = [...menu.current.querySelectorAll("button")];
+    options[0]?.focus();
+    const key = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = options.indexOf(document.activeElement) + (event.key === "ArrowUp" ? -1 : 1);
+        options[(next + options.length) % options.length]?.focus();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [menuOpen]);
 
   const load = useCallback(async () => {
+    const current = ++request.current;
     try {
-      const r = await dmApi.messages(user, conv.id);
-      if (r?.messages) setMessages(r.messages);
-      if (r?.conversation?.status) setStatus(r.conversation.status);
-    } catch { setMessages((m) => m || []); }
+      const r = await withTimeout(dmApi.messages(user, conv.id), 8000, "Conversation");
+      await checkCommunityOwner(user?.id);
+      if (current !== request.current) return;
+      if (!r?.ok || !Array.isArray(r.messages) || r.conversation?.id !== conv.id) throw new Error("Unavailable");
+      setMessages(r.messages);
+      setStatus(r.conversation.status);
+      setFailed(false);
+    } catch {
+      if (current === request.current) {
+        setMessages(null);
+        setFailed(true);
+      }
+    }
   }, [user, conv.id]);
 
-  useEffect(() => { load(); }, [load]);
-  // light polling while the thread is open (no realtime infra) — 12s, paused off-thread
   useEffect(() => {
-    const t = setInterval(load, 12000);
-    return () => clearInterval(t);
+    load();
+    const timer = setInterval(() => { if (!document.hidden) load(); }, 12000);
+    return () => { clearInterval(timer); request.current++; };
   }, [load]);
-  useEffect(() => { try { endRef.current?.scrollIntoView({ behavior: "smooth" }); } catch { /* ignore */ } }, [messages]);
+  const lastMessage = messages?.at(-1)?.id;
+  useEffect(() => {
+    if (lastMessage) endRef.current?.scrollIntoView?.({ behavior: "auto", block: "nearest" });
+  }, [lastMessage]);
 
-  const canSend = status === "active";
-  const isPendingRequestToMe = status === "pending" && conv.i_am_recipient;
+  const canSend = status === "active" && !!messages && !failed;
+  const isPendingRequestToMe = !!messages && status === "pending" && conv.i_am_recipient;
   const isPendingFromMe = status === "pending" && conv.is_initiator;
 
   const send = async () => {
@@ -178,33 +216,45 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
     if (!body || sending) return;
     setSending(true); setHeld(null);
     try {
-      const r = await dmApi.send(user, conv.id, body);
+      const r = await withTimeout(dmApi.send(user, conv.id, body), 12000, "Message");
+      await checkCommunityOwner(user?.id);
       if (r?.intercept) { onCrisis?.(); setDraft(""); setSending(false); return; }
-      if (r?.delivered && r?.message) {
+      if (r?.ok && r.delivered && r.message?.id) {
+        request.current++;
         setMessages((prev) => [...(prev || []), r.message]);
         setDraft("");
         onConvChanged?.();
       } else if (r?.held) {
         setHeld(r.message || "That message wasn't sent.");
-      }
+      } else { setHeld("We couldn’t confirm delivery. Check the conversation before trying again."); }
     } catch { setHeld("Couldn't send just now — try again in a moment."); }
     finally { setSending(false); }
   };
 
   const respond = async (accept) => {
     setSending(true);
-    try { await dmApi.respond(user, conv.id, accept); setStatus(accept ? "active" : "declined"); onConvChanged?.(); if (!accept) onBack(); }
-    catch { /* ignore */ } finally { setSending(false); }
+    try {
+      const result = await withTimeout(dmApi.respond(user, conv.id, accept), 8000, "Request");
+      if (!result?.ok || result.status !== (accept ? "active" : "declined")) throw new Error("Request unconfirmed");
+      await checkCommunityOwner(user?.id);
+      onConvChanged?.();
+      if (accept) await load();
+      else onBack();
+    } catch { setHeld("Couldn’t confirm your choice. Try again."); }
+    finally { setSending(false); }
   };
   const endThread = async (kind) => {
     setMenuOpen(false); setSending(true);
     try {
-      if (kind === "block") await dmApi.block(user, conv.id);
-      else if (kind === "leave") await dmApi.leave(user, conv.id);
-      else if (kind === "report") { await dmApi.report(user, conv.id); }
-      if (kind !== "report") { onConvChanged?.(); onBack(); return; }
+      const result = await withTimeout(dmApi[kind](user, conv.id), 8000, "Conversation");
+      if (!result?.ok) throw new Error("Unconfirmed");
+      await checkCommunityOwner(user?.id);
+      if (kind !== "report") {
+        onBack();
+        return;
+      }
       setHeld("Thank you — this has been sent to us to review. You can also block or leave from this menu.");
-    } catch { /* ignore */ } finally { setSending(false); }
+    } catch { setHeld("Couldn’t confirm this change. Try again."); } finally { setSending(false); }
   };
 
   // group messages by day
@@ -219,7 +269,8 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
   }, [messages]);
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", ...PAPER_BG }}>
+    <div className="fw-clean fw-conversations" style={{ minHeight: "100vh", display: "flex", flexDirection: "column", ...CLEAN_BG }}>
+      <style>{CLEAN_CSS}{".fw-conversations button{min-height:44px;min-width:44px}.fw-conversations{overflow-wrap:anywhere}"}</style>
       {/* header */}
       <div style={{ position: "sticky", top: 0, zIndex: 5, display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", background: T.paperHi, borderBottom: `1px solid ${T.paperDeep}` }}>
         <button onClick={onBack} aria-label="Back" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.ink, display: "inline-flex", padding: 3 }}><ChevronLeft size={22} /></button>
@@ -229,18 +280,18 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
           <div style={{ fontFamily: UI, fontSize: 11, color: T.muted }}>anonymous · you're both veiled</div>
         </div>
         <div style={{ position: "relative" }}>
-          <button onClick={() => setMenuOpen((o) => !o)} aria-label="More" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, display: "inline-flex", padding: 5 }}><MoreHorizontal size={20} /></button>
+          <button ref={menuButton} aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => setMenuOpen((o) => !o)} aria-label="More" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, display: "inline-flex", padding: 5 }}><MoreHorizontal size={20} /></button>
           {menuOpen && (
             <>
               <div onClick={() => setMenuOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
-              <div role="menu" style={{ position: "absolute", top: "100%", right: 0, zIndex: 41, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 11, boxShadow: "0 6px 22px rgba(58,44,26,0.18)", padding: 5, minWidth: 190 }}>
+              <div ref={menu} role="menu" aria-label="Conversation actions" style={{ position: "absolute", top: "100%", right: 0, zIndex: 41, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 11, boxShadow: "0 6px 22px rgba(58,44,26,0.18)", padding: 5, minWidth: 190 }}>
                 {[
                   { Icon: ShieldCheck, label: "How this works", on: () => { setMenuOpen(false); setShowHow(true); }, col: T.ink },
                   { Icon: Flag, label: "Report this chat", on: () => endThread("report"), col: T.ink },
                   { Icon: LogOut, label: "Leave quietly", on: () => endThread("leave"), col: T.ink },
                   { Icon: Ban, label: "Block", on: () => endThread("block"), col: T.crimson },
                 ].map((it, i) => (
-                  <button key={i} onClick={it.on} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: it.col, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 10px", borderRadius: 7, textAlign: "left" }}>
+                  <button key={i} role="menuitem" disabled={sending} onClick={it.on} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: it.col, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 10px", borderRadius: 7, textAlign: "left" }}>
                     <it.Icon size={15} color={it.col === T.crimson ? T.crimson : T.muted} /> {it.label}
                   </button>
                 ))}
@@ -269,7 +320,8 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
           </div>
         )}
 
-        {messages === null && <Hand size={15} color={T.muted}>Opening your conversation…</Hand>}
+        {failed && <p role="alert">Couldn’t open this conversation. <button onClick={load}>Try again</button></p>}
+        {!failed && messages === null && <Hand size={15} color={T.muted}>Opening your conversation…</Hand>}
 
         {grouped.map((g) => g.divider !== undefined ? (
           <div key={g.key} style={{ textAlign: "center", margin: "12px 0 10px" }}>
@@ -305,15 +357,15 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
       </div>
 
       {/* footer — accept/decline for a request, else compose (or a closed notice) */}
-      <div style={{ position: "sticky", bottom: 0, background: T.paperHi, borderTop: `1px solid ${T.paperDeep}`, padding: "10px 14px calc(12px + env(safe-area-inset-bottom))" }}>
+      <div style={{ position: "sticky", bottom: "calc(88px + env(safe-area-inset-bottom))", background: T.paperHi, borderTop: `1px solid ${T.paperDeep}`, padding: "10px 14px calc(12px + env(safe-area-inset-bottom))" }}>
         {held && (
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${T.crimson}0E`, border: `1px solid ${T.crimson}44`, borderRadius: 10, padding: "9px 11px", marginBottom: 9 }}>
+          <div role="status" style={{ display: "flex", gap: 8, alignItems: "flex-start", background: `${T.crimson}0E`, border: `1px solid ${T.crimson}44`, borderRadius: 10, padding: "9px 11px", marginBottom: 9 }}>
             <ShieldCheck size={15} color={T.crimson} style={{ flexShrink: 0, marginTop: 1 }} />
             <span style={{ fontFamily: UI, fontSize: 12.5, color: T.inkSoft, lineHeight: 1.4 }}>{held}</span>
           </div>
         )}
 
-        {isPendingRequestToMe ? (
+        {failed || messages === null ? null : isPendingRequestToMe ? (
           <div>
             <Hand size={14} color={T.inkSoft}>She's asked to chat with you. Only say yes if you'd like to.</Hand>
             <div style={{ display: "flex", gap: 9, marginTop: 10 }}>
@@ -328,7 +380,7 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
           </div>
         ) : canSend ? (
           <div style={{ display: "flex", gap: 9, alignItems: "flex-end" }}>
-            <textarea value={draft} onChange={(e) => { setDraft(e.target.value); if (held) setHeld(null); }} placeholder="Write a message…" rows={1}
+            <textarea disabled={sending} aria-label="Message" value={draft} onChange={(e) => { setDraft(e.target.value); if (held) setHeld(null); }} placeholder="Write a message…" rows={1}
               style={{ flex: 1, resize: "none", minHeight: 44, maxHeight: 120, fontFamily: UI, fontSize: 16, lineHeight: 1.4, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 22, padding: "11px 15px", outline: "none", boxSizing: "border-box" }} />
             <button disabled={sending || !draft.trim()} onClick={send} aria-label="Send" style={{ flexShrink: 0, width: 44, height: 44, borderRadius: 999, border: "none", background: draft.trim() ? OXBLOOD : T.paperDeep, color: "#fff", cursor: draft.trim() ? "pointer" : "default", display: "grid", placeItems: "center" }}><Send size={18} /></button>
           </div>
@@ -346,6 +398,8 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
 export default function DMView({ user, onBack, onCrisis, initialConversationId }) {
   const [myHash, setMyHash] = useState(null);
   const [convs, setConvs] = useState([]);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
   const [busy, setBusy] = useState(true);
   const [open, setOpen] = useState(null);   // the open conversation, or null (list)
   const [autoOpened, setAutoOpened] = useState(false);
@@ -353,11 +407,25 @@ export default function DMView({ user, onBack, onCrisis, initialConversationId }
   useEffect(() => { let a = true; communityHash(user?.id).then((h) => { if (a) setMyHash(h); }).catch(() => {}); return () => { a = false; }; }, [user?.id]);
 
   const reload = useCallback(async () => {
+    const current = ++request.current;
     setBusy(true);
-    try { const r = await dmApi.conversations(user); setConvs(Array.isArray(r?.conversations) ? r.conversations : []); }
-    catch { setConvs([]); } finally { setBusy(false); }
+    try {
+      const r = await withTimeout(dmApi.conversations(user), 8000, "Messages");
+      await checkCommunityOwner(user?.id);
+      if (current !== request.current) return;
+      if (!r?.ok || !Array.isArray(r.conversations)) throw new Error("Unavailable");
+      setConvs(r.conversations.filter(item => item?.id));
+      setFailed(false);
+    } catch {
+      if (current === request.current) {
+        setConvs([]);
+        setFailed(true);
+      }
+    } finally {
+      if (current === request.current) setBusy(false);
+    }
   }, [user]);
-  useEffect(() => { reload(); }, [reload]);
+  useEffect(() => { reload(); return () => { request.current++; }; }, [reload]);
   // deep-open a specific thread once (e.g. the "message your mentor" button passes its conversation_id)
   useEffect(() => {
     if (autoOpened || open || !initialConversationId || !convs.length) return;
@@ -368,18 +436,20 @@ export default function DMView({ user, onBack, onCrisis, initialConversationId }
   if (open) {
     // refresh the open conversation's shape from the list if it changed
     const live = convs.find((c) => c.id === open.id) || open;
-    return <Thread user={user} myHash={myHash} conv={live} onCrisis={onCrisis}
+    return <Thread key={live.id} user={user} myHash={myHash} conv={live} onCrisis={onCrisis}
       onBack={() => { setOpen(null); reload(); }} onConvChanged={reload} />;
   }
 
   return (
-    <div style={{ minHeight: "100vh", ...PAPER_BG }}>
-      <div style={{ maxWidth: 460, margin: "0 auto", padding: "22px 18px 60px" }}>
+    <div className="fw-clean fw-conversations" style={{ minHeight: "100vh", ...CLEAN_BG }}>
+      <style>{CLEAN_CSS}{".fw-conversations button{min-height:44px;min-width:44px}"}</style>
+      <div style={{ maxWidth: 460, margin: "0 auto", padding: "22px 18px 100px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
           <button onClick={onBack} style={{ ...ghostBtn }}><ChevronLeft size={15} /> Community</button>
           <h1 style={{ margin: 0, fontFamily: "'Fraunces', serif", fontSize: 26, fontWeight: 600, color: OXBLOOD, letterSpacing: -0.3 }}>Messages</h1>
         </div>
-        <ConversationsList convs={convs} busy={busy} onOpen={(c) => { setOpen(c); }} />
+        {failed ? <p role="alert">Couldn’t load your conversations. <button onClick={reload}>Try again</button></p>
+          : <ConversationsList convs={convs} busy={busy} onOpen={setOpen} />}
       </div>
     </div>
   );
