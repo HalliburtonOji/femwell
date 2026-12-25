@@ -63,6 +63,33 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
+// A receipt confirms only the existing moderation field on the requested row.
+// Never return a whole entity, counts or identities to the reporting client.
+async function confirmReport(entity: any, id: string, patch: Record<string, unknown>): Promise<Response> {
+  const failure = (status: number) => Response.json({
+    ok: false, error: status === 500 ? 'Report write failed' : 'Report unconfirmed',
+  }, { status });
+  try {
+    const updated = await withTimeout(entity.update(id, patch), 6000, 'report-update');
+    if (!updated || updated.error || updated.ok === false || updated.success === false ||
+        (updated.id != null && updated.id !== id)) return failure(500);
+  } catch {
+    return failure(500);
+  }
+  try {
+    const row = await withTimeout(entity.get(id), 3000, 'report-confirm');
+    if (!row || row.id !== id || Object.entries(patch).some(([field, value]) => row[field] !== value)) {
+      return failure(503);
+    }
+    return Response.json({
+      ok: true, reported: true, confirmed: true, target_id: id,
+      ...(typeof patch.hidden === 'boolean' ? { hidden: patch.hidden } : {}),
+    });
+  } catch {
+    return failure(503);
+  }
+}
+
 // ── DM moderation (1:1 / Community, 2026-07-13) — the OpenAI moderation layer used BY dm.send,
 // INLINE and BEFORE a message is ever delivered (unlike screenContent which runs post-publish for
 // rooms). Same omni-moderation model + the health allowlist so legitimate reproductive-health talk
@@ -261,6 +288,9 @@ Deno.serve(async (req) => {
   const action = String(p.action || 'post');
   const { user_id, author_hash } = p;
   if (user_id && me.role !== 'admin' && me.id !== user_id) return Response.json({ error: 'Forbidden' }, { status: 403 });
+  if ((action === 'report' || action.endsWith('.report')) && user_id !== me.id) {
+    return Response.json({ ok: false, error: 'Account mismatch' }, { status: 403 });
+  }
 
   // ── IDENTITY GATE (P0) — dm.* and game.* are identity-bearing (they read/act as "me"), so the
   // presented author_hash MUST be cryptographically proven to belong to the authenticated caller.
@@ -458,9 +488,8 @@ Deno.serve(async (req) => {
     if (action === 'dm.report') {
       const conversation_id = String(p.conversation_id || '');
       const c = await withTimeout(Conv.get(conversation_id), 3000, 'dm-get').catch(() => null);
-      if (!c || !isParticipant(c)) return Response.json({ error: 'not found' }, { status: 404 });
-      await withTimeout(Conv.update(conversation_id, { reported: true }), 6000, 'dm-report').catch(() => {});
-      return Response.json({ ok: true }, { status: 200 });
+      if (!c || c.id !== conversation_id || !isParticipant(c)) return Response.json({ error: 'not found' }, { status: 404 });
+      return confirmReport(Conv, conversation_id, { reported: true });
     }
 
     return Response.json({ error: 'unknown dm action' }, { status: 400 });
@@ -562,9 +591,8 @@ Deno.serve(async (req) => {
     if (action === 'mentor.report') {
       const id = String(p.pair_id || '');
       const m = await withTimeout(MP.get(id), 3000, 'mp-getr').catch(() => null);
-      if (!m || (m.mentor_hash !== ah && m.mentee_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
-      await withTimeout(MP.update(id, { reported: true }), 6000, 'mp-report').catch(() => {});
-      return Response.json({ ok: true, reported: true }, { status: 200 });
+      if (!m || m.id !== id || (m.mentor_hash !== ah && m.mentee_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
+      return confirmReport(MP, id, { reported: true });
     }
 
     return Response.json({ error: 'unknown mentor action' }, { status: 400 });
@@ -635,11 +663,10 @@ Deno.serve(async (req) => {
     if (action === 'club.report') {
       const id = String(p.club_id || '');
       const c = await withTimeout(Club.get(id), 3000, 'club-get').catch(() => null);
-      if (!c) return Response.json({ error: 'not found' }, { status: 404 });
+      if (!c || c.id !== id) return Response.json({ error: 'not found' }, { status: 404 });
       const report_count = (c.report_count || 0) + 1;
       const hidden = !!c.hidden || report_count >= AUTOHIDE_THRESHOLD;
-      await withTimeout(Club.update(id, { report_count, hidden, ...(hidden && !c.hidden ? { removed_reason: 'reported' } : {}) }), 6000, 'club-report').catch(() => {});
-      return Response.json({ ok: true, hidden }, { status: 200 });
+      return confirmReport(Club, id, { report_count, hidden, ...(hidden && !c.hidden ? { removed_reason: "reported" } : {}) });
     }
 
     // — club.remove: the OWNER (identity-verified) or an ADMIN removes the Club. —
@@ -881,10 +908,10 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'game.report') {
-      const m = await withTimeout(GM.get(String(p.match_id || '')), 3000, 'gm-get').catch(() => null);
-      if (!m || (m.a_hash !== ah && m.b_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
-      await withTimeout(GM.update(m.id, { reported: true }), 6000, 'gm-rp').catch(() => {});
-      return Response.json({ ok: true }, { status: 200 });
+      const id = String(p.match_id || '');
+      const m = await withTimeout(GM.get(id), 3000, 'gm-get').catch(() => null);
+      if (!m || m.id !== id || (m.a_hash !== ah && m.b_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
+      return confirmReport(GM, id, { reported: true });
     }
 
     // game.chat — the in-game chat routes through the DM pipeline (NOT a separate game chat). A
@@ -970,13 +997,12 @@ Deno.serve(async (req) => {
 
     if (action === 'note.report') {
       const row_id = String(p.row_id || '');
-      if (!row_id) return Response.json({ error: 'row_id required' }, { status: 400 });
+      if (!row_id || !['pod', 'buddy'].includes(p.note_kind)) return Response.json({ error: 'row_id required' }, { status: 400 });
       const row = await withTimeout(Ent.get(row_id), 3000, 'note-get').catch(() => null);
-      if (!row) return Response.json({ error: 'not found' }, { status: 404 });
+      if (!row || row.id !== row_id) return Response.json({ error: 'not found' }, { status: 404 });
       const report_count = (row.report_count || 0) + 1;
-      const hidden = report_count >= AUTOHIDE_THRESHOLD;
-      await withTimeout(Ent.update(row_id, { report_count, hidden }), 6000, 'note-report').catch(() => {});
-      return Response.json({ ok: true, hidden }, { status: 200 });
+      const hidden = !!row.hidden || report_count >= AUTOHIDE_THRESHOLD;
+      return confirmReport(Ent, row_id, { report_count, hidden });
     }
 
     // note.create
@@ -1042,17 +1068,15 @@ Deno.serve(async (req) => {
   // ── report: +1 report_count, auto-hide past threshold ─────────────────────────────────
   if (action === 'report') {
     const { target_type, target_id } = p;
-    if (!target_id) return Response.json({ error: 'target_id required' }, { status: 400 });
+    if (typeof target_id !== 'string' || !target_id.trim() || !['post', 'comment'].includes(target_type)) return Response.json({ error: 'Invalid target' }, { status: 400 });
     const entity = target_type === 'comment' ? sb.entities.Comment : sb.entities.CommunityPost;
     const row = await withTimeout(entity.get(target_id), 2500, 'get').catch(() => null);
-    if (!row) return Response.json({ error: 'Not found' }, { status: 404 });
+    if (!row || row.id !== target_id) return Response.json({ error: 'Not found' }, { status: 404 });
     const report_count = (row.report_count || 0) + 1;
-    const hidden = report_count >= AUTOHIDE_THRESHOLD;
+    const hidden = !!row.hidden || report_count >= AUTOHIDE_THRESHOLD;
     const patch: any = { report_count, hidden };
     if (target_type === 'comment' && hidden) patch.status = 'removed';
-    const ok = await withTimeout(entity.update(target_id, patch), 6000, 'update').catch((e: any) => { console.error('reportCommunity update failed:', e?.message || e); return null; });
-    if (!ok) return Response.json({ error: 'Write failed' }, { status: 500 });
-    return Response.json({ ok: true, hidden });
+    return confirmReport(entity, target_id, patch);
   }
 
   // ── comment: flat anonymous comment on an open post ───────────────────────────────────
