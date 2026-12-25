@@ -1,8 +1,13 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS } from "@/components/brand/cleanTokens";
+import { UI } from "@/components/journal/Editorial";
+import { loadExploreBookmarks, saveExploreBookmark } from "@/components/explore/exploreBookmarks";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { Search, SlidersHorizontal, X, Lock } from "lucide-react";
-import { PageLoader } from "../components/common/LoadingSpinner";
 import { differenceInDays, parseISO } from "date-fns";
 import { createPageUrl } from "@/utils";
 import FilterDrawer from "../components/explore/FilterDrawer";
@@ -248,455 +253,415 @@ function getCurrentPhase(lastPeriodDate, cycleLength = 28, periodLength = 5) {
   if (!lastPeriodDate) return null;
   const today = new Date();
   const last = parseISO(lastPeriodDate);
-  const dayOfCycle = (differenceInDays(today, last) % cycleLength) + 1;
+  const days = differenceInDays(today, last);
+  if (!Number.isFinite(days) || days < 0 || cycleLength <= 0) return null;
+  const dayOfCycle = (days % cycleLength) + 1;
   if (dayOfCycle <= periodLength) return "menstrual";
   if (dayOfCycle <= Math.round(cycleLength * 0.4)) return "follicular";
   if (dayOfCycle <= Math.round(cycleLength * 0.55)) return "ovulatory";
   return "luteal";
 }
 
-const PHASE_META = {
-  menstrual:  { label: "Menstrual",  accent: "#C4849A", subtle: "#F5ECF0" },
-  follicular: { label: "Follicular", accent: "#7A9E8E", subtle: "#EBF2EF" },
-  ovulatory:  { label: "Ovulatory",  accent: "#B89E6A", subtle: "#F5F0E6" },
-  luteal:     { label: "Luteal",     accent: "#8A7E88", subtle: "#F0EBF0" },
-};
+const PHASE_META = { menstrual: "Menstrual", follicular: "Follicular", ovulatory: "Ovulatory", luteal: "Luteal" };
+
+const DEFAULT_FILTERS = { showFreeOnly: false, level: "all", durationBucket: "all" };
+const TYPE_ALIASES = { WORKOUT: "FITNESS" };
+
+function sessionType(item) {
+  return TYPE_ALIASES[item.content_type] || item.content_type;
+}
+
+function matchesFilters(item, filters) {
+  if (filters.showFreeOnly && (item.access_tier || "free") !== "free") return false;
+  if (filters.level !== "all" && item.level?.toLowerCase() !== filters.level.toLowerCase()) return false;
+  if (filters.durationBucket === "all") return true;
+  const duration = item.duration_minutes;
+  if (!(duration > 0)) return false;
+  if (filters.durationBucket === "short") return duration <= 10;
+  if (filters.durationBucket === "medium") return duration >= 10 && duration <= 30;
+  return duration >= 30;
+}
+
+function SessionRail({ title, items, isLocked }) {
+  if (!items.length) return null;
+  return (
+    <section>
+      <h2>{title}</h2>
+      <div className="explore-row">
+        {items.map(item => {
+          const locked = isLocked(item);
+          const content = (
+            <>
+              <span className="flex items-center gap-1 text-xs" style={{ color: C.slate }}>
+                {locked && <Lock size={14} aria-label="Locked" />}
+                {TYPE_TABS.find(tab => tab.id === sessionType(item))?.label || item.content_type}
+                {item.duration_minutes > 0 && " · " + item.duration_minutes + " min"}
+              </span>
+              <strong className="block mt-2 text-sm leading-snug">{item.title}</strong>
+            </>
+          );
+          const key = title + ":" + item.id;
+          if (locked) return <div key={key} className="explore-preview">{content}</div>;
+          const query = item.content_key ? { key: item.content_key } : { id: item.id };
+          return (
+            <Link key={key} className="explore-preview" data-explore-result={key}
+              to={createPageUrl("ContentPlayer") + "?" + new URLSearchParams(query)}>
+              {content}
+            </Link>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 export default function Explore() {
-  const urlParams = new URLSearchParams(window.location.search);
-  const typeFromUrl = urlParams.get("type");
-  const [user, setUser] = useState(null);
-  const [userPlan, setUserPlan] = useState("free");
-  const [content, setContent] = useState([]);
-  const [bookmarkIds, setBookmarkIds] = useState(new Set());
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-  const [activeCollection, setActiveCollection] = useState(null);
-  const [activeType, setActiveType] = useState(typeFromUrl || "All");
+  const { user, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const owner = isAuthenticated && user?.id;
+  if (!owner) return <p role="status">Sign in to explore sessions.</p>;
+  return <ExploreLibrary key={owner + location.search} owner={owner} />;
+}
+
+function ExploreLibrary({ owner }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const saved = location.state?.exploreReturn;
+  const restored = useRef(saved?.owner === owner ? saved : null);
+  const returning = restored.current;
+  const params = new URLSearchParams(location.search);
+  const requestedType = params.get("type");
+  const requestedVideo = requestedType === "Saved" && params.get("video");
+  const initialType = TYPE_ALIASES[requestedType] || requestedType;
+  const validType = TYPE_TABS.some(tab => tab.id === initialType) || AUDIO_TYPES.includes(initialType);
+  const [search, setSearch] = useState(returning?.search ?? "");
+  const [activeCollection, setActiveCollection] = useState(returning?.collection ?? null);
+  const [activeType, setActiveType] = useState(returning?.type ?? (validType ? initialType : "All"));
+  const [filters, setFilters] = useState(returning?.filters ?? DEFAULT_FILTERS);
   const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState({ showFreeOnly: false, level: "all", durationBucket: "all" });
+  const [content, setContent] = useState([]);
+  const [userPlan, setUserPlan] = useState("free");
   const [userProfile, setUserProfile] = useState(null);
-  const [newThisWeek, setNewThisWeek] = useState([]);
-  const [recommendations, setRecommendations] = useState([]);
+  const [bookmarkIds, setBookmarkIds] = useState(new Set());
+  const [pending, setPending] = useState(new Set());
+  const [saveError, setSaveError] = useState("");
+  const [failures, setFailures] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const filterButton = useRef(null);
+  const returnToFilters = useRef(false);
+  const searchInput = useRef(null);
+  const root = useRef(null);
+  const retryButton = useRef(null);
+  const videoTarget = useRef(requestedVideo);
+  const inFlight = useRef(new Set());
 
   useEffect(() => {
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [ents, bookmarks, savedContent, items, profileResult, recs] = await Promise.all([
-          base44.entities.Entitlements.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.ContentBookmarks.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.SavedItems.filter({ user_id: u.id, item_type: "CONTENT" }, "-created_at", 200).catch(() => []),
-          base44.entities.ContentItems.list("-created_date", 60).catch(() => []),
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.ProgramRecommendations.filter({ user_id: u.id }, "-created_date", 4).catch(() => []),
-        ]);
-        if (ents[0]) setUserPlan(ents[0].plan || "free");
-        // MERGE: ContentBookmarks→SavedItems — dual-read so bookmarks from BOTH
-        // the legacy entity (content_id) and SavedItems (item_id) all show.
-        setBookmarkIds(new Set([
-          ...(bookmarks || []).map((b) => b.content_id),
-          ...(savedContent || []).map((s) => s.item_id),
-        ].filter(Boolean)));
-        setContent(items);
-        { const p = pickProfile(profileResult); if (p) setUserProfile(p); }   // not [0] — see utils/userProfile
-        const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        setNewThisWeek(items.filter(i => (i.created_date || i.created_at || "") >= oneWeekAgo).slice(0, 6));
-        setRecommendations(recs);
-      } catch (err) {
-        console.error("Explore page init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    document.body.classList.add("fw-clean-page");
+    return () => document.body.classList.remove("fw-clean-page");
   }, []);
 
-  const toggleBookmark = async (contentId) => {
-    if (!user) return;
-    if (bookmarkIds.has(contentId)) {
-      // Dual-delete: remove from legacy ContentBookmarks AND SavedItems.
-      const [bms, saved] = await Promise.all([
-        base44.entities.ContentBookmarks.filter({ user_id: user.id, content_id: contentId }).catch(() => []),
-        base44.entities.SavedItems.filter({ user_id: user.id, item_type: "CONTENT", item_id: contentId }).catch(() => []),
-      ]);
-      if (bms[0]) await base44.entities.ContentBookmarks.delete(bms[0].id).catch(() => {});
-      for (const s of (saved || [])) await base44.entities.SavedItems.delete(s.id).catch(() => {});
-      setBookmarkIds((s) => {
-        const n = new Set(s);
-        n.delete(contentId);
-        return n;
-      });
-    } else {
-      // MERGE: write ONLY to SavedItems (surviving entity). title is required.
-      const it = (content || []).find((c) => c.id === contentId);
-      await base44.entities.SavedItems.create({
-        user_id: user.id,
-        item_type: "CONTENT",
-        item_id: contentId,
-        title: it?.title || "Saved content",
-        preview_text: it?.summary || "",
-        meta_json: JSON.stringify({ route: createPageUrl("ContentPlayer") + "?id=" + contentId }),
-      });
-      setBookmarkIds((s) => new Set([...s, contentId]));
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      const reads = [
+        () => base44.entities.ContentItems.list("-created_date", 60),
+        () => loadExploreBookmarks(owner),
+        () => base44.entities.Entitlements.filter({ user_id: owner }),
+        () => base44.entities.UserProfile.filter({ user_id: owner }),
+      ];
+      const [library, bookmarks, plans, profiles] = await Promise.allSettled(
+        reads.map(async read => withTimeout(read())),
+      );
+      if (cancelled) return;
+      const failed = [];
+      if (Array.isArray(library.value) && library.value.every(item => item?.id)) setContent(library.value);
+      else failed.push("sessions");
+      if (bookmarks.value instanceof Set) setBookmarkIds(bookmarks.value);
+      else failed.push("saved items");
+      if (Array.isArray(plans.value) && plans.value.every(row => row?.user_id === owner)) {
+        setUserPlan(plans.value[0]?.plan || "free");
+      } else {
+        setUserPlan("free");
+        failed.push("access");
+      }
+      if (Array.isArray(profiles.value) && profiles.value.every(row => row?.user_id === owner)) {
+        setUserProfile(pickProfile(profiles.value));
+      } else {
+        setUserProfile(null);
+        failed.push("phase suggestions");
+      }
+      setFailures(failed);
+      setLoading(false);
     }
-  };
+    load();
+    return () => { cancelled = true; };
+  }, [owner, attempt]);
 
-  const isLocked = (item) => (TIER_ORDER[item.access_tier] || 0) > (TIER_ORDER[userPlan] || 0);
+  useLayoutEffect(() => {
+    if (!loading && attempt > 0) (retryButton.current || searchInput.current)?.focus({ preventScroll: true });
+  }, [attempt, loading]);
 
-  const filteredContent = content.filter((item) => {
+  function rememberResult(event) {
+    const link = event.target.closest("a");
+    const result = link?.closest("[data-explore-result]");
+    if (!result || link.target || event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    navigate(location.pathname + location.search, {
+      replace: true,
+      state: {
+        ...location.state,
+        exploreReturn: {
+          owner, search, collection: activeCollection, type: activeType, filters,
+          result: result.dataset.exploreResult,
+          scroll: window.scrollY, rail: result.closest(".explore-row")?.scrollLeft,
+          topics: root.current.querySelector('[aria-label="Topics"]').scrollLeft,
+          types: root.current.querySelector('[aria-label="Session types"]').scrollLeft,
+        },
+      },
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (loading || !videoTarget.current || restored.current || failures.includes("saved items")) return;
+    const target = Array.from(root.current.querySelectorAll("[data-explore-video]"))
+      .find(node => node.dataset.exploreVideo === videoTarget.current);
+    videoTarget.current = null;
+    const button = target?.querySelector("button");
+    if (button) {
+      button.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "center" });
+    } else {
+      setSaveError("This video isn’t in your saved items.");
+    }
+  }, [loading, failures]);
+
+  useLayoutEffect(() => {
+    if (loading || !restored.current) return;
+    videoTarget.current = null;
+    const entry = restored.current;
+    const result = Array.from(root.current.querySelectorAll("[data-explore-result]"))
+      .find(node => node.dataset.exploreResult === entry.result);
+    if (!result && failures.length) {
+      retryButton.current?.focus({ preventScroll: true });
+      return;
+    }
+    restored.current = null;
+    root.current.querySelector('[aria-label="Topics"]').scrollLeft = entry.topics || 0;
+    root.current.querySelector('[aria-label="Session types"]').scrollLeft = entry.types || 0;
+    const rail = result?.closest(".explore-row");
+    if (rail) rail.scrollLeft = entry.rail;
+    const target = result?.matches("a") ? result : result?.querySelector("a");
+    (target || searchInput.current)?.focus({ preventScroll: true });
+    if (target && entry.scroll !== window.scrollY) window.scrollTo(0, entry.scroll);
+  }, [loading, failures]);
+
+  async function toggleBookmark(item) {
+    const { id } = item;
+    if (inFlight.current.has(id) || loading || failures.includes("saved items")) return;
+    inFlight.current.add(id);
+    setPending(new Set(inFlight.current));
+    setSaveError("");
+    const save = !bookmarkIds.has(id);
+    try {
+      const confirmed = await saveExploreBookmark(owner, item, save);
+      if (confirmed !== save) throw new Error("Bookmark could not be confirmed");
+      setBookmarkIds(previous => {
+        const next = new Set(previous);
+        if (save) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    } catch {
+      setSaveError("Couldn’t confirm the change to " + item.title + ". Check saved items and try again.");
+    } finally {
+      inFlight.current.delete(id);
+      setPending(new Set(inFlight.current));
+    }
+  }
+
+  const isLocked = item => (TIER_ORDER[item.access_tier] || 0) > (TIER_ORDER[userPlan] || 0);
+  const term = search.trim().toLowerCase();
+  const advanced = filters.showFreeOnly || filters.level !== "all" || filters.durationBucket !== "all";
+  const browsing = !term && !activeCollection && activeType === "All" && !advanced;
+  function matches(item) {
     const haystack = getTextHaystack(item.title, item.tags);
-    const duration = item.duration_minutes || 0;
-
     if (activeType === "Saved" && !bookmarkIds.has(item.id)) return false;
-    if (search && !haystack.includes(search.toLowerCase())) return false;
-    if (!matchesCollection(haystack, activeCollection)) return false;
-
-    if (activeType === "Audio" && !AUDIO_TYPES.includes(item.content_type)) return false;
-    if (activeType === "Videos" && AUDIO_TYPES.includes(item.content_type)) return false;
-    if (!["All", "Saved", "Videos", "Audio"].includes(activeType) && item.content_type !== activeType) return false;
-
-    if (filters.showFreeOnly && item.access_tier !== "free") return false;
-    if (filters.level !== "all" && item.level !== filters.level) return false;
-    if (filters.durationBucket === "short" && duration > 10) return false;
-    if (filters.durationBucket === "medium" && (duration < 10 || duration > 30)) return false;
-    if (filters.durationBucket === "long" && duration < 30) return false;
-
-    return true;
-  });
-
-  const youtubeVideos = YOUTUBE_VIDEOS.filter((video) => {
-    const haystack = getTextHaystack(video.title, video.tags);
-
-    if (activeType === "Saved" && !bookmarkIds.has(getYoutubeBookmarkId(video))) return false;
-    if (search && !haystack.includes(search.toLowerCase())) return false;
-    if (!matchesCollection(haystack, activeCollection)) return false;
-    if (activeType === "Audio") return false;
-    if (!["All", "Saved", "Videos"].includes(activeType) && video.content_type !== activeType) return false;
-
-    return true;
-  });
-
-  const audioItems = filteredContent.filter((item) => AUDIO_TYPES.includes(item.content_type));
-  const libraryVideoItems = filteredContent.filter((item) => !AUDIO_TYPES.includes(item.content_type));
-  const hasAnyResults = audioItems.length > 0 || libraryVideoItems.length > 0 || youtubeVideos.length > 0;
-  const currentPhase = userProfile
-    ? getCurrentPhase(
-        userProfile.last_period_start_date,
-        userProfile.cycle_avg_length,
-        userProfile.period_length
-      )
-    : null;
-  const phaseMeta = currentPhase ? PHASE_META[currentPhase] : null;
-  const phaseContent = currentPhase
-    ? content
-        .filter(item => Array.isArray(item.cycle_phases) && item.cycle_phases.includes(currentPhase))
-        .slice(0, 8)
+    if (!haystack.includes(term) || !matchesCollection(haystack, activeCollection)) return false;
+    const type = sessionType(item);
+    if (activeType === "Audio" && !AUDIO_TYPES.includes(type)) return false;
+    if (activeType === "Videos" && AUDIO_TYPES.includes(type)) return false;
+    if (!["All", "Saved", "Videos", "Audio"].includes(activeType) && type !== activeType) return false;
+    return matchesFilters(item, filters);
+  }
+  const filteredContent = content.filter(matches);
+  const youtubeVideos = YOUTUBE_VIDEOS.map(video => ({ ...video, id: getYoutubeBookmarkId(video) })).filter(matches);
+  const audioItems = filteredContent.filter(item => AUDIO_TYPES.includes(item.content_type));
+  const libraryVideoItems = filteredContent.filter(item => !AUDIO_TYPES.includes(item.content_type));
+  const hasAnyResults = filteredContent.length > 0 || youtubeVideos.length > 0;
+  const phase = userProfile && getCurrentPhase(
+    userProfile.last_period_start_date, userProfile.cycle_avg_length, userProfile.period_length,
+  );
+  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const phaseContent = phase
+    ? content.filter(item => Array.isArray(item.cycle_phases) && item.cycle_phases.includes(phase)).slice(0, 8)
     : [];
+  const newThisWeek = content.filter(item => (item.created_date || item.created_at || "") >= weekAgo).slice(0, 6);
+  const quickItems = content.filter(item => item.duration_minutes > 0 && item.duration_minutes <= 5).slice(0, 8);
+  const bookmarkProps = item => ({
+    bookmarked: bookmarkIds.has(item.id),
+    bookmarkPending: loading || pending.has(item.id) || failures.includes("saved items"),
+    onToggleBookmark: () => toggleBookmark(item),
+  });
+
+  function clearAll() {
+    setSearch("");
+    setActiveType("All");
+    setActiveCollection(null);
+    setFilters(DEFAULT_FILTERS);
+    searchInput.current?.focus();
+  }
+  function closeFilters() {
+    returnToFilters.current = true;
+    setShowFilters(false);
+  }
+  useLayoutEffect(() => {
+    if (!showFilters && returnToFilters.current) {
+      returnToFilters.current = false;
+      filterButton.current?.focus({ preventScroll: true });
+    }
+  }, [showFilters]);
 
   return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-
-      {/* ── Sticky header ───────────────────────────────────────────── */}
-      <div className="sticky top-0 z-10 backdrop-blur-xl px-4 pb-3 space-y-3"
-        style={{ backgroundColor: "rgba(250,248,245,0.97)", borderBottom: "1px solid var(--border)", paddingTop: "calc(env(safe-area-inset-top) + 2.5rem)" }}>
-
-        <div className="flex items-center justify-between">
-          <div>
-            <p style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Discovery</p>
-            <h1 className="fw-display leading-tight">Explore</h1>
+    <div ref={root} onClickCapture={rememberResult} className="fw-clean fw-explore min-h-screen"
+      style={{ ...CLEAN_BG, color: C.ink, fontFamily: UI, paddingBottom: "var(--fw-sheet-safe, 112px)" }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + `
+        .fw-explore header { padding: calc(env(safe-area-inset-top, 0px) + 14px) 0 12px; }
+        .fw-explore h2 { font-size: 18px; margin-bottom: 12px; }
+        .fw-explore .explore-row { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity;
+          scrollbar-width: none; padding: 4px 4px 8px; margin: 0 -4px; }
+        .fw-explore .explore-row > * { flex-shrink: 0; scroll-snap-align: start; }
+        .fw-explore .explore-row button, .fw-explore .explore-control {
+          border: 1px solid ${C.hair}; background: ${C.surface}; padding: 0 14px; min-height: 44px;
+          min-width: 44px; border-radius: 14px; color: ${C.ink}; font-size: 14px; font-weight: 600; }
+        .fw-explore button[aria-pressed=true] { color: white; background: ${C.ink}; border-color: ${C.ink}; }
+        .fw-explore .explore-preview { color: ${C.ink}; background: ${C.surface}; border: 1px solid ${C.hair};
+          width: 166px; border-radius: 16px; padding: 14px; overflow-wrap: anywhere; }
+        .fw-explore :is(button, a, input):focus-visible { outline: 3px solid ${C.crimson}; outline-offset: -3px; }
+        .fw-explore :is(button, a, input) { scroll-margin: 16px 0 var(--fw-sheet-safe, 112px); }
+        .fw-explore input[type=search]::-webkit-search-cancel-button { display: none; }
+      `}</style>
+      <div className="max-w-screen-lg mx-auto px-4">
+        <header>
+          <h1 className="text-2xl leading-tight mb-4 pr-14">Explore</h1>
+          <div role="search" className="flex gap-2 mb-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0 rounded-2xl pl-3"
+              style={{ background: C.surface, border: "1px solid " + C.hair }}>
+              <Search size={18} aria-hidden color={C.slate} />
+              <input ref={searchInput} type="search" aria-label="Search sessions and topics"
+                className="flex-1 min-w-0 bg-transparent text-base min-h-11"
+                placeholder="Search sessions, topics…" value={search} onChange={event => setSearch(event.target.value)} />
+              {search && (
+                <button className="w-11 h-11 grid place-items-center" aria-label="Clear search"
+                  onClick={() => { setSearch(""); searchInput.current?.focus(); }}>
+                  <X size={18} aria-hidden />
+                </button>
+              )}
+            </div>
+            <button ref={filterButton} aria-label="Filters" aria-expanded={showFilters} aria-pressed={advanced}
+              className="explore-control" onClick={() => setShowFilters(true)}>
+              <SlidersHorizontal size={18} aria-hidden />
+            </button>
           </div>
-          <p className="text-xs" style={{ color: "var(--mauve)", }}>Sessions, videos &amp; guides</p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex-1 flex items-center gap-2 rounded-2xl px-3 py-2.5"
-            style={{ backgroundColor: "var(--surface)", border: "1.5px solid var(--border)" }}>
-            <Search className="w-4 h-4 flex-shrink-0" style={{ color: "var(--mauve)" }} />
-            <input
-              className="flex-1 bg-transparent text-sm outline-none"
-              placeholder="Search sessions, topics…"
-              style={{ color: "var(--plum)", }}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            {search && (
-              <button onClick={() => setSearch("")}>
-                <X className="w-4 h-4" style={{ color: "var(--mauve)" }} />
+          <div role="group" aria-label="Topics" className="explore-row">
+            {COLLECTIONS.map(topic => (
+              <button key={topic.id} aria-pressed={activeCollection === topic.id}
+                onClick={() => setActiveCollection(activeCollection === topic.id ? null : topic.id)}>
+                {topic.label}
+              </button>
+            ))}
+          </div>
+          <div role="group" aria-label="Session types" className="explore-row">
+            {TYPE_TABS.map(tab => (
+              <button key={tab.id} aria-pressed={activeType === tab.id} onClick={() => setActiveType(tab.id)}>
+                {tab.label}
+              </button>
+            ))}
+            {AUDIO_TYPES.includes(activeType) && (
+              <button aria-pressed onClick={() => setActiveType("Audio")}>
+                {activeType === "MEDITATION" ? "Meditation" : "Breathwork"}
               </button>
             )}
           </div>
-          <button
-            onClick={() => setShowFilters(true)}
-            className="w-10 h-10 rounded-2xl flex items-center justify-center relative flex-shrink-0"
-            style={{ backgroundColor: "var(--surface)", border: "1.5px solid var(--border)", color: "var(--mauve)" }}>
-            <SlidersHorizontal className="w-4 h-4" />
-            {(filters.showFreeOnly || filters.level !== "all" || filters.durationBucket !== "all") && (
-              <div className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full" style={{ backgroundColor: "var(--rose-dust)" }} />
-            )}
-          </button>
-        </div>
-
-        <div className="flex gap-1.5 overflow-x-auto pb-0.5" style={{ scrollbarWidth: "none" }}>
-          {COLLECTIONS.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setActiveCollection(activeCollection === c.id ? null : c.id)}
-              className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold transition-all"
-              style={{
-                backgroundColor: activeCollection === c.id ? "var(--plum)" : "var(--surface)",
-                color: activeCollection === c.id ? "white" : "var(--mauve)",
-                border: `1px solid ${activeCollection === c.id ? "var(--plum)" : "var(--border)"}`,
-                }}>
-              {c.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex gap-1 overflow-x-auto pb-0.5" style={{ scrollbarWidth: "none" }}>
-          {TYPE_TABS.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setActiveType(t.id)}
-              className="flex-shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold transition-all"
-              style={{
-                backgroundColor: activeType === t.id ? "var(--rose-dust-subtle)" : "transparent",
-                color: activeType === t.id ? "var(--rose-dust)" : "var(--mauve)",
-                }}>
-              {t.label}
-            </button>
-          ))}
+          {!browsing && <button className="min-h-11 text-sm font-semibold" onClick={clearAll}>Clear all</button>}
+        </header>
+        {saveError && (
+          <div role="alert" className="fixed inset-x-4 z-20 mx-auto max-w-md rounded-2xl p-3 text-sm flex items-center gap-2"
+            style={{ bottom: "var(--fw-sheet-safe, 112px)", background: C.surface, color: C.crimson, border: "1px solid " + C.hair }}>
+            <p>{saveError}</p>
+            <button className="w-11 h-11 shrink-0 grid place-items-center" aria-label="Dismiss"
+              onClick={() => setSaveError("")}><X size={18} aria-hidden /></button>
+          </div>
+        )}
+        {failures.length > 0 && (
+          <div role="alert" className="mb-4 flex items-center gap-3 text-sm">
+            <p>Couldn’t load {failures.join(", ")}.</p>
+            <button ref={retryButton} className="explore-control" disabled={loading || pending.size > 0}
+              onClick={() => { setLoading(true); setAttempt(value => value + 1); }}>Retry</button>
+          </div>
+        )}
+        <div className="space-y-7">
+          {loading ? <p role="status" style={{ color: C.slate }}>Loading sessions…</p> : (
+            <>
+              {browsing && (
+                <>
+                  {phase && <SessionRail title={"For your phase · " + PHASE_META[phase]} items={phaseContent} isLocked={isLocked} />}
+                  <SessionRail title="New this week" items={newThisWeek} isLocked={isLocked} />
+                  <SessionRail title="Quick sessions ≤ 5 min" items={quickItems} isLocked={isLocked} />
+                </>
+              )}
+              {!hasAnyResults && !failures.length && (
+                <p role="status" className="rounded-2xl p-6 text-center text-sm" style={{ background: C.surface }}>
+                  {activeType === "Saved" && !bookmarkIds.size ? "Your saved sessions and videos will appear here." : "No matches. Try another search or clear your filters."}
+                </p>
+              )}
+              {youtubeVideos.length > 0 && (
+                <section>
+                  <h2>YouTube videos</h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {youtubeVideos.map(video => (
+                      <div key={video.id} data-explore-video={video.video_id}>
+                        <YouTubeVideoCard video={video} {...bookmarkProps(video)} />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {[["Audio sessions", audioItems], ["App sessions", libraryVideoItems]].map(([title, items]) => (
+                items.length > 0 && (
+                  <section key={title}>
+                    <h2>{title}</h2>
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                      {items.map(item => (
+                        <div key={item.id} data-explore-result={"card:" + item.id} className="min-w-0">
+                          <ExploreContentCard item={item} locked={isLocked(item)}
+                            isAudio={AUDIO_TYPES.includes(item.content_type)} {...bookmarkProps(item)} />
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )
+              ))}
+              {browsing && (
+                <Link to="/ProgramsHub" className="explore-control inline-flex items-center" data-explore-result="programs">
+                  Browse programs
+                </Link>
+              )}
+            </>
+          )}
         </div>
       </div>
-
-      <div className="max-w-screen-lg mx-auto px-4 pt-5 space-y-10">
-        {!loading && !search && !activeCollection && activeType === "All" && phaseContent.length > 0 && (
-          <section>
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p style={{ fontSize: "16px", fontWeight: 700, color: "var(--plum)", }}>
-                  For your phase
-                </p>
-                <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: "2px" }}>
-                  {phaseMeta.label} · matched to where you are
-                </p>
-              </div>
-              <div style={{
-                fontSize: "11px", fontWeight: 600,
-                color: phaseMeta.accent,
-                backgroundColor: phaseMeta.subtle,
-                padding: "4px 10px", borderRadius: "9999px",
-                }}>
-                {phaseMeta.label}
-              </div>
-            </div>
-
-            <div
-              className="flex gap-3 overflow-x-auto pb-2"
-              style={{ scrollbarWidth: "none", WebkitOverflowScrolling: "touch", scrollSnapType: "x mandatory" }}
-            >
-              {phaseContent.map((item) => {
-                const locked = isLocked(item);
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => { if (!locked) window.location.href = createPageUrl("ContentPlayer") + "?id=" + item.id; }}
-                    style={{
-                      minWidth: "160px", maxWidth: "160px", flexShrink: 0,
-                      scrollSnapAlign: "start", borderRadius: "16px", overflow: "hidden",
-                      cursor: locked ? "default" : "pointer", position: "relative",
-                    }}
-                  >
-                    <div style={{ backgroundColor: phaseMeta.subtle, padding: "14px" }}>
-                      <div style={{
-                        display: "inline-flex", alignItems: "center", justifyContent: "center",
-                        backgroundColor: "rgba(255,255,255,0.7)",
-                        borderRadius: "8px", padding: "3px 8px", marginBottom: "10px",
-                      }}>
-                        <span style={{ fontSize: "11px", fontWeight: 700, color: phaseMeta.accent, }}>
-                          {item.content_type}
-                        </span>
-                      </div>
-                      <p style={{
-                        fontSize: "13px", fontWeight: 700, color: "var(--plum)",
-                        lineHeight: 1.35,
-                        display: "-webkit-box", WebkitLineClamp: 2,
-                        WebkitBoxOrient: "vertical", overflow: "hidden", marginBottom: "6px",
-                      }}>
-                        {item.title}
-                      </p>
-                      {item.duration_minutes && (
-                        <p style={{ fontSize: "11px", color: "var(--mauve)", }}>
-                          {item.duration_minutes} min
-                        </p>
-                      )}
-                    </div>
-                    {locked && (
-                      <div style={{
-                        position: "absolute", top: "10px", right: "10px",
-                        width: "22px", height: "22px", borderRadius: "50%",
-                        backgroundColor: "var(--surface)", display: "flex",
-                        alignItems: "center", justifyContent: "center",
-                        boxShadow: "0 1px 4px rgba(0,0,0,0.12)",
-                      }}>
-                        <Lock style={{ width: "11px", height: "11px", color: "var(--plum)" }} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-        {/* New this week */}
-        {!loading && !search && !activeCollection && activeType === "All" && newThisWeek.length > 0 && (
-          <section>
-            <div className="flex items-center justify-between mb-3">
-              <p style={{ fontSize: "16px", fontWeight: 700, color: "var(--plum)", }}>New this week</p>
-              <span style={{ fontSize: "11px", color: "var(--mauve)", }}>{newThisWeek.length} new</span>
-            </div>
-            <div className="flex gap-3 overflow-x-auto pb-2" style={{ scrollbarWidth: "none", scrollSnapType: "x mandatory" }}>
-              {newThisWeek.map(item => {
-                const locked = isLocked(item);
-                return (
-                  <div key={item.id} onClick={() => { if (!locked) window.location.href = createPageUrl("ContentPlayer") + "?id=" + item.id; }}
-                    style={{ minWidth: 150, maxWidth: 150, flexShrink: 0, scrollSnapAlign: "start", borderRadius: 16, backgroundColor: "var(--surface)", border: "1px solid var(--border)", padding: 14, cursor: locked ? "default" : "pointer", boxShadow: "var(--shadow-sm)" }}>
-                    <p style={{ fontSize: 10, fontWeight: 700, color: "var(--sage)", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 6 }}>{item.content_type}</p>
-                    <p style={{ fontSize: 13, fontWeight: 700, color: "var(--plum)", lineHeight: 1.35, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", marginBottom: 4 }}>{item.title}</p>
-                    {item.duration_minutes && <p style={{ fontSize: 11, color: "var(--mauve)", }}>{item.duration_minutes} min</p>}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Quick sessions (≤5 min) */}
-        {!loading && !search && !activeCollection && activeType === "All" && (() => {
-          const quickItems = content.filter(i => (i.duration_minutes || 99) <= 5).slice(0, 8);
-          if (!quickItems.length) return null;
-          return (
-            <section>
-              <p style={{ fontSize: "16px", fontWeight: 700, color: "var(--plum)", marginBottom: 10 }}>Quick sessions ≤ 5 min</p>
-              <div className="flex gap-3 overflow-x-auto pb-2" style={{ scrollbarWidth: "none", scrollSnapType: "x mandatory" }}>
-                {quickItems.map(item => {
-                  const locked = isLocked(item);
-                  return (
-                    <div key={item.id} onClick={() => { if (!locked) window.location.href = createPageUrl("ContentPlayer") + "?id=" + item.id; }}
-                      style={{ minWidth: 140, maxWidth: 140, flexShrink: 0, scrollSnapAlign: "start", borderRadius: 16, backgroundColor: "var(--sage-subtle)", border: "1px solid var(--sage-light)", padding: 14, cursor: locked ? "default" : "pointer" }}>
-                      <p style={{ fontSize: 10, fontWeight: 700, color: "var(--sage)", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 6 }}>{item.duration_minutes}m</p>
-                      <p style={{ fontSize: 13, fontWeight: 700, color: "var(--plum)", lineHeight: 1.35, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{item.title}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          );
-        })()}
-
-        {loading ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="aspect-video rounded-[20px] animate-pulse" style={{ backgroundColor: "var(--ivory-dark)" }} />
-            ))}
-          </div>
-        ) : !hasAnyResults ? (
-          <div className="rounded-[24px] p-14 text-center"
-            style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
-            <div className="w-10 h-10 rounded-2xl flex items-center justify-center mx-auto mb-3"
-              style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}>
-              <Search className="w-5 h-5" />
-            </div>
-            <p className="text-sm font-medium mb-1" style={{ color: "var(--plum)", }}>Nothing found</p>
-            <p className="text-xs mb-4" style={{ color: "var(--mauve)", }}>Try adjusting your search or filters.</p>
-            <button onClick={() => { setSearch(""); setActiveCollection(null); setActiveType("All"); }}
-              className="text-xs font-semibold px-4 py-2 rounded-full"
-              style={{ backgroundColor: "var(--plum)", color: "white", }}>
-              Clear all
-            </button>
-          </div>
-        ) : (
-          <>
-            {youtubeVideos.length > 0 && (
-              <section>
-                <p className="mb-3" style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>YouTube Videos</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {youtubeVideos.map((video) => (
-                    <YouTubeVideoCard
-                      key={video.video_id}
-                      video={video}
-                      bookmarked={bookmarkIds.has(getYoutubeBookmarkId(video))}
-                      onToggleBookmark={() => toggleBookmark(getYoutubeBookmarkId(video))}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {audioItems.length > 0 && (
-              <section>
-                <p className="mb-3" style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Audio Sessions</p>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                  {audioItems.map((item) => (
-                    <ExploreContentCard
-                      key={item.id}
-                      item={item}
-                      locked={isLocked(item)}
-                      bookmarked={bookmarkIds.has(item.id)}
-                      onToggleBookmark={() => toggleBookmark(item.id)}
-                      isAudio
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {libraryVideoItems.length > 0 && (
-              <section>
-                <p className="mb-3" style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>App Sessions</p>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                  {libraryVideoItems.map((item) => (
-                    <ExploreContentCard
-                      key={item.id}
-                      item={item}
-                      locked={isLocked(item)}
-                      bookmarked={bookmarkIds.has(item.id)}
-                      onToggleBookmark={() => toggleBookmark(item.id)}
-                      isAudio={false}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Programs bridge — shown on unfiltered browse */}
-            {!search && !activeCollection && activeType === "All" && (
-              <section>
-                <div className="rounded-[24px] p-5 md:p-6"
-                  style={{ backgroundColor: "var(--plum)" }}>
-                  <p style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "rgba(255,255,255,0.55)", marginBottom: "6px" }}>Go deeper</p>
-                  <h3 className="text-lg font-bold leading-snug mb-1.5" style={{ color: "white", }}>Ready for a guided journey?</h3>
-                  <p className="text-sm mb-4 leading-relaxed" style={{ color: "rgba(255,255,255,0.72)", }}>
-                    Single sessions are great. Programs go further — day-by-day structure, built-in progress, and real consistency.
-                  </p>
-                  <a href="/ProgramsHub"
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold"
-                    style={{ backgroundColor: "var(--surface)", color: "var(--plum)", }}>
-                    Browse programs
-                  </a>
-                </div>
-              </section>
-            )}
-          </>
-        )}
-      </div>
-
       {showFilters && (
-        <FilterDrawer
-          filters={filters}
-          onApply={(f) => { setFilters(f); setShowFilters(false); }}
-          onClose={() => setShowFilters(false)}
-        />
+        <FilterDrawer filters={filters} onApply={next => { setFilters(next); closeFilters(); }} onClose={closeFilters} />
       )}
     </div>
   );
