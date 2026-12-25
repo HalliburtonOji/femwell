@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC57 Shell | Entry cost and interactions | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
+| Codex | LC57 Sources | Fresh owned context and request counts | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
+| Codex | LC57 Rooms | Large lists and returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
+| Codex | LC57 Media | Asset decode and preview | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
+| Codex | LC57 Review | Low-end lab and platform validation | 2026-12-25 | ACTIVE on codex/lifestyle-lc57. |
 | Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC51 Voice | Guide and session requests | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
