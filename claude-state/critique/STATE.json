@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC63 live. Verify day rollover, playback and account changes, then complete the account-boundary repairs.",
-    "status": "Main a18bbf4 deployed as index-_BAhQ9QE.js on both origins. 3,035 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc63-2026-12-25.md"
+    "atom": "LC64 live. Verify the Library privacy promise and the account checks on four existing backend functions.",
+    "status": "Main cf22c67 deployed as index-BVOaNTKZ.js on both origins. 3,080 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc64-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

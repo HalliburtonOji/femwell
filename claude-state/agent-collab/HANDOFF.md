@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC64 Library | Topic, content and catalogue continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
-| Codex | LC64 Home | Day rollover and owner-scoped receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
-| Codex | LC64 Session | Private state, offline and return paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
-| Codex | LC64 Performance | Initial load and first scroll on constrained phones | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
-| Codex | LC64 Review | Cross-app verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc64. |
+| Codex | LC64 Library | Topic, content and catalogue continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
+| Codex | LC64 Home | Day rollover and owner-scoped receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
+| Codex | LC64 Session | Private state, offline and return paths | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
+| Codex | LC64 Performance | Initial load and first scroll on constrained phones | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
+| Codex | LC64 Review | Cross-app verification | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
 | Codex | LC63 Rooms | Specific chosen topics and relevant next actions | 2026-12-25 | RELEASED. codex/lifestyle-lc63 integrated in a18bbf4. Live on both origins. |
 | Codex | LC63 Content | Room collection reads and source context | 2026-12-25 | RELEASED. codex/lifestyle-lc63 integrated in a18bbf4. Live on both origins. |
 | Codex | LC63 Reliability | Active return paths and approved choices | 2026-12-25 | RELEASED. codex/lifestyle-lc63 integrated in a18bbf4. Live on both origins. |

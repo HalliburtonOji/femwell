@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC64 LOCAL DAYS, PLAYBACK AND PRIVATE RETURNS LIVE
+>
+> - **Done:** Base44 deployed cf22c67 as index-BVOaNTKZ.js on both domains. [LC64 checks](critique/lifestyle-lc64-2026-12-25.md) cover 3,080 distinct tests, Director and review agents, and three-width fixtures. Today, Planner and Pulse refresh by local day. Settings, player and catalogue checks preserve the signed-in owner and exact return focus. The Sky diary retains earlier timestamped cycle events.
+> - **Next:** Verify the Library privacy promise and the account checks on four existing backend functions. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC63 PRIVATE RETURNS, READING AND LISTENING LIVE
 >
 > - **Done:** Base44 deployed a18bbf4 as index-_BAhQ9QE.js on both domains. [LC63 checks](critique/lifestyle-lc63-2026-12-25.md) cover 3,035 distinct tests, Director and review agents, and three-width fixtures. LC59–63 protect profile and shelf reads, keep private drafts and restore the originating reader, Planner and Listen views. Today and Sky report confirmed activity.
