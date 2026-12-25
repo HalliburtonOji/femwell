@@ -2,6 +2,8 @@
 
 Owner: Codex. Halli's staged-delivery instruction, 7 October 2026. Forward queue only: STATUS.md remains authoritative for what actually shipped; critique/STATE.json holds the precise resumable cursor. Revise this plan with evidence and decisions, preserving completed outcomes in STATUS/reports.
 
+**LC54, 25 December.** [Planner day sheets and care summaries](critique/lifestyle-lc54-2026-12-25.md) shipped. Verify private Community requests and reports, then integrate the daily log, offline and mobile improvements. Keep the Director, parallel builds and independent reviews.
+
 **LC53, 25 December.** [Mobile loading, Quick Log and reader controls](critique/lifestyle-lc53-2026-12-25.md) shipped. Finish date-specific saves and confirm consent for summaries, then review Community safety and daily logs. Keep the Director, parallel builds and independent reviews.
 
 **LC51, 25 December.** [Privacy, exports and activity history](critique/lifestyle-lc51-2026-12-25.md) shipped. Recheck deferred mobile rendering, shared navigation and day sheets. Keep the Director, parallel builds and independent reviews.
