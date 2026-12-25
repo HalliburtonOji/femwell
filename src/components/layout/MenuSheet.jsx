@@ -15,7 +15,7 @@ const KNOWN_ROUTES = new Set([
   "/", "/Today", "/Lifestyle", "/Profile", "/Nutrition", "/Journal",
   "/Pulse", "/Planner", "/ProgramsHub", "/SkinHair",
   "/LifeStageCare", "/Community", "/Saved", "/Deals", "/Events",
-  "/Settings", "/DoctorExport", "/PartnerSettings", "/Explore",
+  "/Settings", "/DoctorExport", "/PartnerSettings", "/Explore", "/Search",
   "/Track", "/Onboarding", "/CycleSettings", "/Upgrade",
   "/Ideas", "/HouseWorldDemo",
   // Health letter hub (replaces /SkinHair, /LifeStageCare AND /HealthDashboard).
@@ -310,6 +310,15 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
               </div>
             </div>
           </div>
+        </button>
+
+        <button
+          onClick={() => go("/Search")}
+          style={{ ...ROW_BASE, marginTop: 8, background: C.surface, borderRadius: 16, border: `1px solid ${C.hair}` }}
+        >
+          <Search size={22} aria-hidden="true" />
+          <span style={{ flex: 1, fontWeight: 500, fontSize: 16, color: C.ink }}>Search</span>
+          <ChevronRight size={16} aria-hidden="true" style={{ color: C.slate }} />
         </button>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>

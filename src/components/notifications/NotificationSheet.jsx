@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { motion, AnimatePresence } from "framer-motion";
+import * as Dialog from "@radix-ui/react-dialog";
 import { X, Bell, Droplets, Flame, Heart, CalendarDays } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
+import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 
 const TYPE_ICONS = {
   daily_checkin_reminder: Bell,
@@ -17,128 +18,181 @@ const TYPE_ICONS = {
   program_reminder: CalendarDays,
 };
 
-const TYPE_COLORS = {
-  daily_checkin_reminder: "var(--rose-dust)",
-  hydration_nudge: "#6B8AC4",
-  streak_alert: "#B89E6A",
-  medication_reminder: "var(--rose-dust)",
-  phase_change: "var(--sage)",
-  insight_ready: "var(--mauve)",
-  panic_followup: "var(--rose-dust)",
-  symptom_alert: "#B89E6A",
-  program_reminder: "var(--sage)",
-};
+export function belongsToUser(note, userId) {
+  return note?.user_id === userId && typeof note.id === "string" && Boolean(note.id.trim());
+}
 
-export default function NotificationSheet({ open, onClose, userId, onRead }) {
+export default function NotificationSheet({ open, userId, ...props }) {
+  if (!open || !userId) return null;
+  return <OpenSheet key={userId} userId={userId} {...props} />;
+}
+
+function OpenSheet({ onClose, userId, onRead, opener }) {
   const [notifications, setNotifications] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState("loading");
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(new Set());
+  const pending = useRef(new Set());
+  const active = useRef(false);
+  const trigger = useRef(opener || document.activeElement);
+  const closeButton = useRef(null);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!open || !userId) return;
-    loadNotifications();
-  }, [open, userId]);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
-  const loadNotifications = async () => {
-    setLoading(true);
-    const notes = await base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50);
-    setNotifications(notes);
-    setLoading(false);
-  };
+  useEffect(() => {
+    let cancelled = false;
+    async function loadNotifications() {
+      try {
+        const notes = await base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50);
+        if (cancelled || !active.current) return;
+        setNotifications(notes.filter(note => belongsToUser(note, userId)));
+        setStatus("ready");
+      } catch {
+        if (!cancelled && active.current) setStatus("error");
+      }
+    }
+    loadNotifications();
+    return () => { cancelled = true; };
+  }, [userId, attempt]);
 
   const handleTap = async (notif) => {
-    if (!notif.is_read) {
-      await base44.entities.NotificationLog.update(notif.id, { is_read: true, opened_at: new Date().toISOString() });
+    if (!active.current || pending.current.has(notif.id)) return;
+    if (notif.is_read !== true) {
+      pending.current.add(notif.id);
+      try {
+        const saved = await base44.entities.NotificationLog.update(notif.id, {
+          is_read: true, opened_at: new Date().toISOString(),
+        });
+        if (!active.current) return;
+        if (!belongsToUser(saved, userId) || saved.id !== notif.id ||
+            saved.is_read !== true || saved.error || saved.success === false) {
+          throw new Error("Read status unconfirmed");
+        }
+      } catch {
+        if (active.current) setFailed(previous => new Set(previous).add(notif.id));
+        return;
+      } finally {
+        pending.current.delete(notif.id);
+      }
       setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, is_read: true } : n));
-      onRead && onRead();
+      setFailed(previous => {
+        const next = new Set(previous);
+        next.delete(notif.id);
+        return next;
+      });
+      onRead?.();
     }
-    if (notif.action_route) {
+    if (typeof notif.action_route === "string" && /^\/(?![\\/])/.test(notif.action_route)) {
       onClose();
       navigate(notif.action_route);
     }
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            onClick={onClose}
-            style={{ position: "fixed", inset: 0, zIndex: 60, backgroundColor: "rgba(42,32,53,0.35)", backdropFilter: "blur(4px)" }}
-          />
-          <motion.div
-            initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
-            transition={{ type: "spring", damping: 28, stiffness: 300 }}
-            style={{
-              position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 61,
-              backgroundColor: "var(--surface)", borderRadius: "24px 24px 0 0",
-              maxHeight: "75vh", display: "flex", flexDirection: "column",
-              boxShadow: "var(--shadow-lg)", paddingBottom: "env(safe-area-inset-bottom, 16px)",
-            }}
-          >
-            {/* Handle */}
-            <div style={{ display: "flex", justifyContent: "center", paddingTop: 12 }}>
-              <div style={{ width: 32, height: 4, borderRadius: 9999, backgroundColor: "var(--border)" }} />
-            </div>
+    <Dialog.Root open onOpenChange={next => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 9991, background: "rgba(25,21,16,.34)" }} />
+        <Dialog.Content
+          className="fw-clean fw-notifications"
+          aria-describedby={undefined}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
+          }}
+          style={{
+            position: "fixed", inset: "auto 0 0", zIndex: 9992, margin: "auto", maxWidth: 480,
+            maxHeight: "88dvh", display: "flex", flexDirection: "column",
+            background: C.surface, borderRadius: "24px 24px 0 0", boxShadow: CLEAN_SHADOW,
+          }}
+        >
+          <style>{CLEAN_CSS}{`
+            .fw-notifications button { min-height:44px; min-width:44px; text-shadow:none; }
+            .fw-notifications button:focus-visible { outline:2px solid ${C.ink}; outline-offset:-3px; }
+          `}</style>
+          <div style={{
+            display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+            padding: "14px 18px", borderBottom: "1px solid " + C.hair,
+          }}>
+            <Dialog.Title style={{ fontSize: 22, margin: 0 }}>Notifications</Dialog.Title>
+            <Dialog.Close ref={closeButton} aria-label="Close notifications" style={{
+              borderRadius: 24, background: C.sunk, border: "1px solid " + C.hair,
+              color: C.ink, display: "grid", placeItems: "center",
+            }}>
+              <X size={18} aria-hidden />
+            </Dialog.Close>
+          </div>
 
-            {/* Header */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 18px 10px", borderBottom: "1px solid var(--border-subtle)", flexShrink: 0 }}>
-              <div>
-                <p style={{ fontSize: 16, fontWeight: 700, color: "var(--plum)", }}>Notifications</p>
+          <div className="fw-sheet-safe" style={{
+            overflowY: "auto", overscrollBehavior: "contain", minHeight: 0,
+            color: C.slate, textAlign: "center", fontSize: 15, overflowWrap: "anywhere",
+          }}>
+            {status === "loading" ? (
+              <p role="status" style={{ padding: 32 }}>Loading notifications…</p>
+            ) : status === "error" ? (
+              <div style={{ padding: 24 }}>
+                <p role="alert">We couldn’t load your notifications.</p>
+                <button type="button" style={{
+                  background: C.sunk, color: C.ink, border: "1px solid " + C.hair,
+                  borderRadius: 22, padding: "0 20px", marginTop: 12,
+                }} onClick={() => {
+                  closeButton.current?.focus();
+                  setStatus("loading");
+                  setAttempt(previous => previous + 1);
+                }}>Try again</button>
               </div>
-              <button onClick={onClose} style={{ width: 30, height: 30, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <X className="w-3.5 h-3.5" style={{ color: "var(--mauve)" }} />
-              </button>
-            </div>
-
-            {/* List */}
-            <div className="fw-sheet-safe" style={{ overflowY: "auto", flex: 1 }}>
-              {loading ? (
-                <div style={{ display: "flex", justifyContent: "center", padding: 40 }}>
-                  <div className="w-6 h-6 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
-                </div>
-              ) : notifications.length === 0 ? (
-                <div style={{ padding: "40px 20px", textAlign: "center" }}>
-                  <Bell className="w-8 h-8 mx-auto mb-3" style={{ color: "var(--border)" }} />
-                  <p style={{ fontSize: 14, color: "var(--mauve)", }}>No notifications yet</p>
-                </div>
-              ) : (
-                <div>
-                  {notifications.map((notif) => {
-                    const Icon = TYPE_ICONS[notif.notification_type] || Bell;
-                    const iconColor = TYPE_COLORS[notif.notification_type] || "var(--mauve)";
-                    const timeAgo = notif.sent_at ? formatDistanceToNow(new Date(notif.sent_at), { addSuffix: true }) : "";
-                    return (
-                      <button
-                        key={notif.id}
-                        onClick={() => handleTap(notif)}
-                        style={{
-                          width: "100%", display: "flex", alignItems: "flex-start", gap: 12, padding: "14px 18px",
-                          background: notif.is_read ? "transparent" : "var(--rose-dust-subtle)",
-                          border: "none", borderBottom: "1px solid var(--border-subtle)", cursor: "pointer", textAlign: "left",
-                        }}
-                      >
-                        <div style={{ width: 36, height: 36, borderRadius: 12, backgroundColor: `${iconColor}20`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 }}>
-                          <Icon style={{ width: 16, height: 16, color: iconColor }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 2 }}>
-                            <p style={{ fontSize: 13, fontWeight: notif.is_read ? 500 : 700, color: "var(--plum)", }}>{notif.title}</p>
-                            {!notif.is_read && <div style={{ width: 7, height: 7, borderRadius: 9999, backgroundColor: "var(--rose-dust)", flexShrink: 0 }} />}
-                          </div>
-                          {notif.body && <p style={{ fontSize: 12, color: "var(--mauve)", lineHeight: 1.5 }}>{notif.body}</p>}
-                          {timeAgo && <p style={{ fontSize: 10, color: "var(--mauve-light)", marginTop: 3 }}>{timeAgo}</p>}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </motion.div>
-        </>
-      )}
-    </AnimatePresence>
+            ) : notifications.length === 0 ? (
+              <div role="status" style={{ padding: 32 }}>
+                <Bell size={28} className="mx-auto mb-3" aria-hidden />
+                <p>No notifications yet</p>
+              </div>
+            ) : notifications.map(notif => {
+              const Icon = Object.hasOwn(TYPE_ICONS, notif.notification_type) ? TYPE_ICONS[notif.notification_type] : Bell;
+              const date = new Date(notif.sent_at);
+              const timeAgo = notif.sent_at && Number.isFinite(date.getTime())
+                ? formatDistanceToNow(date, { addSuffix: true }) : "";
+              const read = notif.is_read === true;
+              return (
+                <button
+                  type="button" key={notif.id} onClick={() => handleTap(notif)}
+                  style={{
+                    width: "100%", display: "flex", alignItems: "flex-start", gap: 12, padding: "14px 18px",
+                    background: read ? C.surface : C.sunk, border: "none", borderBottom: "1px solid " + C.hair,
+                    cursor: "pointer", textAlign: "left", color: C.ink,
+                  }}
+                >
+                  <span style={{
+                    width: 36, height: 36, borderRadius: 12, background: C.ground,
+                    display: "grid", placeItems: "center", flexShrink: 0,
+                  }}>
+                    <Icon size={18} aria-hidden />
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontWeight: read ? 500 : 700 }}>{notif.title || "Notification"}</span>
+                      {!read && (
+                        <span style={{ width: 8, height: 8, borderRadius: 8, background: C.crimson, flexShrink: 0 }}>
+                          <span className="sr-only">Unread</span>
+                        </span>
+                      )}
+                    </span>
+                    {notif.body && <span style={{ display: "block", fontSize: 14, color: C.slate, lineHeight: 1.5 }}>{notif.body}</span>}
+                    {timeAgo && <span style={{ display: "block", fontSize: 13, color: C.slate, marginTop: 4 }}>{timeAgo}</span>}
+                    {failed.has(notif.id) && (
+                      <span role="alert" style={{ display: "block", marginTop: 6, color: C.crimson }}>
+                        We couldn’t mark this as read. Try again.
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

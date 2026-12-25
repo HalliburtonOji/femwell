@@ -31,6 +31,7 @@ const CommunityMP8 = lazy(() => import('./pages/CommunityMP8'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Terms = lazy(() => import('./pages/Terms'));
 const Privacy = lazy(() => import('./pages/Privacy'));
+const Search = lazy(() => import('./pages/Search'));
 const SealedLetters = lazy(() => import('./pages/SealedLetters'));
 
 const { Layout, mainPage } = pagesConfig;
@@ -325,6 +326,7 @@ const AuthenticatedApp = () => {
             <Route path="/terms" element={<Terms />} />
             <Route path="/privacy" element={<Privacy />} />
             {/* V3 sprint Task 4 — Search across journal/symptoms/meals/tasks. */}
+            <Route path="/Search" element={<Search />} />
             <Route path="/SealedLetters" element={<SealedLetters />} />
             <Route path="*" element={<PageNotFound />} />
           </Routes>

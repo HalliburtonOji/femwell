@@ -1,29 +1,33 @@
-// V3 sprint Task 4 — full-screen search across the user's logs.
-// Debounced 300ms client-side filter over JournalEntries, SymptomLogs,
-// MealLog, and PersonalTasks. Read-only; tap a row to navigate to the
-// relevant page. Empty / no-query states are explicit.
-
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ArrowLeft, Search as SearchIcon, BookOpen, Stethoscope, Utensils, ListChecks } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { ArrowLeft, BookOpen, ListChecks, Search as SearchIcon, Stethoscope, Utensils } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS } from "@/components/brand/cleanTokens";
+import { Card, Eyebrow, Meta } from "@/components/brand/cleanKit";
+import { UI } from "@/components/journal/Editorial";
 
-const C = {
-  cream:    "#F4EDDB",
-  paperHi:  "#F4EFE3",
-  espresso: "#3A2C1A",
-  muted:    "#6B5B4E",
-  gold:     "#D4AF37",
-  blush:    "#E8B4B8",
-  sage:     "#8FAF8F",
+const SOURCES = {
+  journal: {
+    label: "Journal", Icon: BookOpen, route: "/Journal", entity: "JournalEntries",
+    date: "session_date", fields: ["text", "content", "prompt"], fallback: "Journal entry",
+  },
+  symptoms: {
+    label: "Symptoms", Icon: Stethoscope, route: "/Today", entity: "SymptomLogs",
+    date: "date", fields: ["symptom_type", "symptom_name", "notes"], fallback: "Symptom",
+  },
+  meals: {
+    label: "Meals", Icon: Utensils, route: "/Nutrition", entity: "MealLog",
+    date: "day_key", fields: ["raw_text", "description", "meal_type"], fallback: "Meal",
+  },
+  tasks: {
+    label: "Tasks", Icon: ListChecks, route: "/Planner", entity: "PersonalTasks",
+    date: "date", fields: ["title", "notes"], fallback: "Task",
+  },
 };
-
-const SECTION_META = {
-  journal:  { label: "Journal",  Icon: BookOpen,     route: "/Journal" },
-  symptoms: { label: "Symptoms", Icon: Stethoscope,  route: "/Track" },
-  meals:    { label: "Meals",    Icon: Utensils,     route: "/Nutrition" },
-  tasks:    { label: "Tasks",    Icon: ListChecks,   route: "/Planner" },
-};
+const ROW_LIMIT = 400;
+const MATCH_LIMIT = 20;
 
 function fmtDate(iso) {
   if (!iso) return "";
@@ -33,188 +37,262 @@ function fmtDate(iso) {
 }
 
 function excerpt(text, max = 140) {
-  if (!text) return "";
   const t = String(text).trim().replace(/\s+/g, " ");
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+}
+
+// The four bounded reads belong to the current account and search session.
+// Typing filters their latest results locally, including rows that arrive late.
+function useSearchRows(owner, active) {
+  const [slices, setSlices] = useState({});
+  const [accountError, setAccountError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retrySource = useRef(null);
+
+  useEffect(() => {
+    setSlices({});
+    setAccountError(false);
+    if (!owner || !active) return;
+
+    let cancelled = false;
+    async function read(kind) {
+      const { entity, date } = SOURCES[kind];
+      try {
+        const rows = await withTimeout(base44.entities[entity].filter(
+          { user_id: owner }, "-" + date, ROW_LIMIT,
+        ));
+        if (!Array.isArray(rows)) throw new Error("Invalid search response");
+        const owned = rows.filter(row => row?.id && row.user_id === owner);
+        if (!cancelled) setSlices(previous => ({ ...previous, [kind]: owned }));
+      } catch {
+        if (!cancelled) setSlices(previous => ({ ...previous, [kind]: null }));
+      }
+    }
+
+    async function load(kind) {
+      if (kind) setSlices(previous => ({ ...previous, [kind]: undefined }));
+      try {
+        const account = await withTimeout(base44.auth.me());
+        if (cancelled) return;
+        if (account?.id !== owner) throw new Error("Account changed");
+      } catch {
+        if (!cancelled) {
+          cancelled = true;
+          setSlices({});
+          setAccountError(true);
+        }
+        return;
+      }
+      if (kind) read(kind);
+      else Object.keys(SOURCES).forEach(read);
+    }
+
+    retrySource.current = load;
+    load();
+    return () => {
+      cancelled = true;
+      retrySource.current = null;
+    };
+  }, [owner, active, attempt]);
+
+  return {
+    slices, accountError,
+    retryAccount: () => setAttempt(value => value + 1),
+    retrySource: kind => retrySource.current?.(kind),
+  };
 }
 
 export default function Search() {
+  const { user, isAuthenticated, checkAppState } = useAuth();
+  const owner = isAuthenticated && user?.id ? user.id : null;
+  // Remount immediately on an account change, including while reads are pending.
+  return <SearchLogs key={owner ? "user:" + owner : "signed-out"} owner={owner} checkAppState={checkAppState} />;
+}
+
+function SearchLogs({ owner, checkAppState }) {
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
+  const location = useLocation();
+  const saved = location.state?.searchReturn;
+  const restore = owner && saved?.owner === owner ? saved : null;
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? restore?.query ?? "");
   const [debounced, setDebounced] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [data, setData] = useState({
-    journal: [], symptoms: [], meals: [], tasks: [],
-  });
-  const inputRef = useRef(null);
+  const input = useRef(null);
+  const returnTo = useRef(restore?.result);
+  const returnLink = useRef(null);
 
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  useLayoutEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has("q")) return;
+    setQuery(params.get("q"));
+    returnTo.current = null;
+    params.delete("q");
+    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, {
+      replace: true, state: { ...location.state, searchReturn: null },
+    });
+  }, [location, navigate]);
 
-  // 300ms debounce.
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(query.trim().toLowerCase()), 300);
-    return () => clearTimeout(t);
-  }, [query]);
+    document.body.classList.add("fw-clean-page");
+    if (!returnTo.current) input.current?.focus();
+    return () => document.body.classList.remove("fw-clean-page");
+  }, []);
 
-  // Load all once when first non-empty query arrives. Filter happens
-  // client-side because the entity APIs don't support full-text search.
-  const [raw, setRaw] = useState(null);
+  const term = query.trim().toLowerCase();
   useEffect(() => {
-    if (!debounced || raw) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const me = await base44.auth.me().catch(() => null);
-        if (!me?.id) { setRaw({}); setLoading(false); return; }
-        const [journal, symptoms, meals, tasks] = await Promise.all([
-          base44.entities.JournalEntries.filter({ user_id: me.id }, "-session_date", 400).catch(() => []),
-          base44.entities.SymptomLogs.filter({ user_id: me.id }, "-date", 400).catch(() => []),
-          base44.entities.MealLog.filter({ user_id: me.id }, "-day_key", 400).catch(() => []),
-          base44.entities.PersonalTasks.filter({ user_id: me.id }, "-date", 400).catch(() => []),
-        ]);
-        if (cancelled) return;
-        setRaw({ journal, symptoms, meals, tasks });
-      } catch { /* silent */ }
-      setLoading(false);
-    })();
-    return () => { cancelled = true; };
-  }, [debounced, raw]);
-
-  // Filter the loaded slices on every debounced query change.
-  useEffect(() => {
-    if (!debounced || !raw) {
-      setData({ journal: [], symptoms: [], meals: [], tasks: [] });
+    if (!term) {
+      setDebounced("");
       return;
     }
-    const q = debounced;
-    const has = (s) => s && String(s).toLowerCase().includes(q);
-    setData({
-      journal:  (raw.journal  || []).filter((r) => has(r?.text) || has(r?.content) || has(r?.prompt)).slice(0, 20),
-      symptoms: (raw.symptoms || []).filter((r) => has(r?.symptom_type) || has(r?.symptom_name) || has(r?.notes)).slice(0, 20),
-      meals:    (raw.meals    || []).filter((r) => has(r?.raw_text) || has(r?.description) || has(r?.meal_type)).slice(0, 20),
-      tasks:    (raw.tasks    || []).filter((r) => has(r?.title) || has(r?.notes)).slice(0, 20),
-    });
-  }, [debounced, raw]);
+    const timer = setTimeout(() => setDebounced(term), 300);
+    return () => clearTimeout(timer);
+  }, [term]);
 
-  const totalResults = data.journal.length + data.symptoms.length + data.meals.length + data.tasks.length;
-  const showEmpty = debounced && !loading && totalResults === 0;
-  const showIntro = !debounced;
+  const { slices, accountError, retryAccount, retrySource } = useSearchRows(owner, Boolean(term && debounced));
+  const ready = term && term === debounced && owner && !accountError;
+  const groups = ready ? Object.entries(SOURCES).map(([kind, source]) => {
+    const rows = slices[kind];
+    const matches = rows && rows.filter(row => source.fields.some(field =>
+      String(row[field] ?? "").toLowerCase().includes(term)
+    )).slice(0, MATCH_LIMIT);
+    return { kind, source, matches };
+  }) : [];
+  const loading = term && owner && !accountError && (!ready || groups.some(group => group.matches === undefined));
+  const total = groups.reduce((sum, group) => sum + (group.matches?.length || 0), 0);
+  const failed = groups.some(group => group.matches === null);
+
+  useEffect(() => {
+    const target = returnTo.current;
+    if (!target || !ready || slices[target.kind] === undefined) return;
+    const element = returnLink.current;
+    returnTo.current = null;
+    if (document.activeElement !== document.body) return;
+    if (element) {
+      element.focus({ preventScroll: true });
+      element.scrollIntoView?.({ block: "center" });
+    } else {
+      input.current?.focus();
+    }
+  }, [ready, slices]);
+
+  function rememberResult(event, result) {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    // Replace this history entry before the Link pushes its destination.
+    navigate(location, {
+      replace: true,
+      state: { ...location.state, searchReturn: { owner, query, result } },
+    });
+  }
+
+  function retry(kind) {
+    // The failed row and its retry button disappear during the read.
+    input.current?.focus({ preventScroll: true });
+    if (kind) retrySource(kind);
+    else if (owner) retryAccount();
+    else checkAppState?.();
+  }
 
   return (
-    <div style={{ minHeight: "100vh", background: C.cream, paddingBottom: 96 }}>
-      <header style={{
-        position: "sticky", top: 0, zIndex: 10,
-        background: "#3A2C1A",
-      }}>
-        {/* Row 1 — espresso bar */}
-        <div style={{ padding: "10px 16px", display: "flex", alignItems: "center", gap: 10 }}>
-          <button
-            type="button"
-            aria-label="Back"
-            onClick={() => navigate(-1)}
-            style={{
-              width: 36, height: 36, borderRadius: 9999, border: "none",
-              background: "rgba(244,237,219,0.12)", cursor: "pointer",
-              display: "inline-flex", alignItems: "center", justifyContent: "center",
-              color: "#F4EDDB", flexShrink: 0,
-            }}
-          ><ArrowLeft size={18} /></button>
-          <div>
-            <div style={{ fontSize: 10, color: "rgba(244,237,219,0.5)", letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 700, marginBottom: 1 }}>Your logs</div>
-            <div style={{ fontSize: 17, fontWeight: 700, color: "#F4EDDB" }}>Search</div>
+    <div className="fw-clean fw-search" style={{ ...CLEAN_BG, color: C.ink, fontFamily: UI, minHeight: "100dvh" }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + `
+        .fw-search { padding: 0 16px var(--fw-sheet-safe, 112px); }
+        .fw-search header { position: sticky; top: 0; z-index: 10; background: ${C.ground};
+          padding: calc(env(safe-area-inset-top, 0px) + 10px) 0 12px; }
+        .fw-search button, .fw-search a { color: ${C.ink}; background: ${C.surface};
+          min-height: 44px; cursor: pointer; border-radius: 12px; }
+        .fw-search button { border: 1px solid ${C.hair}; padding: 0 12px; }
+        .fw-search :is(button, a, input):focus-visible { outline: 3px solid ${C.crimson}; outline-offset: 2px; }
+        .fw-search a { display: flex; align-items: baseline; gap: 12px; text-decoration: none;
+          padding: 12px 4px; border-top: 1px solid ${C.hair}; scroll-margin: 150px 0 var(--fw-sheet-safe, 112px); }
+        .fw-search input { min-width: 0; flex: 1; background: transparent; border: none;
+          font: inherit; font-size: 16px; color: ${C.ink}; min-height: 44px; }
+        .fw-search p { line-height: 1.5; margin: 10px 0; }
+        @media (max-height: 460px) { .fw-search header { position: static; } }
+      `}</style>
+      <div style={{ maxWidth: 640, margin: "auto" }}>
+        <header>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, paddingRight: 54, marginBottom: 12 }}>
+            <button type="button" aria-label="Back" onClick={() => navigate(-1)}>
+              <ArrowLeft size={20} aria-hidden />
+            </button>
+            <h1 style={{ fontFamily: UI, fontSize: 24, margin: 0 }}>Search</h1>
           </div>
-        </div>
-        {/* Row 2 — search input */}
-        <div style={{ padding: "0 16px 10px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 10, background: "rgba(244,237,219,0.10)", border: "1px solid rgba(244,237,219,0.18)" }}>
-            <SearchIcon size={16} style={{ color: "rgba(244,237,219,0.6)" }} aria-hidden />
+          <div role="search" style={{ background: C.surface, border: "1px solid " + C.slate, borderRadius: 14,
+            padding: "0 12px", display: "flex", alignItems: "center", gap: 10 }}>
+            <SearchIcon size={20} aria-hidden />
             <input
-              ref={inputRef}
+              ref={input}
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search journal, symptoms, meals, tasks…"
-              aria-label="Search query"
-              style={{
-                flex: 1, padding: 0,
-                background: "transparent", border: "none", outline: "none",
-                fontSize: 15, color: "#F4EDDB",
+              onChange={event => {
+                returnTo.current = null;
+                setQuery(event.target.value);
               }}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Search your logs"
+              aria-label="Search query"
             />
           </div>
+        </header>
+
+        <div role="status">
+          {!term && <p>Start typing to search your journal, symptoms, meals and tasks.</p>}
+          {loading && <p>Searching…</p>}
+          {ready && !loading && !failed && !total && <p>Nothing found.</p>}
+          {ready && total > 0 && <p>{total} {total === 1 ? "result" : "results"} shown</p>}
         </div>
-      </header>
+        <p style={{ fontSize: 14, color: C.slate }}>
+          Searches the latest {ROW_LIMIT} entries in each section and shows up to {MATCH_LIMIT} matches per section.
+        </p>
 
-      <main style={{ padding: "16px 16px 0" }}>
-        {showIntro && (
-          <p style={{ color: C.muted, fontSize: 14, fontStyle: "italic", lineHeight: 1.5 }}>
-            Start typing to search across your journal, symptoms, meals, and tasks.
-          </p>
+        {(!owner || accountError) && (
+          <div role="alert">
+            <p>We couldn’t confirm your account.</p>
+            <button type="button" onClick={() => retry()}>Retry account</button>
+          </div>
         )}
 
-        {loading && (
-          <p style={{ color: C.muted, fontSize: 13 }}>Searching…</p>
-        )}
-
-        {showEmpty && (
-          <p style={{ color: C.muted, fontSize: 14, fontStyle: "italic", lineHeight: 1.5 }}>
-            Nothing found — your logs are private and safe.
-          </p>
-        )}
-
-        {Object.entries(SECTION_META).map(([key, meta]) => {
-          const list = data[key];
-          if (!list || list.length === 0) return null;
-          const Icon = meta.Icon;
+        {groups.map(({ kind, source, matches }) => {
+          const { label, Icon, route, fields, fallback } = source;
+          if (matches === null) return (
+            <div key={kind} role="alert">
+              <p>We couldn’t search {label.toLowerCase()}.</p>
+              <button type="button" onClick={() => retry(kind)}>Retry {label}</button>
+            </div>
+          );
+          if (!matches?.length) return null;
           return (
-            <section key={key} aria-label={meta.label} style={{ marginTop: 14 }}>
-              <h2 style={{
-                fontSize: 11, fontWeight: 700, letterSpacing: "0.16em",
-                textTransform: "uppercase", color: C.muted,
-                margin: "0 0 6px", display: "inline-flex", alignItems: "center", gap: 6,
-              }}>
-                <Icon size={11} aria-hidden />
-                {meta.label} ({list.length})
+            <Card key={kind} aria-label={label} style={{ marginTop: 14, padding: 16 }}>
+              <Eyebrow align="left">Your logs</Eyebrow>
+              <h2 style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 18, margin: "0 0 10px" }}>
+                <Icon size={18} aria-hidden />{label} ({matches.length})
               </h2>
-              <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
-                {list.map((row) => {
-                  const date = row?.date || row?.session_date || row?.day_key || row?.created_date;
-                  const title = key === "journal" ? (row.text || row.prompt || "Journal entry")
-                              : key === "symptoms" ? (row.symptom_type || row.symptom_name || "Symptom")
-                              : key === "meals" ? (row.raw_text || row.description || "Meal")
-                              : (row.title || "Task");
+              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {matches.map(row => {
+                  const date = row[source.date] || row.date || row.created_date;
+                  const title = excerpt(row[fields[0]] || row[fields[1]] || row[fields[2]] || fallback);
+                  const searchResult = { kind, id: row.id, date };
+                  const selected = returnTo.current?.kind === kind && returnTo.current.id === row.id;
                   return (
-                    <li key={`${key}-${row.id}`}>
-                      <button
-                        type="button"
-                        onClick={() => navigate(meta.route)}
-                        aria-label={`Open ${meta.label}: ${excerpt(title, 60)}`}
-                        style={{
-                          width: "100%", display: "flex", alignItems: "flex-start", gap: 10,
-                          padding: "10px 12px", borderRadius: 12,
-                          background: C.paperHi, border: "1px solid rgba(58,44,26,0.08)",
-                          textAlign: "left", cursor: "pointer", minHeight: 44,
-                        }}
+                    <li key={row.id}>
+                      <Link
+                        ref={selected ? returnLink : undefined}
+                        to={kind === "journal" ? route + "?entry=" + encodeURIComponent(row.id) : route}
+                        state={{ searchResult }}
+                        onClick={event => rememberResult(event, searchResult)}
+                        aria-label={"Open " + label + ": " + title + " " + fmtDate(date)}
                       >
-                        <span style={{
-                          flexShrink: 0, fontSize: 11, color: C.muted,
-                          paddingTop: 1, minWidth: 50,
-                        }}>{fmtDate(date)}</span>
-                        <span style={{
-                          flex: 1, fontSize: 13, color: C.espresso, lineHeight: 1.4,
-                          display: "-webkit-box", WebkitLineClamp: 2,
-                          WebkitBoxOrient: "vertical", overflow: "hidden",
-                        }}>{excerpt(title)}</span>
-                      </button>
+                        <Meta style={{ flexShrink: 0, minWidth: 52 }}>{fmtDate(date)}</Meta>
+                        <span style={{ minWidth: 0, overflowWrap: "anywhere", lineHeight: 1.45 }}>{title}</span>
+                      </Link>
                     </li>
                   );
                 })}
               </ul>
-            </section>
+            </Card>
           );
         })}
-      </main>
+      </div>
     </div>
   );
 }
