@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC52 Launch | Startup performance and session bounded reads | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Garden | Engagement and secondary mounts | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Listen | First paint and offscreen layout | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Today | Cold loads and shared account data | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Proof | Mobile lab and regression recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
 | Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
 | Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
 | Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
