@@ -132,6 +132,39 @@ it("shows a first-open ceremony once per owner and discards a previous owner’s
   expect(screen.queryByText(/Good .*Beth/)).toBeNull();
 });
 
+it("refreshes the confirmed cycle on return without reloading unrelated sources", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const rendered = render(view(true));
+  await ready();
+  rendered.rerender(view(false));
+  mocks.rows.mockImplementation(async name => name === "UserProfile"
+    ? [record("a", { last_period_start_date: day, display_name: "Audrey" })] : []);
+  act(() => window.dispatchEvent(new Event("femwell:profile-updated")));
+  rendered.rerender(view(true));
+  await ready();
+  expect(screen.getByText("Day 1 · Menstrual")).toBeVisible();
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "UserProfile")).toHaveLength(2);
+  expect(mocks.rows.mock.calls.filter(([name]) => name === "JournalEntries")).toHaveLength(1);
+  expect(mocks.auth).toHaveBeenLastCalledWith({ fresh: true });
+});
+
+it("does not reveal a former owner’s cycle after a changed account during refresh", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const rendered = render(view(true));
+  await ready();
+  rendered.rerender(view(false));
+  mocks.rows.mockImplementation(async name => {
+    if (name !== "UserProfile") return [];
+    mocks.auth.mockResolvedValue({ id: "b" });
+    return [record("a", { last_period_start_date: day, display_name: "Audrey" })];
+  });
+  act(() => window.dispatchEvent(new Event("femwell:profile-updated")));
+  rendered.rerender(view(true));
+  expect(await screen.findByRole("alert")).toHaveTextContent("verify your account");
+  expect(screen.queryByText("Day 1 · Menstrual")).toBeNull();
+  expect(screen.queryByText(/Good .*Audrey/)).toBeNull();
+});
+
 it("uses only owned meals and drinks on the requested day, without repeating the batch", async () => {
   const rows = [record("a", { day_key: day, amount_ml: 250 }),
     record("b", { day_key: day, amount_ml: 500 }), record("a", { day_key: "2021-02-03", amount_ml: 750 })];

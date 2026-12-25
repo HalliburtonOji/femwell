@@ -1902,8 +1902,8 @@ function PregnancyCard() {
         <p style={{ fontSize: 13, color: T.muted, marginBottom: 14 }}>
           Set up pregnancy support to log here.
         </p>
-        <a href="/LifeStageCare" style={{
-          display: "inline-block", padding: "10px 20px", borderRadius: 9999,
+        <a href="/LifeStageCare?tab=pregnancy&section=setup" onClick={() => closeLogger()} style={{
+          display: "inline-flex", alignItems: "center", minHeight: 44, padding: "10px 20px", borderRadius: 9999,
           background: T.espresso, color: T.cream, textDecoration: "none",
           fontSize: 13, fontWeight: 700,
         }}>Set up pregnancy support</a>
@@ -1990,8 +1990,8 @@ function MenopauseCard() {
         <p style={{ fontSize: 13, color: T.muted, marginBottom: 14 }}>
           Set up menopause support to log here.
         </p>
-        <a href="/LifeStageCare" style={{
-          display: "inline-block", padding: "10px 20px", borderRadius: 9999,
+        <a href="/LifeStageCare?tab=menopause&section=setup" onClick={() => closeLogger()} style={{
+          display: "inline-flex", alignItems: "center", minHeight: 44, padding: "10px 20px", borderRadius: 9999,
           background: T.espresso, color: T.cream, textDecoration: "none",
           fontSize: 13, fontWeight: 700,
         }}>Set up menopause support</a>

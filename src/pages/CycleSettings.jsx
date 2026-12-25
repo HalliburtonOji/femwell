@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { format, isValid, parseISO } from "date-fns";
 import { ArrowLeft } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { pickProfile } from "@/utils/userProfile";
 import { readExportRows } from "@/utils/readExportRows";
 import { safeWrite, withTimeout } from "@/utils/safeEntity";
@@ -16,8 +18,13 @@ async function verifyOwner(expectedId) {
 
 async function readProfile(ownerId) {
   const rows = await readExportRows("UserProfile", ownerId);
+  if (rows.some(row => row.error || row.success === false)) throw new Error("Profile unavailable");
   return (await verifyOwner(ownerId)) ? pickProfile(rows) : null;
 }
+
+const today = () => format(new Date(), "yyyy-MM-dd");
+const validDate = value => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) && isValid(parseISO(value)) && value <= today());
+const validLength = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
 function matches(row, values) {
   return row.cycle_avg_length === values.cycle_avg_length &&
@@ -43,7 +50,13 @@ function LengthField({ id, label, min, max, value, onChange }) {
 }
 
 export default function CycleSettings() {
+  const { user } = useAuth();
+  return <CycleForm key={user?.id} ownerId={user?.id} />;
+}
+
+function CycleForm({ ownerId }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [profile, setProfile] = useState(null);
   const [cycleLength, setCycleLength] = useState(28);
   const [periodLength, setPeriodLength] = useState(5);
@@ -51,6 +64,15 @@ export default function CycleSettings() {
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState("loading");
   const saving = useRef(false);
+  const mounted = useRef(false);
+  const pending = useRef(null);
+  const invalidDate = !validDate(lastPeriod);
+  const invalidLengths = !validLength(cycleLength, 21, 40) || !validLength(periodLength, 2, 10);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     document.body.classList.add("fw-clean-page");
@@ -61,15 +83,16 @@ export default function CycleSettings() {
     let active = true;
     async function load() {
       try {
-        const ownerId = await verifyOwner();
+        const verified = ownerId && await verifyOwner(ownerId);
         if (!active) return;
-        const current = ownerId && await readProfile(ownerId);
+        const current = verified && await readProfile(verified);
         if (!active) return;
         if (!current) throw new Error("Profile unavailable");
         setProfile(current);
-        setCycleLength(current.cycle_avg_length || 28);
-        setPeriodLength(current.period_length || 5);
-        setLastPeriod(current.last_period_start_date || "");
+        setCycleLength(Number(current.cycle_avg_length || 28));
+        setPeriodLength(Number(current.period_length || 5));
+        const date = current.last_period_start_date || "";
+        setLastPeriod(typeof date === "string" && isValid(parseISO(date)) ? date.slice(0, 10) : String(date));
         setStatus("ready");
       } catch {
         if (active) setStatus("loadError");
@@ -77,7 +100,7 @@ export default function CycleSettings() {
     }
     load();
     return () => { active = false; };
-  }, [attempt]);
+  }, [attempt, ownerId]);
 
   useEffect(() => {
     if (status !== "saved") return;
@@ -87,7 +110,7 @@ export default function CycleSettings() {
 
   function back() {
     // Profile uses a router link. Older pages use same-origin document links.
-    if (window.history.state?.idx > 0 ||
+    if (location.key !== "default" || window.history.state?.idx > 0 ||
         (window.history.length > 1 && document.referrer.startsWith(window.location.origin + "/"))) {
       navigate(-1);
     } else {
@@ -96,6 +119,8 @@ export default function CycleSettings() {
   }
 
   function resetProfile() {
+    if (!mounted.current) return;
+    pending.current = null;
     setProfile(null);
     setCycleLength(28);
     setPeriodLength(5);
@@ -105,7 +130,7 @@ export default function CycleSettings() {
 
   async function handleSave(event) {
     event.preventDefault();
-    if (!profile || saving.current || status === "saved") return;
+    if (!profile || saving.current || status === "saved" || invalidLengths || invalidDate || !validDate(lastPeriod)) return;
     saving.current = true;
     setStatus("saving");
     const patch = {
@@ -114,24 +139,43 @@ export default function CycleSettings() {
       last_period_start_date: lastPeriod || null,
     };
     try {
-      const ownerId = profile.user_id;
       if (!await verifyOwner(ownerId)) return resetProfile();
+      if (!mounted.current) return;
       let current = await readProfile(ownerId);
+      if (!mounted.current) return;
       if (current?.id !== profile.id) return resetProfile();
       // A previous attempt may have reached the server before its response failed.
       if (!matches(current, patch)) {
         if (!matches(current, profile)) return resetProfile();
-        const result = await safeWrite(base44.entities.UserProfile.update(profile.id, patch));
+        if (!pending.current) {
+          pending.current = base44.entities.UserProfile.update(profile.id, patch).catch(error => {
+            pending.current = null;
+            return { error };
+          });
+        }
+        const result = await safeWrite(pending.current);
+        if (!mounted.current) return;
+        if (result?.error || result?.success === false) {
+          pending.current = null;
+          throw new Error("Save unconfirmed");
+        }
         if ((result?.id && result.id !== profile.id) ||
             (result?.user_id && result.user_id !== ownerId)) return resetProfile();
         current = await readProfile(ownerId);
+        if (!mounted.current) return;
         if (current?.id !== profile.id) return resetProfile();
         if (!matches(current, patch)) throw new Error("Save unconfirmed");
       }
+      pending.current = null;
       setProfile(current);
       setStatus("saved");
+      window.dispatchEvent(new Event("femwell:profile-updated"));
     } catch {
-      setStatus("saveError");
+      if (mounted.current) {
+        const verified = await verifyOwner(ownerId).catch(() => null);
+        if (!verified) return resetProfile();
+        if (mounted.current) setStatus("saveError");
+      }
     } finally {
       saving.current = false;
     }
@@ -176,21 +220,25 @@ export default function CycleSettings() {
           {profile && (
             <form onSubmit={handleSave} onChange={() => setStatus("ready")}>
               <fieldset disabled={status === "saving"} className="min-w-0 space-y-5">
-                <LengthField id="cycle-length" label="Average cycle length" min={21} max={40}
-                  value={cycleLength} onChange={setCycleLength} />
-                <LengthField id="period-length" label="Period duration" min={2} max={10}
-                  value={periodLength} onChange={setPeriodLength} />
-                <div>
-                  <label htmlFor="last-period" className="block mb-2">Last period start date</label>
-                  <input id="last-period" type="date" value={lastPeriod}
-                    onChange={e => setLastPeriod(e.target.value)}
-                    className="block w-full min-w-0 min-h-11 rounded-xl px-3 text-base"
-                    style={{ background: C.sunk, border: "1px solid " + C.slate, color: C.ink }} />
-                </div>
+                <fieldset disabled={!!pending.current} className="min-w-0 space-y-5">
+                  <LengthField id="cycle-length" label="Average cycle length" min={21} max={40}
+                    value={cycleLength} onChange={setCycleLength} />
+                  <LengthField id="period-length" label="Period duration" min={2} max={10}
+                    value={periodLength} onChange={setPeriodLength} />
+                  <div>
+                    <label htmlFor="last-period" className="block mb-2">Last period start date</label>
+                    <input id="last-period" type="date" value={lastPeriod} max={today()} aria-invalid={invalidDate}
+                      onChange={e => setLastPeriod(e.target.value)}
+                      className="block w-full min-w-0 min-h-11 rounded-xl px-3 text-base"
+                      style={{ background: C.sunk, border: "1px solid " + C.slate, color: C.ink }} />
+                  </div>
+                </fieldset>
+                {invalidDate && <p role="alert">Choose today or an earlier date, or clear the date.</p>}
+                {invalidLengths && <p role="alert">Check the cycle length and period duration before saving.</p>}
                 {status === "saveError" && (
                   <p role="alert">We couldn’t confirm your changes. Please try again.</p>
                 )}
-                <button type="submit" disabled={status === "saved"}
+                <button type="submit" disabled={status === "saved" || invalidDate || invalidLengths}
                   className="w-full min-h-12 rounded-xl font-semibold"
                   style={{ background: C.ink, color: C.surface }}>
                   {status === "saved" ? "Saved" : status === "saving" ? "Saving…" : "Save changes"}

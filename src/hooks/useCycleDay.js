@@ -21,6 +21,7 @@
 // changing the call signature.
 
 import { useMemo } from "react";
+import { differenceInCalendarDays, format, isValid, parseISO } from "date-fns";
 
 // Single source of truth for "given a cycle day, what phase is it?".
 // Matches the thresholds used inside computeCycleDay so every surface
@@ -33,8 +34,17 @@ export function phaseForDay(cycleDay, periodLen = 5, cycleLen = 28) {
   return "luteal";
 }
 
+export function daysSincePeriodStart(anchor) {
+  if (typeof anchor !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(anchor) || !isValid(parseISO(anchor))) return null;
+  const elapsed = differenceInCalendarDays(new Date(), parseISO(anchor.slice(0, 10)));
+  return elapsed >= 0 ? elapsed : null;
+}
+
 export function computeCycleDay(profile /*, dailyCheckins */) {
-  if (!profile?.last_period_start_date) {
+  const elapsed = daysSincePeriodStart(profile?.last_period_start_date);
+  const cycleLen = Number(profile?.cycle_avg_length || 28);
+  const periodLen = Number(profile?.period_length || 5);
+  if (elapsed === null || !Number.isInteger(cycleLen) || cycleLen < 1 || !Number.isInteger(periodLen) || periodLen < 1) {
     // NO FAKE CYCLE. This used to return {phase:"follicular", cycleDay:1} — which is where
     // the "FOLLICULAR · DAY 1" on the morning brief came from. It is not a harmless default:
     // it tells a woman where she is in her cycle when we have no idea, and several callers
@@ -55,13 +65,7 @@ export function computeCycleDay(profile /*, dailyCheckins */) {
       cycleLength: 28,
     };
   }
-  const cycleLen  = profile.cycle_avg_length || 28;
-  const periodLen = profile.period_length    || 5;
-  const start     = new Date(profile.last_period_start_date);
-  const t         = new Date(); t.setHours(0, 0, 0, 0);
-  const startDay  = new Date(start); startDay.setHours(0, 0, 0, 0);
-  const raw       = Math.floor((t - startDay) / 86400000) + 1;
-  const normDay   = ((raw - 1) % cycleLen + cycleLen) % cycleLen + 1;
+  const normDay = (elapsed % cycleLen) + 1;
   const daysUntilPeriod = cycleLen - normDay + 1;
   let phase;
   if (normDay <= periodLen) phase = "menstrual";
@@ -84,8 +88,9 @@ export function useCycleDay(profile, dailyCheckins) {
   // Re-derive only on the profile fields that actually affect the math.
   // dailyCheckins is passed through for future use (period-day confirmation
   // signals) but isn't part of the dep array yet.
+  const day = format(new Date(), "yyyy-MM-dd");
   return useMemo(
     () => computeCycleDay(profile, dailyCheckins),
-    [profile?.last_period_start_date, profile?.cycle_avg_length, profile?.period_length, dailyCheckins],
+    [profile?.last_period_start_date, profile?.cycle_avg_length, profile?.period_length, dailyCheckins, day],
   );
 }

@@ -17,7 +17,7 @@
 // (5) the calendar peeks a day on tap + swipes month-to-month. Calm by default.
 
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
@@ -27,7 +27,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { format } from "date-fns";
 import { useAuth } from "@/lib/AuthContext";
-import { ownedRows, settingsAccount } from "@/components/profile/profileData";
+import { ownedRows, readSettingsProfile, settingsAccount } from "@/components/profile/profileData";
 import { isReviewedEditorial } from "@/lib/editorialRelease";
 import { eligibleCurrentRead } from "@/data/editorialNews";
 import { firstPlayableEpisode } from "@/data/lifestyleMediaAvailability";
@@ -35,7 +35,7 @@ import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProf
 import { storyPreview } from "@/utils/chapterProse";
 import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
 import { exactGutenbergId } from "@/components/lifestyle-elite/finishLifestyle";
-import { computeCycleDay } from "@/hooks/useCycleDay";
+import { useCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
 import { Bloom } from "@/components/nurture/NurtureGarden";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
@@ -45,7 +45,7 @@ import { FORM_LIST, getCompanion, tendedToday, loadCompanionState, readCompanion
 import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow } from "@/components/planner-elite/plannerDay";
-import { getLoggerState, subscribeLoggerState } from "@/components/loggerState";
+import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -304,8 +304,16 @@ function buildProgramsInsight(prog) {
 
 export default function TodayClipboardDemo({ routeActive = true }) {
   const { user } = useAuth();
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const redirect = routeActive && location.pathname.toLowerCase() === "/today" && params.get("tab") === "track";
   if (!user?.id) return <p role="status">Sign in to open Today.</p>;
-  return <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive} />;
+  params.delete("tab");
+  return <>
+    <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive && !redirect} />
+    {redirect && <Navigate to={{ pathname: "/Track", search: params.toString() }} replace
+      state={{ trackDirect: location.key === "default" }} />}
+  </>;
 }
 
 function TodayBoard({ ownerId, routeActive }) {
@@ -343,6 +351,7 @@ function TodayBoard({ ownerId, routeActive }) {
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [needsVerification, setNeedsVerification] = useState(false);
+  const refreshProfile = useRef(false);
   const verifiedActive = routeActive && !needsVerification;
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
@@ -358,10 +367,26 @@ function TodayBoard({ ownerId, routeActive }) {
   }, [routeActive]);
 
   useEffect(() => {
+    const invalidate = () => {
+      refreshProfile.current = true;
+      setNeedsVerification(true);
+    };
+    window.addEventListener("femwell:profile-updated", invalidate);
+    return () => window.removeEventListener("femwell:profile-updated", invalidate);
+  }, []);
+
+  useEffect(() => {
     if (!routeActive || !uid || !needsVerification) return;
     let alive = true;
-    settingsAccount(ownerId).then(() => {
-      if (alive) setNeedsVerification(false);
+    settingsAccount(ownerId).then(async () => {
+      if (!alive) return;
+      if (refreshProfile.current) {
+        const current = await readSettingsProfile(ownerId);
+        if (!alive) return;
+        setProfile(current);
+        refreshProfile.current = false;
+      }
+      setNeedsVerification(false);
     }).catch(() => {
       if (!alive) return;
       setDraft("");
@@ -370,6 +395,36 @@ function TodayBoard({ ownerId, routeActive }) {
     });
     return () => { alive = false; };
   }, [ownerId, routeActive, uid, needsVerification]);
+
+  const location = useLocation();
+  const navigate = useNavigate();
+  const trackReturn = useRef(null);
+  const calendarReturn = useRef(null);
+  const logRequest = useRef(null);
+
+  function rememberCycle(event, month, opener) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    trackReturn.current = { key: location.key, month, owner: uid, opener };
+  }
+
+  useLayoutEffect(() => {
+    if (!verifiedActive || !uid || !trackReturn.current) return;
+    const source = trackReturn.current;
+    trackReturn.current = null;
+    if (source.key !== location.key || source.owner !== uid) return;
+    calendarReturn.current = source;
+    setCalOpen(true);
+  }, [verifiedActive, uid, location.key]);
+
+  useEffect(() => {
+    if (!verifiedActive || !uid || location.pathname.toLowerCase() !== "/today" || logRequest.current === location.key) return;
+    const query = new URLSearchParams(location.search);
+    if (query.get("open_log") !== "1") return;
+    logRequest.current = location.key;
+    query.delete("open_log");
+    navigate({ pathname: location.pathname, search: query.toString(), hash: location.hash }, { replace: true, state: location.state });
+    openLogger();
+  }, [verifiedActive, uid, location, navigate]);
 
   useEffect(() => {
     let alive = true;
@@ -592,8 +647,8 @@ function TodayBoard({ ownerId, routeActive }) {
   }, [done, custom, checklistKey, loadedKey]);
 
   // ── derived (real, with graceful fallbacks) ────────────────────────────────────────────────────
-  const cycle = useMemo(() => computeCycleDay(profile), [profile]);
-  const hasCycle = !!profile?.last_period_start_date;
+  const cycle = useCycleDay(profile);
+  const hasCycle = cycle.hasCycle;
   const phase = cycle.phase;
   const phaseColor = PHASE_COLORS[phase] || T.sage;
   const season = SEASON[phase] || "your season";
@@ -1165,7 +1220,9 @@ function TodayBoard({ ownerId, routeActive }) {
 
       {verifiedActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
       {verifiedActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
-      {verifiedActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
+      {verifiedActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid}
+        onOpenCycle={rememberCycle} restore={calendarReturn.current}
+        onClose={() => { calendarReturn.current = null; setCalOpen(false); }} />}
       {ceremony && verifiedActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
     </div>
     </>
@@ -1348,14 +1405,22 @@ function SaveFeedback({ status }) {
 
 // Today's cached page can be hidden or animated while its sheet is open.
 // A viewport portal keeps the sheet's focus and scroll boundary independent.
-function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh" }) {
+function TodaySheet({ title, onClose, children, nested, suspended = false, height = "86dvh", restoreCycle }) {
   useScrollLock(true);
-  const opener = useRef(document.activeElement);
+  const opener = useRef(restoreCycle?.opener || document.activeElement);
   const panel = useRef(null);
 
   return <Dialog.Root open={!suspended} onOpenChange={open => { if (!open && !suspended) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Content className="fw-clean fw-scrim-anim" aria-describedby={undefined}
+        onOpenAutoFocus={event => {
+          if (!restoreCycle) return;
+          const target = panel.current?.querySelector('a[href="/Track?focus=cycle"]');
+          if (target) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}
         onCloseAutoFocus={event => {
           event.preventDefault();
           if (!suspended && opener.current?.isConnected) opener.current.focus({ preventScroll: true });
@@ -1735,7 +1800,8 @@ function JumpSheet({ items, onPick, onClose }) {
 // ── (7) UNIFIED CALENDAR — REUSES the Planner page's cycle calendar (MonthRibbon) in a bottom sheet;
 // tapping a day opens the shared Day-Actions sheet; "Plan this day" opens the shared hour-by-hour
 // Planner day view. One calendar + day view across Today and Planner (not two designs).
-function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
+function TodayCalendarSheet({ profile, cycle, uid, onClose, onOpenCycle, restore }) {
+  const opener = useRef(restore?.opener || document.activeElement);
   const [dayActions, setDayActions] = useState(null);   // dateISO → the day-actions sheet
   const [planDay, setPlanDay] = useState(null);          // dateISO → the hour-by-hour day view
   const selectedDate = useRef(null);
@@ -1785,7 +1851,8 @@ function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
     period_length: profile?.period_length || cycle?.periodLen || 5,
   };
   return (
-    <TodaySheet title="Your calendar" onClose={onClose} suspended={suspended} height="92dvh" nested={(dayActions || planDay) && <>
+    <TodaySheet title="Your calendar" onClose={onClose} suspended={suspended} height="92dvh"
+      restoreCycle={restore} nested={(dayActions || planDay) && <>
       {dayActions && <DayActionsSheet dateISO={dayActions} cycle={cycle} onPlanDay={() => { setPlanDay(dayActions); setDayActions(null); }} onClose={() => setDayActions(null)} />}
       {planDay && <PlannerDayView dateISO={planDay} userId={uid} returnTarget={scheduleTarget} onClose={() => { setScheduleTarget(null); setPlanDay(null); }} />}
     </>}>
@@ -1797,7 +1864,8 @@ function TodayCalendarSheet({ profile, cycle, uid, onClose }) {
         <button onClick={onClose} aria-label="Close" style={sheetCloseStyle}><X size={20} /></button>
       </div>
       <MonthRibbon profile={ribbonProfile} habitLogs={[]}
-        initialMonth={selectedDate.current ? new Date(selectedDate.current + "T12:00:00") : undefined}
+        initialMonth={selectedDate.current ? new Date(selectedDate.current + "T12:00:00") : restore?.month}
+        onOpenCycle={(event, month) => onOpenCycle(event, month, opener.current)}
         onNavigateToToday={iso => { selectedDate.current = iso; setDayActions(iso); }} />
       <p style={{ fontFamily: UI, fontSize: 12, color: C.slate, textAlign: "center", margin: "12px 8px 0", lineHeight: 1.5 }}>Tap any day to plan it or log for it — the same calendar + day view as your Planner.</p>
     </TodaySheet>
