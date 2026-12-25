@@ -57,17 +57,38 @@ function _dedupedMe(realMe) {
   return function dedupedMe(...args) {
     // A private read must be verified after it settles, independently of the
     // cached account and requests begun before the data arrived.
-    if (args[0]?.fresh === true) return realMe();
+    if (args[0]?.fresh === true) {
+      const previous = _meCache;
+      return Promise.resolve().then(realMe).then(user => {
+        // An older in-flight request must not repopulate the cache after
+        // logout or after an independent check discovers a different user.
+        if (user?.id !== _meCache.user?.id) {
+          _meCache = { user: null, ts: 0 };
+          _meInflight = null;
+        }
+        return user;
+      }, error => {
+        if (_meCache === previous || _meCache.user?.id === previous.user?.id) {
+          _meCache = { user: null, ts: 0 };
+          _meInflight = null;
+        }
+        throw error;
+      });
+    }
     const now = Date.now();
     if (_meCache.user && now - _meCache.ts < ME_TTL_MS) {
       return Promise.resolve(_meCache.user);
     }
     if (_meInflight) return _meInflight;
-    _meInflight = Promise.resolve()
+    const request = Promise.resolve()
       .then(() => realMe.apply(_base44.auth, args))
-      .then((u) => { _meCache = { user: u, ts: Date.now() }; return u; })
-      .finally(() => { _meInflight = null; });
-    return _meInflight;
+      .then(user => {
+        if (_meInflight === request) _meCache = { user, ts: Date.now() };
+        return user;
+      })
+      .finally(() => { if (_meInflight === request) _meInflight = null; });
+    _meInflight = request;
+    return request;
   };
 }
 const _authProxy = new Proxy(_base44.auth, {

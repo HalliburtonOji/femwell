@@ -8,6 +8,7 @@ import { BrowserRouter as Router, Route, Routes, Navigate, useLocation, useNavig
 import { useEffect, useLayoutEffect, useRef, useState, memo, lazy, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
+import { withTimeout } from '@/utils/safeEntity';
 import { scheduleNotifications } from '@/utils/notifications';
 // next-themes removed — caused duplicate React instance (invalid hook call)
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
@@ -91,6 +92,9 @@ async function loadMorningBrief(authUser) {
   if (!user?.id || hasSeenMorningBrief(user.id)) return null;
   // A newer, empty profile row can sit above the user's completed one.
   const profiles = await readProfileRows(user.id).catch(() => []);
+  if (!Array.isArray(profiles) || profiles.some(profile => profile?.user_id !== user.id)) return null;
+  const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (verified?.id !== user.id) return null;
   return { user, profile: pickProfile(profiles) };
 }
 
@@ -188,38 +192,43 @@ const AuthenticatedApp = () => {
   }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
   // One-time onboarding check after auth resolves (sessionStorage survives refreshes within session)
   useEffect(() => {
-    if (isLoadingAuth || authError) return;
-    if (sessionStorage.getItem('fw_ob_ok') === '1') return;
-    if (location.pathname === '/Onboarding') return;
+    if (isLoadingAuth || authError || !authUser?.id || onboarding) return;
+    const key = 'fw_ob_ok:' + authUser.id;
+    try { if (sessionStorage.getItem(key) === '1') return; } catch { /* session storage unavailable */ }
+    let cancelled = false;
     // Run onboarding check in background — never blocks page render
     const timeout = setTimeout(async () => {
       try {
-        const user = authUser || await base44.auth.me();
-        if (!user?.id) return;
+        const user = authUser;
         const [profiles, checkins] = await Promise.all([
-          readProfileRows(user.id),
-          base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1).catch(() => []),
+          withTimeout(readProfileRows(user.id)),
+          withTimeout(base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)),
         ]);
+        if (cancelled || [profiles, checkins].some(rows =>
+          !Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== user.id))) return;
+        const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (cancelled || account?.id !== user.id) return;
         const isComplete = profiles.some(p => p?.onboarding_complete === true);
         const hasData = checkins.length > 0;
         if (isComplete || hasData) {
           const primary = pickProfile(profiles);
-          if (hasData && !isComplete && primary) {
-            // mark the RICHEST row complete, not [0] — [0] can be a bare newest row, and
-            // completing it while her real profile stays incomplete is one more way the app
-            // ended up reading an empty row (see utils/userProfile).
-            base44.entities.UserProfile.update(primary.id, { onboarding_complete: true }).catch(() => {});
-          } else if (hasData && !primary) {
-            base44.entities.UserProfile.create({ user_id: user.id, onboarding_complete: true }).catch(() => {});
+          if (hasData && !isComplete) {
+            const saved = await withTimeout(primary
+              ? base44.entities.UserProfile.update(primary.id, { onboarding_complete: true })
+              : base44.entities.UserProfile.create({ user_id: user.id, onboarding_complete: true }));
+            if (cancelled || !saved?.id || saved.user_id !== user.id || (primary && primary.id !== saved.id) ||
+                saved.onboarding_complete !== true) return;
+            const current = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+            if (current?.id !== user.id) return;
           }
-          sessionStorage.setItem('fw_ob_ok', '1');
+          if (!cancelled) sessionStorage.setItem(key, '1');
         } else {
           navigate('/Onboarding?mode=signup', { replace: true });
         }
       } catch {}
     }, 100);
-    return () => clearTimeout(timeout);
-  }, [isLoadingAuth, authError, authUser]);
+    return () => { cancelled = true; clearTimeout(timeout); };
+  }, [isLoadingAuth, authError, authUser, onboarding, navigate]);
 
   // Show loading spinner while checking app public settings or auth
   if (isLoadingPublicSettings || isLoadingAuth) {
@@ -365,11 +374,14 @@ function App() {
     let cancelled = false;
     (async () => {
       try {
-        const me = await base44.auth.me().catch(() => null);
+        const me = await base44.auth.me({ fresh: true }).catch(() => null);
         if (!me?.id || cancelled) return;
-        const profiles = await readProfileRows(me.id).catch(() => []);
-        if (cancelled) return;
-        await scheduleNotifications(pickProfile(profiles));
+        const profiles = await readProfileRows(me.id);
+        if (cancelled || !Array.isArray(profiles) || profiles.some(row => row?.user_id !== me.id)) return;
+        const verified = await base44.auth.me({ fresh: true });
+        if (cancelled || verified?.id !== me.id) return;
+        const profile = pickProfile(profiles);
+        if (profile) await scheduleNotifications(profile, { ownerId: me.id, requestPermission: false });
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
@@ -391,7 +403,7 @@ function App() {
                 textAlign: "center", fontWeight: 600,
               }}
             >
-              You're offline — your logs are saved and will sync automatically.
+              You’re offline. Check your entries when you reconnect.
             </div>
           )}
           {/* Sprint 10 — /partner?code=… is a public share-view route.
