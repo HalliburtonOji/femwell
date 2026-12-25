@@ -28,7 +28,7 @@ describe("calendar write acknowledgement and plan semantics", () => {
   it("keeps available calendar entries and reports a partial read when a source fails", async () => {
     const partial = vi.fn();
     mocks.entities.MealLog.filter.mockRejectedValueOnce(new Error("offline"));
-    mocks.entities.PlannerItems.filter.mockResolvedValueOnce([{ date: "2099-01-02" }]);
+    mocks.entities.PlannerItems.filter.mockResolvedValueOnce([{ user_id: "owner", date: "2099-01-02" }]);
     const entries = await loadMonthEntries("owner", partial);
     expect(partial).toHaveBeenCalledOnce();
     expect(entries["2099-01-02"]).toEqual([{ type: "event", plan: true }]);
@@ -86,7 +86,7 @@ describe("calendar write acknowledgement and plan semantics", () => {
       { date: "2026-10-17", type: "task", title: "First" },
       { date: "2026-10-17", type: "task", title: "Second" },
     ], () => sameOwner);
-    expect(result).toMatchObject({ saved: 1, attempted: 1, error: "Account changed during save" });
+    expect(result).toMatchObject({ saved: 0, attempted: 1, error: "Account changed during save" });
     expect(mocks.entities.PersonalTasks.create).toHaveBeenCalledTimes(1);
   });
 
@@ -136,6 +136,90 @@ describe("calendar write acknowledgement and plan semantics", () => {
     const result = await writePeriod("owner", "2026-10-10", { type: "PeriodStart" });
     expect(result.anchorUpdated).toBe(true);
     expect(mocks.entities.UserProfile.update).toHaveBeenCalledWith("profile", { last_period_start_date: "2026-10-10" });
+  });
+
+  it.each([
+    { mood: 2 }, { user_id: "foreign" }, { date: "2026-10-17T00:00:00Z" },
+    { ok: false }, { success: false }, { confirmed: false }, { failed: true },
+    { partial: true }, { error: "failed" }, { status: 503 },
+  ])("rejects a mood acknowledgement containing %o", async patch => {
+    const mood = { type: "mood", mood: 4, date: "2026-10-17" };
+    mocks.entities.DailyCheckins.create.mockImplementationOnce(async body => ({ id: "m", ...body, ...patch }));
+    expect(await commitEntries("owner", [mood])).toMatchObject({ saved: 0, attempted: 1 });
+  });
+
+  it.each([
+    { id: "other", user_id: "reader", date: "2026-10-17" },
+    { id: "other", user_id: "owner", date: "2026-10-16" },
+    { id: "other", user_id: "owner", date: "2026-10-17", error: "failed" },
+  ])("never updates a mismatched existing mood row", async row => {
+    mocks.entities.DailyCheckins.filter.mockResolvedValueOnce([row]);
+    expect(await commitEntries("owner", [{ type: "mood", mood: 4, date: "2026-10-17" }])).toMatchObject({ saved: 0, attempted: 0 });
+    expect(mocks.entities.DailyCheckins.update).not.toHaveBeenCalled();
+    expect(mocks.entities.DailyCheckins.create).not.toHaveBeenCalled();
+  });
+
+  it("checks the owner again after reading the existing mood", async () => {
+    mocks.me.mockResolvedValueOnce({ id: "owner" }).mockResolvedValueOnce({ id: "other" });
+    mocks.entities.DailyCheckins.filter.mockResolvedValueOnce([{ id: "row", user_id: "owner", date: "2026-10-17" }]);
+    const result = await commitEntries("owner", [{ type: "mood", mood: 3, date: "2026-10-17" }]);
+    expect(result).toMatchObject({ saved: 0, attempted: 0 });
+    expect(mocks.me).toHaveBeenCalledWith({ fresh: true });
+    expect(mocks.entities.DailyCheckins.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects a bad day before creating any rows in the batch", async () => {
+    const result = await commitEntries("owner", [
+      { type: "water", date: "2026-10-17" }, { type: "water", date: "2026-02-30" },
+    ]);
+    expect(result).toMatchObject({ saved: 0, attempted: 0 });
+    expect(mocks.entities.HydrationLog.create).not.toHaveBeenCalled();
+  });
+
+  it("reads back a sparse mood update for its exact original ID and rejects stale values", async () => {
+    const row = { id: "mood", user_id: "owner", date: "2026-10-17", mood: 2 };
+    mocks.entities.DailyCheckins.filter.mockResolvedValueOnce([row]);
+    mocks.entities.DailyCheckins.update.mockResolvedValueOnce({ id: row.id });
+    mocks.entities.DailyCheckins.get.mockResolvedValueOnce(row);
+    const result = await commitEntries("owner", [{ type: "mood", mood: 5, date: row.date }]);
+    expect(result).toMatchObject({ saved: 0, attempted: 1 });
+    expect(mocks.entities.DailyCheckins.get).toHaveBeenCalledWith(row.id);
+  });
+
+  it("reconciles an uncertain glass once and continues the remaining DayRun selection", async () => {
+    const attempt = {};
+    const entries = ["water", "water", "water"].map(type => ({ type, date: "2026-10-17" }));
+    const water = mocks.entities.HydrationLog;
+    water.create.mockImplementationOnce(async body => ({ id: "first", ...body }))
+      .mockImplementationOnce(async body => ({ id: "second", ...body, amount_ml: 100 }));
+    expect(await commitEntries("owner", entries, undefined, attempt)).toMatchObject({ saved: 1, attempted: 2 });
+    expect(await commitEntries("owner", entries.slice(1), undefined, attempt)).toHaveProperty("error");
+    water.get.mockResolvedValueOnce({ id: "second", ...water.create.mock.calls[1][0] });
+    expect(await commitEntries("owner", entries, undefined, attempt)).toEqual({ saved: 3, attempted: 3 });
+    expect(water.create).toHaveBeenCalledTimes(3);
+    expect(water.get).toHaveBeenCalledWith("second");
+  });
+
+  it("never replays an uncertain write with no ID", async () => {
+    const attempt = {};
+    const entries = [{ type: "water", date: "2026-10-17" }];
+    mocks.entities.HydrationLog.create.mockRejectedValueOnce(new Error("offline"));
+    await commitEntries("owner", entries, undefined, attempt);
+    expect(await commitEntries("owner", entries, undefined, attempt)).toMatchObject({ saved: 0, attempted: 1 });
+    expect(mocks.entities.HydrationLog.create).toHaveBeenCalledOnce();
+  });
+
+  it("does not recreate the period when a retry needs only the anchor", async () => {
+    const attempt = {};
+    const date = "2026-10-17";
+    const profile = { id: "profile", user_id: "owner" };
+    mocks.entities.UserProfile.filter.mockResolvedValue([profile]);
+    mocks.entities.UserProfile.update.mockRejectedValueOnce(new Error("offline"));
+    await expect(writePeriod("owner", date, {}, undefined, attempt)).rejects.toThrow("offline");
+    mocks.entities.UserProfile.get.mockResolvedValueOnce({ ...profile, last_period_start_date: date });
+    expect(await writePeriod("owner", date, {}, undefined, attempt)).toMatchObject({ anchorUpdated: true });
+    expect(mocks.entities.CycleEvents.create).toHaveBeenCalledOnce();
+    expect(mocks.entities.UserProfile.update).toHaveBeenCalledOnce();
   });
 
   it("saves whole-day meal slots and actual foods without automatic AI analysis", async () => {

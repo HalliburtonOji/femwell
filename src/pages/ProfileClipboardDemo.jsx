@@ -637,8 +637,12 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
     if (!verifiedActive || !user || !restoreFocus.current) return;
     restoreFocus.current = false;
     if (navigation === "POP" && lastLink.current?.key === location.key) {
-      const element = lastLink.current.element;
-      requestAnimationFrame(() => element?.focus({ preventScroll: true }));
+      const { element, center } = lastLink.current;
+      requestAnimationFrame(() => {
+        if (!element?.isConnected || element.closest("[inert]")) return;
+        if (center) element.scrollIntoView?.({ block: "center", behavior: "instant" });
+        element.focus({ preventScroll: true });
+      });
     }
     lastLink.current = null;
   }, [verifiedActive, location.key, navigation, user]);
@@ -743,7 +747,8 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
       const button = event.target.closest("button");
       if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
       if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
-        lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link };
+        lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link,
+          center: link.hash === "#account-deletion" };
       }
     }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip", visibility: verifiedActive ? undefined : "hidden" }}>
       <style>{floraKeyframes}{CLEAN_CSS}{PROFILE_CSS}</style>
@@ -803,7 +808,7 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
               <ProfileTile full Icon={Sparkles} label="Plan" value={profile?.plan ? `${profile.plan} Plan` : "Free Plan"} sub="Tap to see what's in the upgrade" accent={T.gold} onClick={() => navigate(createPageUrl("Upgrade"))} />
               <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} disabled={!profile || saving} />
               <ProfileTile Icon={ChevronRight} label="Data export" value="See options" sub="Choose what to download" accent={T.blush} onClick={() => setShowDataExportModal(true)} />
-              <ProfileTile full danger Icon={Shield} label="Delete my data" value="See how to request it" accent={T.crimson} onClick={() => setShowDataDeleteModal(true)} />
+              <ProfileTile full danger Icon={Shield} label="Delete my data" value="Review options" accent={T.crimson} onClick={() => setShowDataDeleteModal(true)} />
             </div>
           </Clipboard>
         </ClipboardSlider>
