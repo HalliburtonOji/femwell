@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { settingsAccount } from "@/components/profile/profileData";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { base44 } from "@/api/base44Client";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Star, RefreshCw, Loader2, X, BookmarkPlus, Target, ChevronRight, BookOpen } from "lucide-react";
@@ -176,6 +178,8 @@ function InsightFeedback({ insight, onFeedback }) {
 }
 
 export default function NutritionTodayTab({ user, profile, nutritionProfile, dayKey, checkin }) {
+  const analysisRequest = useRef(0);
+  useLayoutEffect(() => () => { analysisRequest.current++; }, [user?.id, dayKey]);
   const [meals, setMeals]                   = useState([]);
   const [hydrationLogs, setHydrationLogs]   = useState([]);
   const [templates, setTemplates]           = useState([]);
@@ -291,23 +295,30 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
 
   const logMeal = async (text, typeOverride, method = "text") => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed || !user?.id || logging) return;
+    const generation = ++analysisRequest.current;
+    const active = () => generation === analysisRequest.current;
     setLogging(true);
-
-    // One-time migrations on first write per session.
-    await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
+    setShowQuickCheck(false);
+    setLastAnalysis(null);
 
     // Meal type: explicit param > user toggle > time-of-day inference.
     const resolvedMealType = typeOverride
       || (userToggledMealType ? mealType : inferMealTypeFromTime());
 
     // Cycle phase — never fake it.
-    const cyclePhaseAtLog = getCyclePhaseOrNull(profile);
-    const phaseStatus = getCyclePhaseStatus(profile);
+    const ownedProfile = profile?.user_id === user.id ? profile : null;
+    const cyclePhaseAtLog = getCyclePhaseOrNull(ownedProfile);
+    const phaseStatus = getCyclePhaseStatus(ownedProfile);
     const isShortInput = trimmed.length <= 8;
 
     let log;
     try {
+      await settingsAccount(user.id);
+      if (!active()) return;
+      await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
+      await settingsAccount(user.id);
+      if (!active()) return;
       log = await withTimeout(base44.entities.MealLog.create({
         user_id: user.id, day_key: dayKey,
         logged_at: new Date().toISOString(),
@@ -316,7 +327,12 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         portion_size: portionSize,
         cycle_phase_at_log: cyclePhaseAtLog,
       }), 6000, "save");
+      await settingsAccount(user.id);
+      if (!active()) return;
+      if (!log?.id || log.user_id !== user.id || log.day_key !== dayKey || log.raw_text !== trimmed ||
+        log.error || log.ok === false || log.success === false) throw new Error("Meal unconfirmed");
     } catch (e) {
+      if (!active()) return;
       console.error(e);
       toast.error("Couldn't save — try again");
       setLogging(false);
@@ -324,23 +340,22 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
     }
     setMeals((prev) => [...prev, log]);
     setMealText("");
+    setLogging(false);
     toast.success("Meal logged");
 
     if (isShortInput) {
       logAppEvent("nutrition_short_input", { len: trimmed.length, meal_log_id: log.id }, user.id);
     }
 
-    if (log.ai_analysis) {
-      setLogging(false);
-      return;
-    }
+    if (log.ai_analysis) return;
 
     try {
+      await requireAiConsent(user.id, active);
       // Gather smart_swaps from user's last 7 meals for dedupe.
       let recentSwaps = [];
       try {
         const recent = await base44.entities.MealLog.filter({ user_id: user.id }, "-created_date", 7);
-        recentSwaps = recent
+        recentSwaps = recent.filter(row => row?.user_id === user.id)
           .flatMap((m) => {
             const a = readAiAnalysis(m);
             const list = (a?.smart_swaps || []);
@@ -355,10 +370,12 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         ? ` The user is currently in their ${phaseStatus.phase} phase.`
         : "";
 
+      await requireAiConsent(user.id, active);
       const response = await withTimeout(base44.functions.invoke("analyzeMeal", {
+        user_id: user.id,
         raw_text: trimmed,
-        energy_level: checkin?.energy,
-        digestion_score: checkin?.digestion,
+        energy_level: checkin?.user_id === user.id ? checkin.energy : undefined,
+        digestion_score: checkin?.user_id === user.id ? checkin.digestion : undefined,
         wellness_goal: selectedGoal || "general wellness",
         prompt_append: phasePromptAppend,
         short_input: isShortInput,
@@ -366,17 +383,17 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         cycle_phase: cyclePhaseAtLog,
         excluded_swaps: recentSwaps,
       }), 18000, "analysis");
+      const permitted = await requireAiConsent(user.id, active);
       const res = response?.data || response;
-      if (!res || typeof res !== "object") { setLogging(false); return; }
+      if (!res || typeof res !== "object") return;
       // Clean degrade: the function returns analysis_unavailable when its LLM was
       // slow/errored. The meal is already saved — show a tidy note, don't store a
       // misleading all-zero analysis.
       if (res.analysis_unavailable) {
         toast("Meal saved — couldn't estimate calories just now");
-        setLogging(false);
         return;
       }
-      if (!(res.summary || res.nutritional_summary || res.items)) { setLogging(false); return; }
+      if (!(res.summary || res.nutritional_summary || res.items)) return;
 
       // Normalize to new schema: { summary, items, ... }. Prefer res.summary, fall back to nutritional_summary.
       const structured = {
@@ -438,8 +455,8 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
       }
 
       // Disclaimer throttle: keep tone_safety_note at most once per 7-day window.
-      const lastShown = profile?.last_disclaimer_shown_at
-        ? new Date(profile.last_disclaimer_shown_at).getTime()
+      const lastShown = permitted.last_disclaimer_shown_at
+        ? new Date(permitted.last_disclaimer_shown_at).getTime()
         : 0;
       const withinWindow = lastShown && (Date.now() - lastShown) < DISCLAIMER_THROTTLE_MS;
       if (withinWindow) {
@@ -449,9 +466,9 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         }
       } else if (structured.tone_safety_note || structured.insight?.tone_safety_note) {
         // Mark shown.
-        if (profile?.id) {
+        if (permitted.id) {
           withTimeout(
-            base44.entities.UserProfile.update(profile.id, { last_disclaimer_shown_at: new Date().toISOString() }),
+            base44.entities.UserProfile.update(permitted.id, { last_disclaimer_shown_at: new Date().toISOString() }),
             6000, "save"
           ).catch(() => {});
         }
@@ -464,6 +481,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
       if (overallScore != null) updatePayload.meal_score = overallScore;
 
       await withTimeout(base44.entities.MealLog.update(log.id, updatePayload), 6000, "save");
+      await requireAiConsent(user.id, active);
       setMeals((prev) => prev.map((m) => m.id === log.id ? { ...m, ...updatePayload } : m));
 
       if (structured.insight) {
@@ -474,14 +492,13 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           headline, wellness_impact, action_items, smart_swap,
           confidence: confidence || "medium", tone_safety_note, user_feedback: "none",
         }), 6000, "save");
-        setInsights((prev) => [...prev, saved]);
+        if (active() && saved?.user_id === user.id) setInsights((prev) => [...prev, saved]);
       }
     } catch (_) {
       // Meal is already saved; analysis/insight enrichment failed or timed out.
       // The meal stays in the timeline — just surface that insights are unavailable.
-      toast.error("Meal saved, but insights couldn't load");
+      if (active()) toast("Meal saved. AI insights are off or unavailable.");
     }
-    setLogging(false);
   };
 
   const handleInsightFeedback = async (insight, feedback) => {
@@ -717,6 +734,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
           </div>
           <textarea
             value={mealText}
+            disabled={logging}
             onChange={(e) => setMealText(e.target.value)}
             placeholder="What did you eat? Describe naturally…"
             rows={2}
@@ -797,7 +815,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
               className="flex-1 py-3 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2 transition-all"
               style={{ backgroundColor: "var(--plum)", color: "white", opacity: (!mealText.trim() || logging) ? 0.5 : 1 }}>
               {logging ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-              {logging ? "Analysing…" : "Log Meal"}
+              {logging ? "Saving…" : "Log Meal"}
             </button>
             <button onClick={saveAsTemplate} disabled={!mealText.trim() || savingTemplate} title="Save as routine"
               className="w-11 rounded-2xl flex items-center justify-center transition-all"

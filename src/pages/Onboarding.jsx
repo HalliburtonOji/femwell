@@ -4,6 +4,8 @@ import { useAuth } from "@/lib/AuthContext";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { loadOnboarding, saveOnboarding } from "../components/onboarding/onboardingSave";
 import GuideVoiceMode from "../components/guide/GuideVoiceMode";
+import { hasAiConsent } from "@/utils/consent";
+import { settingsAccount } from "@/components/profile/profileData";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import CycleBasicsStep from "../components/onboarding/CycleBasicsStep";
@@ -42,6 +44,9 @@ const BODY_GOALS = [
 ];
 
 const STEPS = ["welcome", "cycle_basics", "display_name", "goals", "location", "interests", "preferences", "life_stage", "conditions", "setup", "skin_profile", "assistant_intro", "done"];
+
+// Re-enable the invitation after the Realtime model and WebRTC session contract migrate together.
+const GUIDE_VOICE_AVAILABLE = false;
 
 // Sprint 5 BUILD 5 — conditions multi-select. Keys match plannerAdapter
 // CONDITION_OVERRIDES where present; unknown keys fall through the 'other'
@@ -139,6 +144,8 @@ function OnboardingFlow({ owner, initial }) {
   const [locationCity, setLocationCity] = useState(original.location_city || "");
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoFound, setGeoFound] = useState("");
+  const [geoError, setGeoError] = useState(false);
+  const locationRequest = useRef(null);
   // Life stage
   const [lifeStage, setLifeStage] = useState(original.life_stage || "none");
   const [lifeStageFocus, setLifeStageFocus] = useState(
@@ -162,7 +169,6 @@ function OnboardingFlow({ owner, initial }) {
   const confirmedCycle = useRef(null);
   const [cycleSaving, setCycleSaving] = useState(false);
   const [showVoice, setShowVoice] = useState(false);
-  const [micDenied, setMicDenied] = useState(false);
   const voiceTimerRef = useRef(null);
   const pending = useRef(false);
   const active = useRef(false);
@@ -171,7 +177,11 @@ function OnboardingFlow({ owner, initial }) {
 
   useEffect(() => {
     active.current = true;
-    return () => { active.current = false; clearTimeout(voiceTimerRef.current); };
+    return () => {
+      active.current = false;
+      clearTimeout(voiceTimerRef.current);
+      locationRequest.current?.abort();
+    };
   }, []);
   useEffect(() => {
     currentStep.current = step;
@@ -180,7 +190,12 @@ function OnboardingFlow({ owner, initial }) {
       setShowVoice(false);
       clearTimeout(voiceTimerRef.current);
     }
-    if (current !== "location") setGeoLoading(false);
+    if (current !== "location") {
+      locationRequest.current?.abort();
+      locationRequest.current = null;
+      setGeoLoading(false);
+      setGeoError(false);
+    }
   }, [step, current]);
 
   function next() {
@@ -191,19 +206,53 @@ function OnboardingFlow({ owner, initial }) {
     });
   }
 
-  const handleUseMyLocation = () => {
-    if (!navigator.geolocation) return;
+  const handleUseMyLocation = async () => {
+    if (locationRequest.current) return;
+    const request = new AbortController();
+    locationRequest.current = request;
+    const currentRequest = () => active.current && currentStep.current === step && !request.signal.aborted;
+    setGeoError(false);
     setGeoLoading(true);
-    navigator.geolocation.getCurrentPosition(async (pos) => {
-      if (!active.current || currentStep.current !== step) return;
-      try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}&format=json`);
-        const data = await res.json();
-        const city = data.address?.city || data.address?.town || data.address?.village || data.address?.county || "";
-        if (city && active.current && currentStep.current === step) { setGeoFound(city); setLocationCity(city); }
-      } catch {}
+    const timeout = setTimeout(() => {
+      if (!currentRequest()) return;
+      request.abort();
+      locationRequest.current = null;
       setGeoLoading(false);
-    }, () => setGeoLoading(false));
+      setGeoError(true);
+    }, 20000);
+    try {
+      await settingsAccount(owner);
+      if (!currentRequest()) return;
+      const position = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000, enableHighAccuracy: false });
+      });
+      if (!currentRequest()) return;
+      const { latitude, longitude } = position.coords;
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+        throw new Error("Invalid location");
+      }
+      await settingsAccount(owner);
+      if (!currentRequest()) return;
+      const url = `https://nominatim.openstreetmap.org/reverse?lat=${latitude.toFixed(2)}&lon=${longitude.toFixed(2)}&format=json&zoom=10`;
+      const res = await fetch(url, { signal: request.signal, credentials: "omit" });
+      if (!res.ok) throw new Error("Location unavailable");
+      const { address } = await res.json();
+      const city = address?.city || address?.town || address?.village || address?.county;
+      if (typeof city !== "string" || !city.trim()) throw new Error("Location unavailable");
+      await settingsAccount(owner);
+      if (currentRequest()) {
+        setGeoFound(city.trim());
+        setLocationCity(city.trim());
+      }
+    } catch {
+      if (currentRequest()) setGeoError(true);
+    } finally {
+      clearTimeout(timeout);
+      if (currentRequest()) {
+        locationRequest.current = null;
+        setGeoLoading(false);
+      }
+    }
   };
 
   const toggleValue = (value, setter) => {
@@ -464,7 +513,11 @@ function OnboardingFlow({ owner, initial }) {
                 Used to show local events and personalise your feed.
               </p>
             </div>
+            <p id="location-info" style={{ fontSize: 13, color: "var(--mauve)", lineHeight: 1.6 }}>
+              Using your location shares approximate coordinates with OpenStreetMap’s Nominatim service to find your city. You can type it instead.
+            </p>
             <button
+              aria-describedby="location-info"
               onClick={handleUseMyLocation}
               disabled={geoLoading}
               style={{
@@ -477,13 +530,21 @@ function OnboardingFlow({ owner, initial }) {
             >
               {geoLoading ? "Finding location..." : geoFound ? `Found: ${geoFound}` : "Use my location"}
             </button>
+            {geoError && <p role="alert">We couldn’t find your city. Try again or type it below.</p>}
             <div>
               <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "8px" }}>Or type your city</p>
               <input
                 type="text"
                 aria-label="Your city"
                 value={locationCity}
-                onChange={e => setLocationCity(e.target.value)}
+                onChange={e => {
+                  locationRequest.current?.abort();
+                  locationRequest.current = null;
+                  setGeoLoading(false);
+                  setGeoFound("");
+                  setGeoError(false);
+                  setLocationCity(e.target.value);
+                }}
                 placeholder="e.g. London, Manchester, Bristol..."
                 style={{
                   width: "100%", padding: "14px 16px", borderRadius: 16,
@@ -863,6 +924,7 @@ function OnboardingFlow({ owner, initial }) {
           <div className="w-full space-y-6 text-center">
             {showVoice && (
               <GuideVoiceMode
+                ownerId={owner}
                 guideName={assistantName || "Guide"}
                 voiceId="shimmer"
                 instructions={`You are ${assistantName || "Guide"}, a warm wellness assistant for FemWell. The user has just completed onboarding. Greet them warmly, then ask ONE question only: what they want to focus on first. Give a short answer of no more than two sentences, then say you will start them on their Today page with a plan. Keep the entire conversation under 60 seconds. Do not ask follow-up questions.`}
@@ -880,38 +942,31 @@ function OnboardingFlow({ owner, initial }) {
                 </div>
                 <div>
                   <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", lineHeight: 1.2 }}>Meet {assistantName || "your assistant"}</h2>
-                  <p style={{ fontSize: "14px", color: "var(--mauve)", marginTop: 8, lineHeight: 1.6 }}>Turn your volume up. We will do a short one minute check-in.</p>
+                  <p style={{ fontSize: "14px", color: "var(--mauve)", marginTop: 8, lineHeight: 1.6 }}>
+                    {!GUIDE_VOICE_AVAILABLE
+                      ? "Voice check-ins are temporarily unavailable. You can continue with setup now."
+                      : hasAiConsent(profile.current)
+                        ? "You can try a one-minute voice check-in. It uses your microphone and sends your voice to OpenAI."
+                        : "Voice check-ins are available with AI insights enabled. You can continue with setup now."}
+                  </p>
                 </div>
-                {micDenied && (
-                  <div style={{ ...card, padding: "14px 16px" }}>
-                    <p style={{ fontSize: 13, color: "var(--plum)", }}>Microphone permission is needed for voice. You can continue without it.</p>
-                  </div>
+                {GUIDE_VOICE_AVAILABLE && hasAiConsent(profile.current) && (
+                  <button
+                    className="btn-primary w-full"
+                    onClick={() => {
+                      setShowVoice(true);
+                      voiceTimerRef.current = setTimeout(() => {
+                        setShowVoice(false);
+                        next();
+                      }, 60000);
+                    }}
+                  >
+                    Start voice check-in
+                  </button>
                 )}
                 <button
-                  className="btn-primary w-full"
-                  onClick={async () => {
-                    setMicDenied(false);
-                    try {
-                      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-                      s.getTracks().forEach(t => t.stop());
-                      if (!active.current || currentStep.current !== step) return;
-                    } catch {
-                      if (active.current && currentStep.current === step) setMicDenied(true);
-                      return;
-                    }
-                    setShowVoice(true);
-                    voiceTimerRef.current = setTimeout(() => {
-                      setShowVoice(false);
-                      next();
-                    }, 60000);
-                  }}
-                >
-                  Start
-                </button>
-                <p style={{ fontSize: 11, color: "var(--mauve)", }}>Microphone permission is required for voice.</p>
-                <button
                   onClick={() => next()}
-                  style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "var(--mauve)", textDecoration: "underline" }}
+                  style={{ background: "none", border: "none", cursor: "pointer", fontSize: 14, minHeight: 44, color: "var(--mauve)", textDecoration: "underline" }}
                 >
                   Skip
                 </button>

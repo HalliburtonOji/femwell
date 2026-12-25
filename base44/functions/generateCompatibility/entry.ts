@@ -37,9 +37,9 @@ const ZODIAC = [
 ];
 
 function getSunSign(dateStr: string): { name: string; element: string; modality: string } | null {
-  if (!dateStr) return null;
+  if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || dateStr < '1900-01-01') return null;
   const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return null;
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== dateStr || d > new Date()) return null;
   const m = d.getUTCMonth() + 1;
   const day = d.getUTCDate();
   for (const z of ZODIAC) {
@@ -117,10 +117,7 @@ async function callOpenAI(userPrompt: string, systemPrompt: string = COMPAT_SYST
     }),
     signal: AbortSignal.timeout(60000),
   });
-  if (!res.ok) {
-    const err = await res.text().catch(() => `${res.status}`);
-    throw new Error(`OpenAI error: ${err}`);
-  }
+  if (!res.ok) throw new Error('Reading unavailable');
   const data = await res.json();
   return JSON.parse(data?.choices?.[0]?.message?.content || '{}');
 }
@@ -136,60 +133,76 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
 // ── Main ────────────────────────────────────────────────────────────────────
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
-  const me = await base44.auth.me().catch(() => null);
-
   let payload: any;
   try { payload = await req.json(); }
   catch { return Response.json({ error: 'Bad JSON' }, { status: 400 }); }
 
-  const { user_id, their_name, their_birthday, force } = payload || {};
-  if (!user_id) return Response.json({ error: 'user_id required' }, { status: 400 });
-  if (!their_birthday) return Response.json({ error: 'their_birthday required' }, { status: 400 });
-  if (me && me.role !== 'admin' && me.id !== user_id) {
-    return Response.json({ error: 'Forbidden' }, { status: 403 });
+  const { user_id, their_name = '', their_birthday, force } = payload || {};
+  const denied = () => Response.json({ error: 'Account or AI consent unavailable' }, { status: 403 });
+  const unavailable = () => Response.json({ error: 'Couldn’t verify the reading', retryable: true }, { status: 503 });
+  async function ownsRequest() {
+    const me = await withTimeout(base44.auth.me(), 4000, 'account').catch(() => null);
+    return typeof user_id === 'string' && !!user_id.trim() && me?.id === user_id &&
+      !me.error && me.ok !== false && me.success !== false;
+  }
+  if (!await ownsRequest()) return denied();
+  const theirSignRec = getSunSign(their_birthday);
+  if (!theirSignRec || typeof their_name !== 'string' || their_name.length > 100) {
+    return Response.json({ error: 'Check the name and birthday.' }, { status: 400 });
   }
 
   const sb = base44.asServiceRole;
-  const nameKey = normaliseName(their_name || '');
+  const owned = (rows: any) => !rows?.error && !rows?.partial && !rows?.failed && Array.isArray(rows) &&
+    rows.every((row: any) => typeof row?.id === 'string' && row.id.trim() && row.user_id === user_id &&
+      !row.error && row.ok !== false && row.success !== false) &&
+    new Set(rows.map((row: any) => row.id)).size === rows.length;
+  async function hasConsent() {
+    const rows = await withTimeout(sb.entities.UserProfile.filter({ user_id }, '-updated_date', 100), 5000, 'consent').catch(() => null);
+    return owned(rows) && rows.length > 0 && rows.length < 100 &&
+      rows.every((row: any) => row.consent_ai_processing === true) && await ownsRequest();
+  }
+  if (!await hasConsent()) return denied();
+  const nameKey = normaliseName(their_name);
+  const name = their_name.trim();
 
-  // Cache check
-  if (!force) {
+  if (force !== true) {
     const existing = await withTimeout(sb.entities.CompatibilityReading.filter(
-      { user_id, their_birthday },
-      '-created_date',
-      10,
-    ), 2500, 'read').catch(() => []);
-    const cached = existing.find((r: any) => normaliseName(r.their_name) === nameKey);
-    if (cached) return Response.json({ ok: true, reading: cached, cached: true });
+      { user_id, their_birthday }, '-created_date', 100,
+    ), 5000, 'read').catch(() => null);
+    if (!owned(existing) || existing.length >= 100 || existing.some((row: any) =>
+      row.their_birthday !== their_birthday || typeof (row.their_name ?? '') !== 'string')) return unavailable();
+    const cached = existing.find((row: any) => normaliseName(row.their_name) === nameKey);
+    if (cached) {
+      if (!await ownsRequest() || !await hasConsent()) return denied();
+      return Response.json({ ok: true, reading: cached, cached: true });
+    }
   }
 
-  // Load the user's astro profile + tone preferences in parallel
+  if (!await ownsRequest()) return denied();
   const [aps, prefs] = await Promise.all([
-    withTimeout(sb.entities.AstroProfile.filter({ user_id }, undefined, 1), 2500, 'read').catch(() => []),
-    withTimeout(sb.entities.UserPreferences.filter({ user_id }, '-updated_at', 1), 2500, 'read').catch(() => []),
+    withTimeout(sb.entities.AstroProfile.filter({ user_id }, '-updated_date', 1), 5000, 'read').catch(() => null),
+    withTimeout(sb.entities.UserPreferences.filter({ user_id }, '-updated_at', 1), 5000, 'read').catch(() => null),
   ]);
+  if (!owned(aps) || !owned(prefs) || aps.length > 1 || prefs.length > 1) return unavailable();
   const astro = aps[0];
   if (!astro) return Response.json({ error: 'No AstroProfile — onboard first.' }, { status: 422 });
-  const prefRow = prefs[0] || {};
-  const quietMode = !!prefRow.horoscope_quiet_mode;
-  const softSky = !!prefRow.horoscope_soft_sky;
-
-  const userSignRec = getSunSign(astro.birth_date) || (astro.sun_sign ? ZODIAC.find(z => z.name === astro.sun_sign) || null : null);
-  const theirSignRec = getSunSign(their_birthday);
-  if (!userSignRec || !theirSignRec) return Response.json({ error: 'Invalid birth date.' }, { status: 422 });
+  const quietMode = prefs[0]?.horoscope_quiet_mode === true;
+  const softSky = prefs[0]?.horoscope_soft_sky === true;
+  const userSignRec = getSunSign(astro.birth_date) || ZODIAC.find(z => z.name === astro.sun_sign);
+  if (!userSignRec) return Response.json({ error: 'Check your chart.' }, { status: 422 });
 
   const base = baseScore(userSignRec, theirSignRec);
   const pair = elementPair(userSignRec.element, theirSignRec.element);
 
   // LLM
   const prompt = `User's sun sign: ${userSignRec.name} (${userSignRec.element}, ${userSignRec.modality}).
-Other person: ${their_name || 'Their friend'}, born ${their_birthday}, sun in ${theirSignRec.name} (${theirSignRec.element}, ${theirSignRec.modality}).
+Other person's sun sign: ${theirSignRec.name} (${theirSignRec.element}, ${theirSignRec.modality}).
 Element pair: ${pair}.
 Base synastry score (from element + modality): ${base}/100.
 
 Return JSON with exactly these keys:
 - "label": one-line element-meets-element phrase, e.g. "${pair} · easy but grounding". Use exactly one " · " separator. Lowercase the descriptor.
-- "narrative": 70-110 words describing how the two charts actually meet. Be honest about friction. Use "you" for the user, "${their_name || 'they'}" for the other person. No clichés about destiny.
+- "narrative": 70-110 words describing how the two charts actually meet. Be honest about friction. Use "you" for the user, "they" for the other person. No clichés about destiny.
 - "score": integer 0-100. Should be within ±8 of ${base} unless the narrative justifies further drift.
 - "talk_score": integer 0-100 — how their conversation flows. Air/Mercury signs lift this.
 - "touch_score": integer 0-100 — physical and affectionate ease. Earth and Water lift this; Fire next; Air can dip here.
@@ -198,35 +211,42 @@ Return JSON with exactly these keys:
 
 All four dimension scores should sit roughly within ±15 of "score". Return only valid JSON.`;
 
+  if (!await ownsRequest() || !await hasConsent()) return denied();
   let parsed: any;
   try { parsed = await withTimeout(callOpenAI(prompt, composeSystem(quietMode, softSky)), 20000, 'llm'); }
-  catch (err: any) { return Response.json({ error: err?.message || 'LLM failed' }, { status: 502 }); }
+  catch { return Response.json({ error: 'Reading unavailable' }, { status: 502 }); }
+  if (typeof parsed?.narrative !== 'string' || !parsed.narrative.trim() ||
+      typeof parsed.label !== 'string' || !parsed.label.trim() ||
+      !['score', 'talk_score', 'touch_score', 'trust_score', 'grow_score'].every(key => Number.isFinite(parsed[key]))) {
+    return Response.json({ error: 'Reading unavailable' }, { status: 502 });
+  }
 
-  const clamp = (n: any) => {
-    const v = Number(n);
-    if (!Number.isFinite(v)) return base;
-    return Math.max(0, Math.min(100, Math.round(v)));
-  };
+  const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
   const row = {
     user_id,
     user_sun_sign: userSignRec.name,
-    their_name: their_name || '',
+    their_name: name,
     their_birthday,
     their_sun_sign: theirSignRec.name,
-    score: clamp(parsed.score ?? base),
-    label: String(parsed.label || pair),
-    narrative: String(parsed.narrative || ''),
-    talk_score: clamp(parsed.talk_score ?? base),
-    touch_score: clamp(parsed.touch_score ?? base),
-    trust_score: clamp(parsed.trust_score ?? base),
-    grow_score: clamp(parsed.grow_score ?? base),
+    score: clamp(parsed.score),
+    label: parsed.label,
+    narrative: parsed.narrative,
+    talk_score: clamp(parsed.talk_score),
+    touch_score: clamp(parsed.touch_score),
+    trust_score: clamp(parsed.trust_score),
+    grow_score: clamp(parsed.grow_score),
     created_at: new Date().toISOString(),
   };
 
+  if (!await ownsRequest() || !await hasConsent()) return denied();
   let saved;
   try { saved = await withTimeout(sb.entities.CompatibilityReading.create(row), 6000, 'write'); }
-  catch (err: any) { return Response.json({ error: err?.message || 'Save failed' }, { status: 500 }); }
+  catch { return unavailable(); }
+  if (!owned([saved]) || Object.entries(row).some(([key, value]) => key !== 'created_at' && saved[key] !== value)) {
+    return unavailable();
+  }
+  if (!await ownsRequest()) return denied();
 
   return Response.json({ ok: true, reading: saved });
 });

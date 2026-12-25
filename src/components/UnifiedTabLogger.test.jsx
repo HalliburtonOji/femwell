@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import UnifiedTabLogger from "./UnifiedTabLogger";
 import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./loggerState";
 import { openLogger as legacyOpen } from "./UniversalLogger";
+import { base44 } from "@/api/base44Client";
 import CheckinModal from "./today/CheckinModal";
 
 const api = vi.hoisted(() => ({
@@ -259,6 +260,18 @@ it("uses the selected day for meal totals, drinks and meal writes", async () => 
   expect(getLoggerState().savedType).toBe("meal");
 });
 
+it("keeps Nourish manual logging available when analysis consent is absent", async () => {
+  act(() => openLogger());
+  fireEvent.click(await screen.findByRole("button", { name: "Nourish" }));
+  const text = await screen.findByPlaceholderText("What did you eat? Describe naturally…");
+  fireEvent.change(text, { target: { value: "A small sandwich" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Log meal" })).toBeEnabled());
+  click("Log meal");
+  await waitFor(() => expect(text).toHaveValue(""));
+  expect(api.meal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ raw_text: "A small sandwich", user_id: "owner" }));
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
+});
+
 it("retries only the remaining symptom on the chosen date", async () => {
   open("symptom");
   click("Cramps");
@@ -373,6 +386,79 @@ it("queues a failed create for the verified owner and retains the exact day", as
     entityType: "DailyCheckins", action: "create",
     data: { user_id: "owner", date: new Date().toISOString().slice(0, 10), mood_tags: ["Calm"] },
   });
+});
+
+it("retains an already verified check-in when the network drops and retries it once", async () => {
+  act(() => openLogger());
+  await waitFor(() => expect(api.readCheckin).toHaveBeenCalled());
+  api.checkin.mockImplementationOnce(async () => {
+    api.me.mockRejectedValue(new Error("offline"));
+    throw new Error("offline");
+  });
+  await act(async () => click("Calm"));
+  expect(screen.getByText("Kept on this device. Waiting to sync.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry sync" })).toBeVisible();
+  api.me.mockResolvedValue({ id: "owner" });
+  let record;
+  api.readCheckin.mockImplementation(async () => record ? [record] : []);
+  api.checkin.mockImplementation(async fields => {
+    record = { id: "day", ...fields };
+    return record;
+  });
+  await act(async () => click("Happy"));
+  expect(api.checkin).toHaveBeenCalledOnce();
+  await act(async () => click("Retry sync"));
+  expect(api.checkin).toHaveBeenCalledTimes(2);
+  expect(record.mood_tags).toEqual(["Calm", "Happy"]);
+  expect(screen.getByText("Your queued entries are confirmed.")).toBeVisible();
+  expect(JSON.parse(localStorage.getItem("femwell_pending_queue"))).toEqual([]);
+});
+
+it("retries only the newest choice when two edits share a verified original value", async () => {
+  const record = { id: "row", user_id: "owner", date: new Date().toISOString().slice(0, 10), mood_tags: [] };
+  api.readCheckin.mockResolvedValue([record]);
+  api.updateCheckin.mockRejectedValueOnce(new Error("offline"))
+    .mockImplementation(async (_, patch) => Object.assign(record, patch));
+  act(() => openLogger());
+  await act(async () => click("Happy"));
+  await act(async () => click("Calm"));
+  expect(api.updateCheckin).toHaveBeenCalledOnce();
+  await act(async () => click("Retry sync"));
+  expect(api.updateCheckin).toHaveBeenCalledTimes(2);
+  expect(record.mood_tags).toEqual(["Happy", "Calm"]);
+  expect(JSON.parse(localStorage.getItem("femwell_pending_queue"))).toEqual([]);
+});
+
+it("retains a failed edit for its original row and refuses to overwrite a newer value", async () => {
+  const record = { id: "row", user_id: "owner", date: new Date().toISOString().slice(0, 10), mood_tags: [] };
+  api.readCheckin.mockResolvedValue([record]);
+  api.updateCheckin.mockRejectedValueOnce(new Error("offline"));
+  act(() => openLogger());
+  await act(async () => click("Happy"));
+  expect(screen.getByRole("button", { name: "Retry sync" })).toBeVisible();
+  record.mood_tags = ["Sad"];
+  await act(async () => click("Retry sync"));
+  expect(api.updateCheckin).toHaveBeenCalledOnce();
+  expect(screen.getByText(/still waiting/)).toBeVisible();
+  expect(JSON.parse(localStorage.getItem("femwell_pending_queue"))).toHaveLength(1);
+});
+
+it("does not announce a queued save when the device refuses storage", async () => {
+  act(() => openLogger());
+  await waitFor(() => expect(api.readCheckin).toHaveBeenCalled());
+  const queued = vi.fn();
+  window.addEventListener("femwell:offline-queued", queued);
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  try {
+    api.checkin.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => click("Calm"));
+    expect(screen.getByRole("status")).toHaveTextContent("We couldn’t confirm your check-in.");
+    expect(queued).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Retry sync" })).toBeNull();
+  } finally {
+    write.mockRestore();
+    window.removeEventListener("femwell:offline-queued", queued);
+  }
 });
 
 it("keeps a failed medication draft and only marks a confirmed medication taken", async () => {

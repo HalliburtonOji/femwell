@@ -23,7 +23,11 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.me.mockResolvedValue({ id: note.user_id });
   api.filter.mockResolvedValue([note]);
-  api.update.mockResolvedValue({ ...note, is_read: true });
+  api.update.mockImplementation(async (id, changes) => {
+    const updated = { ...note, ...changes, id };
+    api.filter.mockResolvedValue([updated]);
+    return updated;
+  });
 });
 
 function Path() {
@@ -81,8 +85,14 @@ it("offers a fresh owner-scoped list request after a failure", async () => {
 });
 
 it("keeps the badge and current route on failed read, then follows the confirmed action", async () => {
-  api.filter.mockResolvedValue([{ ...note, action_route: "/Planner" }]);
+  const reminder = { ...note, action_route: "/Planner" };
+  api.filter.mockResolvedValue([reminder]);
   api.update.mockRejectedValueOnce(new Error("offline"));
+  api.update.mockImplementationOnce(async (id, changes) => {
+    const saved = { ...reminder, ...changes, id };
+    api.filter.mockImplementation(async query => query.is_read === false ? [] : [saved]);
+    return saved;
+  });
   render(
     <MemoryRouter initialEntries={["/Today"]}>
       <NotificationBellButton userId={note.user_id} />
@@ -96,8 +106,7 @@ it("keeps the badge and current route on failed read, then follows the confirmed
   await screen.findByRole("alert");
   expect(screen.getByTestId("path")).toHaveTextContent("/Today");
   expect(bell).toHaveAttribute("aria-label", "Notifications, 1 unread");
-  expect(api.filter).toHaveBeenCalledTimes(2);
-  api.filter.mockResolvedValue([]);
+  expect(api.filter).toHaveBeenCalledTimes(3);
   fireEvent.click(row);
   await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Planner"));
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -150,7 +159,8 @@ it("ignores an old account's late list even when the next list contains foreign 
 it("does not acknowledge or navigate when the account changes during a read", async () => {
   let resolveRead;
   api.update.mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve; }));
-  api.filter.mockResolvedValueOnce([{ ...note, action_route: "/Planner" }]).mockResolvedValue([other]);
+  const reminder = { ...note, action_route: "/Planner" };
+  api.filter.mockResolvedValueOnce([reminder]).mockResolvedValueOnce([reminder]).mockResolvedValue([other]);
   const onRead = vi.fn();
   const { rerender } = render(sheet(note.user_id, onRead));
   fireEvent.click(await screen.findByRole("button", { name: /Reading reminder/i }));
@@ -162,5 +172,39 @@ it("does not acknowledge or navigate when the account changes during a read", as
   await act(async () => resolveRead({ ...note, is_read: true }));
   expect(api.update).toHaveBeenCalledTimes(1);
   expect(onRead).not.toHaveBeenCalled();
+  expect(screen.getByTestId("path")).toHaveTextContent("/Today");
+});
+
+it("keeps an unconfirmed read retryable and reconciles without posting twice", async () => {
+  api.update.mockResolvedValueOnce({ ...note, is_read: true });
+  render(sheet(note.user_id));
+  const row = await screen.findByRole("button", { name: /Reading reminder/i });
+  fireEvent.click(row);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+  expect(row).toHaveAccessibleName(/Unread/);
+  api.filter.mockResolvedValue([{ ...note, is_read: true }]);
+  fireEvent.click(row);
+  await waitFor(() => expect(row).not.toHaveAccessibleName(/Unread/));
+  expect(api.update).toHaveBeenCalledTimes(1);
+});
+
+it("never opens unsupported destinations or reveals waitlist addresses", async () => {
+  api.filter.mockResolvedValue([
+    { ...note, action_route: "/AdminMigrations" },
+    { ...note, id: "waitlist", notification_type: "waitlist", body: "private@example.test" },
+  ]);
+  render(sheet(note.user_id));
+  expect(await screen.findByText("This link is unavailable.")).toBeVisible();
+  expect(screen.queryByText("private@example.test")).toBeNull();
+  expect(screen.getByTestId("path")).toHaveTextContent("/Today");
+});
+
+it("rejects a changed notification before writing or following its old action", async () => {
+  api.filter.mockResolvedValueOnce([{ ...note, action_route: "/Planner" }])
+    .mockResolvedValueOnce([{ ...note, action_route: "/Today" }]);
+  render(sheet(note.user_id));
+  fireEvent.click(await screen.findByRole("button", { name: /Reading reminder/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+  expect(api.update).not.toHaveBeenCalled();
   expect(screen.getByTestId("path")).toHaveTextContent("/Today");
 });

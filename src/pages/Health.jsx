@@ -17,6 +17,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { format, subDays } from "date-fns";
 import { Circle, CircleDot, RefreshCw, Flower2, Leaf, PlusCircle, Sparkles, Check, Flame } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -775,9 +776,38 @@ const NEWS_BY_TAB = {
 // ════════════════════════════════════════════════════════════════════════════
 // JESS OBSERVATION CARD (top of each letter)
 // ════════════════════════════════════════════════════════════════════════════
+// Count observed local calendar days. Duplicate entries, undated rows and
+// future dates cannot turn a single observation into a repeated pattern.
+function recentDays(rows, limit, field = "date") {
+  const today = new Date();
+  const dates = new Set(Array.from({ length: limit }, (_, index) => format(subDays(today, index), "yyyy-MM-dd")));
+  return rows.filter(row => dates.has(row[field]));
+}
+
+function symptomCounts(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const value = row.symptom_name || row.symptom_type;
+    if (typeof value !== "string" || !value.trim()) continue;
+    const name = value.trim().replace(/[_\s]+/g, " ").toLowerCase();
+    if (!groups.has(name)) groups.set(name, new Set());
+    groups.get(name).add(row.date);
+  }
+  return Array.from(groups, ([name, days]) => [name, days.size]).sort((a, b) => b[1] - a[1]);
+}
+
+function dailyScores(rows, primary, fallback) {
+  const days = new Map();
+  for (const row of rows) {
+    const value = Number(row[primary] ?? row[fallback]);
+    if (Number.isFinite(value) && value > 0 && value <= 5 && !days.has(row.date)) days.set(row.date, value);
+  }
+  return days;
+}
+
 function getJessObservations(letterId, profile, recentSymptoms, cycle, phase) {
   const cycleDay = phase ? cycle?.cycleDay : null;
-  const topSymptom = (recentSymptoms || [])[0]?.symptom_name || (recentSymptoms || [])[0]?.symptom_type;
+  const topSymptom = symptomCounts(recentSymptoms)[0]?.[0];
   const obs = {
     cycle: [
       cycleDay ? `You're on day ${cycleDay} — ${phase === "luteal" ? "the second half, where most of the interesting patterns show up." : phase === "follicular" ? "the sharp half. Energy tends to be clearest here." : phase === "ovulatory" ? "the brief window where everything tends to feel easier." : "the reset. Be patient with these few days."}` : null,
@@ -785,7 +815,7 @@ function getJessObservations(letterId, profile, recentSymptoms, cycle, phase) {
     ].filter(Boolean).slice(0, 2),
     body: [
       "This letter covers symptoms that are often dismissed. If something here sounds familiar, it deserves investigation.",
-      (recentSymptoms || []).length > 2 ? "You've been logging consistently — that data is genuinely useful to a clinician." : null,
+      new Set(recentSymptoms.map(row => row.date)).size > 2 ? "You've been logging consistently — that data is genuinely useful to a clinician." : null,
     ].filter(Boolean),
     intimacy: [
       "This is content most apps skip. It's here because it matters to your health, not as an afterthought.",
@@ -949,7 +979,7 @@ function validNotes(notes) {
 
 async function verifyHealthOwner(ownerId) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
-  if (!ownerId || user?.id !== ownerId) throw new Error("Account changed");
+  if (!ownerId || user?.id !== ownerId || user.error || user.ok === false || user.success === false) throw new Error("Account changed");
   return user;
 }
 
@@ -1028,7 +1058,9 @@ function HealthLetters({ ownerId }) {
         const results = await Promise.allSettled(sources.map(async ([entity, ...args]) => {
           const request = entity === "UserProfile" ? readProfileRows(user.id) : base44.entities[entity].filter(owner, ...args);
           const rows = await withTimeout(request, 6000, entity);
-          if (!Array.isArray(rows) || rows.some(row => row?.user_id !== user.id)) throw new Error("Unavailable");
+          if (!Array.isArray(rows) || rows.error || rows.partial || rows.failed || rows.ok === false ||
+              rows.success === false || rows.some(row => row?.user_id !== user.id || row.error ||
+                row.failed || row.partial || row.ok === false || row.success === false)) throw new Error("Unavailable");
           if (entity === "UserProfile") validNotes(pickProfile(rows)?.health_notes);
           return rows;
         }));
@@ -1041,10 +1073,10 @@ function HealthLetters({ ownerId }) {
           setProfile(primary || { full_name: user.full_name });
           setHealthNotes(validNotes(primary?.health_notes));
         }
-        if (symptoms) setRecentSymptoms(symptoms);
-        if (checkins) setRecentCheckins(checkins);
+        if (symptoms) setRecentSymptoms(recentDays(symptoms, 30));
+        if (checkins) setRecentCheckins(recentDays(checkins, 30));
         if (recentHabits) setHabits(recentHabits);
-        if (drinks) setHydration(drinks);
+        if (drinks) setHydration(recentDays(drinks, 14, "day_key"));
         setFailedSources(failed);
         setVerified(true);
         try {
@@ -1182,17 +1214,7 @@ function HealthLetters({ ownerId }) {
 
   // ── Data-aware opener (Feature 2) — appended to phase opener when data exists ──
   const cycleDay = phase ? cycle?.cycleDay : null;
-  const topSymptomName = useMemo(() => {
-    if (!recentSymptoms?.length) return null;
-    const counts = recentSymptoms.reduce((acc, x) => {
-      const n = x?.symptom_name || x?.symptom_type;
-      if (!n) return acc;
-      acc[n] = (acc[n] || 0) + 1;
-      return acc;
-    }, {});
-    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    return entries[0]?.[0] || null;
-  }, [recentSymptoms]);
+  const [topSymptomName, daysLogged] = useMemo(() => symptomCounts(recentSymptoms)[0] || [], [recentSymptoms]);
 
   // Relationship tier — inlined here so its const is in scope when the
   // opener below reads it. (Earlier I placed the memo below this line and
@@ -1214,7 +1236,10 @@ function HealthLetters({ ownerId }) {
   let opener = (activeTab !== "story" ? tierPreface : "") + baseOpener;
   if (activeTab !== "story") {
     if (cycleDay) opener += ` You're on day ${cycleDay}.`;
-    if (topSymptomName) opener += ` You've logged ${String(topSymptomName).replace(/_/g, " ").toLowerCase()} a few times recently — there's something in this letter that speaks to that.`;
+    if (topSymptomName) {
+      const frequency = daysLogged > 1 ? "a few times recently" : "recently";
+      opener += ` You've logged ${topSymptomName} ${frequency} — there's something in this letter that speaks to that.`;
+    }
   }
 
   // ── Data-aware postscript (Feature 2) ──
@@ -1235,32 +1260,35 @@ function HealthLetters({ ownerId }) {
         return `You logged ${n} recently. Note what day of your cycle that was — if it's consistent, that's a pattern worth bringing to a dermatologist.`;
       }
     }
-    if (activeTab === "body" && topSymptomName) {
+    if (activeTab === "body" && daysLogged > 1) {
       const n = String(topSymptomName).replace(/_/g, " ").toLowerCase();
       return `You've logged ${n} more than once recently. Patterns matter. Keep noting when and how it shows up — that's the data that changes a GP conversation.`;
     }
     if (activeTab === "mind") {
-      const moods = (recentCheckins || []).map((c) => Number(c?.mood_score ?? c?.mood)).filter((v) => !Number.isNaN(v));
-      if (moods.length >= 7) {
+      const byDay = dailyScores(recentCheckins, "mood_score", "mood");
+      const dates = [...byDay.keys()].sort();
+      const moods = [...byDay.values()];
+      if (moods.length >= 7 && Date.parse(dates.at(-1)) - Date.parse(dates[0]) >= 14 * 86400000) {
         const avg = moods.reduce((a, b) => a + b, 0) / moods.length;
         if (avg <= 2.5) return "Your mood has been on the low side for a few weeks. Worth noting if that tracks your cycle — and worth raising with your GP if it doesn't lift.";
       }
     }
     if (activeTab === "nourishment") {
-      const totalMl = (hydration || []).reduce((a, h) => a + (Number(h?.amount_ml) || 0), 0);
-      const days = Math.max(1, new Set((hydration || []).map((h) => h?.day_key)).size);
-      const avg = Math.round(totalMl / days);
+      const drinks = hydration.filter(row => Number.isFinite(Number(row.amount_ml)) && Number(row.amount_ml) > 0);
+      const totalMl = drinks.reduce((total, row) => total + Number(row.amount_ml), 0);
+      const days = new Set(drinks.map(row => row.day_key)).size;
+      const avg = days > 1 ? Math.round(totalMl / days) : 0;
       const target = profile?.hydration_target_ml || 2000;
       if (avg > 0 && avg < target * 0.7) {
         return `Your average hydration this fortnight is around ${avg}ml — under your ${target}ml target. Small, frequent sips beat one big glass. Your skin and energy will both notice.`;
       }
     }
-    if (activeTab === "care" && topSymptomName) {
+    if (activeTab === "care" && daysLogged > 1) {
       const n = String(topSymptomName).replace(/_/g, " ").toLowerCase();
       return `Bring your logs to your next GP appointment. "I've logged ${n} on these specific days over the past month" is a clinical pattern — it gets investigated faster than "I sometimes feel off".`;
     }
     return base;
-  }, [activeTab, cycleDay, phase, topSymptomName, recentSymptoms, recentCheckins, hydration, profile]);
+  }, [activeTab, cycleDay, phase, topSymptomName, daysLogged, recentSymptoms, recentCheckins, hydration, profile]);
 
   // ── Ask Jess pre-fill (Feature 3) — passes the section's reading context. ──
   const askJess = useCallback((sectionTitle) => {
@@ -2435,21 +2463,11 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, failedSources, rece
     menstrual:  "#2E261B",
   };
 
-  // 30-day mood + energy series
-  const moodSeries = (recentCheckins || []).slice(0, 30).map((c) => Number(c?.mood_score ?? c?.mood)).filter((v) => !Number.isNaN(v));
-  const energySeries = (recentCheckins || []).slice(0, 30).map((c) => Number(c?.energy_level ?? c?.energy)).filter((v) => !Number.isNaN(v));
-
-  // Top 3 symptoms last 14 days
-  const since = Date.now() - 14 * 24 * 60 * 60 * 1000;
-  const sxCounts = {};
-  (recentSymptoms || []).forEach((x) => {
-    const d = x?.date ? new Date(x.date).getTime() : 0;
-    if (d && d < since) return;
-    const n = x?.symptom_name || x?.symptom_type;
-    if (!n) return;
-    sxCounts[n] = (sxCounts[n] || 0) + 1;
-  });
-  const topSx = Object.entries(sxCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  // Keep one observation per date, with older entries first.
+  const checkins = recentCheckins.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const moodSeries = [...dailyScores(checkins, "mood_score", "mood").values()];
+  const energySeries = [...dailyScores(checkins, "energy_level", "energy").values()];
+  const topSx = symptomCounts(recentDays(recentSymptoms, 14)).slice(0, 3);
 
   // Habit streaks — count consecutive recent days per habit
   const habitDays = {};
@@ -2645,7 +2663,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, failedSources, rece
         <div style={TILE_LABEL}>Top symptoms</div>
         <div style={{
           fontSize: 12, color: "#2E261B", marginTop: -8, marginBottom: 12, letterSpacing: 0.3,
-        }}>Most frequent in last 14 days</div>
+        }}>Days logged in the last 14 days</div>
         {topSx.length ? (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {topSx.map(([name, n]) => (

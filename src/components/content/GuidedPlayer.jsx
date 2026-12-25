@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
-import { base44 } from "@/api/base44Client";
-import { Play, Volume2, Loader2, ChevronDown, RotateCcw } from "lucide-react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { withTimeout } from "@/utils/safeEntity";
+import { resolveSessionAudio, verifySessionOwner } from "./sessionAudio";
+import { Volume2, Loader2, ChevronDown, RotateCcw } from "lucide-react";
 
 const PHASE_TEXT = { inhale: "Inhale", hold: "Hold", exhale: "Exhale", hold2: "Hold" };
 const PHASE_COLOR = { inhale: "#e8a4b0", hold: "#c97b8a", exhale: "#8fada0", hold2: "#c97b8a" };
@@ -8,11 +9,12 @@ const PHASE_BG = { inhale: "rgba(232,164,176,0.15)", hold: "rgba(201,123,138,0.1
 
 function buildPhases(cfg) {
   const phases = [];
-  if (!cfg || !cfg.inhale) return [{ name: "inhale", duration: 4 }, { name: "exhale", duration: 6 }];
+  const valid = value => Number.isSafeInteger(value) && value > 0 && value <= 60;
+  if (!valid(cfg?.inhale) || !valid(cfg?.exhale)) return [{ name: "inhale", duration: 4 }, { name: "exhale", duration: 6 }];
   phases.push({ name: "inhale", duration: cfg.inhale });
-  if (cfg.hold || cfg.hold1) phases.push({ name: "hold", duration: cfg.hold || cfg.hold1 });
+  if (valid(cfg.hold || cfg.hold1)) phases.push({ name: "hold", duration: cfg.hold || cfg.hold1 });
   phases.push({ name: "exhale", duration: cfg.exhale });
-  if (cfg.hold2) phases.push({ name: "hold2", duration: cfg.hold2 });
+  if (valid(cfg.hold2)) phases.push({ name: "hold2", duration: cfg.hold2 });
   return phases;
 }
 
@@ -24,7 +26,7 @@ function getScaleForPhase(phaseName, progress) {
 
 function DemoVideo({ demoEmbedUrl }) {
   const [show, setShow] = useState(false);
-  if (!demoEmbedUrl) return null;
+  if (typeof demoEmbedUrl !== "string" || !/^https:\/\/(?:www\.)?(?:youtube(?:-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/)/i.test(demoEmbedUrl)) return null;
   return (
     <div className="mt-4">
       <button
@@ -50,204 +52,152 @@ function DemoVideo({ demoEmbedUrl }) {
   );
 }
 
-export default function GuidedPlayer({ item }) {
-  let cfg = {};
-  try { cfg = item?.guided_config ? JSON.parse(item.guided_config) : {}; } catch {}
-  const phases = buildPhases(cfg);
-  const totalRounds = cfg.rounds || 6;
+export default function GuidedPlayer({ item, ownerId }) {
+  return <GuidedSession key={JSON.stringify([ownerId, item?.id, item?.audio_file_url, item?.voice_script_key, item?.guided_config])}
+    item={item} ownerId={ownerId} />;
+}
 
+function GuidedSession({ item, ownerId }) {
+  let cfg = {};
+  try { cfg = typeof item?.guided_config === "string" ? JSON.parse(item.guided_config) : item?.guided_config; } catch {}
+  const phases = useMemo(() => buildPhases(cfg), [item?.guided_config]);
+  const totalRounds = Number.isSafeInteger(cfg?.rounds) && cfg.rounds > 0 && cfg.rounds <= 60 ? cfg.rounds : 6;
   const [running, setRunning] = useState(false);
   const [phaseIdx, setPhaseIdx] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(phases[0].duration);
   const [cycles, setCycles] = useState(0);
   const [audioLoading, setAudioLoading] = useState(false);
-  const [audioError, setAudioError] = useState(null);
-  const [userName, setUserName] = useState(null);
-  const [phaseTransition, setPhaseTransition] = useState(false);
-  const [resolvedScriptKey, setResolvedScriptKey] = useState(item?.voice_script_key || null);
-  const [scriptGenerating, setScriptGenerating] = useState(false);
-
-  const timerRef = useRef(null);
+  const [audioError, setAudioError] = useState("");
   const audioRef = useRef(null);
-  const cueAudiosRef = useRef({});
-  const phaseIdxRef = useRef(0);
+  const speech = useRef(null);
+  const request = useRef(0);
+  const pending = useRef(false);
+  const storedAudio = item?.audio_file_url || item?.voice_script_key;
 
-  // Fetch user name on mount for personalized greeting
-  useEffect(() => {
-    base44.auth.me().then((u) => {
-      if (u?.full_name) {
-        const firstName = u.full_name.split(" ")[0];
-        setUserName(firstName);
-      }
-    }).catch(() => {});
+  const stopOutput = () => {
+    request.current++;
+    pending.current = false;
+    const audio = audioRef.current;
+    audioRef.current = null;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute?.("src");
+    }
+    if (speech.current) {
+      speech.current.onerror = null;
+      window.speechSynthesis?.cancel();
+      speech.current = null;
+    }
+  };
+  const reset = () => {
+    stopOutput();
+    setRunning(false);
+    setAudioLoading(false);
+    setPhaseIdx(0);
+    setSecondsLeft(phases[0].duration);
+    setCycles(0);
+  };
+  useLayoutEffect(() => {
+    const hide = () => { if (document.visibilityState === "hidden") reset(); };
+    window.addEventListener("pagehide", reset);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      stopOutput();
+      window.removeEventListener("pagehide", reset);
+      document.removeEventListener("visibilitychange", hide);
+    };
   }, []);
 
-  // Auto-generate voice script if content has none
-  useEffect(() => {
-    if (!item?.content_key && !item?.id) return;
-    // If script key exists but isn't a generated one, clear it so we generate a unique one
-    if (resolvedScriptKey && !resolvedScriptKey.startsWith('gen_')) {
-      setResolvedScriptKey(null);
-      return;
-    }
-    if (resolvedScriptKey) return;
-    const SCRIPTABLE = ["BREATHWORK", "MEDITATION", "GUIDE"];
-    if (!SCRIPTABLE.includes(item?.content_type)) return;
-
-    setScriptGenerating(true);
-    base44.functions.invoke("generateVoiceScript", {
-      content_key: item.content_key || undefined,
-      content_id: item.id || undefined,
-    }).then((res) => {
-      if (res.data?.voice_script_key) {
-        setResolvedScriptKey(res.data.voice_script_key);
-      }
-    }).catch(() => {}).finally(() => setScriptGenerating(false));
-  }, [item?.id]);
-
-  const loadCueAudio = async (scriptKey) => {
-    if (cueAudiosRef.current[scriptKey]) return cueAudiosRef.current[scriptKey];
-    try {
-      const res = await base44.functions.invoke("voiceTTS", {
-        voice_script_key: scriptKey,
-        content_key: item?.content_key || "",
-      });
-      const url = res.data?.audio_data_url;
-      if (url) {
-        cueAudiosRef.current[scriptKey] = url;
-        return url;
-      }
-    } catch {}
-    return null;
-  };
-
-  const loadDynamicAudio = async (text, profileKey) => {
-    const cacheKey = `dynamic_${text.slice(0, 40)}`;
-    if (cueAudiosRef.current[cacheKey]) return cueAudiosRef.current[cacheKey];
-    try {
-      const res = await base44.functions.invoke("voiceTTS", {
-        dynamic_text: text,
-        voice_profile_key: profileKey || "vp_calm_coach",
-        content_key: item?.content_key || "",
-      });
-      const url = res.data?.audio_data_url;
-      if (url) {
-        cueAudiosRef.current[cacheKey] = url;
-        return url;
-      }
-    } catch {}
-    return null;
-  };
-
-  const playCue = async (scriptKey) => {
-    const url = await loadCueAudio(scriptKey);
-    if (!url) return;
-    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
-    const audio = new Audio(url);
-    audioRef.current = audio;
-    audio.play().catch(() => {});
-  };
-
-  const playDynamic = async (text, profileKey) => {
-    const url = await loadDynamicAudio(text, profileKey);
-    if (!url) return;
-    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
-    const audio = new Audio(url);
-    audioRef.current = audio;
-    audio.play().catch(() => {});
-  };
-
-  const getPhaseCueKey = (phaseName) => {
-    if (phaseName === "inhale") return "cue_inhale";
-    if (phaseName === "exhale") return "cue_exhale";
-    if (phaseName === "hold" || phaseName === "hold2") return "cue_hold";
-    return null;
-  };
-
-  // Build personalized greeting
-  const buildGreeting = () => {
-    const name = userName ? `, ${userName}` : "";
-    const typeGreetings = {
-      BREATHWORK: `Let's breathe together${name}. Find a comfortable position, close your eyes if you can, and follow my guidance.`,
-      MEDITATION: `Welcome${name}. Take a moment to settle in. Let go of whatever you were just doing, and simply arrive here.`,
-      WORKOUT: `Ready to move${name}? Let's warm up and get going. Follow along at your own pace.`,
-      MOBILITY: `Time to open up${name}. Move slowly and gently — no rush, no force. Just ease in.`,
-      GUIDE: `Hello${name}. Let's take this step by step. You can pause anytime you need.`,
+  const start = async withVoice => {
+    if (pending.current || running) return;
+    const sequence = ++request.current;
+    const active = () => sequence === request.current;
+    const failed = () => {
+      if (!active()) return;
+      reset();
+      setAudioError("We couldn’t play the guidance. Try again or continue without voice.");
     };
-    return typeGreetings[item?.content_type] || `Let's begin${name}. Find a comfortable position and follow along.`;
-  };
-
-  const handleStart = async () => {
-    if (running) {
-      clearInterval(timerRef.current);
-      if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
-      setRunning(false);
-      setPhaseIdx(0);
-      phaseIdxRef.current = 0;
-      setSecondsLeft(phases[0].duration);
-      setCycles(0);
-      return;
-    }
-
+    pending.current = true;
     setAudioLoading(true);
-    setAudioError(null);
-
-    const greetingText = buildGreeting();
-    const profileKey = item?.voice_profile_key || "vp_calm_coach";
-
-    // Pre-load all cues + greeting in parallel
-    await Promise.all([
-      loadDynamicAudio(greetingText, profileKey),
-      loadCueAudio("cue_inhale"),
-      loadCueAudio("cue_hold"),
-      loadCueAudio("cue_exhale"),
-      loadCueAudio("cue_finish"),
-      resolvedScriptKey ? loadCueAudio(resolvedScriptKey) : Promise.resolve(),
-    ]);
-    setAudioLoading(false);
-    setRunning(true);
-
-    // Play the pre-generated audio or AI script, else fallback to dynamic greeting
-    if (item?.audio_file_url?.startsWith('script://')) {
-      const scriptKey = item.audio_file_url.replace('script://', '');
-      playCue(scriptKey);
-    } else if (resolvedScriptKey) {
-      playCue(resolvedScriptKey);
-    } else {
-      playDynamic(greetingText, profileKey);
+    setAudioError("");
+    setPhaseIdx(0);
+    setSecondsLeft(phases[0].duration);
+    setCycles(0);
+    try {
+      if (withVoice && storedAudio) {
+        const source = await resolveSessionAudio(item, ownerId, active);
+        if (!active()) return;
+        const audio = new Audio(source);
+        audioRef.current = audio;
+        audio.onerror = failed;
+        audio.onended = () => {
+          if (!active()) return;
+          stopOutput();
+          setRunning(false);
+          setCycles(totalRounds);
+        };
+        await withTimeout(audio.play(), 12000, "Guided playback");
+      } else {
+        await verifySessionOwner(ownerId);
+        if (!active()) return;
+        if (withVoice) {
+          const voices = window.speechSynthesis?.getVoices?.() || [];
+          const voice = voices.find(v => v.localService && /^en[-_]GB/i.test(v.lang)) ||
+            voices.find(v => v.localService && /^en/i.test(v.lang));
+          if (!voice || !window.SpeechSynthesisUtterance) throw new Error("No local voice");
+          const utterance = new window.SpeechSynthesisUtterance(PHASE_TEXT[phases[0].name]);
+          utterance.voice = voice;
+          utterance.onerror = failed;
+          speech.current = utterance;
+          window.speechSynthesis.speak(utterance);
+        }
+      }
+      if (active()) setRunning(true);
+    } catch { failed(); }
+    finally {
+      if (active()) {
+        setAudioLoading(false);
+        pending.current = false;
+      }
     }
   };
 
+  // A recorded guide plays to its own ending. Local cues follow the timer.
   useEffect(() => {
-    if (!running) return;
-
-    timerRef.current = setInterval(() => {
-      setSecondsLeft((s) => {
-        if (s <= 1) {
-          const nextIdx = (phaseIdxRef.current + 1) % phases.length;
-          phaseIdxRef.current = nextIdx;
-          setPhaseIdx(nextIdx);
-          setPhaseTransition(true);
-          setTimeout(() => setPhaseTransition(false), 400);
-          if (nextIdx === 0) setCycles((c) => c + 1);
-          const cueKey = getPhaseCueKey(phases[nextIdx].name);
-          if (cueKey) playCue(cueKey);
-          return phases[nextIdx].duration;
+    if (!running || audioRef.current) return;
+    const timer = setTimeout(() => {
+      if (secondsLeft > 1) {
+        setSecondsLeft(secondsLeft - 1);
+        return;
+      }
+      const next = (phaseIdx + 1) % phases.length;
+      if (next === 0) {
+        setCycles(cycles + 1);
+        if (cycles + 1 >= totalRounds) {
+          stopOutput();
+          setRunning(false);
+          return;
         }
-        return s - 1;
-      });
+      }
+      setPhaseIdx(next);
+      setSecondsLeft(phases[next].duration);
+      if (speech.current) {
+        const previous = speech.current;
+        const utterance = new window.SpeechSynthesisUtterance(PHASE_TEXT[phases[next].name]);
+        utterance.voice = previous.voice;
+        utterance.onerror = previous.onerror;
+        previous.onerror = null;
+        speech.current = utterance;
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(utterance);
+        } catch { utterance.onerror(); }
+      }
     }, 1000);
-
-    return () => clearInterval(timerRef.current);
-  }, [running]);
-
-  useEffect(() => {
-    if (cycles >= totalRounds && running) {
-      clearInterval(timerRef.current);
-      setRunning(false);
-      playCue("cue_finish");
-    }
-  }, [cycles]);
+    return () => clearTimeout(timer);
+  }, [running, phaseIdx, secondsLeft, cycles, totalRounds, phases]);
 
   const currentPhase = phases[phaseIdx];
   const progress = 1 - secondsLeft / currentPhase.duration;
@@ -256,12 +206,13 @@ export default function GuidedPlayer({ item }) {
   const circumference = 2 * Math.PI * r;
   const strokeDash = circumference * (1 - progress);
   const done = cycles >= totalRounds;
-  const scale = running ? getScaleForPhase(currentPhase.name, progress) : 1;
+  const scale = running && !audioRef.current ? getScaleForPhase(currentPhase.name, progress) : 1;
   const bgColor = running ? PHASE_BG[currentPhase.name] : "rgba(245,214,220,0.1)";
   const strokeColor = PHASE_COLOR[currentPhase.name] || "#e8a4b0";
 
   return (
-    <div className="rounded-2xl p-6 flex flex-col items-center space-y-5 overflow-hidden relative" style={{ backgroundColor: "var(--rose-dust-subtle)" }}>
+    <div className="fw-guided-session rounded-2xl p-6 flex flex-col items-center space-y-5 overflow-hidden relative" style={{ backgroundColor: "var(--rose-dust-subtle)" }}>
+      <style>{`@media (prefers-reduced-motion: reduce) { .fw-guided-session * { transition: none !important; animation: none !important; } }`}</style>
       {/* Ambient background pulse */}
       {running && (
         <div
@@ -322,18 +273,20 @@ export default function GuidedPlayer({ item }) {
         {/* Center text */}
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 z-10">
           {done ? (
-            <p className="text-base font-semibold" style={{ color: "var(--rose-dust)" }}>Complete</p>
+            <p role="status" className="text-base font-semibold" style={{ color: "#51444e" }}>Complete</p>
+          ) : running && audioRef.current ? (
+            <p role="status">Playing guidance</p>
           ) : running ? (
             <div
               key={currentPhase.name}
               style={{
-                opacity: phaseTransition ? 0 : 1,
-                transform: phaseTransition ? "scale(0.85)" : "scale(1)",
+                opacity: 1,
+                transform: "scale(1)",
                 transition: "opacity 0.35s ease, transform 0.35s ease",
               }}
               className="flex flex-col items-center gap-1"
             >
-              <p className="text-sm font-semibold tracking-widest uppercase" style={{ color: strokeColor }}>
+              <p role="status" className="text-sm font-semibold tracking-widest uppercase" style={{ color: "#51444e" }}>
                 {PHASE_TEXT[currentPhase.name]}
               </p>
               <p className="text-4xl font-bold" style={{ color: "var(--plum)" }}>{secondsLeft}</p>
@@ -361,33 +314,26 @@ export default function GuidedPlayer({ item }) {
         </div>
       )}
 
-      {audioError && <p className="text-xs" style={{ color: "#A07830" }}>{audioError}</p>}
-
-      <div className="flex gap-3 items-center">
-        <button
-          onClick={handleStart}
-          disabled={audioLoading}
-          className="flex items-center gap-2 px-8 py-3 rounded-full font-semibold text-sm transition-all shadow-md disabled:opacity-60"
-          style={running ? { backgroundColor: "var(--ivory-dark)", color: "var(--plum)" } : { background: "linear-gradient(135deg, var(--rose-dust), #c97b8a)", color: "white" }}
-        >
-          {audioLoading || scriptGenerating ? (
-            <><Loader2 className="w-4 h-4 animate-spin" /> {scriptGenerating ? "Generating script..." : "Preparing..."}</>
-          ) : running ? (
-            "Stop"
-          ) : done ? (
-            <><RotateCcw className="w-4 h-4" /> Restart</>
-          ) : (
-            <><Volume2 className="w-4 h-4" /> Begin with Voice</>
-          )}
-        </button>
+      {audioError && <p role="alert" style={{ color: "#51444e" }}>{audioError}</p>}
+      <div className="flex flex-wrap gap-3 items-center justify-center">
+        {running || audioLoading ? (
+          <button onClick={reset} className="px-6 py-3 rounded-full" style={{ background: "white", color: "#51444e" }}>
+            {audioLoading ? <><Loader2 className="w-4 h-4 inline" /> Cancel preparation</> : "Stop"}
+          </button>
+        ) : <>
+          <button onClick={() => start(true)} className="flex gap-2 items-center px-5 py-3 rounded-full"
+            style={{ background: "#51444e", color: "white" }}>
+            {done ? <RotateCcw size={16} /> : <Volume2 size={16} />}
+            {done ? "Restart with voice" : "Begin with Voice"}
+          </button>
+          <button onClick={() => start(false)} className="px-5 py-3 rounded-full" style={{ background: "white", color: "#51444e" }}>
+            Begin without voice
+          </button>
+        </>}
       </div>
-
-      <p className="text-xs text-center max-w-xs leading-relaxed" style={{ color: "var(--mauve)" }}>
-        {userName
-          ? `${userName}, find a comfortable position and close your eyes.`
-          : "Find a comfortable position and close your eyes."}
+      <p className="text-sm text-center max-w-xs leading-relaxed" style={{ color: "#51444e" }}>
+        Find a comfortable position. Stop whenever you need to.
       </p>
-
       <DemoVideo demoEmbedUrl={item?.demo_embed_url} />
     </div>
   );

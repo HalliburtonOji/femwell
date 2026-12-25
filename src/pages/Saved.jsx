@@ -9,7 +9,7 @@ import { withTimeout } from "@/utils/safeEntity";
 import { readExportRows } from "@/utils/readExportRows";
 import { useInRouterContext, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
-import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
+import { mediaDirectoryParams, returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { mergeSavedCollections, readOwnerSavedRows, resolveLifestyleKeeps } from "@/lib/savedCollections";
 export { savedReturnRoute, mergeSavedCollections } from "@/lib/savedCollections";
 
@@ -82,6 +82,10 @@ function RoutedSaved() {
 }
 function SavedPage({ search, hash = "", navigate, state, remember, restore, ownerId }) {
   const params = new URLSearchParams(search);
+  const fromWatch = params.get("from") === "watch-listen";
+  const watchParams = fromWatch ? mediaDirectoryParams(params) : null;
+  if (state?.watchOwner && state.watchOwner !== ownerId) watchParams?.delete("item");
+  const watchDestination = watchParams?.size ? "/WatchListen?" + watchParams : "/WatchListen";
   const returnToMain = params.get("from") === "lifestyle-main";
   const fromPreview = params.get("from") === "lifestyle-ideas" || (!params.has("from") && params.get("appearance") === "calm");
   const [user, setUser] = useState(null);
@@ -311,7 +315,12 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
     <div className="min-h-screen pb-28 fw-calm-saved" style={{ backgroundColor: "#f5f4f1" }}>
       <style>{`.fw-calm-saved .fw-calm-saved-head{position:relative;overflow:hidden}.fw-calm-saved .fw-calm-saved-head:after{content:"";position:absolute;right:-15px;top:-45px;width:160px;height:190px;background:url('/images/flora-dream/specimen-forget-me-not-v2.webp') right top/contain no-repeat;opacity:.24;mask-image:linear-gradient(90deg,transparent,#000 50%);pointer-events:none}.fw-calm-saved .fw-display{font:400 clamp(48px,13vw,62px)/1 Ephesis,cursive!important;color:#7a1a12!important;text-shadow:none!important}.fw-calm-saved .fw-calm-saved-tabs{display:flex;flex-wrap:wrap;gap:8px}.fw-calm-saved .fw-calm-saved-tabs button{min-height:44px}.fw-calm-saved .fw-saved-message button{min-height:44px;color:#51444e;font-weight:700;text-decoration:underline}.fw-calm-saved .fw-saved-message{overflow-wrap:anywhere;color:#51444e;font:500 15px/1.5 system-ui}.fw-calm-saved :is(button,a):focus-visible{outline:3px solid #8ba5b2;outline-offset:3px}`}</style>
       <div className="mx-auto max-w-4xl px-4 pt-12 md:px-6">
-        {(returnToMain || fromPreview) && <button type="button" onClick={()=>returnToLifestyleSource(navigate, state, returnToMain ? "/Lifestyle?section=yours" : "/CalmLifestyleDemo?section=yours")} style={{display:"inline-flex",alignItems:"center",gap:8,minHeight:44,marginBottom:12,padding:"8px 15px",border:"1px solid #e6e3dc",borderRadius:999,background:"#fff",color:"#51444e",font:"700 14px system-ui"}}><ArrowLeft size={17}/> Back to Yours</button>}
+        {(fromWatch || returnToMain || fromPreview) && <button type="button"
+          onClick={() => returnToLifestyleSource(navigate, fromWatch && state?.watchOwner !== ownerId ? null : state,
+            fromWatch ? watchDestination : returnToMain ? "/Lifestyle?section=yours" : "/CalmLifestyleDemo?section=yours")}
+          style={{display:"inline-flex",alignItems:"center",gap:8,minHeight:44,marginBottom:12,padding:"8px 15px",border:"1px solid #e6e3dc",borderRadius:999,background:"#fff",color:"#51444e",font:"700 14px system-ui"}}>
+          <ArrowLeft size={17}/> {fromWatch ? "Back to Listen & watch" : "Back to Yours"}
+        </button>}
 
         <div className="fw-calm-saved-head" style={{ ...card, padding: "20px", marginBottom: "16px" }}>
           <p style={{ ...sLabel, marginBottom: "8px",color:"#4e6973",fontSize:12 }}>Your library</p>

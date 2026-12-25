@@ -8,9 +8,9 @@
 // schema in the same commit). Default true on first read — opt-out
 // model rather than opt-in to match the spec.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { saveSettingsProfile } from "@/components/profile/profileData";
+import { consentConflict, saveConsent } from "./saveConsent";
 import SettingsCard from "@/components/settings/SettingsCard";
 import SettingsToggle from "@/components/settings/SettingsToggle";
 import { Check, Mail } from "lucide-react";
@@ -21,26 +21,48 @@ export default function AnalyticsConsentCard({ user, profile, onProfileChange })
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
+  const request = useRef(null);
+  const timer = useRef(null);
   useEffect(() => {
     setConsent(profile?.analytics_consent !== false);
   }, [profile?.id, profile?.analytics_consent]);
+  useEffect(() => {
+    setError("");
+    setSaved(false);
+    setSaving(false);
+    return () => {
+      request.current = null;
+      clearTimeout(timer.current);
+    };
+  }, [user?.id]);
 
-  const save = async (next) => {
-    if (!user) return;
+  const save = async next => {
+    if (!user?.id || request.current) return;
+    const token = {};
+    request.current = token;
+    const active = () => request.current === token;
+    clearTimeout(timer.current);
     setConsent(next);
     setError("");
     setSaved(false);
     setSaving(true);
     try {
-      const updated = await saveSettingsProfile(user, profile, { analytics_consent: next });
+      const updated = await saveConsent(user, profile, { analytics_consent: next }, active);
+      if (!active()) return;
       onProfileChange?.(updated);
       setSaved(true);
-      setTimeout(() => setSaved(false), 1800);
-    } catch {
-      setError("Couldn’t confirm this change. Try again.");
-      // Roll back optimistic state.
-      setConsent(!next);
-    } finally { setSaving(false); }
+      timer.current = setTimeout(() => setSaved(false), 1800);
+    } catch (failure) {
+      if (active()) {
+        setError(failure.message === consentConflict ? consentConflict : "Couldn’t confirm this change. Try again.");
+        setConsent(!next);
+      }
+    } finally {
+      if (active()) {
+        request.current = null;
+        setSaving(false);
+      }
+    }
   };
 
   return (
@@ -49,7 +71,7 @@ export default function AnalyticsConsentCard({ user, profile, onProfileChange })
       description="Choose how FemWell uses your data and find the policies."
       footer={
         error ? <span role="alert" style={{ color: "#8D303B" }}>{error}</span> : saved ? (
-          <span style={{ fontSize: 12, color: "#059669", display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <span role="status" style={{ fontSize: 12, color: "#059669", display: "inline-flex", alignItems: "center", gap: 4 }}>
             <Check className="w-3.5 h-3.5" /> Saved
           </span>
         ) : null

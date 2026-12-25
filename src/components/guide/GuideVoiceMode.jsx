@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
-import { ArrowLeft, Mic, MicOff, X, Loader2, Volume2, VolumeX, AlignLeft, WifiOff, RefreshCw } from "lucide-react";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { withTimeout } from "@/utils/safeEntity";
+import { ArrowLeft, Mic, MicOff, X, Loader2, Volume2, VolumeX, AlignLeft, RefreshCw } from "lucide-react";
 
 // ── Pre-generated greetings (10) — no voice tokens spent on generation ──────
 const GREETINGS = [
@@ -34,7 +36,7 @@ function Orb({ voiceState, muted, onTap }) {
   const info = VS[voiceState] || VS.idle;
   const isActive = voiceState === "listening" || voiceState === "speaking";
   return (
-    <button onClick={onTap} className="relative flex items-center justify-center w-36 h-36 rounded-full transition-all duration-300 active:scale-95" style={{ outline: "none" }}>
+    <button onClick={onTap} aria-label={info.label} className="relative flex items-center justify-center w-36 h-36 rounded-full transition-all duration-300 active:scale-95">
       {info.ring && (
         <>
           <div className="absolute inset-0 rounded-full animate-ping opacity-10"
@@ -67,6 +69,7 @@ function Orb({ voiceState, muted, onTap }) {
 
 // ── Main component ──────────────────────────────────────────────────────────
 export default function GuideVoiceMode({
+  ownerId,
   guideName,
   voiceId = "shimmer",
   instructions,
@@ -85,43 +88,83 @@ export default function GuideVoiceMode({
   const dcRef = useRef(null);
   const audioRef = useRef(null);
   const streamRef = useRef(null);
-  const micSenderRef = useRef(null);
+  const connection = useRef(null);
   const assistantBufRef = useRef("");
   const mutedRef = useRef(false);
 
   mutedRef.current = muted;
 
+  const cleanup = useCallback(() => {
+    const previous = connection.current;
+    connection.current = null;
+    previous?.abort();
+    if (dcRef.current) {
+      dcRef.current.onclose = null;
+      dcRef.current.onopen = null;
+      dcRef.current.onmessage = null;
+      dcRef.current.close();
+    }
+    if (pcRef.current) {
+      pcRef.current.ontrack = null;
+      pcRef.current.close();
+    }
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    if (audioRef.current) audioRef.current.srcObject = null;
+    pcRef.current = null;
+    dcRef.current = null;
+    streamRef.current = null;
+  }, []);
+
   // ── CONNECT ───────────────────────────────────────────────────────────────
-  const connect = useCallback(async () => {
+  const connect = async () => {
+    if (connection.current) return;
+    const controller = new AbortController();
+    connection.current = controller;
+    const active = () => connection.current === controller;
+    const fail = message => {
+      if (!active()) return;
+      cleanup();
+      setError(message);
+      setVoiceState("unavailable");
+    };
     setVoiceState("connecting");
     setError(null);
     assistantBufRef.current = "";
 
     try {
       // 1. Mint ephemeral session token
-      const tokenRes = await base44.functions.invoke("guideVoiceSession", {
+      await requireAiConsent(ownerId, active);
+      if (!active()) return;
+      const tokenRes = await withTimeout(base44.functions.invoke("guideVoiceSession", {
+        user_id: ownerId,
         instructions,
         voice: voiceId,
         turn_detection_mode: "server_vad",
-      });
+      }), 15000, "Voice session");
+      if (!active()) return;
       const { client_secret, error: tokenErr } = tokenRes.data || {};
-      if (tokenErr || !client_secret?.value) {
-        setError(tokenErr || "Could not start voice session.");
-        setVoiceState("unavailable");
-        return;
+      if (tokenErr || tokenRes.data?.user_id !== ownerId || typeof client_secret?.value !== "string" ||
+          !client_secret.value.trim() || tokenRes.data?.ok === false || tokenRes.data?.success === false) {
+        return fail("We couldn’t confirm this voice session.");
       }
       const ephemeralKey = client_secret.value;
 
       // 2. Get microphone
+      await requireAiConsent(ownerId, active);
+      if (!active()) return;
       let stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
       } catch {
-        setError("Microphone access denied. Please allow microphone and try again.");
-        setVoiceState("unavailable");
-        return;
+        return fail("The microphone is unavailable. You can continue without voice.");
       }
+      if (!active()) return stream.getTracks().forEach(track => track.stop());
+      streamRef.current = stream;
+      const micTrack = stream.getAudioTracks()[0];
+      if (!micTrack || micTrack.readyState === "ended") return fail("The microphone is unavailable.");
+      micTrack.enabled = false;
+      await requireAiConsent(ownerId, active);
+      if (!active()) return;
 
       // 3. Create peer connection + audio output
       const pc = new RTCPeerConnection();
@@ -130,20 +173,22 @@ export default function GuideVoiceMode({
       if (audioRef.current) {
         audioRef.current.autoplay = true;
         pc.ontrack = (e) => {
-          if (audioRef.current) audioRef.current.srcObject = e.streams[0];
+          if (active() && audioRef.current) audioRef.current.srcObject = e.streams[0];
         };
       }
 
       // 4. Add mic track
-      const micTrack = stream.getTracks()[0];
-      const sender = pc.addTrack(micTrack, stream);
-      micSenderRef.current = sender;
+      pc.addTrack(micTrack, stream);
 
       // 5. Data channel for events
       const dc = pc.createDataChannel("oai-events");
       dcRef.current = dc;
 
-      dc.onopen = () => {
+      dc.onopen = async () => {
+        try { await requireAiConsent(ownerId, active); }
+        catch { return fail("We couldn’t confirm voice access."); }
+        if (!active()) return;
+        micTrack.enabled = !mutedRef.current;
         setVoiceState("idle");
         sendEvent({
           type: "session.update",
@@ -162,47 +207,46 @@ export default function GuideVoiceMode({
         sendEvent({ type: "response.create" });
       };
 
-      dc.onmessage = handleEvent;
+      dc.onmessage = event => { if (active()) handleEvent(event, active, fail); };
 
       dc.onclose = () => {
-        if (voiceState !== "ended") setVoiceState("ended");
+        fail("This voice session ended.");
       };
 
       // 6. Create offer, exchange with OpenAI
       const offer = await pc.createOffer();
+      if (!active()) return;
       await pc.setLocalDescription(offer);
+      await requireAiConsent(ownerId, active);
+      if (!active()) return;
 
-      const sdpRes = await fetch(
+      const sdpRes = await withTimeout(fetch(
         "https://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-12-17",
         {
           method: "POST",
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${ephemeralKey}`,
             "Content-Type": "application/sdp",
           },
           body: offer.sdp,
         }
-      );
+      ), 15000, "Voice connection");
 
-      if (!sdpRes.ok) {
-        setError("Could not connect to voice service. Please try again.");
-        setVoiceState("unavailable");
-        cleanup();
-        return;
-      }
+      if (!active()) return;
+      if (!sdpRes.ok) return fail("Could not connect to voice service.");
 
-      const answerSdp = await sdpRes.text();
+      const answerSdp = await withTimeout(sdpRes.text(), 5000, "Voice response");
+      if (!active()) return;
       await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
 
-    } catch (err) {
-      setError("Failed to start voice. Please try again.");
-      setVoiceState("unavailable");
-      cleanup();
+    } catch {
+      fail("We couldn’t confirm voice access. Check your AI insights settings or continue without voice.");
     }
-  }, [instructions, voiceId]);
+  };
 
   // ── EVENT HANDLER ─────────────────────────────────────────────────────────
-  const handleEvent = useCallback((ev) => {
+  const handleEvent = (ev, active, fail) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
 
@@ -221,7 +265,7 @@ export default function GuideVoiceMode({
       const text = msg.transcript?.trim();
       if (text) {
         setUserTranscript(text);
-        onUserTranscript?.(text);
+        onUserTranscript?.(text, active);
       }
     }
 
@@ -249,15 +293,9 @@ export default function GuideVoiceMode({
     }
 
     if (type === "error") {
-      console.error("Realtime error:", msg.error);
-      if (msg.error?.code === "session_expired") {
-        setVoiceState("reconnecting");
-        setTimeout(connect, 1500);
-      } else {
-        setVoiceState("paused");
-      }
+      fail("This voice session ended.");
     }
-  }, [onUserTranscript, onAssistantTranscript, connect]);
+  };
 
   // ── SEND EVENT ────────────────────────────────────────────────────────────
   const sendEvent = (obj) => {
@@ -268,21 +306,24 @@ export default function GuideVoiceMode({
     } catch {}
   };
 
-  // ── CLEANUP ───────────────────────────────────────────────────────────────
-  const cleanup = useCallback(() => {
-    dcRef.current?.close();
-    pcRef.current?.close();
-    streamRef.current?.getTracks().forEach(t => t.stop());
-    pcRef.current = null;
-    dcRef.current = null;
-    streamRef.current = null;
-  }, []);
-
   // ── LIFECYCLE ─────────────────────────────────────────────────────────────
   useEffect(() => {
     connect();
-    return cleanup;
-  }, []);
+    const pause = () => {
+      if (!connection.current) return;
+      cleanup();
+      setVoiceState("unavailable");
+      setError("Voice stopped while you were away.");
+    };
+    const hide = () => { if (document.hidden) pause(); };
+    window.addEventListener("pagehide", pause);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      window.removeEventListener("pagehide", pause);
+      document.removeEventListener("visibilitychange", hide);
+      cleanup();
+    };
+  }, [ownerId]);
 
   // ── CONTROLS ──────────────────────────────────────────────────────────────
   const handleOrbTap = () => {
@@ -299,7 +340,7 @@ export default function GuideVoiceMode({
   const handleMute = () => {
     const next = !muted;
     setMuted(next);
-    if (streamRef.current) {
+    if (streamRef.current && dcRef.current?.readyState === "open") {
       streamRef.current.getTracks().forEach(t => { t.enabled = !next; });
     }
     if (audioRef.current) {
@@ -336,8 +377,8 @@ export default function GuideVoiceMode({
             Live Voice
           </p>
         </div>
-        <button onClick={handleEnd}
-          className="w-8 h-8 rounded-full flex items-center justify-center transition-opacity hover:opacity-75"
+        <button onClick={handleEnd} aria-label="Close voice"
+          className="w-11 h-11 rounded-full flex items-center justify-center transition-opacity hover:opacity-75"
           style={{ backgroundColor: "rgba(255,255,255,0.07)", color: "rgba(255,255,255,0.45)" }}>
           <X className="w-4 h-4" />
         </button>
@@ -348,7 +389,7 @@ export default function GuideVoiceMode({
         <Orb voiceState={voiceState} muted={muted} onTap={handleOrbTap} />
 
         {/* State label */}
-        <p className="text-sm font-medium text-center transition-all duration-300"
+        <p role="status" className="text-sm font-medium text-center transition-all duration-300"
           style={{ color: stateInfo.color, letterSpacing: "0.01em" }}>
           {stateInfo.label}
         </p>
@@ -357,11 +398,11 @@ export default function GuideVoiceMode({
         {error && (
           <div className="w-full max-w-xs rounded-2xl px-4 py-3 text-center"
             style={{ backgroundColor: "rgba(255,140,120,0.1)", border: "1px solid rgba(255,140,120,0.2)" }}>
-            <p className="text-xs leading-relaxed" style={{ color: "rgba(255,180,160,0.85)", }}>
+            <p role="alert" className="text-xs leading-relaxed" style={{ color: "rgba(255,180,160,0.85)", }}>
               {error}
             </p>
             <button onClick={connect}
-              className="mt-2 flex items-center gap-1.5 mx-auto text-xs font-medium"
+              className="mt-2 flex items-center gap-1.5 mx-auto text-xs font-medium min-h-11"
               style={{ color: "rgba(255,180,160,0.7)" }}>
               <RefreshCw className="w-3 h-3" /> Try again
             </button>
@@ -393,7 +434,7 @@ export default function GuideVoiceMode({
       {/* Bottom controls */}
       <div className="flex items-center justify-center gap-5 px-6 pb-14">
         {/* Mute */}
-        <button onClick={handleMute}
+        <button onClick={handleMute} aria-label={muted ? "Unmute microphone" : "Mute microphone"}
           className="w-12 h-12 rounded-full flex items-center justify-center transition-all"
           style={{
             backgroundColor: muted ? "rgba(196,132,154,0.18)" : "rgba(255,255,255,0.06)",
@@ -404,7 +445,7 @@ export default function GuideVoiceMode({
         </button>
 
         {/* End */}
-        <button onClick={handleEnd}
+        <button onClick={handleEnd} aria-label="End voice session"
           className="w-14 h-14 rounded-full flex items-center justify-center transition-all"
           style={{ backgroundColor: "rgba(255,255,255,0.09)", border: "1px solid rgba(255,255,255,0.12)", color: "rgba(255,255,255,0.65)" }}>
           <X className="w-5 h-5" />

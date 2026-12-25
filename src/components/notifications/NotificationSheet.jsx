@@ -6,6 +6,7 @@ import { X, Bell, Droplets, Flame, Heart, CalendarDays } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
 import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { settingsAccount } from "@/components/profile/profileData";
 
 const TYPE_ICONS = {
   daily_checkin_reminder: Bell,
@@ -17,10 +18,32 @@ const TYPE_ICONS = {
   panic_followup: Heart,
   symptom_alert: Bell,
   program_reminder: CalendarDays,
+  community_reply: Bell,
+  community_message: Bell,
+  community_turn: Bell,
+  community_nudge: Bell,
 };
 
+// Notification body and destination arrive as data. Only app-owned routes
+// emitted by the reminder, insight and Community surfaces may open here.
+const destinations = new Set([
+  "/Today", "/Today?open_log=1", "/Today?tab=track", "/Track", "/Track?focus=cycle",
+  "/Track?focus=meds", "/Planner", "/ProgramsHub", "/Pulse", "/Insights", "/Health",
+  "/Nutrition", "/Community", "/Community?view=games", "/Community?view=dm",
+]);
+
 export function belongsToUser(note, userId) {
-  return note?.user_id === userId && typeof note.id === "string" && Boolean(note.id.trim());
+  return !!userId && note?.user_id === userId && typeof note.id === "string" &&
+    Boolean(note.id.trim()) && note.notification_type !== "waitlist";
+}
+
+async function readOne(userId, id) {
+  const rows = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId, id }, "-sent_at", 2));
+  await settingsAccount(userId);
+  if (!Array.isArray(rows) || rows.length !== 1 || !belongsToUser(rows[0], userId) || rows[0].id !== id) {
+    throw new Error("Notification unavailable");
+  }
+  return rows[0];
 }
 
 export default function NotificationSheet({ open, userId, ...props }) {
@@ -28,7 +51,7 @@ export default function NotificationSheet({ open, userId, ...props }) {
   return <OpenSheet key={userId} userId={userId} {...props} />;
 }
 
-function OpenSheet({ onClose, userId, onRead, opener }) {
+function OpenSheet({ onClose, userId, onRead, opener, onNavigate }) {
   const [notifications, setNotifications] = useState([]);
   const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
@@ -48,15 +71,16 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
     let cancelled = false;
     async function loadNotifications() {
       try {
-        const account = await withTimeout(base44.auth.me(), 4000, "Account");
+        await settingsAccount(userId);
         if (cancelled || !active.current) return;
-        if (account?.id !== userId) throw new Error("Account changed");
         const notes = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50));
         if (cancelled || !active.current) return;
-        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        await settingsAccount(userId);
         if (cancelled || !active.current) return;
-        if (verified?.id !== userId) throw new Error("Account changed");
-        setNotifications(notes.filter(note => belongsToUser(note, userId)));
+        if (!Array.isArray(notes)) throw new Error("Notifications unavailable");
+        const owned = notes.filter(note => belongsToUser(note, userId));
+        if (new Set(owned.map(note => note.id)).size !== owned.length) throw new Error("Duplicate notification");
+        setNotifications(owned);
         setStatus("ready");
       } catch {
         if (!cancelled && active.current) setStatus("error");
@@ -68,32 +92,31 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
 
   const handleTap = async (notif) => {
     if (!active.current || pending.current.has(notif.id)) return;
-    if (notif.is_read !== true) {
-      pending.current.add(notif.id);
-      try {
-        const account = await withTimeout(base44.auth.me(), 4000, "Account");
-        if (!active.current) return;
-        if (account?.id !== userId) throw new Error("Account changed");
+    if (notif.is_read === true && !destinations.has(notif.action_route)) return;
+    pending.current.add(notif.id);
+    try {
+      await settingsAccount(userId);
+      if (!active.current) return;
+      const current = await readOne(userId, notif.id);
+      if (!active.current) return;
+      if (current.action_route !== notif.action_route || current.title !== notif.title ||
+        current.body !== notif.body || current.notification_type !== notif.notification_type) {
+        throw new Error("Notification changed");
+      }
+      if (current.is_read !== true) {
         const saved = await withTimeout(base44.entities.NotificationLog.update(notif.id, {
           is_read: true, opened_at: new Date().toISOString(),
         }));
         if (!active.current) return;
-        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-        if (!active.current) return;
-        if (verified?.id !== userId) {
-          setNotifications([]);
-          setStatus("error");
-          return;
-        }
         if (!belongsToUser(saved, userId) || saved.id !== notif.id ||
-            saved.is_read !== true || saved.error || saved.success === false) {
+            saved.is_read !== true || saved.error || saved.success === false || saved.ok === false) {
           throw new Error("Read status unconfirmed");
         }
-      } catch {
-        if (active.current) setFailed(previous => new Set(previous).add(notif.id));
-        return;
-      } finally {
-        pending.current.delete(notif.id);
+        const verified = await readOne(userId, notif.id);
+        if (!active.current) return;
+        if (verified.is_read !== true || verified.action_route !== current.action_route) {
+          throw new Error("Read status unconfirmed");
+        }
       }
       setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, is_read: true } : n));
       setFailed(previous => {
@@ -101,11 +124,20 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
         next.delete(notif.id);
         return next;
       });
-      onRead?.();
-    }
-    if (typeof notif.action_route === "string" && /^\/(?![\\/])/.test(notif.action_route)) {
-      onClose();
-      navigate(notif.action_route);
+      if (notif.is_read !== true) onRead?.();
+      if (destinations.has(current.action_route)) {
+        onClose();
+        onNavigate?.();
+        navigate(current.action_route);
+      }
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") {
+        setNotifications([]);
+        setStatus("error");
+      } else setFailed(previous => new Set(previous).add(notif.id));
+    } finally {
+      pending.current.delete(notif.id);
     }
   };
 
@@ -175,10 +207,11 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
               return (
                 <button
                   type="button" key={notif.id} onClick={() => handleTap(notif)}
+                  disabled={read && !destinations.has(notif.action_route)}
                   style={{
                     width: "100%", display: "flex", alignItems: "flex-start", gap: 12, padding: "14px 18px",
                     background: read ? C.surface : C.sunk, border: "none", borderBottom: "1px solid " + C.hair,
-                    cursor: "pointer", textAlign: "left", color: C.ink,
+                    cursor: read && !destinations.has(notif.action_route) ? "default" : "pointer", textAlign: "left", color: C.ink,
                   }}
                 >
                   <span style={{
@@ -198,9 +231,11 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
                     </span>
                     {notif.body && <span style={{ display: "block", fontSize: 14, color: C.slate, lineHeight: 1.5 }}>{notif.body}</span>}
                     {timeAgo && <span style={{ display: "block", fontSize: 13, color: C.slate, marginTop: 4 }}>{timeAgo}</span>}
+                    {notif.action_route && !destinations.has(notif.action_route) &&
+                      <span style={{ display: "block", fontSize: 13, color: C.slate }}>This link is unavailable.</span>}
                     {failed.has(notif.id) && (
                       <span role="alert" style={{ display: "block", marginTop: 6, color: C.crimson }}>
-                        We couldn’t mark this as read. Try again.
+                        {read ? "We couldn’t open this notification. Try again." : "We couldn’t mark this as read. Try again."}
                       </span>
                     )}
                   </span>
