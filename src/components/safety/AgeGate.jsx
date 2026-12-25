@@ -11,22 +11,30 @@
 // need to"). The minimum reasonable 18+ confirmation, recorded locally. A real legal
 // check is still worth doing before public launch, but this is the direction.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { ShieldCheck } from "lucide-react";
 import { PAPER_BG, T, UI, Script, Hand, Eyebrow, Rule, Z } from "../journal/Editorial";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { isAdultConfirmed, confirmAdult } from "./ageAssurance";
 
-export default function AgeGate({ children, surfaceName = "this space", onDecline }) {
+export default function AgeGate({ children, surfaceName = "this space", onDecline, clean = false }) {
   const [ok, setOk] = useState(() => isAdultConfirmed());
+  const intro = useRef(null);
   // An explicit Ideas route previews the clean gate at this owner. Existing
   // Community and letter routes retain their current appearance until reviewed.
-  const calmPreview = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("appearance") === "calm";
+  const calmPreview = clean || (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("appearance") === "calm");
   useScrollLock(!ok);   // lock background scroll while the gate is shown
   if (ok) return children;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Adults only — age check" className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: Z.gate, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...(calmPreview ? { background: "#F5F4F1", backgroundImage: "none", color: "#191510" } : PAPER_BG) }}>
+    <Dialog.Root open onOpenChange={open => { if (!open) onDecline?.(); }}>
+      <Dialog.Portal>
+        <Dialog.Content aria-describedby={undefined} aria-label="Adults only — age check" className="fw-sheet-safe"
+          onOpenAutoFocus={event => { event.preventDefault(); intro.current?.focus({ preventScroll: true }); }}
+          onCloseAutoFocus={event => event.preventDefault()}
+          style={{ position: "fixed", inset: 0, zIndex: Z.gate, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...(calmPreview ? { background: "#F5F4F1", backgroundImage: "none", color: "#191510" } : PAPER_BG) }}>
+      <Dialog.Title ref={intro} tabIndex={-1} className="sr-only">Adults only — age check</Dialog.Title>
       <div style={{ maxWidth: 480, margin: "0 auto", padding: calmPreview ? "clamp(44px,10vh,90px) 24px 60px" : "56px 24px 60px" }}>
         {calmPreview ? <>
           <p style={{ font: `700 12px/1.4 ${UI}`, letterSpacing: ".14em", textTransform: "uppercase", color: "#6E6A61", margin: "0 0 16px" }}>Before you go in</p>
@@ -48,9 +56,11 @@ export default function AgeGate({ children, surfaceName = "this space", onDeclin
         }}>I{"’"}m 18 or over — come in</button>
         <button onClick={() => onDecline?.()} style={{
           width: "100%", background: "transparent", color: calmPreview ? "#191510" : T.ink, border: `1px solid ${calmPreview ? "#EAE7E0" : T.paperDeep}`, borderRadius: calmPreview ? 16 : 12,
-          padding: "12px 16px", fontFamily: UI, fontSize: 13, fontWeight: 600, cursor: "pointer",
+          minHeight: 44, padding: "12px 16px", fontFamily: UI, fontSize: 13, fontWeight: 600, cursor: "pointer",
         }}>Not now</button>
       </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
