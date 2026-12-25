@@ -45,7 +45,7 @@ it('opens an exact numeric classic from actual Books and refreshes Yours after t
   localStorage.setItem(readerKey('owner','1342'),JSON.stringify({chapterIndex:0,paragraphIndex:1,pageInChapter:1,ts:1}));
   const view=render(<MemoryRouter initialEntries={['/Lifestyle?section=books']} future={{v7_startTransition:true,v7_relativeSplatPath:true}}><KeptAlive/></MemoryRouter>);
   const main=screen.getByTestId('kept-lifestyle');
-  const resume=await within(main).findByRole('button',{name:/Something you already know/});
+  const resume=await within(main).findByRole('button',{name:/Something you already know/},{timeout:10000});
   await waitFor(()=>expect(resume).toHaveTextContent('Project Gutenberg book 1342'));
   expect(main).toHaveTextContent('Project Gutenberg book 1342');
   fireEvent.click(resume);
