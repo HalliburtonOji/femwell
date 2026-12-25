@@ -234,7 +234,7 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
           {/* Log today — full width */}
           <button
             type="button"
-            onClick={() => { close(); openQuickLog?.(); }}
+            onClick={() => { close(); openQuickLog?.("cycle", openerRef.current); }}
             className="flex items-center gap-3.5 w-full mb-2.5 text-left cursor-pointer"
             style={{ borderRadius: 18, padding: "16px 18px", backgroundColor: C.ink }}
           >

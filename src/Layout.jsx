@@ -92,9 +92,9 @@ export default function Layout({ children, currentPageName }) {
     };
   }, [currentPageName, user?.id]);
 
-  const openQuickLog = (tabId = "cycle") => {
+  const openQuickLog = (tabId = "cycle", trigger) => {
     if (!user?.id || activeQuickLog.current) return;
-    const opener = document.activeElement;
+    const opener = trigger?.isConnected ? trigger : document.activeElement;
     const close = () => {
       if (activeQuickLog.current !== launch) return;
       activeQuickLog.current = null;
