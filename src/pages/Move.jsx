@@ -20,7 +20,7 @@ import { ArrowLeft, Zap, Wind, Feather as FeatherIcon, Cloud, Sparkles, Moon, Du
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
-import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
+import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink, GoodLifeTopicRoom } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
 import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { computeCycleDay } from "@/hooks/useCycleDay";
@@ -60,7 +60,7 @@ const FEELINGS = [
   { key: "tense", label: "Wound up", Icon: FeatherIcon, cw: "plum", kws: ["stretch", "mobility", "yoga", "release", "restorative", "flexibility"], line: "Stretch, unclench, let the day go." },
   { key: "foggy", label: "Foggy-headed", Icon: Cloud, cw: "sky", kws: ["walk", "outdoor", "run", "fresh air", "cardio"], line: "Fresh air might help. No promises." },
   { key: "play", label: "Playful", Icon: Sparkles, cw: "blush", kws: ["dance", "barre", "fun", "beginner"], line: "Dance badly. That's allowed." },
-  { key: "rest", label: "Not today", Icon: Moon, cw: "lavender", kws: ["restorative", "gentle", "yoga", "breath", "stretch"], line: "Rest counts. So does doing absolutely nothing." },
+  { key: "rest", label: "Not today", Icon: Moon, cw: "lavender", kws: [], line: "Rest counts. So does doing absolutely nothing." },
 ];
 
 // the ONE truthful cycle line — mostly mood + energy, never "you're stronger in X" (weak evidence)
@@ -83,13 +83,18 @@ const SNACKS = [
 ];
 
 export default function Move() {
+  return <GoodLifeTopicRoom room="Move" topics={FEELINGS} Component={MoveRoom} />;
+}
+
+function MoveRoom({ initialTopic }) {
   const [items, setItems] = useState([]);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
   const { ownerId, firstName, profile } = useGoodLifeProfile();
   const cycle = profile ? computeCycleDay(profile) : null;
   const phase = cycle?.hasCycle ? cycle.phase : null;
-  const [feeling, setFeeling] = useState(FEELINGS[0]);
+  const [feeling, setFeeling] = useState(initialTopic);
+  const resting = feeling.key === "rest";
   const [expanded, setExpanded] = useState(null);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded);
   const sage = cwOf("sage").petal;
@@ -136,10 +141,10 @@ export default function Move() {
   }, []);
 
   const feelingPicks = useMemo(() => {
+    if (resting) return [];
     const matches = pools.move.filter((r) => hasAny(r, feeling.kws));
-    const src = matches.length >= 2 ? matches : pools.move;
-    return rotateDaily(src, 4).map((r) => toCard(r, feeling.cw));
-  }, [pools.move, feeling, toCard]);
+    return rotateDaily(matches, 4).map((r) => toCard(r, feeling.cw));
+  }, [pools.move, feeling, resting, toCard]);
 
   const strengthCards = useMemo(() => rotateDaily(pools.strength, 8).map((r) => toCard(r, "crimson")), [pools.strength, toCard]);
   const gentleCards = useMemo(() => rotateDaily(pools.gentle, 6).map((r) => toCard(r, "sage")), [pools.gentle, toCard]);
@@ -178,20 +183,20 @@ export default function Move() {
             ); })}
           </div>
           <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15.5, color: T.muted, lineHeight: 1.5, margin: "0 2px 12px" }}>{feeling.line}</p>
-          <Shelf room="move" onOpen={setExpanded} cards={feelingPicks} empty={itemsStatus === "error" ? "" : itemsStatus === "loading" ? "Finding a session…" : "No session here right now. The small action below still works."} />
+          {!resting && <Shelf room="move" onOpen={setExpanded} cards={feelingPicks} empty={itemsStatus === "error" ? "" : itemsStatus === "loading" ? "Finding a session…" : "No session for this feeling just now. Try another or browse below."} />}
           {itemsStatus === "error" && <div className="fw-good-load-error" role="alert">The sessions didn't arrive. <button type="button" onClick={() => { setItemsStatus("loading"); setRetryKey(value => value + 1); }}>Try again</button></div>}
         </Section>
 
         {/* B · A MOVEMENT SNACK — evidence-backed micro-movement (≤5 min); a one-tap joy */}
-        <Section Icon={Clock} title="A movement snack" accent={cwOf("gold").petal}
+        {!resting && <Section Icon={Clock} title="A movement snack" accent={cwOf("gold").petal}
           sub="A small way in, if you fancy it.">
           <div style={{ display: "flex", alignItems: "flex-start", gap: 12, background: "#fff", border: "1px solid #EAE7E0", borderLeft: `3px solid ${cwOf("gold").petal}`, borderRadius: 18, padding: "14px 16px" }}>
             <span style={{ width: 34, height: 34, borderRadius: 10, background: `${cwOf("gold").petal}1F`, display: "grid", placeItems: "center", flexShrink: 0 }}><Footprints size={17} color={cwOf("gold").petal} /></span>
             <span style={{ fontFamily: SERIF, fontSize: 17, color: T.ink, lineHeight: 1.5 }}>{snack}</span>
           </div>
-        </Section>
+        </Section>}
 
-        <details className="fw-good-library"><summary>More ways to move · strength, ease &amp; mood <span aria-hidden="true">+</span></summary>
+        <details className="fw-good-library" key={resting ? "rest" : "move"}><summary>More ways to move · strength, ease &amp; mood <span aria-hidden="true">+</span></summary>
         {/* C · GET STRONGER (NOT SMALLER) — the deepest pool (194), framed as capability */}
         <Section Icon={Dumbbell} title="Get stronger — not smaller" accent={cwOf("crimson").petal}
           sub="Strength for what your body can DO: carry, lift, keep up, last. Nothing here is about size.">
@@ -209,8 +214,6 @@ export default function Move() {
           sub="A little movement can help your head feel different. It also counts when it doesn't.">
           <Shelf room="move" onOpen={setExpanded} cards={moodCards} empty={itemsStatus === "error" ? "" : "No mood session just now."} />
         </Section>
-        </details>
-
         {/* F · CARRY IT ON — cross-surface */}
         <Section Icon={MessageCircle} title="Carry it on" accent={cwOf("plum").petal} sub="Move doesn't end here.">
           <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
@@ -232,6 +235,7 @@ export default function Move() {
             })}
           </div>
         </Section>
+        </details>
 
         <div style={{ textAlign: "center", margin: "28px 0 0" }}>
           <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, maxWidth: 330, lineHeight: 1.55, margin: "0 auto" }}>

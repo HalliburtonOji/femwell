@@ -31,8 +31,11 @@ it('keeps a chosen room topic exact and restores the wider list only when All re
   expect(within(list).getByText('Strength with small weights')).toBeVisible();
   expect(within(list).queryByText('Gentle yoga at home')).not.toBeInTheDocument();
   expect(within(list).queryByText('A mood-lifting walk')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('How do you feel?'),{target:{value:'rest'}});
+  expect(screen.queryByText('Gentle yoga at home')).not.toBeInTheDocument();
+  expect(screen.queryByText('Strength with small weights')).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('How do you feel?'),{target:{value:'all'}});
-  expect(within(list).getAllByRole('button')).toHaveLength(3);
+  expect(within(screen.getByRole('list')).getAllByRole('button')).toHaveLength(3);
 });
 
 it('keeps every old source in optional depth while giving only topic-fit Ideas drafts a direct read',async()=>{

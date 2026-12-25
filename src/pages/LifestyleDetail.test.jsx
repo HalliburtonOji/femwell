@@ -3,6 +3,7 @@ import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {beforeEach, afterEach, describe, it, expect, vi} from 'vitest';
 import {MemoryRouter, useLocation, useNavigate} from 'react-router-dom';
 import LifestyleDetail from './LifestyleDetail';
+import { AccountResumeOwner } from '@/components/common/AccountResume';
 import {continuePositions} from '@/components/lifestyle-elite/finishLifestyle';
 
 const api=vi.hoisted(()=>({items:vi.fn(),expand:vi.fn(),me:vi.fn(),profiles:vi.fn(),update:vi.fn(),create:vi.fn(),physical:vi.fn(),remove:vi.fn()}));
@@ -64,6 +65,35 @@ describe('owned keeps and likes authority',()=>{
   it.each([['profiles',null],['profiles',[owned({saved_item_ids:'invalid'})]],['profiles',[{...owned(),user_id:'other'}]],['physical',{}],['physical',[{...keep,item_id:'another'}]]])('rejects malformed/foreign authority %s %#',async(kind,value)=>{
     api[kind].mockResolvedValue(value);open();await screen.findByRole('heading',{name:article.title});await screen.findByRole('alert');expect(api.create).not.toHaveBeenCalled();expect(screen.getByRole('button',{name:'Like this find'})).toBeDisabled();
   });
+  it.each([{ confirmed: false }, { saved: false }])("withholds an explicitly failed editorial receipt %o", async flags => {
+    api.items.mockResolvedValue([{ ...reviewedEdition, ...flags }]);
+    open();
+    await screen.findByRole("alert");
+    expect(screen.queryByText("Third paragraph & its full ending.")).toBeNull();
+    expect(api.expand).not.toHaveBeenCalled();
+  });
+
+  it("rejects another account’s article even if the live account changes while the source is loading", async () => {
+    api.me.mockResolvedValue({ id: "other" });
+    api.items.mockResolvedValue([{ ...reviewedEdition, user_id: "other" }]);
+    render(<AccountResumeOwner.Provider value="reader">
+      <MemoryRouter initialEntries={["/LifestyleDetail?id=article"]}><LifestyleDetail /></MemoryRouter>
+    </AccountResumeOwner.Provider>);
+    await screen.findByText("That article isn't here.");
+    expect(screen.queryByText("Third paragraph & its full ending.")).toBeNull();
+    expect(api.profiles).not.toHaveBeenCalled();
+    expect(api.physical).not.toHaveBeenCalled();
+  });
+
+  it("opens an owned article only under the same verified shell account", async () => {
+    api.items.mockResolvedValue([{ ...reviewedEdition, user_id: "reader" }]);
+    render(<AccountResumeOwner.Provider value="reader">
+      <MemoryRouter initialEntries={["/LifestyleDetail?id=article"]}><LifestyleDetail /></MemoryRouter>
+    </AccountResumeOwner.Provider>);
+    await ready();
+    expect(screen.getByText("Third paragraph & its full ending.")).toBeVisible();
+  });
+
   it.each(["editorial_reviewed_at", "rights_confirmed_at"])("withholds a direct editorial read without %s", async field => {
     api.items.mockResolvedValue([{ ...reviewedEdition, [field]: null }]);
     open();

@@ -7,7 +7,6 @@ import { checkingMoneyIntent, keepMoneyIntention } from "./moneyIntention";
 import { FocusedCardContents, focusedSourceParagraphs, resolveCard } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet, { firstSentences, FocusedText } from "./FocusedLifestyleSheet";
 import { visibleLifestyleItems } from "./finishLifestyle";
-import { checkingMoneyIntent, keepMoneyIntention } from "./moneyIntention";
 import * as BLUEPRINTS from "./roomBlueprints";
 import { LIFESTYLE_EDITORIAL_DRAFTS } from "@/data/lifestyleEditorialDrafts";
 import { GOOD_LIFE_ROOM_EDITIONS } from "@/data/goodLifeRoomEditions";
@@ -210,7 +209,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onF
   const matches=topic.kws?.length ? pool.filter(row=>d.hasAny(row,topic.kws)) : pool;
   // A chosen topic stays chosen even when it has one or no matching pieces.
   // The existing All reads choice exposes the rest of the eligible room.
-  const candidates=room === "Kindred" && topic.key === "solitude" ? [] : matches;
+  const candidates=topic.editorialOnly ? [] : matches;
   const first=d.rotateDaily(candidates,6), ordered=[...first,...candidates.filter(row=>!first.some(other=>other.id===row.id))];
   const rows=ordered.slice(0,visibleCounts[`${room}:${topic.key}`] || 3);
   const draftSlot=ROOM_DRAFT[room];

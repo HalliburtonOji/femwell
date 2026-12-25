@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { readLifestyleFindAuthority as readFindAuthority } from "@/lib/savedCollections";
@@ -6,6 +6,7 @@ import { ArrowLeft, Bookmark, BookmarkCheck, Heart, HeartOff, Loader2, PlayCircl
 import { format } from "date-fns";
 import { getCategoryGradient, attachFallbackOverlay } from "@/utils/imageFallback";
 import ContentActionBar from "@/components/common/ContentActionBar";
+import { AccountResumeOwner } from "@/components/common/AccountResume";
 import ShareButton from "@/components/share/ShareButton";
 import ReadingColumn, { readTimeLabel, countWords } from "@/components/brand/ReadingColumn";
 import { FloraAudio } from "@/components/brand/expandCards";
@@ -181,10 +182,12 @@ function rejectedReceipt(row) {
 export default function LifestyleDetail() {
   const location = useLocation();
   const ids = new URLSearchParams(location.search).getAll("id");
-  return <Detail key={location.key + location.search} id={ids.length === 1 ? ids[0]?.trim() : null} />;
+  const expectedOwner = useContext(AccountResumeOwner) ?? undefined;
+  return <Detail key={JSON.stringify([location.key, location.search, expectedOwner])}
+    id={ids.length === 1 ? ids[0]?.trim() : null} expectedOwner={expectedOwner} />;
 }
 
-function Detail({ id }) {
+function Detail({ id, expectedOwner }) {
   const location = useLocation();
   const navigate = useNavigate();
   const urlParams = new URLSearchParams(location.search);
@@ -291,7 +294,7 @@ function Detail({ id }) {
       setVideoFailed(false);
       setHeroImageFailed(false);
       try {
-        const fetched = id ? await readStorySource(id) : null;
+        const fetched = id ? await readStorySource(id, expectedOwner) : null;
         if (cancelled || !fetched) return;
         setSourceOwner(fetched.ownerId || null);
         setItem(fetched.item);
@@ -303,7 +306,7 @@ function Detail({ id }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [id, retry, Boolean(mediaReturn)]);
+  }, [id, retry, Boolean(mediaReturn), expectedOwner]);
 
   // Opening a short archived piece reads only stored text. Generation is a separate action.
   const expandReading = async () => {
@@ -340,10 +343,16 @@ function Detail({ id }) {
     setViewer(null);
     setIdentityState("checking");
     if (id) freshAccount().then(user => {
-      if (!cancelled) { setViewer(user?.id ? user : null); setIdentityState(user?.id ? "ready" : "guest"); }
+      if (cancelled) return;
+      if (expectedOwner !== undefined && user?.id !== expectedOwner) {
+        setIdentityState("changed");
+        return;
+      }
+      setViewer(user?.id ? user : null);
+      setIdentityState(user?.id ? "ready" : "guest");
     }).catch(() => { if (!cancelled) { setViewer(null); setIdentityState("error"); } });
     return () => { cancelled = true; };
-  }, [id,identityRetry]);
+  }, [id,identityRetry,expectedOwner]);
 
   useEffect(() => {
     let cancelled = false;

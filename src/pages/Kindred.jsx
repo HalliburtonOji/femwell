@@ -18,7 +18,7 @@ import { ArrowLeft, Users, Home, Heart, HandHeart, Leaf, MessageCircle, Feather,
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
-import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
+import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink, GoodLifeTopicRoom } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
 import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { computeCycleDay } from "@/hooks/useCycleDay";
@@ -62,11 +62,15 @@ const HEART = [
 const REACH_OUT = "A small hello can mean more than you think. If there's someone you want to text, you can.";
 
 export default function Kindred() {
+  return <GoodLifeTopicRoom room="Kindred" topics={HEART} Component={KindredRoom} />;
+}
+
+function KindredRoom({ initialTopic }) {
   const [items, setItems] = useState([]);
   const { ownerId, firstName, profile } = useGoodLifeProfile();
   const cycle = profile ? computeCycleDay(profile) : null;
   const phase = cycle?.hasCycle ? cycle.phase : null;
-  const [heart, setHeart] = useState(HEART[0]);
+  const [heart, setHeart] = useState(initialTopic);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
@@ -112,8 +116,7 @@ export default function Kindred() {
   const heartPicks = useMemo(() => {
     if (heart.key === "solitude") return [];
     const matches = pools.conn.filter((r) => hasAny(r, heart.kws));
-    const src = matches.length >= 2 ? matches : pools.conn;
-    return rotateDaily(src, 4).map((r) => toCard(r, heart.cw));
+    return rotateDaily(matches, 4).map((r) => toCard(r, heart.cw));
   }, [pools.conn, heart, toCard]);
 
   const friendshipCards = useMemo(() => rotateDaily(pools.friendship, 6).map((r) => toCard(r, "gold")), [pools.friendship, toCard]);

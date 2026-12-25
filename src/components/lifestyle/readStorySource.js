@@ -3,7 +3,8 @@ import { withTimeout } from "@/utils/safeEntity";
 import { eligiblePublishedRead } from "@/lib/editorialRelease";
 
 function incomplete(row) {
-  return row?.error || row?.failed || row?.partial || row?.ok === false || row?.success === false;
+  return row?.error || row?.failed || row?.partial || row?.ok === false || row?.success === false ||
+    row?.confirmed === false || row?.saved === false;
 }
 
 export function ownerTags(item) {

@@ -20,7 +20,7 @@ import { ArrowLeft, Tv, Laugh, Star, Music, Shuffle, Sparkles, Dices, MessageCir
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
-import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
+import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink, GoodLifeTopicRoom } from "./GoodLifeRoomParts";
 import { useGoodLifeKeep } from "@/components/lifestyle-elite/useGoodLifeKeep";
 import "./GoodLifeRoomsClean.css";
 import { cwOf } from "@/components/brand/flora";
@@ -59,9 +59,13 @@ const FANCY = [
 ];
 
 export default function Delight() {
+  return <GoodLifeTopicRoom room="Delight" topics={FANCY} Component={DelightRoom} />;
+}
+
+function DelightRoom({ initialTopic }) {
   const [items, setItems] = useState([]);
   const { ownerId, firstName } = useGoodLifeProfile();
-  const [fancy, setFancy] = useState(FANCY[0]);
+  const [fancy, setFancy] = useState(initialTopic);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
@@ -103,8 +107,9 @@ export default function Delight() {
   const joyOfTheDay = useMemo(() => { const r = rotateDaily(pool, 1)[0]; return r ? toCard(r, "gold") : null; }, [pool, toCard]);
   const fancyPicks = useMemo(() => {
     if (fancy.key === "surprise") { const sh = [...pool].sort((a, b) => ((a.id || "") + dayOffset()).localeCompare((b.id || "") + dayOffset())); return rotateDaily(sh, 4).map((r) => toCard(r, fancy.cw)); }
-    const matches = pool.filter((r) => hasAny(r, fancy.kws));
-    return rotateDaily(matches.length ? matches : pool, 4).map((r) => toCard(r, fancy.cw));
+    const matcher = new RegExp("\\b(?:" + fancy.kws.join("|") + ")");
+    const matches = pool.filter(row => matcher.test(txtOf(row)));
+    return rotateDaily(matches, 4).map((r) => toCard(r, fancy.cw));
   }, [pool, fancy, toCard]);
 
   const watchCards = useMemo(() => rotateDaily(pool.filter((r) => hasAny(r, ["tv", "television", "show", "film", "movie", "netflix", "streaming", "reality", "sitcom", "series", "watch", "drama"])), 6).map((r) => toCard(r, "crimson")), [pool, toCard]);

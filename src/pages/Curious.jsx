@@ -19,7 +19,7 @@ import { ArrowLeft, Telescope, Landmark, Brain, Palette, Shuffle, Sparkles, Head
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard, ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
-import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
+import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink, GoodLifeTopicRoom } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
 import { storyScope } from "@/components/lifestyle/readStorySource";
 import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
@@ -58,13 +58,17 @@ const LENS = [
 ];
 
 export default function Curious() {
+  return <GoodLifeTopicRoom room="Curious" topics={LENS} Component={CuriousRoom} />;
+}
+
+function CuriousRoom({ initialTopic }) {
   const [items, setItems] = useState([]);
   // Podcasts are lower-engagement than articles, so the top-500 engagement fetch below misses
   // most of them — the "learn while your hands are busy" shelf starved. A dedicated PODCAST
   // read (not a new function) guarantees that shelf fills.
   const [podcasts, setPodcasts] = useState([]);
   const { ownerId, firstName } = useGoodLifeProfile();
-  const [lens, setLens] = useState(LENS[0]);
+  const [lens, setLens] = useState(initialTopic);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [podcastsStatus, setPodcastsStatus] = useState("loading");
@@ -114,8 +118,9 @@ export default function Curious() {
   const rabbitHole = useMemo(() => { const r = rotateDaily(pool, 1)[0]; return r ? toCard(r, "gold") : null; }, [pool, toCard]);
   const lensPicks = useMemo(() => {
     if (lens.key === "surprise") { const shuffled = [...pool].sort((a, b) => ((a.id || "") + dayOffset()).localeCompare((b.id || "") + dayOffset())); return rotateDaily(shuffled, 4).map((r) => toCard(r, lens.cw)); }
-    const matches = pool.filter((r) => hasAny(r, lens.kws));
-    return rotateDaily(matches.length >= 2 ? matches : pool, 4).map((r) => toCard(r, lens.cw));
+    const matcher = new RegExp("\\b(?:" + lens.kws.join("|") + ")");
+    const matches = pool.filter(row => matcher.test(txtOf(row)));
+    return rotateDaily(matches, 4).map((r) => toCard(r, lens.cw));
   }, [pool, lens, toCard]);
 
   const scienceCards = useMemo(() => rotateDaily(pool.filter((r) => hasAny(r, ["science", "nature", "space", "the brain", "climate", "physics", "biology", "animal"])), 6).map((r) => toCard(r, "sky")), [pool, toCard]);
@@ -143,7 +148,7 @@ export default function Curious() {
         <header className="fw-good-hero fw-curious-hero"><span className="fw-good-path">GOOD LIFE / CURIOUS</span><span className="fw-curious-orbit" aria-hidden="true"/><span className="fw-curious-bluebell" aria-hidden="true"/><h1>Curious</h1><p>One good question can take you anywhere. Which way today?</p></header>
         <details className="fw-good-context"><summary>A note for today <span aria-hidden="true">+</span></summary><div className="fw-good-context-body">{summaryRows.map(({Icon,label,text}) => <div key={label} className="fw-good-context-row"><Icon size={16} aria-hidden="true"/><div><strong>{label}</strong><p>{text}</p></div></div>)}</div></details>
 
-        {/* A · FOLLOW YOUR CURIOSITY — picker (incl. "surprise me" = the anti-algorithm) + the daily rabbit hole */}
+        {/* A · FOLLOW YOUR CURIOSITY — picker (incl. "surprise me" = the anti-algorithm) */}
         <Section Icon={Sparkles} title="Follow your curiosity" accent={cwOf(lens.cw).petal}
           sub="Pick a trail. Surprise me is a real one.">
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
@@ -159,6 +164,7 @@ export default function Curious() {
           {itemsStatus === "error" && <div className="fw-good-load-error" role="alert">The reads didn't arrive. <button type="button" onClick={() => { setItemsStatus("loading"); setPodcastsStatus("loading"); setRetryKey(value => value + 1); }}>Try again</button></div>}
         </Section>
 
+        <details className="fw-good-library"><summary>More trails · science, mind, culture &amp; listen <span aria-hidden="true">+</span></summary>
         {/* the daily rabbit hole — one genuinely interesting thing, no task attached */}
         {rabbitHole && (
           <Section Icon={Shuffle} title="Down a rabbit hole" accent={cwOf("gold").petal}
@@ -167,7 +173,6 @@ export default function Curious() {
           </Section>
         )}
 
-        <details className="fw-good-library"><summary>More trails · science, mind, culture &amp; listen <span aria-hidden="true">+</span></summary>
         {/* B · SCIENCE & NATURE — awe */}
         <Section Icon={Telescope} title="Science & the natural world" accent={sky}
           sub="The universe is under no obligation to make sense to us — and yet, sometimes, wonderfully, it does.">

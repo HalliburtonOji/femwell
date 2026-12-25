@@ -4,6 +4,21 @@ import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard } from "@/components/brand/expandCards";
 import { Link, useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 
+function RoutedTopicRoom({ room, topics, Component }) {
+  const { pathname, search, state } = useLocation();
+  const origin = state?.goodLifeReturn;
+  const topic = new URLSearchParams(search).get("topic") ??
+    (pathname === `/${room}` && origin?.room === room ? origin.topic : undefined);
+  return <Component initialTopic={topics.find(item => item.key === topic) || topics[0]} />;
+}
+
+// Full rooms can also be mounted without a router for the standalone previews.
+export function GoodLifeTopicRoom({ room, topics, Component }) {
+  return useInRouterContext()
+    ? <RoutedTopicRoom room={room} topics={topics} Component={Component} />
+    : <Component initialTopic={topics[0]} />;
+}
+
 function RoutedGoodLifeLink({ href, children, onClick, ...props }) {
   const location = useLocation();
   const navigate = useNavigate();

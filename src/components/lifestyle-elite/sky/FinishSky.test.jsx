@@ -130,6 +130,29 @@ describe("complete lesson keeps and source-linked notes",()=>{
 });
 
 describe("complete observed reading and existing client contracts",()=>{
+  it("rejects flagged readings and leaves verified cycle dates usable", async () => {
+    mock.readings.mockResolvedValue([{ id: "old", user_id: "a", reading_date: "2025-03-01", partial: true }]);
+    mock.cycles.mockResolvedValue([{ id: "cycle", user_id: "a", date: "2025-01-01", type: "PeriodStart" }]);
+    const { result } = renderHook(() => useObservedSkyDiary("a"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.readings).toEqual([]);
+    expect(result.current.readingError).toContain("couldn’t load");
+    expect(result.current.periodStarts).toHaveLength(1);
+    expect(result.current.cycleError).toBe("");
+  });
+  it("withdraws both sources when the owner changes during an observed diary read", async () => {
+    mock.readings.mockImplementation(async () => {
+      mock.me.mockResolvedValue({ id: "b" });
+      return [{ id: "old", user_id: "a", reading_date: "2025-03-01" }];
+    });
+    mock.cycles.mockResolvedValue([{ id: "cycle", user_id: "a", date: "2025-01-01", type: "PeriodStart" }]);
+    const { result } = renderHook(() => useObservedSkyDiary("a"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.readings).toEqual([]);
+    expect(result.current.periodStarts).toEqual([]);
+    expect(result.current.readingError).toContain("couldn’t load");
+    expect(result.current.cycleError).toContain("couldn’t load");
+  });
   it("keeps real historical reading substance available when cycle fetch fails",async()=>{
     mock.cycles.mockRejectedValue(new Error("offline"));mock.readings.mockResolvedValue([{id:"reading-a",user_id:"a",reading_date:"2026-09-01",headline:"Earlier light",narrative:"<p>First paragraph.</p><p>Second paragraph.</p>",power_title:"A useful thought",power_body:"A whole interpretation.",triad_sun_desc:"The actual Sun interpretation."}]);
     render(<ObservedSkyDiary userId="a" human/>);fireEvent.click(await screen.findByRole("button",{name:/Earlier light/}));expect(screen.getByText("Second paragraph.")).toBeVisible();expect(screen.getByText("A whole interpretation.")).toBeVisible();expect(screen.getByText("The actual Sun interpretation.")).toBeVisible();
