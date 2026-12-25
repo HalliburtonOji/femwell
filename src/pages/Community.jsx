@@ -50,6 +50,7 @@ import JessNudge from "@/components/jess/JessNudge";
 import CommunityHubSheet from "@/components/community/CommunityHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
 import EchoWall from "@/components/journal/echo/EchoWall";
+import { submitDailyAnswer } from "@/components/community/dailyAnswer";
 import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
 // Growth Phase-0 (Halli-approved, live): Tier 0 anonymous "someone like you" resonance
 // (read-only; no 1:1/DMs/UGC). Gated 1:1 + writable rooms HELD pending the safety dials.
@@ -294,7 +295,7 @@ const ghostBtn = {
 };
 
 // ── crisis sheet (UK resources) ──────────────────────────────────────────────
-function CrisisSheet({ onClose }) {
+export function CrisisSheet({ onClose }) {
   return (
     <CommunitySheet title="Support resources" onClose={onClose}>
         <div style={{ background: PLUM, borderRadius: 12, padding: "18px 18px 20px", marginBottom: 16 }}>
@@ -813,12 +814,8 @@ function QotdCard({ user, onCrisis }) {
     setBusy(true);
     setError("");
     try {
-      const wh = await communityAuthor(user?.id);
-      const r = await withTimeout(base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text }), 8000, "Share answer");
-      const d = r?.data ?? r;
+      const d = await submitDailyAnswer(user?.id, qotd, text);
       if (d?.intercept) { onCrisis(); return; }
-      if (d?.ok !== true || (!d.response?.id && d.already !== true)) throw new Error("Answer unconfirmed");
-      await checkCommunityOwner(user.id);
       markQotd(qotd.day, user.id); setAnswered(true); setDraft("");
     } catch { setError("We couldn’t confirm your answer. Your words are still here."); }
     finally { setBusy(false); }
@@ -942,12 +939,26 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
     setPick(null); setCheckpoints([]); setReached(-1); setLoadedRequest(undefined);
     try {
       const next = await loadBookClubPick(requestedPickKey);
-      if (request === sequence.current) { setPick(next); setCheckpoints(next?.checkpoints || []); setReached(next ? clubReached(next.pick_key) : -1); setLoadedRequest(requestedPickKey); }
+      if (user?.id) await checkCommunityOwner(user.id);
+      if (request === sequence.current) { setPick(next); setCheckpoints(next?.checkpoints || []); setReached(next ? clubReached(next.pick_key, user?.id) : -1); setLoadedRequest(requestedPickKey); }
     } catch { if (request === sequence.current) setError("Couldn't refresh this season’s read. Try again."); }
     finally { if (request === sequence.current) setLoading(false); }
-  }, [requestedPickKey]);
+  }, [requestedPickKey, user?.id]);
   useEffect(() => { load(); return () => { sequence.current++; }; }, [load]);
-  const attest = (idx) => { setClubReached(pick.pick_key, idx); setReached((r) => Math.max(r, idx)); };
+  const [progressError, setProgressError] = useState("");
+  const attest = async idx => {
+    const request = sequence.current;
+    try {
+      await checkCommunityOwner(user?.id);
+      if (request !== sequence.current) return;
+      const saved = setClubReached(pick.pick_key, idx, user.id);
+      if (saved < idx) throw new Error("Progress unavailable");
+      setReached(saved);
+      setProgressError("");
+    } catch {
+      if (request === sequence.current) setProgressError("We couldn’t keep your place. Try again.");
+    }
+  };
   return (
     <div style={{ padding: "26px 18px 60px", color: CLUB_CLEAN.ink }}>
       <button onClick={onBack} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
@@ -974,6 +985,7 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
       )}
 
       <Eyebrow color={T.gold} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
+      {progressError && <p role="alert">{progressError}</p>}
       {checkpoints.length === 0 && <Hand size={17} color={T.muted}>This book’s checkpoints haven’t been published yet.</Hand>}
       {checkpoints.map((cp) => {
         const unlocked = reached >= cp.index;
@@ -1510,7 +1522,7 @@ const NAMED_GAMES = [
 // is NOT a member-hosting surface: it's a read-only signpost into the existing Book Club read +
 // its readers' corner, plus a count-free "where the room tends to be" line and the k-floored cohort
 // milestone. Anonymity-aware (cohort via the anonymous ReadingActivity helper, fail-open).
-export function BooksCircleSharedRead() {
+export function BooksCircleSharedRead({ userId } = {}) {
   const navigate = useNavigate();
   const [pick, setPick] = useState(null);
   const [cohort, setCohort] = useState(undefined);   // undefined = loading; number = k-floored; null = below floor
@@ -1522,10 +1534,11 @@ export function BooksCircleSharedRead() {
     const request = ++sequence.current; setLoading(true); setError("");
     try {
       const next = await loadBookClubPick();
-      if (request === sequence.current) { setPick(next); setReached(clubReached(next.pick_key)); }
+      if (userId) await checkCommunityOwner(userId);
+      if (request === sequence.current) { setPick(next); setReached(clubReached(next.pick_key, userId)); }
     } catch { if (request === sequence.current) setError("Couldn't refresh the circle’s read. Try again."); }
     finally { if (request === sequence.current) setLoading(false); }
-  }, []);
+  }, [userId]);
   useEffect(() => { load(); return () => { sequence.current++; }; }, [load]);
 
   // "Where the room tends to be" — k-floored cohort at the reader's own self-attested checkpoint,
@@ -1852,7 +1865,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
 
       {/* Books circle hosts the seasonal shared read (Phase 2) — a signpost into the Jess-hosted
           Book Club + readers' corner, not a member-hosting surface. Lurkable; no join required. */}
-      {circleKey === "books" && <BooksCircleSharedRead />}
+      {circleKey === "books" && <BooksCircleSharedRead key={user?.id} userId={user?.id} />}
 
       {/* CIRCLE RHYTHM — this circle gathers around a recurring moment; ties into Events/Together heartbeat */}
       {rhythm && (
@@ -3283,7 +3296,7 @@ function RedesignHome({ presence, lifeStage, user, onEnter, onCrisis, onOpenHub 
   );
 }
 
-export function CommunityInner({ initialView = null, embedded = false, ownerId, homeVariant = "classic" } = {}) {
+export function CommunityInner({ initialView = null, embedded = false, onEmbeddedClose, ownerId, homeVariant = "classic" } = {}) {
   useEditorialFonts();
   const location = useLocation();
   const bookClubRequest = useMemo(() => {
@@ -3387,8 +3400,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       }
       return;
     }
-    if (!fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
-  }, [view, fromToday]);
+    if (!embedded && !fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
+  }, [view, fromToday, embedded]);
   useEffect(() => {
     const onPop = () => { if (trapped.current) { trapped.current = false; setView("home"); } /* else: at home → let the browser leave */ };
     window.addEventListener("popstate", onPop);
@@ -3396,10 +3409,11 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   }, []);
   // in-app back buttons route through this so the trap entry is consumed cleanly.
   const goBack = useCallback(() => {
+    if (embedded && onEmbeddedClose && !hasHome.current) { onEmbeddedClose(); return; }
     if (fromToday) { navigate(-1); return; }
     if (trapped.current) { try { window.history.back(); return; } catch { /* fall through */ } }
     setView("home");
-  }, [fromToday, navigate]);
+  }, [fromToday, navigate, embedded, onEmbeddedClose]);
 
   const [access, setAccess] = useState("loading");
   const [blocked, setBlocked] = useState(() => new Set());
@@ -3420,6 +3434,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
         if (!owner?.id || (ownerId && owner.id !== ownerId) || (user?.id && owner.id !== user.id)) throw new Error("Account changed");
         const preferences = await readConnectionPrefs(owner.id);
         const hashes = preferences?.blocked_hashes ?? [];
+        if (hashes.some(hash => typeof hash !== "string" || !hash.trim())) throw new Error("Settings unavailable");
+        await checkCommunityOwner(owner.id);
         if (!active) return;
         setUser(owner);
         setBlocked(new Set(hashes));

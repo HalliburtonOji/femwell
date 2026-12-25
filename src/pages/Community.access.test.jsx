@@ -106,7 +106,10 @@ it("retains the answer after rejection and only opens the room after confirmatio
   fireEvent.click(share);
   expect(await screen.findByRole("alert")).toHaveTextContent("Your words are still here");
   expect(draft).toHaveValue("A neighbour’s kindness");
-  api.invoke.mockResolvedValueOnce({ data: { ok: true, response: { id: "answer" } } });
+  api.invoke.mockImplementationOnce(async (_, payload) => {
+    api.other.mockResolvedValueOnce([{ ...payload, id: "answer", hidden: false }]);
+    return { data: { ok: true, response: { id: "answer" } } };
+  });
   fireEvent.click(share);
   expect(await screen.findByText(/You answered/)).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
