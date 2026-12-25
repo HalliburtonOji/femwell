@@ -1,704 +1,481 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { ArrowRight, Bell, BookOpen, Check, Clock, Flame, Headphones, Lock, Play, Search } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { createPageUrl } from "@/utils";
-import { ArrowRight, Bell, BookOpen, Check, Clock, Flame, Headphones, Lock, Play, Search, ChevronRight } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import { canAccessContent } from "@/utils/contentAccess";
+import { getCurrentCyclePhase, phaseLabel } from "@/utils/cyclePhase";
+import { pickProfile } from "@/utils/userProfile";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { Heart as BrandHeart } from "@/components/journal/Editorial";
+import { FlowerGlyph, cwOf } from "@/components/brand/flora";
+import { programMembership, readProgramRows, requireProgramOwner } from "@/components/programs/programAccess";
 import ProgramProgressBar from "../components/programs/ProgramProgressBar";
-// Brand-P2 lush layer (BRAND_IDENTITY §3 heart · §4 botanicals · gold/sage = growth/journeys).
-import { T, Heart as BrandHeart } from "@/components/journal/Editorial";
-import { VineMotifV2, FlowerGlyph, floraKeyframes, cwOf } from "@/components/brand/flora";
 
 const NEEDS = [
-  { id: null,          label: "All"         },
-  { id: "sleep",       label: "Sleep"       },
-  { id: "stress",      label: "Stress"      },
-  { id: "pms",         label: "PMS"         },
-  { id: "mobility",    label: "Mobility"    },
-  { id: "menopause",   label: "Menopause"   },
-  { id: "postpartum",  label: "Postpartum"  },
+  { id: null, label: "All" },
+  { id: "sleep", label: "Sleep" },
+  { id: "stress", label: "Stress" },
+  { id: "pms", label: "PMS" },
+  { id: "mobility", label: "Mobility" },
+  { id: "menopause", label: "Menopause" },
+  { id: "postpartum", label: "Postpartum" },
 ];
 
 const COLLECTIONS = [
-  { title: "Sleep & calm",       tags: ["sleep", "stress", "calm"]             },
-  { title: "Hormone support",    tags: ["hormone", "cycle", "menopause"]        },
-  { title: "PMS relief",         tags: ["pms", "cramps", "luteal"]              },
-  { title: "Postpartum reset",   tags: ["postpartum", "recovery"]               },
-  { title: "Mobility & energy",  tags: ["mobility", "energy", "movement"]       },
+  { title: "Sleep & calm", tags: ["sleep", "stress", "calm"] },
+  { title: "Hormone support", tags: ["hormone", "cycle", "menopause"] },
+  { title: "PMS relief", tags: ["pms", "cramps", "luteal"] },
+  { title: "Postpartum reset", tags: ["postpartum", "recovery"] },
+  { title: "Mobility & energy", tags: ["mobility", "energy", "movement"] },
 ];
 
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+const card = { background: C.surface, border: `1px solid ${C.hair}`, boxShadow: CLEAN_SHADOW };
+const primary = { background: C.ink, color: C.surface };
+const secondary = { background: C.surface, color: C.ink, border: `1px solid ${C.hair}` };
+const control = "inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2 text-center text-sm font-semibold";
+const returnKey = "fw-classic-programme-return";
 
-// Shared FemWell styles
-// Brand-P2 rich-card (§6.1) — gold colourway tint + gold left rim + layered shadow.
-const card = {
-  background: "linear-gradient(165deg, var(--surface) 0%, rgba(168,137,63,0.06) 100%)",
-  border: "1px solid var(--border)",
-  borderLeft: "4px solid #A8893F",
-  boxShadow: "0 4px 20px rgba(58,44,26,0.10), 0 1px 4px rgba(58,44,26,0.07)",
-};
-const sLabel = {
-  fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase",
-  letterSpacing: "0.12em", color: "var(--mauve)", };
+function tagText(program) {
+  return [program.title, program.summary, program.description, program.need_tags, program.category,
+    program.goal_tags, program.best_for_tags].flat().join(" ").toLowerCase();
+}
 
-// Brand cycle-phase palette (matches AccordionPlanner T.menstrual/follicular/ovulatory/luteal)
-const PHASE_ACCENTS = {
-  menstrual: "#9A2845",
-  follicular: "#D4745A",
-  ovulatory: "#C8A040",
-  luteal: "#7B5E9A",
-};
-
-function isReminderDue(t) {
-  if (!t) return false;
+function isReminderDue(time) {
   const now = new Date();
-  const cur = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
-  return cur >= t;
+  const current = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  return time && current >= time;
 }
 
-function getTagText(p) {
-  return [p.title||"", p.summary||"", p.need_tags||"", p.category||"", ...(p.goal_tags||[]), ...(p.best_for_tags||[])].join(" ").toLowerCase();
+async function loadCatalogue(owner) {
+  const scope = { user_id: owner };
+  const [programs, entries, plans, profiles] = await Promise.all([
+    readProgramRows("Programs", {}),
+    readProgramRows("UserPrograms", scope),
+    readProgramRows("Entitlements", scope),
+    readProgramRows("UserProfile", scope),
+  ]);
+  await requireProgramOwner(owner);
+  if (plans.length > 1) throw new Error("Ambiguous plan");
+  const seen = new Set();
+  const plan = plans[0]?.plan || "free";
+  const items = programs.map(program => {
+    if (!program.program_key?.trim() || seen.has(program.program_key)) throw new Error("Invalid programme");
+    seen.add(program.program_key);
+    return {
+      program,
+      entry: programMembership(entries, owner, program),
+      locked: !canAccessContent(program.access_tier, plan),
+      tags: tagText(program),
+    };
+  });
+  const profile = pickProfile(profiles);
+  const start = Date.parse(profile?.last_period_start_date);
+  const phase = Number.isFinite(start) && start <= Date.now() ? getCurrentCyclePhase(profile) : null;
+  const active = items.filter(({ entry }) => entry?.status === "active" || entry?.is_saved)
+    .sort((a, b) => (b.entry.last_activity_date || "").localeCompare(a.entry.last_activity_date || ""));
+  return { items, active, phase };
 }
 
-function SectionLabel({ children }) {
-  return <p style={sLabel} className="mb-3">{children}</p>;
+function sortItems(list, sort) {
+  if (sort === "shortest") return list.sort((a, b) =>
+    (a.program.duration_days || Infinity) - (b.program.duration_days || Infinity));
+  if (sort === "newest") return list.sort((a, b) =>
+    new Date(b.program.created_date || 0) - new Date(a.program.created_date || 0));
+  const score = item => (item.entry ? 4 : 0) + (item.program.is_featured ? 3 : 0);
+  return list.sort((a, b) => score(b) - score(a));
 }
 
-function TierBadge({ tier }) {
-  if (!tier || tier === "free") return null;
-  const styles = {
-    plus: { backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)", border: "1px solid var(--rose-dust-light)" },
-    pro:  { backgroundColor: "var(--mauve-subtle)",     color: "var(--mauve)",     border: "1px solid var(--mauve-light)"     },
-  };
-  return (
-    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
-      style={styles[tier] || { backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}>
-      {tier}
-    </span>
-  );
+// Programme Day can return by full navigation. Keep one short-lived, owner-scoped
+// snapshot in this tab. Neither private search text nor account IDs enter a URL.
+function readReturn(owner, source) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(returnKey));
+    if (saved?.owner === owner && saved.source === source && Date.now() < saved.expires &&
+        typeof saved.search === "string" && NEEDS.some(need => need.id === saved.need) &&
+        (saved.recommendations === null || Array.isArray(saved.recommendations)) &&
+        ["recommended", "newest", "shortest"].includes(saved.sort)) return saved;
+  } catch {
+    // Browsers may disable session storage.
+  }
+  return null;
 }
 
 export default function ProgramsHub() {
-  const [userPlan, setUserPlan]       = useState("free");
-  const [programs, setPrograms]       = useState([]);
-  const [userPrograms, setUserPrograms] = useState([]);
-  const [days, setDays]               = useState([]);
-  const [tasks, setTasks]             = useState([]);
-  const [activeNeed, setActiveNeed]   = useState(null);
-  const [search, setSearch]           = useState("");
-  const [sort, setSort]               = useState("recommended");
-  const [phaseRecommendations, setPhaseRecommendations] = useState([]);
-  const [currentPhase, setCurrentPhase] = useState(null);
-  const [loading, setLoading]         = useState(true);
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated && user?.id;
+  if (!owner) return <p role="status">Sign in to see your programmes.</p>;
+  return <Catalogue key={owner} owner={owner} />;
+}
+
+function Catalogue({ owner }) {
+  const { pathname, search: routeSearch, hash } = useLocation();
+  const source = pathname + routeSearch + hash;
+  const [catalogue, setCatalogue] = useState(null);
+  const [failure, setFailure] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("recommended");
+  const [need, setNeed] = useState(null);
+  const [recommendations, setRecommendations] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState(false);
+  const [summaries, setSummaries] = useState({});
+  const root = useRef(null);
+  const restore = useRef(null);
+  const searchInput = useRef(null);
 
   useEffect(() => {
-    (async () => {
-      try {
-      const user = await base44.auth.me();
-      const [progs, ups, ents, programDays, programTasks, profiles] = await Promise.all([
-        base44.entities.Programs.list("-created_date", 50).catch(() => []),
-        base44.entities.UserPrograms.filter({ user_id: user.id }).catch(() => []),
-        base44.entities.Entitlements.filter({ user_id: user.id }).catch(() => []),
-        base44.entities.ProgramDays.list("day_number", 250).catch(() => []),
-        base44.entities.ProgramTasks.list("order_index", 500).catch(() => []),
-        base44.entities.UserProfile.filter({ user_id: user.id }).catch(() => []),
-      ]);
-      setPrograms(progs);
-
-      try {
-        const userProfile = profiles[0];
-        if (userProfile?.last_period_start_date) {
-          const today = new Date();
-          const lastPeriod = new Date(userProfile.last_period_start_date);
-          const daysSince = Math.floor((today - lastPeriod) / (1000 * 60 * 60 * 24));
-          const cycleDay = (daysSince % userProfile.cycle_avg_length) + 1;
-          const periodLength = userProfile.period_length || 5;
-          const phase = cycleDay <= periodLength ? 'menstrual'
-            : cycleDay <= 13 ? 'follicular'
-            : cycleDay <= 17 ? 'ovulatory'
-            : 'luteal';
-
-          const phasePrograms = await base44.entities.Programs.list("-is_featured", 50);
-          setCurrentPhase(phase);
-          setPhaseRecommendations(
-            phasePrograms
-              .filter((program) => {
-              const tp = program.trigger_phase;
-              if (!tp || tp === "any") return true;
-              // treat "luteal/menstrual" as matching both
-              const phases = tp.split("/").map(s => s.trim());
-              return phases.includes(phase);
-            })
-              .slice(0, 2)
-          );
-        }
-      } catch {}
-
-      setUserPrograms(ups);
-      setDays(programDays);
-      setTasks(programTasks);
-      if (ents[0]) setUserPlan(ents[0].plan || "free");
-      // Generate fresh program recommendations in background
-      base44.functions.invoke("generateProgramRecommendations", {}).catch(() => {});
-      } catch (err) {
-        console.error("ProgramsHub page init failed:", err);
-      } finally {
-        setLoading(false);
+    let alive = true;
+    setFailure(false);
+    setCatalogue(null);
+    loadCatalogue(owner).then(data => {
+      if (!alive) return;
+      const previous = readReturn(owner, source);
+      if (previous) {
+        restore.current = previous;
+        setSearch(previous.search);
+        setNeed(previous.need);
+        setSort(previous.sort);
+        setRecommendations(previous.recommendations);
       }
-    })();
-  }, []);
-
-  const getUserProgram  = (id)  => userPrograms.find((e) => e.program_id === id);
-  const isLocked        = (p)   => (TIER_ORDER[p.access_tier] || 0) > (TIER_ORDER[userPlan] || 0);
-  const getThumbnail    = (p)   => p.cover_thumbnail_url || p.thumbnail_url;
-  const getProgramDays  = (key) => days.filter((d) => d.program_key === key);
-  const getProgramTasks = (key) => tasks.filter((t) => t.program_key === key);
-
-  const getProgramMeta = (key) => {
-    const pt = getProgramTasks(key);
-    return {
-      readUps:  pt.filter((t) => t.task_type === "READ").length,
-      videos:   pt.filter((t) => t.external_url).length,
-      sessions: pt.filter((t) => t.content_key).length,
-      dayCount: getProgramDays(key).length,
-    };
-  };
-
-  const getProgress = (program, up) => {
-    const total = getProgramMeta(program.program_key).dayCount || program.duration_days || 1;
-    if (!up) return 0;
-    if (up.status === "completed") return 100;
-    return (Math.max((up.current_day || 1) - 1, 0) / total) * 100;
-  };
-
-  const visiblePrograms = programs
-    .filter((p) => !activeNeed || getTagText(p).includes(activeNeed))
-    .filter((p) => !search.trim() || getTagText(p).includes(search.trim().toLowerCase()))
-    .sort((a, b) => {
-      if (sort === "shortest") return (a.duration_days || 999) - (b.duration_days || 999);
-      if (sort === "newest")   return new Date(b.created_date || 0) - new Date(a.created_date || 0);
-      const aS = (a.is_featured ? 3 : 0) + (getUserProgram(a.id) ? 4 : 0);
-      const bS = (b.is_featured ? 3 : 0) + (getUserProgram(b.id) ? 4 : 0);
-      return bS - aS;
+      try { sessionStorage.removeItem(returnKey); } catch { /* Storage disabled. */ }
+      setCatalogue(data);
+    }).catch(() => {
+      if (alive) setFailure(true);
     });
+    return () => { alive = false; };
+  }, [owner, source, attempt]);
 
-  const featuredProgram    = visiblePrograms.find((p) => p.is_featured) || visiblePrograms[0];
-  const browsePrograms     = visiblePrograms.filter((p) => p.id !== featuredProgram?.id);
-  const activeProgramItems = userPrograms
-    .filter((e) => e.is_saved || e.status === "active")
-    .map((e) => ({ entry: e, program: programs.find((p) => p.id === e.program_id) }))
-    .filter((i) => i.program)
-    .sort((a, b) => (b.entry.last_activity_date || "").localeCompare(a.entry.last_activity_date || ""));
+  const visible = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return sortItems((catalogue?.items || []).filter(item =>
+      (!need || item.tags.includes(need)) && item.tags.includes(term)), sort);
+  }, [catalogue, search, need, sort]);
 
-  const continueItem    = activeProgramItems[0] || null;
-  const collectionRows  = COLLECTIONS
-    .map((row) => ({ ...row, items: visiblePrograms.filter((p) => row.tags.some((tag) => getTagText(p).includes(tag))).slice(0, 6) }))
-    .filter((row) => row.items.length > 0);
-
-  if (loading) return (
-    <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
-        style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
-    </div>
-  );
-
-  return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)", position: "relative", isolation: "isolate", overflowX: "clip" }}>
-
-      {/* Brand-P2 botanical page texture — gold/sage vines (growth/journeys), one per */}
-      {/* fold, hairline + low-opacity, clipped + held behind content (zIndex -1).      */}
-      <div aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: -1 }}>
-        <style>{floraKeyframes}</style>
-        <div style={{ position: "absolute", top: 320, right: -26 }}><VineMotifV2 color={T.gold} color2={T.sage} opacity={0.1} w={146} /></div>
-        <div style={{ position: "absolute", top: 980, left: -28 }}><VineMotifV2 color={T.sage} color2={T.gold} opacity={0.08} w={138} flip /></div>
-        <div style={{ position: "absolute", top: 1640, right: -24 }}><VineMotifV2 color={T.gold} color2={T.sage} opacity={0.08} w={138} /></div>
-      </div>
-
-      {/* ── Header ──────────────────────────────────────────────────────────── */}
-      <div style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)", position: "relative" }}>
-        <div className="mx-auto max-w-6xl px-4 pb-6 pt-10 md:px-6">
-          <p style={sLabel} className="mb-1.5">Guided journeys</p>
-          {/* Brand-P2: the single carved crimson heart (§3) + a flanking gold
-              sunflower meaning-bloom (radiance/achievement) beside the script title. */}
-          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-            <BrandHeart size={15} />
-            <h1 className="fw-display leading-tight" style={{ margin: 0 }}>
-              Programs
-            </h1>
-            <FlowerGlyph variant="sunflower" size={22} color={cwOf("gold").petal} color2={cwOf("gold").tip} accent={cwOf("gold").accent} idx="ph-hdr" />
-          </div>
-          <p className="mt-1.5 text-sm md:text-base" style={{ color: "var(--mauve)", }}>
-            Multi-day structured journeys. Follow at your own pace, one day at a time.
-          </p>
-
-          {/* Search + sort */}
-          <div className="mt-5 flex gap-2">
-            <div className="flex-1 flex items-center gap-2.5 rounded-2xl px-4 py-2.5"
-              style={{ backgroundColor: "var(--ivory)", border: "1.5px solid var(--border)" }}>
-              <Search className="w-4 h-4 flex-shrink-0" style={{ color: "var(--mauve)" }} />
-              <input value={search} onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by title, need, or goal…"
-                className="w-full bg-transparent text-sm outline-none"
-                style={{ color: "var(--plum)", }} />
-            </div>
-            <select value={sort} onChange={(e) => setSort(e.target.value)}
-              className="rounded-2xl px-3 py-2.5 text-xs font-semibold outline-none"
-              style={{ backgroundColor: "var(--ivory)", border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-              <option value="recommended">Recommended</option>
-              <option value="shortest">Shortest</option>
-              <option value="newest">Newest</option>
-            </select>
-          </div>
-
-          {/* Need filters */}
-          <div className="mt-4 flex gap-1.5 overflow-x-auto pb-1" style={{ scrollbarWidth: "none" }}>
-            {NEEDS.map((need) => (
-              <button key={String(need.id)} onClick={() => setActiveNeed(need.id)}
-                className="flex-shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all"
-                style={{
-                  backgroundColor: activeNeed === need.id ? "var(--plum)" : "var(--ivory-dark)",
-                  color: activeNeed === need.id ? "white" : "var(--mauve)",
-                  border: `1px solid ${activeNeed === need.id ? "var(--plum)" : "var(--border)"}`,
-                  }}>
-                {need.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <div className="mx-auto max-w-6xl space-y-10 px-4 pt-8 md:px-6">
-
-        {/* ── Continue ──────────────────────────────────────────────────────── */}
-        {continueItem && (
-          <section>
-            <SectionLabel>Continue your journey</SectionLabel>
-            <ContinueCard
-              program={continueItem.program}
-              userProgram={continueItem.entry}
-              meta={getProgramMeta(continueItem.program.program_key)}
-              thumb={getThumbnail(continueItem.program)}
-              locked={isLocked(continueItem.program)}
-              progress={getProgress(continueItem.program, continueItem.entry)}
-            />
-            {activeProgramItems.length > 1 && (
-              <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {activeProgramItems.slice(1).map(({ program, entry }) => (
-                  <ActiveMiniCard key={entry.id} program={program} userProgram={entry}
-                    meta={getProgramMeta(program.program_key)}
-                    progress={getProgress(program, entry)} />
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* ── Featured ──────────────────────────────────────────────────────── */}
-        {featuredProgram && (
-          <section>
-            <SectionLabel>A good place to start</SectionLabel>
-            <FeaturedCard
-              program={featuredProgram}
-              userProgram={getUserProgram(featuredProgram.id)}
-              locked={isLocked(featuredProgram)}
-              thumb={getThumbnail(featuredProgram)}
-              meta={getProgramMeta(featuredProgram.program_key)}
-              progress={getProgress(featuredProgram, getUserProgram(featuredProgram.id))}
-            />
-          </section>
-        )}
-
-        {/* ── Collections ───────────────────────────────────────────────────── */}
-        {collectionRows.map((row) => (
-          <section key={row.title}>
-            <SectionLabel>{row.title}</SectionLabel>
-            <div className="flex gap-4 overflow-x-auto pb-1" style={{ scrollbarWidth: "none" }}>
-              {row.items.map((program) => (
-                <div key={program.id} className="w-72 flex-shrink-0">
-                  <ProgramCard
-                    program={program}
-                    userProgram={getUserProgram(program.id)}
-                    locked={isLocked(program)}
-                    thumb={getThumbnail(program)}
-                    meta={getProgramMeta(program.program_key)}
-                    progress={getProgress(program, getUserProgram(program.id))}
-                  />
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
-
-        {currentPhase && phaseRecommendations.length > 0 && (
-          <section>
-            <div className="flex items-center justify-between mb-3">
-              <p style={{ color: "var(--plum)", fontSize: "16px", fontWeight: 700, }}>
-                For your {currentPhase.charAt(0).toUpperCase() + currentPhase.slice(1)} phase
-              </p>
-              <span
-                className="rounded-full px-[10px] py-[4px] font-bold"
-                style={{
-                  fontSize: "11px",
-                  color: PHASE_ACCENTS[currentPhase],
-                  border: `1px solid ${PHASE_ACCENTS[currentPhase]}`,
-                  backgroundColor: `${PHASE_ACCENTS[currentPhase]}1F`,
-                  }}
-              >
-                {currentPhase.charAt(0).toUpperCase() + currentPhase.slice(1)}
-              </span>
-            </div>
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {phaseRecommendations.map((program) => (
-                <ProgramCard key={program.id}
-                  program={program}
-                  userProgram={getUserProgram(program.id)}
-                  locked={isLocked(program)}
-                  thumb={getThumbnail(program)}
-                  meta={getProgramMeta(program.program_key)}
-                  progress={getProgress(program, getUserProgram(program.id))}
-                />
-              ))}
-            </div>
-            <div className="h-4" />
-            <div style={{ borderTop: "1px solid var(--border)" }} />
-          </section>
-        )}
-
-        {/* ── Browse all ────────────────────────────────────────────────────── */}
-        <section>
-          <SectionLabel>Browse all journeys</SectionLabel>
-          {visiblePrograms.length === 0 ? (
-            <div className="rounded-[24px] p-12 text-center" style={card}>
-              <p className="text-sm font-medium mb-1.5" style={{ color: "var(--plum)", }}>Nothing matches that search</p>
-              <button onClick={() => { setSearch(""); setActiveNeed(null); }}
-                className="text-xs font-semibold mt-1"
-                style={{ color: "var(--rose-dust)", }}>
-                Clear filters
-              </button>
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {(browsePrograms.length > 0 ? browsePrograms : featuredProgram ? [featuredProgram] : []).map((program) => (
-                <ProgramCard key={program.id}
-                  program={program}
-                  userProgram={getUserProgram(program.id)}
-                  locked={isLocked(program)}
-                  thumb={getThumbnail(program)}
-                  meta={getProgramMeta(program.program_key)}
-                  progress={getProgress(program, getUserProgram(program.id))}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
-  );
-}
-
-// ── Sub-components ──────────────────────────────────────────────────────────
-
-function MetaChip({ icon: Icon, label, value }) {
-  if (!value) return null;
-  return (
-    <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full"
-      style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", }}>
-      <Icon className="w-3 h-3" /> {value} {label}
-    </span>
-  );
-}
-
-function ContinueCard({ program, userProgram, meta, thumb, locked, progress }) {
-  const reminderDue = isReminderDue(userProgram.reminder_time);
-  const totalDays   = meta.dayCount || program.duration_days;
-
-  return (
-    <div className="overflow-hidden rounded-[28px]" style={card}>
-      <div className="grid md:grid-cols-[1.1fr_0.9fr]">
-        {/* Image */}
-        <div className="relative min-h-[240px]"
-          style={{ backgroundColor: "var(--plum)" }}>
-          {thumb && <img src={thumb} alt={program.title} className="absolute inset-0 w-full h-full object-cover" />}
-          <div className="absolute inset-0" style={{ background: "linear-gradient(to top, rgba(42,32,53,0.75) 0%, rgba(42,32,53,0.2) 50%, transparent 100%)" }} />
-          <div className="absolute left-5 top-5 flex gap-2">
-            <TierBadge tier={program.access_tier} />
-            <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full"
-              style={{ backgroundColor: "rgba(255,255,255,0.9)", color: "var(--plum)", }}>
-              Day {userProgram.current_day} of {totalDays}
-            </span>
-          </div>
-          <div className="absolute bottom-5 left-5 right-5 text-white">
-            <p style={{ fontSize: "0.6rem", fontWeight: 600, letterSpacing: "0.12em", textTransform: "uppercase", opacity: 0.7 }}>Continue</p>
-            <h3 className="mt-1 text-2xl font-bold leading-tight" style={{ }}>{program.title}</h3>
-          </div>
-        </div>
-
-        {/* Detail */}
-        <div className="space-y-4 p-5 md:p-6">
-          <div>
-            <div className="flex items-center justify-between text-xs mb-2"
-              style={{ color: "var(--mauve)", }}>
-              <span>Progress</span>
-              <span>{Math.round(progress)}%</span>
-            </div>
-            <ProgramProgressBar value={progress} />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {userProgram.streak_count > 0 && (
-              <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-semibold"
-                style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)" }}>
-                <Flame className="w-3 h-3" /> {userProgram.streak_count} day streak
-              </span>
-            )}
-            {userProgram.reminder_time && (
-              <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-semibold"
-                style={{ backgroundColor: reminderDue ? "#FBF6E6" : "var(--ivory-dark)", color: reminderDue ? "#8A6D1F" : "var(--mauve)" }}>
-                <Bell className="w-3 h-3" />
-                {reminderDue ? `Day ${userProgram.current_day} is ready` : `Daily at ${userProgram.reminder_time}`}
-              </span>
-            )}
-          </div>
-
-          <div className="rounded-[16px] p-3.5"
-            style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border)" }}>
-            <p style={{ ...sLabel, marginBottom: "4px" }}>What's inside</p>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--plum)", }}>
-              {meta.sessions} audio sessions · {meta.videos} videos · {meta.readUps} read-ups across {totalDays} days
-            </p>
-          </div>
-
-          <div className="flex gap-2">
-            <a href={locked ? createPageUrl("Upgrade") : createPageUrl(`ProgramDay?key=${program.program_key}&day=${userProgram.current_day}`)}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ backgroundColor: "var(--plum)", color: "white", }}>
-              Continue day {userProgram.current_day}
-              <ArrowRight className="w-3.5 h-3.5" />
-            </a>
-            <a href={createPageUrl(`ProgramsHub?program_key=${program.program_key}`)}
-              className="px-3 py-2.5 rounded-xl text-sm font-semibold flex items-center"
-              style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-              <ChevronRight className="w-4 h-4" />
-            </a>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ActiveMiniCard({ program, userProgram, meta, progress }) {
-  const totalDays = meta.dayCount || program.duration_days;
-  return (
-    <div className="rounded-[24px] p-5" style={card}>
-      <div className="flex items-start justify-between gap-2 mb-3">
-        <div className="flex-1 min-w-0">
-          <p style={sLabel} className="mb-1">Active</p>
-          <h3 className="font-semibold leading-tight" style={{ color: "var(--plum)", }}>{program.title}</h3>
-          <p className="text-xs mt-1" style={{ color: "var(--mauve)", }}>
-            Day {userProgram.current_day} of {totalDays}
-          </p>
-        </div>
-        {userProgram.streak_count > 0 && (
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-full flex-shrink-0"
-            style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)" }}>
-            {userProgram.streak_count}d
-          </span>
-        )}
-      </div>
-      <ProgramProgressBar value={progress} />
-      <div className="mt-4 flex gap-2">
-        <a href={createPageUrl(`ProgramDay?key=${program.program_key}&day=${userProgram.current_day}`)}
-          className="flex-1 py-2 rounded-xl text-sm font-semibold text-center"
-          style={{ backgroundColor: "var(--plum)", color: "white", }}>
-          Continue
-        </a>
-        <a href={createPageUrl(`ProgramsHub?program_key=${program.program_key}`)}
-          className="flex-1 py-2 rounded-xl text-sm font-semibold text-center"
-          style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-          Days
-        </a>
-      </div>
-    </div>
-  );
-}
-
-function FeaturedCard({ program, userProgram, locked, thumb, meta, progress }) {
-  const totalDays = meta.dayCount || program.duration_days;
-  return (
-    <div className="overflow-hidden rounded-[28px]" style={card}>
-      <div className="grid md:grid-cols-[1.1fr_0.9fr]">
-        <div className="relative min-h-[260px]" style={{ backgroundColor: "var(--plum)" }}>
-          {thumb && <img src={thumb} alt={program.title} className="absolute inset-0 w-full h-full object-cover" />}
-          <div className="absolute inset-0" style={{ background: "linear-gradient(to top, rgba(42,32,53,0.75) 0%, rgba(42,32,53,0.2) 50%, transparent 100%)" }} />
-          <div className="absolute left-5 top-5 flex gap-2">
-            <TierBadge tier={program.access_tier} />
-            <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full"
-              style={{ backgroundColor: "rgba(255,255,255,0.9)", color: "var(--plum)", }}>
-              {totalDays} days
-            </span>
-          </div>
-          <div className="absolute bottom-5 left-5 right-5 text-white">
-            <p style={{ fontSize: "0.6rem", fontWeight: 600, letterSpacing: "0.12em", textTransform: "uppercase", opacity: 0.7 }}>
-              {program.is_featured ? "Featured journey" : "Guided journey"}
-            </p>
-            <h3 className="mt-1 text-2xl font-bold leading-tight" style={{ }}>{program.title}</h3>
-            <p className="mt-2 text-sm leading-relaxed" style={{ color: "rgba(255,255,255,0.8)" }}>{program.summary || program.description}</p>
-          </div>
-        </div>
-
-        <div className="space-y-4 p-5 md:p-6">
-          <div className="flex flex-wrap gap-2">
-            <MetaChip icon={Play}      label="videos"   value={meta.videos}   />
-            <MetaChip icon={Headphones} label="audio"   value={meta.sessions} />
-            <MetaChip icon={BookOpen}  label="read-ups" value={meta.readUps}  />
-          </div>
-
-          {userProgram && (
-            <div>
-              <div className="flex justify-between text-xs mb-2" style={{ color: "var(--mauve)", }}>
-                <span>Progress</span>
-                <span>Day {userProgram.current_day} / {totalDays}</span>
-              </div>
-              <ProgramProgressBar value={progress} />
-            </div>
-          )}
-
-          <div className="rounded-[16px] p-3.5" style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border)" }}>
-            <p style={{ ...sLabel, marginBottom: "4px" }}>How it works</p>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--plum)", }}>
-              Each day has one clear flow — a session, a supporting video, and a short educational card.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <a href={createPageUrl(`ProgramsHub?program_key=${program.program_key}`)}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ backgroundColor: "var(--plum)", color: "white", }}>
-              {userProgram ? `Continue day ${userProgram.current_day}` : locked ? "Preview journey" : "View journey"}
-              <ArrowRight className="w-3.5 h-3.5" />
-            </a>
-            {locked && (
-              <a href={createPageUrl("Upgrade")}
-                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-semibold"
-                style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-                <Lock className="w-3.5 h-3.5" /> Unlock
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ProgramCard({ program, userProgram, locked, thumb, meta, progress }) {
-  const totalDays = meta.dayCount || program.duration_days;
-  const isCompleted = userProgram?.status === "completed";
-  const streak = userProgram?.streak_count || 0;
-  const [restarting, setRestarting] = useState(false);
-  const [restartError, setRestartError] = useState(false);
-
-  const handleRestart = async () => {
-    if (!userProgram || restarting) return;
-    setRestarting(true);
-    setRestartError(false);
-    try {
-      await base44.entities.UserPrograms.update(userProgram.id, {
-        current_day: 1, status: "active", completed_at: null, streak_count: 0,
-      });
-      window.location.href = createPageUrl(`ProgramDay?key=${program.program_key}&day=1`);
-    } catch (err) {
-      console.error("Program restart failed:", err);
-      setRestartError(true);
-      setRestarting(false);
+  useLayoutEffect(() => {
+    if (!catalogue || !restore.current) return;
+    const previous = restore.current;
+    restore.current = null;
+    const target = Array.from(root.current.querySelectorAll("[data-journey]"))
+      .find(link => link.dataset.journey === previous.target);
+    if (!target) {
+      searchInput.current?.focus();
+      return;
     }
-  };
+    const rail = target.closest("[data-rail]");
+    if (rail) rail.scrollLeft = previous.rail;
+    root.current.querySelector("[data-needs]").scrollLeft = previous.needs;
+    target.focus({ preventScroll: true });
+    window.scrollTo(0, previous.scroll);
+  }, [catalogue]);
+
+  const { items = [], active = [], phase } = catalogue || {};
+  const [current, ...other] = active;
+  const featured = visible.find(item => item.program.is_featured) || visible[0];
+  const linked = new URLSearchParams(routeSearch).getAll("program_key");
+  const selected = linked.length === 1 && items.find(item => item.program.program_key === linked[0]);
+  const summaryKeys = useMemo(() => {
+    const keys = [selected, current, featured].filter(Boolean).map(item => item.program.program_key);
+    return [...new Set(keys)].filter(key => !Object.hasOwn(summaries, key));
+  }, [selected, current, featured, summaries]);
+
+  useEffect(() => {
+    if (!summaryKeys.length) return;
+    let alive = true;
+    const timer = setTimeout(async () => {
+      const entries = await Promise.all(summaryKeys.map(async key => {
+        const [days, tasks] = await Promise.all([
+          readProgramRows("ProgramDays", { program_key: key }, "day_number"),
+          readProgramRows("ProgramTasks", { program_key: key }, "order_index"),
+        ]).catch(() => []);
+        if (!days || !tasks) return [key, { failed: true }];
+        return [key, {
+          dayCount: days.length,
+          videos: tasks.filter(task => task.external_url).length,
+          sessions: tasks.filter(task => task.content_key).length,
+          reads: tasks.filter(task => task.task_type === "READ").length,
+        }];
+      }));
+      if (!alive) return;
+      try {
+        await requireProgramOwner(owner);
+        if (alive) setSummaries(previous => ({ ...previous, ...Object.fromEntries(entries) }));
+      } catch {
+        if (alive) {
+          setCatalogue(null);
+          setSummaries({});
+          setFailure(true);
+        }
+      }
+    }, 120);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [owner, summaryKeys]);
+
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshError(false);
+    try {
+      await requireProgramOwner(owner);
+      const result = await withTimeout(base44.functions.invoke("generateProgramRecommendations", {}), 18000);
+      if (result.data?.success !== true || !Array.isArray(result.data.recommendations)) throw new Error("Refresh failed");
+      const ids = result.data.recommendations.map(item => item.program_id);
+      const saved = await readProgramRows("ProgramRecommendations", { user_id: owner });
+      if (saved.length !== ids.length || new Set(ids).size !== ids.length ||
+          ids.some(id => !id || !saved.some(row => row.program_id === id))) {
+        throw new Error("Recommendations unconfirmed");
+      }
+      setRecommendations(ids);
+    } catch {
+      try {
+        await requireProgramOwner(owner);
+        setRefreshError(true);
+      } catch {
+        setCatalogue(null);
+        setSummaries({});
+        setFailure(true);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  if (!catalogue) return (
+    <div className="fw-clean min-h-screen grid place-items-center" style={CLEAN_BG}>
+      {failure ? (
+        <div role="alert" className="p-5 text-center">
+          <p>We couldn’t open your programmes.</p>
+          <button className={control + " mt-3 min-h-11"} style={primary} onClick={() => setAttempt(n => n + 1)}>Try again</button>
+        </div>
+      ) : <p role="status">Loading your programmes…</p>}
+    </div>
+  );
+
+  const matchingPhase = phase && items.filter(({ program }) =>
+    program.trigger_phase?.split("/").some(value => value.trim() === phase));
+  const picks = recommendations
+    ? recommendations.map(id => items.find(item => item.program.id === id)).filter(Boolean)
+    : matchingPhase?.sort((a, b) => Number(!!b.program.is_featured) - Number(!!a.program.is_featured)).slice(0, 2);
+
+  function remember(event) {
+    if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const link = event.target.closest("[data-journey]");
+    if (!link) return;
+    try {
+      sessionStorage.setItem(returnKey, JSON.stringify({
+        owner, source, search, sort, need, recommendations, target: link.dataset.journey, scroll: window.scrollY,
+        rail: link.closest("[data-rail]")?.scrollLeft || 0,
+        needs: root.current.querySelector("[data-needs]").scrollLeft,
+        expires: Date.now() + 15 * 60 * 1000,
+      }));
+    } catch {
+      // Links remain usable with storage disabled.
+    }
+  }
+
+  function show(item, section, kind) {
+    const key = item.program.program_key;
+    return <Journey key={item.program.id} item={item} section={section} kind={kind}
+      meta={Object.hasOwn(summaries, key) ? summaries[key] : null}
+      retry={() => setSummaries(previous => {
+        const next = { ...previous };
+        delete next[key];
+        return next;
+      })}
+      source={source} />;
+  }
 
   return (
-    <div className="overflow-hidden rounded-[24px] transition-all hover:-translate-y-0.5" style={card}>
-      <div className="relative h-44" style={{ backgroundColor: "var(--plum)" }}>
-        {thumb && <img src={thumb} alt={program.title} className="w-full h-full object-cover" />}
-        <div className="absolute inset-0" style={{ background: "linear-gradient(to top, rgba(42,32,53,0.65) 0%, transparent 55%)" }} />
-        <div className="absolute left-3.5 top-3.5 flex gap-1.5 flex-wrap">
-          <TierBadge tier={program.access_tier} />
-          {locked && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full"
-              style={{ backgroundColor: "rgba(255,255,255,0.9)", color: "var(--plum)" }}>
-              <Lock className="w-2.5 h-2.5" /> Locked
-            </span>
-          )}
-          {isCompleted && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full"
-              style={{ backgroundColor: "rgba(122,158,142,0.92)", color: "white" }}>
-              <Check className="w-2.5 h-2.5" /> Complete
-            </span>
-          )}
-          {streak > 0 && !isCompleted && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full"
-              style={{ backgroundColor: "rgba(255,255,255,0.9)", color: "var(--rose-dust)" }}>
-              <Flame className="w-2.5 h-2.5" /> {streak}d streak
-            </span>
-          )}
+    <div ref={root} onClickCapture={remember} className="fw-clean fw-classic" style={{ ...CLEAN_BG, paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
+      <style>{CLEAN_PAGE_CSS}{CLEAN_CSS}{`
+        .fw-classic { color: ${C.ink}; overflow-wrap: anywhere }
+        .fw-classic :is(a,button,input,select) { min-height: 44px }
+        .fw-classic :focus-visible { outline: 3px solid ${C.crimson}; outline-offset: 2px }
+        .fw-classic [data-rail] { overscroll-behavior-inline: contain }
+      `}</style>
+      <header className="mx-auto max-w-5xl px-4 pt-10">
+        <div className="flex items-center justify-center gap-2">
+          <BrandHeart size={15} />
+          <h1 className="fw-display">Programmes</h1>
+          <FlowerGlyph variant="sunflower" size={22} color={cwOf("gold").petal} color2={cwOf("gold").tip} accent={cwOf("gold").accent} idx="ph-hdr" />
         </div>
-        {/* Progress bar along bottom of image */}
-        {userProgram && (
-          <div className="absolute bottom-0 left-0 right-0 h-1" style={{ backgroundColor: "rgba(255,255,255,0.2)" }}>
-            <div className="h-full" style={{ width: `${progress}%`, backgroundColor: isCompleted ? "#8FAF8F" : "var(--rose-dust)", transition: "width 0.4s ease" }} />
+        <p className="mt-2 text-center text-sm" style={{ color: C.slate }}>
+          {current ? `Pick up ${current.program.title} or browse by what you need today.` : "Choose a journey and take it one day at a time."}
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <div className="flex min-w-0 grow basis-48 items-center gap-2 rounded-xl px-3" style={secondary}>
+            <Search size={17} aria-hidden />
+            <input ref={searchInput} value={search} onChange={event => setSearch(event.target.value)}
+              type="search" aria-label="Search programmes" placeholder="Title, need or goal"
+              className="w-full min-w-0 bg-transparent text-base" />
           </div>
+          <select value={sort} onChange={event => setSort(event.target.value)} aria-label="Sort programmes"
+            className="rounded-xl px-3 text-sm" style={secondary}>
+            <option value="recommended">Recommended</option>
+            <option value="shortest">Shortest</option>
+            <option value="newest">Newest</option>
+          </select>
+        </div>
+        <div data-needs className="mt-3 flex gap-2 overflow-x-auto py-1" role="group" aria-label="Find by need">
+          {NEEDS.map(option => (
+            <button key={option.label} onClick={() => setNeed(option.id)} aria-pressed={option.id === need}
+              className="shrink-0 rounded-full px-4 text-sm" style={option.id === need ? primary : secondary}>
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </header>
+      <div className="mx-auto max-w-5xl space-y-8 px-4 pt-6">
+        {linked.length > 0 && (selected
+          ? <Section title="Selected programme">{show(selected, "linked", "featured")}</Section>
+          : <p role="alert">This programme is unavailable.</p>)}
+        {current && (
+          <Section title="Continue your journey">
+            {show(current, "continue", "continue")}
+            {other.length > 0 && (
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                {other.map(item => show(item, "other", "compact"))}
+              </div>
+            )}
+          </Section>
         )}
-      </div>
-
-      <div className="p-4 space-y-3.5">
-        <div>
-          <div className="flex items-center gap-1.5 mb-2">
-            <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: "var(--mauve)", }}>
-              <Clock className="w-3 h-3" /> {totalDays} days
-            </span>
-            {program.level && <span className="text-[10px] capitalize" style={{ color: "var(--mauve)", }}>{program.level}</span>}
-          </div>
-          <h3 className="font-semibold leading-tight" style={{ color: "var(--plum)", }}>{program.title}</h3>
-          <p className="mt-1.5 text-xs leading-relaxed line-clamp-2" style={{ color: "var(--mauve)", }}>{program.summary || program.description}</p>
-        </div>
-
-        {userProgram && !isCompleted && (
-          <div>
-            <div className="flex justify-between text-[10px] mb-1.5" style={{ color: "var(--mauve)", }}>
-              <span>Day {userProgram.current_day} / {totalDays}</span>
-              <span>{Math.round(progress)}%</span>
+        {featured && <Section title="A good place to start">{show(featured, "featured", "featured")}</Section>}
+        {COLLECTIONS.map(row => {
+          const matches = visible.filter(item => row.tags.some(tag => item.tags.includes(tag))).slice(0, 6);
+          return matches.length > 0 && (
+            <Section key={row.title} title={row.title}>
+              <div data-rail className="flex gap-3 overflow-x-auto pb-2">
+                {matches.map(item => show(item, row.title, "rail"))}
+              </div>
+            </Section>
+          );
+        })}
+        <Section title={phase && !recommendations ? `For your ${phaseLabel(phase)} phase` : "Recommendations"}>
+          {picks?.length > 0 && (
+            <div className="grid gap-4 md:grid-cols-2">
+              {picks.map(item => show(item, "picks", "browse"))}
             </div>
-            <ProgramProgressBar value={progress} />
+          )}
+          {refreshError && <p role="alert" className="mt-2">We couldn’t refresh your recommendations. Try again.</p>}
+          {recommendations && !picks.length && <p role="status">No new recommendations today.</p>}
+          <button onClick={refresh} disabled={refreshing} className={control + " mt-3"} style={secondary}>
+            {refreshing ? "Refreshing…" : "Refresh recommendations"}
+          </button>
+        </Section>
+        <Section title="Browse all journeys">
+          {visible.length > 0 ? (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {visible.map(item => show(item, "browse", "browse"))}
+            </div>
+          ) : items.length ? (
+            <div className="p-5 text-center rounded-2xl" style={card}>
+              <p role="status">Nothing matches that search.</p>
+              <button className={control + " mt-3"} style={secondary}
+                onClick={() => { setSearch(""); setNeed(null); searchInput.current?.focus(); }}>Clear filters</button>
+            </div>
+          ) : <p role="status">There are no programmes to browse yet.</p>}
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+function Section({ title, children }) {
+  return (
+    <section>
+      <h2 className="fw-heading mb-3">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Journey({ item, source, section, kind, meta, retry }) {
+  const { program, entry, locked } = item;
+  const key = program.program_key;
+  const isWide = kind === "continue" || kind === "featured";
+  const completed = entry?.status === "completed";
+  const day = entry?.current_day || 1;
+  const count = meta?.dayCount || program.duration_days;
+  const percent = completed ? 100 : count > 0 ? Math.min(100, Math.max(0, (day - 1) / count * 100)) : null;
+  const image = program.cover_thumbnail_url || program.thumbnail_url;
+  const details = `/ProgramDetail?${new URLSearchParams({ key, return_to: source })}`;
+  const resume = `/ProgramDay?${new URLSearchParams({ key, day, return_to: source })}`;
+  const upgrade = `/Upgrade?${new URLSearchParams({ return_to: source })}`;
+  const target = (name, href) => ({
+    to: href, "data-journey": JSON.stringify([section, program.id, name]),
+    "aria-label": `${name} · ${program.title}`,
+  });
+
+  const firstAction = locked ? "Preview" : "Details";
+  const action = locked ? "Unlock" : completed ? "Restart" : entry ? `Continue day ${day}` : "Start";
+  const destination = locked ? upgrade : entry && !completed ? resume : details;
+
+  return (
+    <article className={`overflow-hidden rounded-2xl ${kind === "rail" ? "w-72 max-w-full shrink-0" : ""} ${isWide ? "md:grid md:grid-cols-2" : ""}`} style={card}>
+      {image && kind !== "compact" && (
+        <img alt="" loading={kind === "continue" ? "eager" : "lazy"} decoding="async"
+          src={image} className={`w-full object-cover ${isWide ? "h-44 md:h-full" : "h-36"}`} />
+      )}
+      <div className={`space-y-3 p-4 ${isWide && !image ? "md:col-span-2" : ""}`}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" style={{ color: C.slate }}>
+          {program.access_tier && program.access_tier !== "free" && <span className="capitalize">{program.access_tier}</span>}
+          {locked && <span className="inline-flex items-center gap-1"><Lock size={15} aria-hidden /> Locked</span>}
+          {completed && <span className="inline-flex items-center gap-1"><Check size={15} aria-hidden /> Complete</span>}
+          {count > 0 && <span className="inline-flex items-center gap-1"><Clock size={15} aria-hidden /> {count} {count === 1 ? "day" : "days"}</span>}
+          {program.level && <span className="capitalize">{program.level}</span>}
+          {kind === "featured" && program.is_featured && <span>Featured</span>}
+        </div>
+        <h3 className="text-lg font-semibold leading-snug">{program.title}</h3>
+        {kind !== "compact" && (
+          <p className={`text-sm leading-relaxed ${isWide ? "" : "line-clamp-2"}`} style={{ color: C.slate }}>
+            {program.summary || program.description}
+          </p>
+        )}
+        {entry && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap justify-between gap-2 text-sm">
+              <span>{completed ? "Complete" : `Day ${day}${count > 0 ? ` of ${count}` : ""}`}</span>
+              {entry.streak_count > 0 && <span className="inline-flex items-center gap-1"><Flame size={14} aria-hidden /> {entry.streak_count} day streak</span>}
+              {percent !== null && <span>{Math.round(percent)}%</span>}
+            </div>
+            {percent !== null && <ProgramProgressBar value={percent} />}
+            {entry.reminder_time && !completed && (
+              <p className="flex items-center gap-2 text-sm">
+                <Bell size={15} aria-hidden />
+                {isReminderDue(entry.reminder_time) ? `Day ${day} is ready` : `Daily at ${entry.reminder_time}`}
+              </p>
+            )}
           </div>
         )}
-
-        <div className="flex gap-2">
-          {isCompleted ? (
-            <>
-              <a href={createPageUrl(`ProgramsHub?program_key=${program.program_key}`)}
-                className="flex-1 py-2 rounded-xl text-xs font-semibold text-center"
-                style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-                Details
-              </a>
-              <button onClick={handleRestart} disabled={restarting}
-                className="flex-1 py-2 rounded-xl text-xs font-semibold text-center"
-                style={{ backgroundColor: "var(--sage)", color: "white", border: "none", cursor: restarting ? "default" : "pointer", opacity: restarting ? 0.6 : 1 }}>
-                {restarting ? "Restarting…" : restartError ? "Retry" : "Restart"}
-              </button>
-            </>
-          ) : (
-            <>
-              <a href={createPageUrl(`ProgramsHub?program_key=${program.program_key}`)}
-                className="flex-1 py-2 rounded-xl text-xs font-semibold text-center"
-                style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
-                {locked ? "Preview" : "Details"}
-              </a>
-              <a href={userProgram ? createPageUrl(`ProgramDay?key=${program.program_key}&day=${userProgram.current_day}`) : locked ? createPageUrl("Upgrade") : createPageUrl(`ProgramDetail?key=${program.program_key}`)}
-                className="flex-1 py-2 rounded-xl text-xs font-semibold text-center"
-                style={{ backgroundColor: "var(--plum)", color: "white", }}>
-                {userProgram ? "Continue →" : locked ? "Unlock" : "Start"}
-              </a>
-            </>
-          )}
+        {isWide && <Contents meta={meta} retry={retry} />}
+        {kind === "featured" && program.daily_activities_summary && (
+          <p className="text-sm">{program.daily_activities_summary}</p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Link {...target(firstAction, details)} className={control} style={secondary}>
+            {firstAction}
+          </Link>
+          <Link {...target(action, destination)} className={control} style={primary}>
+            {action} <ArrowRight size={16} aria-hidden />
+          </Link>
         </div>
       </div>
+    </article>
+  );
+}
+
+function Contents({ meta, retry }) {
+  if (!meta) return <p role="status" className="text-sm">Checking what’s inside…</p>;
+  if (meta.failed) return (
+    <p role="alert" className="text-sm">We couldn’t load the activities. <button onClick={retry} className="underline">Try again</button></p>
+  );
+  return (
+    <div className="flex flex-wrap gap-3 text-sm">
+      {meta.sessions > 0 && <span className="inline-flex items-center gap-1"><Headphones size={15} aria-hidden /> {meta.sessions} {meta.sessions === 1 ? "session" : "sessions"}</span>}
+      {meta.videos > 0 && <span className="inline-flex items-center gap-1"><Play size={15} aria-hidden /> {meta.videos} {meta.videos === 1 ? "video" : "videos"}</span>}
+      {meta.reads > 0 && <span className="inline-flex items-center gap-1"><BookOpen size={15} aria-hidden /> {meta.reads} {meta.reads === 1 ? "read-up" : "read-ups"}</span>}
     </div>
   );
 }

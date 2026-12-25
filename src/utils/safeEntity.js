@@ -24,10 +24,15 @@
  * @returns {Promise<any>}
  */
 export async function withTimeout(promise, ms = 6000, label = "request") {
-  return await Promise.race([
-    promise,
-    new Promise((_, rej) => setTimeout(() => rej(new Error(label + " timed out")), ms)),
-  ]);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label + " timed out")), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
