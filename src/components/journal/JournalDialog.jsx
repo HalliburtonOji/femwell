@@ -18,12 +18,18 @@ const controls = `
   .fw-journal-dialog [style*="text-shadow"] {text-shadow:none!important}
 `;
 
-export default function JournalDialog({ title, onClose, children, full = false, busy = false, focusSelector, style }) {
+export default function JournalDialog({ title, onClose, children, full = false, busy = false, focusSelector, restoreFocus, style }) {
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(25,21,16,.32)" }} />
         <Dialog.Content aria-label={title} aria-describedby={undefined} className="fw-clean fw-journal-dialog fw-sheet-safe"
+          onCloseAutoFocus={event => {
+            if (restoreFocus) {
+              event.preventDefault();
+              restoreFocus();
+            }
+          }}
           onOpenAutoFocus={event => {
             const target = focusSelector && event.currentTarget?.querySelector(focusSelector);
             if (target) {

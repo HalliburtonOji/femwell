@@ -14,19 +14,19 @@
 // The chooser itself moves nothing; it only hands the entry to the chosen service.
 
 import { Lock, Waves, Mail, HeartHandshake, X } from "lucide-react";
-import { T, UI, HAND, Script, Eyebrow, Rule, InkFilter, useEscape } from "./Editorial";
-import { useScrollLock } from "@/utils/useScrollLock";
+import { T, UI, HAND, Script, Eyebrow, Rule } from "./Editorial";
+import { C } from "@/components/brand/cleanTokens";
+import JournalDialog from "./JournalDialog";
 
-export default function FourLivesChooser({ entry, onClose, onEcho, onSeal, onWitness }) {
-  useEscape(onClose);
-  useScrollLock(!!entry);   // lock the background page while the chooser is open
+
+export default function FourLivesChooser({ entry, onClose, onEcho, onSeal, onWitness, restoreFocus }) {
   if (!entry) return null;
   const hasText = (entry?.text || "").trim().length > 0;
 
   const LIVES = [
     {
       key: "lock", Icon: Lock, label: "Keep it private",
-      sub: "Locked to you, always. Nothing leaves the journal.",
+      sub: "Keep this entry in your journal.",
       onClick: onClose, enabled: true, isDefault: true,
     },
     {
@@ -47,17 +47,15 @@ export default function FourLivesChooser({ entry, onClose, onEcho, onSeal, onWit
   ];
 
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(51,41,28,0.46)", display: "flex", alignItems: "center", justifyContent: "center", padding: "0 22px" }}>
-      <InkFilter />
-      <div role="dialog" aria-modal="true" aria-label="What happens to this entry" onClick={(e) => e.stopPropagation()} className="fw-dialog-cap" style={{ background: T.paperHi, width: "100%", maxWidth: 480, maxHeight: "88vh", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "30px 26px 24px", borderRadius: 3, boxShadow: "0 8px 40px rgba(51,41,28,0.22)" }}>
+    <JournalDialog title="What happens to this entry" onClose={onClose} restoreFocus={restoreFocus}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 4 }}>
-          <Eyebrow color={T.muted}>What happens to this</Eyebrow>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 0, display: "inline-flex" }}><X size={18} /></button>
+          <Eyebrow color={C.slate}>What happens to this</Eyebrow>
+          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: C.slate, padding: 0, display: "inline-flex" }}><X size={18} /></button>
         </div>
         <Script size={40} style={{ marginBottom: 2 }}>One entry, four lives</Script>
         <Rule w={28} c={T.gold} mt={6} mb={14} />
-        <p style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 600, fontSize: 18, color: T.inkSoft, lineHeight: 1.4, margin: "0 0 18px" }}>
-          It stays locked to you unless you choose otherwise.
+        <p style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 600, fontSize: 18, color: C.ink, lineHeight: 1.4, margin: "0 0 18px" }}>
+          Your entry stays in your journal unless you choose to share it.
         </p>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -68,33 +66,32 @@ export default function FourLivesChooser({ entry, onClose, onEcho, onSeal, onWit
               disabled={!enabled}
               style={{
                 display: "flex", alignItems: "flex-start", gap: 13, textAlign: "left", width: "100%",
-                background: isDefault ? T.paper : "transparent",
-                border: `1px solid ${isDefault ? T.gold : T.paperDeep}`, borderRadius: 4,
+                background: isDefault ? C.sunk : "transparent",
+                border: `1px solid ${isDefault ? T.gold : C.hair}`, borderRadius: 14,
                 padding: "13px 15px", cursor: enabled ? "pointer" : "not-allowed",
                 opacity: enabled ? 1 : 0.45,
               }}
             >
-              <span style={{ flexShrink: 0, marginTop: 1, color: key === "witness" ? T.crimson : T.inkSoft }}>
+              <span style={{ flexShrink: 0, marginTop: 1, color: key === "witness" ? T.crimson : C.ink }}>
                 <Icon size={19} strokeWidth={1.6} />
               </span>
               <span style={{ flex: 1 }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 700, fontSize: 19, color: T.ink, lineHeight: 1.2 }}>{label}</span>
+                  <span style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 700, fontSize: 19, color: C.ink, lineHeight: 1.2 }}>{label}</span>
                   {isDefault && (
                     <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 0.8, textTransform: "uppercase", color: T.gold, border: `1px solid ${T.gold}`, borderRadius: 999, padding: "1px 7px" }}>Default</span>
                   )}
                 </span>
-                <span style={{ display: "block", fontFamily: UI, fontSize: 12.5, color: T.muted, lineHeight: 1.45, marginTop: 3 }}>{sub}</span>
+                <span style={{ display: "block", fontFamily: UI, fontSize: 12.5, color: C.slate, lineHeight: 1.45, marginTop: 3 }}>{sub}</span>
               </span>
             </button>
           ))}
         </div>
         {!hasText && (
-          <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5, marginTop: 14, marginBottom: 0 }}>
+          <p style={{ fontFamily: UI, fontSize: 12, color: C.slate, lineHeight: 1.5, marginTop: 14, marginBottom: 0 }}>
             Write a few words first to share, seal, or pass this to a witness.
           </p>
         )}
-      </div>
-    </div>
+    </JournalDialog>
   );
 }

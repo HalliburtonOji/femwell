@@ -192,6 +192,9 @@ export default function JournalHub() {
   const pendingChoice = useRef(null);
   const updateLock = useRef(false);
   const active = useRef(false);
+  const opener = useRef(null);
+  const [threadReturnId, setThreadReturnId] = useState(null);
+  const restoreFocus = () => opener.current?.focus({ preventScroll: true });
 
 
   // slider + sheets
@@ -395,7 +398,7 @@ export default function JournalHub() {
           : <p>Nothing to look back on yet. As you keep writing, this is where past pages on the same day surface.</p>;
       case "threads":
         return threadFilter
-          ? <ThreadView thread={threadFilter} entries={threadEntries} onBack={() => setThreadFilter(null)} onTap={(e) => setReadEntry(e)} onWrite={() => { setOpenSheet(null); openInThread(threadFilter); }} />
+          ? <ThreadView thread={threadFilter} entries={threadEntries} onBack={() => setThreadFilter(null)} onTap={entry => { setThreadReturnId(entry.id); setReadEntry(entry); }} onWrite={() => { setOpenSheet(null); openInThread(threadFilter); }} />
           : <ThreadsPicker threads={threads} onPick={(name) => setThreadFilter(name)} onWrite={() => { setOpenSheet(null); openBlank(); }} onNewThread={(name) => { setOpenSheet(null); openInThread(name); }} />;
       default:
         return null;
@@ -425,7 +428,9 @@ export default function JournalHub() {
   const phaseWord = phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : null;
 
   return (
-    <div className="fw-clean fw-journal" style={{ ...CLEAN_BG, minHeight: "100vh", fontFamily: SERIF, color: C.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}
+    <div className="fw-clean fw-journal" onClickCapture={event => {
+      if (!event.target.closest('[role="dialog"]')) opener.current = event.target.closest("button");
+    }} style={{ ...CLEAN_BG, minHeight: "100vh", fontFamily: SERIF, color: C.ink, paddingBottom: 120, position: "relative", overflowX: "hidden" }}
 >
       <style>{CLEAN_CSS}{`
         .fw-journal button {min-height:44px;min-width:44px;overflow-wrap:anywhere;text-shadow:none!important}
@@ -545,21 +550,21 @@ export default function JournalHub() {
         {/* ── the bottom sheet — the FULL real surface ───────────────────── */}
         <Suspense fallback={<div role="status" style={{ padding: 18 }}>Opening your journal…</div>}>
         {openMeta && !readEntry && !editEntry && !showNewEntry && !chooseEntry && (
-          <JournalDialog title={openMeta.label} onClose={() => { setOpenSheet(null); if (openMeta.id === "threads") setThreadFilter(null); }}>
+          <JournalDialog title={openMeta.label} focusSelector={threadReturnId && `[data-journal-entry="${CSS.escape(threadReturnId)}"]`} restoreFocus={restoreFocus} onClose={() => { setOpenSheet(null); setThreadReturnId(null); if (openMeta.id === "threads") setThreadFilter(null); }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
               <h2 style={{ margin: 0, fontSize: 24 }}>{openMeta.label}</h2>
-              <button aria-label="Close" onClick={() => { setOpenSheet(null); setThreadFilter(null); }}><X size={18} /></button>
+              <button aria-label="Close" onClick={() => { setOpenSheet(null); setThreadFilter(null); setThreadReturnId(null); }}><X size={18} /></button>
             </div>
             {renderSurface(openMeta.id)}
           </JournalDialog>
         )}
 
-        {quickLine && <QuickLinePopup user={user} onClose={() => setQuickLine(false)} onSaved={mergeEntry} />}
+        {quickLine && <QuickLinePopup user={user} restoreFocus={restoreFocus} onClose={() => setQuickLine(false)} onSaved={mergeEntry} />}
 
         {/* ── Composer (reused NewEntrySheet — the proven write path) ─────── */}
         {(showNewEntry || editEntry) && user && (
           <NewEntrySheet
-            user={user} phase={phase} cycleDay={cycleDay}
+            restoreFocus={restoreFocus} user={user} phase={phase} cycleDay={cycleDay}
             editEntry={editEntry} seedText={seedText}
             seedCardType={seedType} seedThread={seedThread}
             threads={threads.map((t) => t.name)}
@@ -573,7 +578,7 @@ export default function JournalHub() {
           entry={readEntry} profile={profile} phase={phase}
           onClose={() => { setReaderError(""); setReadEntry(null); }}
           onEdit={handleEditFromReader}
-          managed busy={savingEntry} error={readerError}
+          managed busy={savingEntry} error={readerError} restoreFocus={restoreFocus}
           onDelete={entry => changeFromReader(entry, null)}
           onPin={entry => changeFromReader(entry, { is_pinned: !entry.is_pinned })}
           onShare={(entry) => { setChooseEntry(entry); setReadEntry(null); }}
@@ -582,7 +587,7 @@ export default function JournalHub() {
         {/* ── One entry, four lives (reused chooser → echo/seal/witness) ──── */}
         {chooseEntry && !showNewEntry && !editEntry && (
           <FourLivesChooser
-            entry={chooseEntry}
+            entry={chooseEntry} restoreFocus={restoreFocus}
             onClose={() => setChooseEntry(null)}
             onEcho={() => { setEchoSeed({ text: chooseEntry.text || "", sourceId: chooseEntry.id || null }); setShowShareEcho(true); setChooseEntry(null); }}
             onSeal={() => { setSealSeed(chooseEntry.text || ""); setChooseEntry(null); }}
@@ -689,7 +694,7 @@ function ThreadsPicker({ threads, onPick, onWrite, onNewThread }) {
   );
 }
 
-function QuickLinePopup({ user, onClose, onSaved }) {
+function QuickLinePopup({ user, onClose, onSaved, restoreFocus }) {
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -721,7 +726,7 @@ function QuickLinePopup({ user, onClose, onSaved }) {
     }
   };
   return (
-    <JournalDialog title="Leave a line" busy={busy} onClose={onClose} focusSelector="textarea">
+    <JournalDialog title="Leave a line" busy={busy} onClose={onClose} focusSelector="textarea" restoreFocus={restoreFocus}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
         <h2 style={{ fontFamily: SERIF, fontSize: 24, margin: 0 }}>Leave a line</h2>
         <button onClick={onClose} disabled={busy} aria-label="Close" style={{ color: C.ink }}><X size={18} /></button>

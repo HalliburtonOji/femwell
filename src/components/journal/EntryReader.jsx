@@ -73,7 +73,7 @@ function OwnWordsShare({ entry }) {
   );
 }
 
-export default function EntryReader({ entry, profile, phase, onClose, onEdit, onDelete, onPin, onShare, busy = false, error = "", managed = false }) {
+export default function EntryReader({ entry, profile, phase, onClose, onEdit, onDelete, onPin, onShare, busy = false, error = "", managed = false, restoreFocus }) {
   const [confirm, setConfirm] = useState(false);
   const [unpack, setUnpack] = useState(false);
   if (!entry) return null;
@@ -92,7 +92,7 @@ export default function EntryReader({ entry, profile, phase, onClose, onEdit, on
   );
 
   return (
-    <JournalDialog title={`${label} entry`} onClose={onClose} busy={busy} focusSelector="button[aria-label=Close]">
+    <JournalDialog title={`${label} entry`} onClose={onClose} busy={busy} restoreFocus={restoreFocus} focusSelector="button[aria-label=Close]">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
           <Eyebrow color={colour}>{label}{entry.is_pinned ? " · Pinned" : ""}</Eyebrow>
           <button disabled={busy} onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 0, display: "inline-flex" }}><X size={18} /></button>

@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Plus, Frown, Meh, Smile, Mic, Square, Moon, Lock, Sparkles, ArrowLeft, ArrowRight, Waves, ChevronDown, ChevronUp } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import { PAPER_BG, T, UI, HAND, SERIF, PRESS, Script, Hand, Eyebrow, Rule, Chip } from "./Editorial";
+import { Feather, Plus, Frown, Meh, Smile, Mic, Square, Moon, Lock, Sparkles, ArrowLeft, ArrowRight, Waves, ChevronDown, ChevronUp } from "lucide-react";
+import { C } from "@/components/brand/cleanTokens";
+import JournalDialog from "./JournalDialog";
+import { changeEntry, createEntry } from "./journalWrites";
+import { T, UI, HAND, SERIF, PRESS, Script, Hand, Heart, Eyebrow, Rule, Chip } from "./Editorial";
 import ShareAsEchoSheet from "./echo/ShareAsEchoSheet";
 import { liveTranscript, tidyTranscript } from "./voiceTranscribe";
-import { useScrollLock } from "@/utils/useScrollLock";
+
 
 // Card colours (kept — saved to card_color, used by pinned strip / future surfaces).
 const COLOR_MAP = {
@@ -144,17 +146,26 @@ function norm(s) { return String(s || "").trim().toLowerCase(); }
 // Editorial input styling on the cream insets.
 const inputStyle = {
   width: "100%", padding: "11px 13px", borderRadius: 3, boxSizing: "border-box",
-  background: T.paperHi, border: `1px solid ${T.paperDeep}`,
+  background: C.surface, border: `1px solid ${C.hair}`,
   fontFamily: UI, fontSize: 14, color: T.ink, outline: "none",
 };
 
 export default function NewEntrySheet({
   user, phase, cycleDay = null, onClose, onSaved, editEntry = null,
   seedText = "", seedCardType = null, seedThread = "", threads = [],
-  initialMode = "Write",   // open the composer straight into a mode (e.g. "Voice" from the hub mic button)
+  initialMode = "Write", restoreFocus,
 }) {
-  // Lock the background page while this full-screen sheet is open (no scroll-bleed).
-  useScrollLock(true);
+  const pending = useRef(null);
+  const savingLock = useRef(false);
+  const active = useRef(true);
+  const releaseTimer = useRef(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      clearTimeout(releaseTimer.current);
+    };
+  }, []);
   // Existing tags -> primary thread (tags[0]) + the rest (extra tags).
   const initTags = editEntry?.tags
     ? (Array.isArray(editEntry.tags) ? editEntry.tags : String(editEntry.tags).split(",").map((s) => s.trim()).filter(Boolean))
@@ -163,15 +174,18 @@ export default function NewEntrySheet({
   const [mode, setMode] = useState(initialMode); // all five modes built (Phase 2); hub can open straight into Voice
   const [justSaved, setJustSaved] = useState(false); // post-save: Jess offers one gentle follow-up
   const [showShareEcho, setShowShareEcho] = useState(false);
-  const [cardType, setCardType] = useState(editEntry?.card_type || seedCardType || "free");
-  const [topicOpen, setTopicOpen] = useState(() => TOPIC_IDS.has(editEntry?.card_type || seedCardType));  // TASK1: topic tray open if editing a topic entry
+  const topic = editEntry?.content_id?.replace(/_entry$/, "");
+  const initialType = editEntry?.card_type === "reflection" && WHOLENESS_PROMPTS[topic]
+    ? topic : editEntry?.card_type || seedCardType;
+  const [cardType, setCardType] = useState(LABEL_OF[initialType] ? initialType : "free");
+  const [topicOpen, setTopicOpen] = useState(() => TOPIC_IDS.has(initialType));  // TASK1: topic tray open if editing a topic entry
   const [color, setColor] = useState(editEntry?.card_color || randomColor());
   const [text, setText] = useState(editEntry?.text || seedText || "");
   const [mood, setMood] = useState(editEntry?.mood_rating || 0);
   const [thread, setThread] = useState(initTags[0] || seedThread || "");
   const [extraTags, setExtraTags] = useState(initTags.slice(1).join(", "));
   const [gratitudes, setGratitudes] = useState(["", "", ""]);
-  const [todoItems, setTodoItems] = useState(editEntry?.todo_items || []);
+  const [todoItems, setTodoItems] = useState(Array.isArray(editEntry?.todo_items) ? editEntry.todo_items : []);
   const [newTodoText, setNewTodoText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -221,10 +235,12 @@ export default function NewEntrySheet({
 
   // ── save logic — payload shape UNCHANGED; tags rebuilt from thread + extras ──
   const handleSave = async () => {
+    if (savingLock.current || saveDisabled) return;
+    savingLock.current = true;
     setSaving(true);
     setSaveError("");
     let finalText = text;
-    if (cardType === "gratitude") finalText = gratitudes.filter(Boolean).join("\n");
+    if (cardType === "gratitude") finalText = gratitudes.map(value => value.trim()).filter(Boolean).join("\n");
 
     // Primary thread is tags[0]; de-dup (case-insensitive) against extra tags.
     const extra = extraTags.split(",").map((t) => t.trim()).filter(Boolean);
@@ -234,32 +250,35 @@ export default function NewEntrySheet({
       if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); tagArr.push(t); }
     });
 
-    const payload = {
-      user_id: user.id,
-      content_id: `${cardType}_entry`,
+    const persistedType = isWholeness ? "reflection" : cardType;
+    const fields = {
       text: finalText,
-      card_type: cardType,
+      card_type: persistedType,
       card_color: color,
-      mood_rating: mood || undefined,
       tags: tagArr,
-      todo_items: cardType === "todo" ? todoItems : undefined,
-      session_date: new Date().toISOString().split("T")[0],
-      created_at: new Date().toISOString(),
+      ...(mood ? { mood_rating: mood } : {}),
+      ...(cardType === "todo" ? { todo_items: todoItems } : {}),
     };
-
+    if (!editEntry) fields.content_id = `${cardType}_entry`;
+    if (editEntry && editEntry.card_type === "todo" && cardType !== "todo") fields.todo_items = [];
+    if (editEntry && editEntry.content_id === `${initialType}_entry` && initialType !== cardType) {
+      fields.content_id = `${cardType}_entry`;
+    }
     try {
-      let saved;
-      if (editEntry) saved = await base44.entities.JournalEntries.update(editEntry.id, payload);
-      else saved = await base44.entities.JournalEntries.create(payload);
+      const saved = editEntry
+        ? await changeEntry(user.id, editEntry, fields)
+        : await createEntry(user.id, fields, pending);
+      if (!active.current) return;
       onSaved(saved);
-      setSaving(false);
-      // Jess offers ONE gentle follow-up (opt-in) instead of closing immediately — a kind
-      // nudge to go deeper, never a demand. (Editing an existing entry just closes.)
-      if (editEntry) onClose(); else setJustSaved(true);
-    } catch (err) {
-      console.error("Save journal entry failed:", err);
-      setSaveError("We couldn’t save your entry just now. Your words are still here — try again.");
-      setSaving(false);
+      if (editEntry) onClose(saved);
+      else setJustSaved(true);
+    } catch (error) {
+      if (active.current) setSaveError(error.message === "Entry changed"
+        ? "This entry changed elsewhere. Your draft is still here."
+        : "We couldn’t confirm your entry. Your words are still here. Try again.");
+    } finally {
+      savingLock.current = false;
+      if (active.current) setSaving(false);
     }
   };
 
@@ -303,6 +322,7 @@ export default function NewEntrySheet({
     rec.continuous = true;
     rec.maxAlternatives = 1;
     rec.onresult = (e) => {
+      if (!active.current || recRef.current !== rec) return;
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const piece = e.results[i][0].transcript;
@@ -312,6 +332,7 @@ export default function NewEntrySheet({
       setVoiceText(liveTranscript(finalRef.current + interim));
     };
     rec.onerror = (ev) => {
+      if (!active.current || recRef.current !== rec) return;
       const err = ev?.error;
       if (err === "not-allowed" || err === "service-not-allowed") {
         wantRef.current = false;
@@ -321,6 +342,7 @@ export default function NewEntrySheet({
       // no-speech / network / aborted: let onend decide whether to restart
     };
     rec.onend = () => {
+      if (!active.current || recRef.current !== rec) return;
       if (wantRef.current) {
         try { rec.start(); }              // resume — Web Speech ended on a pause
         catch {                            // L2: couldn't auto-resume — tell her, don't die silent
@@ -332,7 +354,11 @@ export default function NewEntrySheet({
       }
     };
     recRef.current = rec;
-    try { rec.start(); } catch { /* re-entrant start is harmless */ }
+    try { rec.start(); } catch {
+      wantRef.current = false;
+      setListening(false);
+      setVoiceError("Dictation couldn’t start. Try again or write instead.");
+    }
   };
   const startVoice = () => {
     if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) return;
@@ -360,11 +386,11 @@ export default function NewEntrySheet({
   const handleRelease = () => {
     if (!burnText.trim()) { onClose(); return; }
     setBurning(true);
-    setTimeout(() => { setBurnText(""); onClose(); }, 720);
+    releaseTimer.current = setTimeout(() => { setBurnText(""); onClose(); }, 720);
   };
 
   const chooseMode = (m) => {
-    if (m === mode) return;
+    if (m === mode || saving || burning) return;
     if (mode === "Voice" && m !== "Voice") stopVoice();
     setMode(m);
     if (m === "Guided") setGuidedStep(0);
@@ -390,7 +416,7 @@ export default function NewEntrySheet({
     : (LABEL_OF[cardType] || "Entry");
 
   const saveDisabled = saving
-    || (cardType === "gratitude" && !gratitudes.some(Boolean))
+    || (cardType === "gratitude" && !gratitudes.some(value => value.trim()))
     || (cardType === "todo" && todoItems.length === 0)
     || (cardType !== "gratitude" && cardType !== "todo" && !text.trim());
 
@@ -403,18 +429,28 @@ export default function NewEntrySheet({
       luteal: "What is the discerning part of you noticing about it?",
     };
     const q = FOLLOWUPS[phase] || "Is there one more line that wants to come — the bit you almost didn't write?";
-    const continueWriting = () => { setJustSaved(false); setText(""); setMood(0); setMode("Write"); };
+    const continueWriting = () => {
+      setJustSaved(false);
+      setText("");
+      setMood(0);
+      setMode("Write");
+      setCardType("free");
+      setGratitudes(["", "", ""]);
+      setTodoItems([]);
+      setNewTodoText("");
+      setGuidedAnswers([]);
+    };
     return (
-      <div className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 90, ...PAPER_BG, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "30px 26px 44px" }}>
+      <JournalDialog full title="Entry saved" onClose={onClose} restoreFocus={restoreFocus}>
         <div style={{ maxWidth: 560, margin: "12vh auto 0", textAlign: "center" }}>
           <Eyebrow mb={10}>Held in your Journal</Eyebrow>
           <Script size={34} style={{ marginBottom: 16 }}>It{"’"}s saved.</Script>
-          <div style={{ background: T.dusk, borderRadius: 14, padding: "18px 18px 16px", marginBottom: 22, textAlign: "left" }}>
+          <div style={{ background: C.surface, borderRadius: 14, padding: "18px 18px 16px", marginBottom: 22, textAlign: "left" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
               <Heart size={14} />
-              <span style={{ fontFamily: UI, fontSize: 12, letterSpacing: 1.4, color: T.wax, textTransform: "uppercase", fontWeight: 700 }}>A nudge from Jess</span>
+              <span style={{ fontFamily: UI, fontSize: 12, letterSpacing: 1.4, color: C.slate, textTransform: "uppercase", fontWeight: 700 }}>A nudge from Jess</span>
             </div>
-            <Hand size={19} color={T.paper} carve={false}>{q}</Hand>
+            <Hand size={19} color={C.ink} carve={false}>{q}</Hand>
           </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
             <button onClick={continueWriting} style={{
@@ -422,26 +458,27 @@ export default function NewEntrySheet({
               borderRadius: 12, padding: "12px 20px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase",
             }}><Feather size={14} /> Add another line</button>
             <button onClick={onClose} style={{
-              background: "transparent", color: T.ink, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px 20px",
+              background: "transparent", color: T.ink, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "12px 20px",
               cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase",
             }}>Done</button>
           </div>
         </div>
-      </div>
+      </JournalDialog>
     );
   }
 
   return (
-    <div className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 90, ...PAPER_BG, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "30px 26px 44px" }}>
+    <JournalDialog full busy={saving || burning} title={editEntry ? "Edit journal entry" : "New journal entry"}
+      onClose={onClose} restoreFocus={restoreFocus}>
       <style>{`
         @keyframes fwReleaseAway { 0% { opacity: 1; transform: translateY(0); filter: blur(0); } 100% { opacity: 0; transform: translateY(-14px); filter: blur(3px); } }
         @media (prefers-reduced-motion: reduce) { .fw-burning { animation: none !important; opacity: 0.2 !important; } }
       `}</style>
-      <div style={{ maxWidth: 620, margin: "0 auto" }}>
+      <fieldset disabled={saving || burning} style={{ maxWidth: 620, margin: "0 auto", border: 0, minWidth: 0, padding: 0 }}>
         {/* header */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
           <Eyebrow>{editEntry ? "Editing an entry" : "A new entry"}</Eyebrow>
-          <button onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", fontFamily: UI, fontSize: 13, color: T.muted, fontWeight: 600 }}>Close</button>
+          <button disabled={saving || burning} onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", fontFamily: UI, fontSize: 14, color: C.ink, fontWeight: 600 }}>Close</button>
         </div>
 
         <Script size={46} style={{ marginBottom: 14 }}>{titleText}</Script>
@@ -451,14 +488,14 @@ export default function NewEntrySheet({
         <style>{`.fw-modeseg::-webkit-scrollbar{display:none}`}</style>
         <div className="fw-modeseg" style={{
           display: "flex", gap: 3, marginBottom: 20, padding: 3, borderRadius: 999,
-          background: T.paper, border: `1px solid ${T.paperDeep}`, overflowX: "auto", scrollbarWidth: "none",
+          background: C.sunk, border: `1px solid ${C.hair}`, overflowX: "auto", scrollbarWidth: "none",
         }}>
           {COMPOSE_MODES.map((m) => {
             const on = m === mode;
             return (
-              <button key={m} onClick={() => chooseMode(m)} style={{
+              <button key={m} aria-pressed={on} onClick={() => chooseMode(m)} style={{
                 flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer",
-                background: on ? T.ink : "transparent", color: on ? T.paperHi : T.muted,
+                background: on ? T.ink : "transparent", color: on ? C.surface : T.muted,
                 border: "none", borderRadius: 999, padding: "7px 13px",
                 fontFamily: UI, fontSize: 12, fontWeight: on ? 800 : 600, letterSpacing: 0.3, whiteSpace: "nowrap",
               }}>
@@ -485,7 +522,7 @@ export default function NewEntrySheet({
               {guidedSteps.map((_, i) => (
                 <span key={i} style={{
                   width: i === guidedStep ? 22 : 8, height: 8, borderRadius: 999,
-                  background: i === guidedStep ? T.gold : (((guidedAnswers[i] || "").trim()) ? T.inkSoft : T.paperDeep),
+                  background: i === guidedStep ? T.gold : (((guidedAnswers[i] || "").trim()) ? T.inkSoft : C.hair),
                   transition: "all 0.2s",
                 }} />
               ))}
@@ -502,8 +539,8 @@ export default function NewEntrySheet({
               onChange={(e) => setAnswer(guidedStep, e.target.value)}
               placeholder="Take your time. A sentence is enough."
               style={{
-                width: "100%", minHeight: 150, background: T.paperHi,
-                border: `1px solid ${T.paperDeep}`, padding: "16px 18px", borderRadius: 3, resize: "none",
+                width: "100%", minHeight: 150, background: C.surface,
+                border: `1px solid ${C.hair}`, padding: "16px 18px", borderRadius: 3, resize: "none",
                 fontFamily: SERIF, fontSize: 20, lineHeight: 1.6, color: T.ink, outline: "none", boxSizing: "border-box",
               }} />
 
@@ -546,7 +583,7 @@ export default function NewEntrySheet({
               placeholder="Say it in a sentence…"
               rows={2}
               style={{
-                width: "100%", minHeight: 70, background: T.paperHi, border: `1px solid ${T.paperDeep}`,
+                width: "100%", minHeight: 70, background: C.surface, border: `1px solid ${C.hair}`,
                 padding: "14px 16px", borderRadius: 3, resize: "none", fontFamily: SERIF, fontSize: 22,
                 lineHeight: 1.5, color: T.ink, outline: "none", boxSizing: "border-box", marginBottom: 16,
               }} />
@@ -568,7 +605,7 @@ export default function NewEntrySheet({
         {voice && (
           <div style={{ marginBottom: 22 }}>
             {!voiceSupported ? (
-              <div style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 3, padding: "18px 20px" }}>
+              <div style={{ background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 3, padding: "18px 20px" }}>
                 <Hand size={20} color={T.inkSoft} style={{ marginBottom: 8 }}>
                   Voice capture isn{"’"}t available in this browser yet. You can still type — switch to Write.
                 </Hand>
@@ -599,7 +636,7 @@ export default function NewEntrySheet({
                   onChange={(e) => setVoiceText(e.target.value)}
                   placeholder="Your words will appear here as you speak — edit anything before you keep it."
                   style={{
-                    width: "100%", minHeight: 160, background: T.paperHi, border: `1px solid ${T.paperDeep}`,
+                    width: "100%", minHeight: 160, background: C.surface, border: `1px solid ${C.hair}`,
                     padding: "16px 18px", borderRadius: 3, resize: "none", fontFamily: SERIF, fontSize: 20,
                     lineHeight: 1.6, color: T.ink, outline: "none", boxSizing: "border-box", marginBottom: 14,
                   }} />
@@ -609,7 +646,7 @@ export default function NewEntrySheet({
                   color: T.ink, textShadow: PRESS, borderRadius: 3, opacity: voiceText.trim() ? 1 : 0.5,
                 }}>Keep these words</button>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 18, marginLeft: 14, fontFamily: UI, fontSize: 12, color: T.muted, letterSpacing: 0.6, fontWeight: 600 }}>
-                  <Lock size={11} /> Transcribed on this device. Nothing is saved until you keep it.
+                  <Lock size={13} /> Review your words before saving them to your journal.
                 </div>
               </>
             )}
@@ -629,7 +666,7 @@ export default function NewEntrySheet({
               disabled={burning}
               placeholder="Say it here. No one will ever read this — not even you."
               style={{
-                width: "100%", minHeight: 240, background: T.paperHi, border: `1px solid ${T.paperDeep}`,
+                width: "100%", minHeight: 240, background: C.surface, border: `1px solid ${C.hair}`,
                 padding: "18px 20px", borderRadius: 3, resize: "none", fontFamily: SERIF, fontSize: 21,
                 lineHeight: 1.6, color: T.ink, outline: "none", boxSizing: "border-box", marginBottom: 16,
                 animation: burning ? "fwReleaseAway 700ms ease-in forwards" : "none",
@@ -699,11 +736,11 @@ export default function NewEntrySheet({
             {cardType === "mood" && (
               <div style={{ marginBottom: 18 }}>
                 <Eyebrow mb={10}>How are you actually feeling?</Eyebrow>
-                <div style={{ display: "flex", gap: 14, marginBottom: 8 }}>
+                <div style={{ display: "flex", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
                   {[1, 2, 3, 4, 5].map((n) => {
                     const f = MOOD_FACES[n]; const I = f.Icon;
                     return (
-                      <button key={n} onClick={() => setMood(n)} aria-label={f.label} style={{
+                      <button key={n} aria-pressed={mood === n} onClick={() => setMood(n)} aria-label={f.label} style={{
                         background: "none", border: "none", cursor: "pointer", color: f.fill,
                         transform: mood === n ? "scale(1.3)" : "scale(1)", transition: "transform 0.15s",
                         padding: 7, minWidth: 44, minHeight: 44,   /* P2: ~44px tap target */
@@ -752,11 +789,11 @@ export default function NewEntrySheet({
                     </div>
                   </div>
                 )}
-                <textarea value={text} onChange={(e) => setText(e.target.value)}
+                <textarea aria-label="Your entry" value={text} onChange={(e) => setText(e.target.value)}
                   placeholder="Begin…"
                   style={{
-                    width: "100%", minHeight: 280, background: T.paperHi,
-                    border: `1px solid ${T.paperDeep}`, padding: "18px 20px", borderRadius: 3, resize: "none",
+                    width: "100%", minHeight: 280, background: C.surface,
+                    border: `1px solid ${C.hair}`, padding: "18px 20px", borderRadius: 3, resize: "none",
                     fontFamily: SERIF, fontSize: 21, lineHeight: 1.6, color: T.ink, outline: "none", boxSizing: "border-box",
                   }} />
               </div>
@@ -792,11 +829,11 @@ export default function NewEntrySheet({
                   ))}
                 </div>
               )}
-              <input value={thread} onChange={(e) => setThread(e.target.value)}
+              <input aria-label="Thread" value={thread} onChange={(e) => setThread(e.target.value)}
                 placeholder="Name a thread — e.g. the hard stuff, sleep, becoming" style={inputStyle} />
               <div style={{ marginTop: 10 }}>
                 <Eyebrow mb={6}>More tags (optional, comma-separated)</Eyebrow>
-                <input value={extraTags} onChange={(e) => setExtraTags(e.target.value)}
+                <input aria-label="More tags" value={extraTags} onChange={(e) => setExtraTags(e.target.value)}
                   placeholder="e.g. work, rest" style={inputStyle} />
               </div>
             </div>
@@ -804,11 +841,11 @@ export default function NewEntrySheet({
             {/* Colour */}
             <div style={{ marginBottom: 26 }}>
               <Eyebrow mb={8}>Card colour</Eyebrow>
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {COLOR_NAMES.map((c) => (
-                  <button key={c} onClick={() => setColor(c)} aria-label={c} style={{
+                  <button key={c} aria-pressed={color === c} onClick={() => setColor(c)} aria-label={c} style={{
                     width: 24, height: 24, borderRadius: "50%", backgroundColor: COLOR_MAP[c],
-                    border: color === c ? `2.5px solid ${T.ink}` : `1.5px solid ${T.paperDeep}`,
+                    border: color === c ? `2.5px solid ${T.ink}` : `1.5px solid ${C.hair}`,
                     cursor: "pointer", flexShrink: 0, transition: "transform 0.15s",
                     transform: color === c ? "scale(1.2)" : "scale(1)",
                   }} />
@@ -828,7 +865,7 @@ export default function NewEntrySheet({
               <div role="alert" style={{ marginTop: 12, fontFamily: UI, fontSize: 12.5, color: T.crimson, lineHeight: 1.5 }}>{saveError}</div>
             )}
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 18, fontFamily: UI, fontSize: 12, color: T.muted, letterSpacing: 0.6, fontWeight: 600 }}>
-              <Lock size={11} /> Encrypted on this device. Jess reads it only if you hand it to her.
+              <Lock size={13} /> Saved to your journal. Choose what to share.
             </div>
 
             {/* Share-as-Echo entry point — one scrubbed, anonymous line to the wall */}
@@ -844,7 +881,7 @@ export default function NewEntrySheet({
             )}
           </>
         )}
-      </div>
+      </fieldset>
 
       {/* Share-as-Echo composer overlay (Echo Wall entry point) */}
       {showShareEcho && (
@@ -857,6 +894,6 @@ export default function NewEntrySheet({
           onClose={() => setShowShareEcho(false)}
         />
       )}
-    </div>
+    </JournalDialog>
   );
 }
