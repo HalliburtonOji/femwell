@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC41 live. Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices.",
-    "status": "Main 781d95d deployed as index-D3CRI2x9.js on both origins. 1,714 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc41-2026-12-25.md"
+    "atom": "LC42 live. Complete Today, Planner returns, on-demand tools and Journal and Community checks.",
+    "status": "Main 736dbcb deployed as index-B14dJ5vg.js on both origins. 1,825 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc42-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

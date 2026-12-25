@@ -19,7 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
-import { openLogger } from "@/components/UniversalLogger";
+import { openLogger } from "@/components/loggerState";
 
 const TOUR_TO_ACTION = {
   lists:       { label: "Add Task",  type: "task" },

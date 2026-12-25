@@ -11,10 +11,12 @@
 //   UserProfile. Real feature components kept: PeriodCountdownCard · PredictiveAnalysisCard ·
 //   PatternInsightCards · ConditionPulseCards · WearableWeekCard · HealthOverviewSection · AIHealthSummaryCard ·
 //   ContentActionBar. Over-time charts (metric-by-phase · time-series · habit completion · sleep/mood) ported.
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
-import { pickProfile, readProfileRows } from "@/utils/userProfile";
-import { subMonths, subDays, parseISO, differenceInDays, format } from "date-fns";
+import { pickProfile } from "@/utils/userProfile";
+import { useAuth } from "@/lib/AuthContext";
+import { readTrendRows, validDate, verifyOwner } from "@/components/trends/trendData";
+import { subMonths, subDays, addDays, parseISO, differenceInDays, format } from "date-fns";
 import {
   ResponsiveContainer, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip, LineChart, Line,
 } from "recharts";
@@ -22,7 +24,7 @@ import {
   CalendarDays, Sparkles, TrendingUp, Brain, Heart, Moon, Activity, Watch, ScanLine, Stethoscope,
   ChevronRight, Gauge, FileDown,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { withTimeout } from "@/utils/safeEntity";
@@ -95,83 +97,168 @@ const BOARDS = [
   { t: "Over time", sub: "3–6 month trends" },
 ];
 
+// For weekly counts, the oldest entries may have only a creation date.
+// Query both the recorded date and the timestamp, then count each row once.
+async function readPulseRows(owner, name, sort, query = {}) {
+  const records = new Map();
+  const pageSize = 100;
+  for (;;) {
+    const page = await withTimeout(base44.entities[name].filter(
+      { user_id: owner, ...query }, sort, pageSize, records.size,
+    ), 7000, name);
+    if (!Array.isArray(page) || page.length > pageSize) throw new Error("Pulse unavailable");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== owner || records.has(row.id)) throw new Error("Invalid Pulse record");
+      records.set(row.id, row);
+    }
+    if (page.length < pageSize) return [...records.values()];
+    await verifyOwner(owner);
+  }
+}
+
+async function countWeek(owner, name, from, to, tomorrow) {
+  const journal = name === "JournalEntries";
+  const dateKey = journal ? "session_date" : "day_key";
+  const range = { $gte: from, $lte: to };
+  const timestamps = { $gte: from, $lt: tomorrow };
+  const alternatives = [{ [dateKey]: range }, { created_date: timestamps }];
+  if (!journal) alternatives.push({ logged_at: timestamps });
+  const rows = await readPulseRows(owner, name, "-created_date", { $or: alternatives });
+  return rows.filter(row => {
+    const value = row[dateKey] || (!journal && row.logged_at) || row.created_date;
+    const date = typeof value === "string" ? value.slice(0, 10) : "";
+    if (!validDate(date)) throw new Error("Invalid weekly entry date");
+    return date >= from && date <= to;
+  }).length;
+}
+
+async function loadPulse(owner) {
+  await verifyOwner(owner);
+  const now = new Date();
+  const today = format(now, "yyyy-MM-dd");
+  const tomorrow = format(addDays(now, 1), "yyyy-MM-dd");
+  const week = format(subDays(now, 6), "yyyy-MM-dd");
+  const from = format(subMonths(now, 6), "yyyy-MM-dd");
+  const sources = {
+    profiles: readPulseRows(owner, "UserProfile", "-created_date"),
+    events: readPulseRows(owner, "CycleEvents", "-date").then(rows => {
+      if (rows.some(row => !validDate(row.date))) throw new Error("Invalid cycle date");
+      return rows.filter(row => row.date <= today);
+    }),
+    checkins: readTrendRows("DailyCheckins", owner, from, today),
+    symptoms: readTrendRows("SymptomLogs", owner, from, today),
+    habits: readTrendRows("HabitLogs", owner, from, today),
+    journals: countWeek(owner, "JournalEntries", week, today, tomorrow),
+    meals: countWeek(owner, "MealLog", week, today, tomorrow),
+    weekly: withTimeout(base44.entities.WeeklyInsights.filter({ user_id: owner }, "-week_start", 1))
+      .then(rows => {
+        if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !row?.id || row.user_id !== owner)) {
+          throw new Error("Invalid weekly summary");
+        }
+        return rows;
+      }),
+  };
+  const results = await Promise.allSettled(Object.values(sources));
+  await verifyOwner(owner);
+  const data = Object.fromEntries(Object.keys(sources).map((key, index) => [key, results[index].value ?? null]));
+  return { ...data, week };
+}
+
 export default function PulseEliteShell() {
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to see your Pulse.</p>;
+  return <PulseReport key={user.id} user={user} />;
+}
+
+function PulseReport({ user }) {
   const navigate = useNavigate();
-  const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const location = useLocation();
+  const isReturn = useNavigationType() === "POP";
+  const previous = location.state?.pulseTrackerReturn;
+  const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
+  const [data, setData] = useState(null);
+  const [failedAccount, setFailedAccount] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [cycleEvents, setCycleEvents] = useState([]);
-  const [checkins, setCheckins] = useState([]);
-  const [symptomLogs, setSymptomLogs] = useState([]);
-  const [symptomTypes, setSymptomTypes] = useState([]);
-  const [habitLogs, setHabitLogs] = useState([]);
-  const [habitNames, setHabitNames] = useState([]);
-  const [weeklyItems, setWeeklyItems] = useState([]);
-  const [weekStats, setWeekStats] = useState({ journalCount: 0, habitCount: 0, mealCount: 0 });
-  const [weekCheckins, setWeekCheckins] = useState([]);
   // over-time controls
-  const [timeRange, setTimeRange] = useState(3);
-  const [dataSource, setDataSource] = useState("checkins");
-  const [selectedMetric, setSelectedMetric] = useState("cramps");
+  const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
+  const [dataSource, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
+  const [selectedMetric, setSelectedMetric] = useState(returning.current?.metric || "cramps");
   // chrome
   const [jumpOpen, setJumpOpen] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const sliderRef = useRef(null);
+  const trackerRef = useRef(null);
+
+  function openTracker() {
+    const tracks = sliderRef.current.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+    navigate(location.pathname + location.search + location.hash, {
+      replace: true, preventScrollReset: true,
+      state: { ...location.state, pulseTrackerReturn: {
+        owner: user.id, months: timeRange, source: dataSource, metric: selectedMetric,
+        scroll: window.scrollY, rails: Array.from(tracks, track => track.scrollLeft),
+      } },
+    });
+    navigate("/SkinHairLegacy", { state: { lifestyleSource: "/Pulse" } });
+  }
+
+  useLayoutEffect(() => {
+    const entry = returning.current;
+    if (!data || !entry || !trackerRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      if (document.activeElement !== document.body) return;
+      const tracks = sliderRef.current?.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+      tracks?.forEach((track, index) => {
+        if (Number.isFinite(entry.rails?.[index])) track.scrollLeft = entry.rails[index];
+      });
+      trackerRef.current?.focus({ preventScroll: true });
+      if (Number.isFinite(entry.scroll) && window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data]);
 
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const u = await withTimeout(base44.auth.me(), 3500, "Account");
-        if (!alive) return;
-        if (!u?.id) throw new Error("No account");
-        const sources = [
-          ["UserProfile"], ["CycleEvents"], ["DailyCheckins"], ["SymptomLogs"],
-          ["HabitLogs", "-date", 250], ["JournalEntries", "-created_date", 30],
-          ["MealLog", "-logged_at", 100], ["WeeklyInsights", "-week_start", 12],
-        ];
-        const results = await Promise.allSettled(sources.map(async ([name, ...args]) => {
-          const request = name === "UserProfile" ? readProfileRows(u.id) : base44.entities[name].filter({ user_id: u.id }, ...args);
-          const rows = await withTimeout(request, 7000, name);
-          if (!Array.isArray(rows)) throw new Error("Unavailable");
-          return rows.filter(row => row?.user_id === u.id);
-        }));
-        if (!alive) return;
-        const [profs, events, ckins, slogs, hlogs, journalEntries, mealLogs, wiRecords] = results.map(result => result.value || []);
-        setUser(u);
-        setFailed(results.some(result => result.status === "rejected"));
-        setProfile(pickProfile(profs));
-        const wCutoff = format(subDays(new Date(), 6), "yyyy-MM-dd");
-        setWeekStats({
-          journalCount: journalEntries.filter((e) => (e.session_date || e.created_date?.split("T")[0] || "") >= wCutoff).length,
-          habitCount: hlogs.filter((h) => h.date >= wCutoff && h.completed === true).length,
-          mealCount: mealLogs.filter((m) => (m.logged_at || m.created_date || "") >= wCutoff + "T00:00:00").length,
-        });
-        setWeeklyItems(wiRecords || []);
-        setWeekCheckins(ckins.filter((c) => c.date >= wCutoff));
-        setCycleEvents(events);
-        setCheckins(ckins);
-        setSymptomLogs(slogs);
-        setSymptomTypes([...new Set(slogs.map((s) => s.symptom_type).filter(Boolean))]);
-        setHabitLogs(hlogs);
-        setHabitNames([...new Set(hlogs.map((h) => h.habit_type || h.habit_name).filter(Boolean))]);
-      } catch {
-        if (alive) setFailed(true);
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => { alive = false; };
-  }, [attempt]);
+    let active = true;
+    loadPulse(user.id).then(snapshot => {
+      if (active) setData(snapshot);
+    }).catch(() => {
+      if (active) setFailedAccount(true);
+    });
+    return () => { active = false; };
+  }, [user.id, attempt]);
+
+  function retry() {
+    setData(null);
+    setFailedAccount(false);
+    setAttempt(n => n + 1);
+  }
+
+  const failed = !!data && Object.values(data).includes(null);
+  const profile = useMemo(() => pickProfile(data?.profiles), [data]);
+  const cycleEvents = data?.events || [];
+  const checkins = data?.checkins || [];
+  const symptomLogs = data?.symptoms || [];
+  const habitLogs = data?.habits || [];
+  const weekCheckins = useMemo(() => checkins.filter(row => row.date >= data?.week), [data, checkins]);
+  const weekStats = {
+    journalCount: data?.journals,
+    mealCount: data?.meals,
+    habitCount: data?.habits ? habitLogs.filter(row => row.date >= data.week &&
+      (row.completed === true || row.is_completed === true)).length : null,
+  };
+  const symptomTypes = useMemo(() => [...new Set(symptomLogs.map(row => row.symptom_type)
+    .filter(value => typeof value === "string" && value.trim()))], [symptomLogs]);
+  const habitNames = useMemo(() => [...new Set(habitLogs.map(row => row.habit_type || row.habit_name)
+    .filter(value => typeof value === "string" && value.trim()))], [habitLogs]);
+  const missingMetrics = dataSource === "checkins" ? !data?.checkins : !data?.symptoms;
+  const missingOverview = !data?.checkins || !data?.symptoms || !data?.habits;
 
   const firstName = useMemo(() => {
     const n = profile?.display_name || user?.full_name || "";
     return n ? String(n).trim().split(/\s+/)[0] : "";
   }, [profile, user]);
   const phaseKey = useMemo(() => {
-    if (!profile?.last_period_start_date || !Number.isFinite(parseISO(profile.last_period_start_date).getTime())) return null;
+    if (!validDate(profile?.last_period_start_date) || profile.last_period_start_date > format(new Date(), "yyyy-MM-dd")) return null;
     return getCurrentCyclePhase(profile);
   }, [profile]);
   const ph = phaseMeta(phaseKey);
@@ -244,7 +331,7 @@ export default function PulseEliteShell() {
     ? (CHECKIN_METRICS.find((m) => m.id === selectedMetric)?.label || selectedMetric)
     : (selectedMetric?.replace(/_/g, " ") || "");
   const currentColor = ph.hue;
-  const weekly = weeklyItems[0] || null;
+  const weekly = data?.weekly?.[0] || null;
 
   const gold = T.gold, sage = cwOf("sage").petal, plum = cwOf("plum").petal, crim = T.crimson;
   const metricList = dataSource === "checkins" ? CHECKIN_METRICS : symptomTypes.map((t) => ({ id: t, label: t.replace(/_/g, " ") }));
@@ -262,8 +349,13 @@ export default function PulseEliteShell() {
     setJumpOpen(false);
   }
 
-  if (loading) return (
-    <div style={{ ...CLEAN_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
+  if (failedAccount) return (
+    <div style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }} role="alert">
+      We couldn’t verify your account. <button style={{ minHeight: 44 }} onClick={retry}>Try again</button>
+    </div>
+  );
+  if (!data) return (
+    <div role="status" aria-label="Opening Pulse" style={{ ...CLEAN_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
       <div style={{ width: 30, height: 30, borderRadius: 99, border: `2px solid ${C.hair}`, borderTopColor: T.gold, animation: "spin 1s linear infinite" }} />
       <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
     </div>
@@ -278,7 +370,7 @@ export default function PulseEliteShell() {
         .fw-pulse .recharts-wrapper { max-width: 100%; }
       `}</style>
       {failed && <div role="alert" style={{ padding: "16px 18px", color: C.ink }}>
-        Some Pulse details couldn’t load. <button onClick={() => { setLoading(true); setAttempt(n => n + 1); }}>Try again</button>
+        Some Pulse details couldn’t load. <button onClick={retry}>Try again</button>
       </div>}
       <TopChrome onJump={() => setJumpOpen(true)} onCalendar={() => setCalOpen(true)} />
 
@@ -294,9 +386,9 @@ export default function PulseEliteShell() {
         </div>
 
         <SummaryCard eyebrow="This week, at a glance" accent={gold} rows={[
-          { Icon: Heart, label: "Mood", text: failed ? "Some entries are unavailable" : `${weekStats.journalCount} reflections · ${weekCheckins.length} check-ins this week`, onClick: () => jumpTo(0) },
-          { Icon: Moon, label: "Rest", text: weekly?.ai_suggestion ? "A gentle suggestion is ready from Jess" : sleepMood.length ? "Sleep & mood tracked — see the trend" : "See your weekly overview", onClick: () => jumpTo(0) },
-          { Icon: CalendarDays, label: "Ahead", text: hasCycleData ? "Review your cycle in This week" : failed ? "Cycle details may be unavailable" : "Log your period to unlock predictions", onClick: () => jumpTo(0) },
+          { Icon: Heart, label: "Mood", text: data.journals == null || !data.checkins ? "Some entries are unavailable" : `${weekStats.journalCount} reflections · ${weekCheckins.length} check-ins this week`, onClick: () => jumpTo(0) },
+          { Icon: Moon, label: "Rest", text: !data.weekly || !data.checkins ? "Rest details unavailable" : weekly?.ai_suggestion ? "A gentle suggestion is ready from Jess" : sleepMood.length ? "Sleep & mood tracked — see the trend" : "See your weekly overview", onClick: () => jumpTo(0) },
+          { Icon: CalendarDays, label: "Ahead", text: hasCycleData ? "Review your cycle in This week" : !data.events ? "Cycle details may be unavailable" : "Log your period to unlock predictions", onClick: () => jumpTo(0) },
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
@@ -321,13 +413,13 @@ export default function PulseEliteShell() {
               <BoardBody>
                 <StackedCard topAccent={crim} bottomAccent={gold}
                   top={[
-                    <Panel key="period" label="Period countdown" Icon={CalendarDays} accent={crim}><PeriodCountdownCard profile={profile} /></Panel>,
-                    <Panel key="predict" label="Predictive · Jess" Icon={Brain} accent={plum}><PredictiveAnalysisCard profile={profile} checkins={checkins} /></Panel>,
-                    <Panel key="aisum" label="Health summary" Icon={Sparkles} accent={gold}><AIHealthSummaryCard timeRange={timeRange} checkins={checkins} symptomLogs={symptomLogs} habitLogs={habitLogs} cutoffDate={cutoffDate} /></Panel>,
+                    <Panel key="period" label="Period countdown" Icon={CalendarDays} accent={crim}>{data.profiles ? <PeriodCountdownCard profile={profile} /> : <Unavailable />}</Panel>,
+                    <Panel key="predict" label="Predictive · Jess" Icon={Brain} accent={plum}>{data.profiles && data.checkins ? <PredictiveAnalysisCard profile={profile} checkins={checkins} /> : <Unavailable />}</Panel>,
+                    <Panel key="aisum" label="Health summary" Icon={Sparkles} accent={gold}><AIHealthSummaryCard unavailable={failed} timeRange={timeRange} checkins={checkins} symptomLogs={symptomLogs} habitLogs={habitLogs} cutoffDate={cutoffDate} /></Panel>,
                   ]}
                   bottom={[
-                    <Panel key="weekly" label="Your week, read back" Icon={Sparkles} accent={gold}><WeeklyLens weekly={weekly} navigate={navigate} /></Panel>,
-                    <Panel key="glance" label="This week at a glance" Icon={TrendingUp} accent={sage}><GlanceLens weekStats={weekStats} weekCheckins={weekCheckins} navigate={navigate} /></Panel>,
+                    <Panel key="weekly" label="Your week, read back" Icon={Sparkles} accent={gold}>{data.weekly ? <WeeklyLens weekly={weekly} navigate={navigate} /> : <Unavailable />}</Panel>,
+                    <Panel key="glance" label="This week at a glance" Icon={TrendingUp} accent={sage}><GlanceLens weekStats={weekStats} weekCheckins={data.checkins ? weekCheckins : null} navigate={navigate} /></Panel>,
                     <Panel key="reflect" label="What now" Icon={Heart} accent={plum}>
                       <ContentActionBar label="What now" reflect={{ seed: "A pattern I noticed in myself lately — ", type: "reflection" }} belong="Others in your season" jess="my health patterns lately" />
                     </Panel>,
@@ -341,11 +433,11 @@ export default function PulseEliteShell() {
                 <StackedCard topAccent={plum} bottomAccent={sage}
                   top={[
                     <Panel key="patterns" label="Pattern insights" Icon={TrendingUp} accent={plum}><PatternInsightCards userId={user?.id} /></Panel>,
-                    <Panel key="conditions" label="Condition pulse" Icon={Heart} accent={crim}><ConditionPulseCards userId={user?.id} profile={profile} cycleEvents={cycleEvents} symptomLogs={symptomLogs} /></Panel>,
+                    <Panel key="conditions" label="Condition pulse" Icon={Heart} accent={crim}>{data.profiles && data.events && data.symptoms ? <ConditionPulseCards userId={user.id} profile={profile} cycleEvents={cycleEvents} symptomLogs={symptomLogs} /> : <Unavailable />}</Panel>,
                   ]}
                   bottom={[
                     <Panel key="wearable" label="Wearable week" Icon={Watch} accent={sage}><WearableWeekCard userId={user?.id} /></Panel>,
-                    <Panel key="overview" label="Health overview" Icon={Activity} accent={gold}><HealthOverviewSection checkins={checkins} symptomLogs={symptomLogs} habitLogs={habitLogs} cutoffDate={cutoffDate} timeRange={timeRange} /></Panel>,
+                    <Panel key="overview" label="Health overview" Icon={Activity} accent={gold}>{missingOverview ? <Unavailable /> : <HealthOverviewSection checkins={checkins} symptomLogs={symptomLogs} habitLogs={habitLogs} cutoffDate={cutoffDate} timeRange={timeRange} />}</Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -357,14 +449,14 @@ export default function PulseEliteShell() {
                   top={[
                     <Panel key="phase" label={`${currentLabel} by phase`} Icon={Gauge} accent={gold}>
                       <MetricControls dataSource={dataSource} setDataSource={setDataSource} setSelectedMetric={setSelectedMetric} metricList={metricList} selectedMetric={selectedMetric} symptomTypes={symptomTypes} />
-                      <PhaseChart phaseData={phaseData} hasPhaseData={hasPhaseData} hasCycleData={hasCycleData} timeRange={timeRange} patternInsight={patternInsight} currentLabel={currentLabel} />
+                      {missingMetrics || !data.events ? <Unavailable /> : <PhaseChart phaseData={phaseData} hasPhaseData={hasPhaseData} hasCycleData={hasCycleData} timeRange={timeRange} patternInsight={patternInsight} currentLabel={currentLabel} />}
                     </Panel>,
-                    <Panel key="series" label={`${currentLabel} over time`} Icon={TrendingUp} accent={plum}><SeriesChart data={timeSeriesData} color={currentColor} timeRange={timeRange} /></Panel>,
+                    <Panel key="series" label={`${currentLabel} over time`} Icon={TrendingUp} accent={plum}>{missingMetrics ? <Unavailable /> : <SeriesChart data={timeSeriesData} color={currentColor} timeRange={timeRange} />}</Panel>,
                   ]}
                   bottom={[
-                    <Panel key="habits" label="Habit completion" Icon={Activity} accent={sage}><HabitLens habitData={habitData} timeRange={timeRange} /></Panel>,
-                    <Panel key="sleepmood" label="Sleep · mood · energy" Icon={Moon} accent={plum}><SleepMoodChart data={sleepMood} /></Panel>,
-                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens navigate={navigate} /></Panel>,
+                    <Panel key="habits" label="Habit completion" Icon={Activity} accent={sage}>{data.habits ? <HabitLens habitData={habitData} timeRange={timeRange} /> : <Unavailable />}</Panel>,
+                    <Panel key="sleepmood" label="Sleep · mood · energy" Icon={Moon} accent={plum}>{data.checkins ? <SleepMoodChart data={sleepMood} /> : <Unavailable />}</Panel>,
+                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens onOpen={openTracker} triggerRef={trackerRef} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -383,6 +475,10 @@ export default function PulseEliteShell() {
 }
 
 // ── lens components ──────────────────────────────────────────────────────────
+function Unavailable() {
+  return <p role="status">These readings are unavailable. Try again above.</p>;
+}
+
 function WeeklyLens({ weekly, navigate }) {
   if (!weekly) return <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14.5, color: T.muted, lineHeight: 1.55 }}>Your first weekly read appears once you've logged a few days. Generated automatically every Sunday.</p>;
   return (
@@ -403,18 +499,18 @@ function WeeklyLens({ weekly, navigate }) {
   );
 }
 function GlanceLens({ weekStats, weekCheckins, navigate }) {
-  const skinMode = mode(weekCheckins.map((c) => c.skin_condition));
-  const hairMode = mode(weekCheckins.map((c) => c.hair_shedding));
+  const skinMode = mode((weekCheckins || []).map((c) => c.skin_condition));
+  const hairMode = mode((weekCheckins || []).map((c) => c.hair_shedding));
   const cells = [
     ["Reflections", weekStats.journalCount, "plum"], ["Habits", weekStats.habitCount, "sage"],
-    ["Meals", weekStats.mealCount, "gold"], ["Check-ins", weekCheckins.length, "crimson"],
+    ["Meals", weekStats.mealCount, "gold"], ["Check-ins", weekCheckins?.length, "crimson"],
   ];
   return (
     <div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         {cells.map(([l, v, cw]) => { const c = cwOf(cw); return (
           <div key={l} style={{ ...subCard(c.petal), display: "flex", flexDirection: "column", gap: 1 }}>
-            <span style={{ fontFamily: SERIF, fontSize: 20, fontWeight: 700, color: T.ink }}>{v}</span>
+            <span style={{ fontFamily: SERIF, fontSize: 20, fontWeight: 700, color: T.ink }}>{v ?? "Unavailable"}</span>
             <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: c.petal }}>{l}</span>
           </div>
         ); })}
@@ -526,11 +622,11 @@ function SleepMoodChart({ data }) {
     </div>
   );
 }
-function SkinHairLens({ navigate }) {
+function SkinHairLens({ onOpen, triggerRef }) {
   return (
     <div>
       <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.muted, lineHeight: 1.55, margin: "0 0 12px" }}>A dedicated tracker for phase-by-phase breakouts, shedding patterns and more.</p>
-      <button onClick={() => navigate(createPageUrl("SkinHair"))} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
+      <button ref={triggerRef} onClick={onOpen} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
     </div>
   );
 }

@@ -21,6 +21,10 @@ vi.mock("@/api/base44Client", () => ({
     }) }),
   },
 }));
+vi.mock("@/components/growth/GrowthLive", () => ({
+  IntentionLive: () => null, LineOfDayLive: () => null, TinyMissionLive: () => null,
+  DayOffLive: () => null, ResonanceLive: () => null,
+}));
 
 const echoRead = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 const readAnswers = vi.hoisted(() => vi.fn().mockResolvedValue([]));
@@ -33,7 +37,7 @@ beforeEach(() => {
 });
 
 it("renders both links on the live card without fetching peer Echo content", async () => {
-  localStorage.setItem("fw_demo6_intro_seen_v1", "1");
+  localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
   render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo /></MemoryRouter>);
   const answer = await screen.findByRole("link", { name: "Answer today’s question" });
   expect(answer).toHaveAttribute("href", "/Community?view=qotd");

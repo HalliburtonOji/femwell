@@ -1,4 +1,5 @@
 import React from "react";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes, parsePlannerPhrase } from "./PlannerEliteShell";
@@ -20,6 +21,52 @@ beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.
   mock.blocks.mockResolvedValue([result]);
   return result;
 });mock.remove.mockResolvedValue();});
+
+it("opens the exact saved block on its day and returns to the original Lifestyle section", async () => {
+  const date = "2027-01-10";
+  const saved = { ...block, date, id: "selected" };
+  mock.blocks.mockResolvedValue([{ ...saved, id: "another" }, saved]);
+  render(<MemoryRouter initialEntries={["/Lifestyle?section=books", {pathname:"/Planner", search:"?date="+date+"&item=selected", state:{lifestylePlan:true}}]}>
+    <Routes>
+      <Route path="/Planner" element={<PlannerEliteShell />} />
+      <Route path="/Lifestyle" element={<p>Back at Books</p>} />
+    </Routes>
+  </MemoryRouter>);
+  await screen.findAllByText(block.title);
+  await waitFor(()=>expect(document.activeElement?.dataset.plannerBlock).toBe("selected"),{timeout:5000});
+  expect(mock.blocks).toHaveBeenCalledWith({user_id:"owner",date}, "-created_date", 200);
+  fireEvent.click(screen.getByRole("button",{name:"Back to Lifestyle"}));
+  expect(screen.getByText("Back at Books")).toBeVisible();
+});
+
+it("does not focus a foreign or missing target with the same title", async () => {
+  const date = "2027-01-10";
+  mock.blocks.mockImplementation(async query => query.id ? [] : [{ ...block, date }, { ...block, date, id:"selected", user_id:"other" }]);
+  render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
+  expect(await screen.findByText("We couldn’t find that plan on this day.")).toBeVisible();
+  expect(document.activeElement?.dataset.plannerBlock).toBeUndefined();
+  expect(document.querySelector('[data-planner-block="selected"]')).toBeNull();
+});
+
+it("looks up an off-page Planner item on the same owned day and focuses only that item", async () => {
+  const date = "2027-01-10";
+  const selected = { ...block, date, id: "selected", time: "22:15" };
+  const page = Array.from({length:200}, (_, index) => ({ ...block, id:"earlier-"+index, date, source:undefined }));
+  mock.blocks.mockImplementation(async query => query.id ? [selected] : page);
+  render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
+  await waitFor(()=>expect(document.activeElement?.dataset.plannerBlock).toBe("selected"),{timeout:10000});
+  expect(mock.blocks).toHaveBeenCalledWith({user_id:"owner",date,id:"selected"}, "-created_date", 2);
+  expect(mock.blocks).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('[data-planner-block="earlier-199"]')).toBeInTheDocument();
+});
+
+it.each([{user_id:"other"}, {date:"2027-01-11"}, {id:"different"}])("rejects an off-page result from the wrong account, day or item", async mismatch => {
+  const date = "2027-01-10";
+  mock.blocks.mockImplementation(async query => query.id ? [{ ...block, date, id:"selected", ...mismatch }] : []);
+  render(<MemoryRouter initialEntries={["/Planner?date="+date+"&item=selected"]}><PlannerEliteShell /></MemoryRouter>);
+  expect(await screen.findByText("Your blocks couldn’t load.")).toBeVisible();
+  expect(document.querySelector('[data-planner-block="selected"]')).toBeNull();
+});
 
 it("runs the focus countdown locally, pauses it and restores the launcher on stop", async () => {
   render(<PlannerEliteShell />);

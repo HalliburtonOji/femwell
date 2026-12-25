@@ -6,14 +6,15 @@
 //   • Today / Planner read a compact "today" snapshot (energy + meals + a key macro).
 //   • Nutrition reads phase-aware cross-cycle memory ("last luteal you leaned to X").
 //
-// All READS here are guarded + fail-open (.catch(() => [])): a slow/wedged backend
-// must never block a UI path or throw. NOTHING here writes. Pure aggregation on top of
-// the nutrition spine (dayNutrition / rangeNutrition / microNudgeForStage) — the SAME
+// Today and cycle memory can show a quiet empty state on failure. Doctor exports
+// require complete, verified reads. Nothing here writes. Pure aggregation on top of
+// the nutrition spine (dayNutrition / microNudgeForStage) — the SAME
 // floor-aware numbers the Nutrition hub card shows. British English, no emoji.
 
 import { base44 } from "@/api/base44Client";
-import { dayNutrition, rangeNutrition, microNudgeForStage, STAGE_MICRO_TARGETS } from "@/utils/foodModel";
+import { dayNutrition, microNudgeForStage, STAGE_MICRO_TARGETS, NUTRIENT_KEYS, MICRO_KEYS } from "@/utils/foodModel";
 import { getCurrentCyclePhase } from "@/utils/cyclePhase";
+import { withTimeout } from "@/utils/safeEntity";
 
 // local YYYY-MM-DD for N days ago (no date-fns dep; pure)
 function dayKeyNDaysAgo(n) {
@@ -34,14 +35,6 @@ async function fetchMeals(userId, limit = 400) {
   return (rows || []).filter(Boolean);
 }
 
-async function fetchHydration(userId, limit = 400) {
-  if (!userId) return [];
-  const rows = await base44.entities.HydrationLog
-    .filter({ user_id: userId }, "-day_key", limit)
-    .catch(() => []);
-  return (rows || []).filter(Boolean);
-}
-
 // ── nutritionToday(userId, profile, dayKey?) ─────────────────────────────────
 // Compact snapshot for the Today/Planner card. Reads today's real MealLog +
 // HydrationLog, runs the floor-aware spine, and returns a tiny display-ready object.
@@ -50,17 +43,21 @@ async function fetchHydration(userId, limit = 400) {
 export async function nutritionToday(userId, profile, dayKey, opts = {}) {
   const key = dayKey || dayKeyNDaysAgo(0);
   if (!userId) return emptyToday();
-  const [meals, hydration] = await Promise.all([
-    base44.entities.MealLog.filter({ user_id: userId, day_key: key }).catch(() => []),
-    base44.entities.HydrationLog.filter({ user_id: userId, day_key: key }).catch(() => []),
-  ]);
-  const safeMeals = (meals || []).filter(Boolean);
+  // Today supplies its already verified batch. Other callers retain the two-query path.
+  const [meals, hydration] = opts.rows
+    ? [opts.rows.meals, opts.rows.hydration]
+    : await Promise.all([
+      base44.entities.MealLog.filter({ user_id: userId, day_key: key }).catch(() => []),
+      base44.entities.HydrationLog.filter({ user_id: userId, day_key: key }).catch(() => []),
+    ]);
+  const ownedForDay = rows => Array.isArray(rows) ? rows.filter(row => row?.user_id === userId && row.day_key === key) : [];
+  const safeMeals = ownedForDay(meals);
   const n = dayNutrition(safeMeals, { floor: true });
-  const hydrationMl = (hydration || []).filter(Boolean).reduce((s, l) => s + (l.amount_ml || 0), 0);
+  const hydrationMl = ownedForDay(hydration).reduce((s, l) => s + (Number(l.amount_ml) || 0), 0);
 
   // Pick the single most useful macro to surface as "key macro": protein (always
   // relevant), unless this stage leans on calcium/iron strongly — then surface that.
-  const stage = profile?.life_stage || profile?.stage;
+  const stage = profile?.user_id && profile.user_id !== userId ? null : profile?.life_stage || profile?.stage;
   const refs = STAGE_MICRO_TARGETS[stage] || {};
   let keyMacro = { label: "Protein", value: Math.round(n.protein_g || 0), unit: "g" };
   if (refs.iron_mg && (n.iron_mg || 0) > 0) keyMacro = { label: "Iron", value: n.iron_mg, unit: "mg" };
@@ -80,9 +77,9 @@ function emptyToday() {
   return { mealCount: 0, kcal: 0, hasData: false, keyMacro: { label: "Protein", value: 0, unit: "g" }, hydrationMl: 0, hydrationTargetMl: 2000 };
 }
 
-// ── nutritionDoctorSummary(userId, profile, days) ────────────────────────────
+// ── nutritionDoctorSummary(userId, profile, interval) ────────────────────────
 // GP-ready nutrition rollup for the DoctorExport NUTRITION section. Honest, no
-// diagnosis. Reads the last `days` (default 30) of real MealLog + HydrationLog,
+// diagnosis. Reads an inclusive { from, to } interval, or a number of days ending today,
 // runs the floor-aware spine, and returns a plain object the export renders.
 //   {
 //     hasData, days, loggedDays,
@@ -94,16 +91,88 @@ function emptyToday() {
 //     phase,                             // current cycle phase (or null)
 //     note                               // one-line honest framing string
 //   }
-// Fail-open: any failure → { hasData:false }.
-export async function nutritionDoctorSummary(userId, profile, days = 30, opts = {}) {
-  if (!userId) return { hasData: false };
-  const span = Math.max(7, Number(days) || 30);
-  const [meals, hydration] = await Promise.all([fetchMeals(userId), fetchHydration(userId)]);
-  if (meals.length === 0) return { hasData: false, days: span, loggedDays: 0 };
+function validDay(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
 
-  const since = dayKeyNDaysAgo(span - 1);
-  const range = rangeNutrition(meals, span, { floor: true });
-  if (!range.loggedDays) return { hasData: false, days: span, loggedDays: 0 };
+async function checkDoctorOwner(userId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (!userId || account?.id !== userId) throw new Error("Account changed");
+}
+
+async function readDoctorRows(entity, userId, from, to) {
+  const query = { user_id: userId, day_key: { $gte: from, $lte: to } };
+  const limit = 100;
+  const ids = new Set();
+  const rows = [];
+  for (;;) {
+    const page = await withTimeout(
+      base44.entities[entity].filter(query, "-day_key", limit, ids.size),
+      6000, entity,
+    );
+    if (!Array.isArray(page) || page.length > limit) throw new Error("Incomplete nutrition data");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== userId || ids.has(row.id) || !validDay(row.day_key)) {
+        throw new Error("Unverified nutrition data");
+      }
+      ids.add(row.id);
+      if (row.day_key >= from && row.day_key <= to) rows.push(row);
+    }
+    if (page.length < limit) return rows;
+    await checkDoctorOwner(userId);
+  }
+}
+
+export async function nutritionDoctorSummary(userId, profile, interval = 30, opts = {}) {
+  if (typeof userId !== "string" || !userId.trim() || (profile && profile.user_id !== userId)) {
+    throw new Error("Account unavailable");
+  }
+  if (typeof interval === "number" && (!Number.isInteger(interval) || interval < 1)) {
+    throw new Error("Invalid nutrition interval");
+  }
+  const { from, to } = typeof interval === "number"
+    ? { from: dayKeyNDaysAgo(interval - 1), to: dayKeyNDaysAgo(0) }
+    : interval || {};
+  if (!validDay(from) || !validDay(to) || from > to) throw new Error("Invalid nutrition interval");
+  const span = (Date.parse(to) - Date.parse(from)) / 86400000 + 1;
+  await checkDoctorOwner(userId);
+  const [meals, hydration] = await Promise.all([
+    readDoctorRows("MealLog", userId, from, to),
+    readDoctorRows("HydrationLog", userId, from, to),
+  ]);
+  await checkDoctorOwner(userId);
+
+  const hydByDay = new Map();
+  for (const row of hydration) {
+    if (!Number.isFinite(row.amount_ml) || row.amount_ml < 0) throw new Error("Invalid hydration record");
+    hydByDay.set(row.day_key, (hydByDay.get(row.day_key) || 0) + row.amount_ml);
+  }
+  const hydTotal = [...hydByDay.values()].reduce((sum, value) => sum + value, 0);
+  const water = {
+    avgMl: hydByDay.size ? Math.round(hydTotal / hydByDay.size) : 0,
+    targetMl: opts.hydrationTargetMl || profile?.hydration_target_ml || 2000,
+    loggedDays: hydByDay.size,
+  };
+  if (!meals.length) return { hasData: false, days: span, loggedDays: 0, hydration: water };
+
+  // The shared range helper always counts backwards from today. Aggregate
+  // these already bounded rows directly, including historical end dates.
+  const byDay = new Map();
+  for (const meal of meals) {
+    if (!byDay.has(meal.day_key)) byDay.set(meal.day_key, []);
+    byDay.get(meal.day_key).push(meal);
+  }
+  const totals = dayNutrition(meals, { floor: true });
+  const perDay = Object.fromEntries(NUTRIENT_KEYS.map(key => [
+    key, Math.round(totals[key] * 10 / byDay.size) / 10,
+  ]));
+  const microDays = Object.fromEntries(MICRO_KEYS.map(key => [key, 0]));
+  for (const rows of byDay.values()) {
+    const { known } = dayNutrition(rows);
+    for (const key of MICRO_KEYS) if (known[key]) microDays[key]++;
+  }
+  const range = { ...totals, loggedDays: byDay.size, perDay, microDays };
 
   const phase = getCurrentCyclePhase(profile);
 
@@ -119,11 +188,19 @@ export async function nutritionDoctorSummary(userId, profile, days = 30, opts = 
   };
   const leaningKeys = new Set((nudge.leaning || []).map((l) => l.key));
   const micros = [];
+  const gaps = [];
   for (const key of ["iron_mg", "calcium_mg", "folate_ug"]) {
     if (!(key in refs)) continue;
     const meta = MICRO_META[key];
     const perDay = range.perDay?.[key] || 0;
-    const microDays = range.microDays?.[key] || 0;
+    const loggedOn = range.microDays[key];
+    if (!loggedOn) {
+      gaps.push(`${meta.label} was not logged in this period`);
+      continue;
+    }
+    if (loggedOn < Math.min(range.loggedDays, 5)) {
+      gaps.push(`${meta.label} only logged on ${loggedOn} of ${range.loggedDays} logged days — estimate is partial`);
+    }
     micros.push({
       key,
       label: meta.label,
@@ -131,24 +208,8 @@ export async function nutritionDoctorSummary(userId, profile, days = 30, opts = 
       perDay: Math.round(perDay * 10) / 10,
       refLabel: `~${refs[key]}${meta.unit}/day (UK guide)`,
       lean: leaningKeys.has(key),
-      loggedOn: microDays,
+      loggedOn,
     });
-  }
-
-  // hydration mean over the same window (per logged day)
-  const hydInRange = hydration.filter((h) => typeof h.day_key === "string" && h.day_key >= since);
-  const hydByDay = {};
-  for (const h of hydInRange) { hydByDay[h.day_key] = (hydByDay[h.day_key] || 0) + (h.amount_ml || 0); }
-  const hydDays = Object.keys(hydByDay).length;
-  const hydTotal = Object.values(hydByDay).reduce((s, v) => s + v, 0);
-  const avgMl = hydDays ? Math.round(hydTotal / hydDays) : 0;
-
-  // honest gaps — where micro data is thin (logged on few days), so the GP reads it right
-  const gaps = [];
-  for (const m of micros) {
-    if (m.loggedOn < Math.min(range.loggedDays, 5)) {
-      gaps.push(`${m.label} only logged on ${m.loggedOn} of ${range.loggedDays} logged days — estimate is partial`);
-    }
   }
 
   return {
@@ -163,7 +224,7 @@ export async function nutritionDoctorSummary(userId, profile, days = 30, opts = 
       fiber_g: range.perDay?.fiber_g || 0,
     },
     micros,
-    hydration: { avgMl, targetMl: opts.hydrationTargetMl || 2000, loggedDays: hydDays },
+    hydration: water,
     gaps,
     phase,
     note: "Self-reported food logging over the window; energy and macros are estimated (as with any tracker), micronutrients shown only where logged. A conversation-starter, not a clinical record.",

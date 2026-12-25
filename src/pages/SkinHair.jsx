@@ -1,14 +1,14 @@
-import { useState, useEffect } from "react";
-import { PageLoader } from "../components/common/LoadingSpinner";
-import { Plus, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
+import { addDays, differenceInCalendarDays, format, parseISO, subDays } from "date-fns";
+import { useAuth } from "@/lib/AuthContext";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS } from "@/components/brand/cleanTokens";
+import { Card, Chip, Eyebrow } from "@/components/brand/cleanKit";
 import ContentActionBar from "@/components/common/ContentActionBar";
-import { base44 } from "@/api/base44Client";
-import { differenceInDays, subDays, parseISO, format, addDays } from "date-fns";
-import { createPageUrl } from "@/utils";
-import {
-  BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip,
-  ResponsiveContainer, Cell
-} from "recharts";
+import HairTryOn from "@/components/skin-hair/HairTryOn";
+import SkinHairRoutine from "@/components/skin-hair/SkinHairRoutine";
+import { loadTracker, safeUrl, today, validDay } from "@/components/skin-hair/skinHairData";
 
 // ── Ingredient data ─────────────────────────────────────────────────────────
 const SKIN_INGREDIENTS = {
@@ -108,31 +108,6 @@ const HAIR_INGREDIENTS = {
   },
 };
 
-const SKIN_FORECAST_COPY = {
-  menstrual:  "Sensitive period \u2014 hydrate and protect your barrier.",
-  follicular: "Glow window \u2014 introduce actives and exfoliants.",
-  ovulatory:  "Testosterone surge \u2014 manage oiliness and watch for chin breakouts.",
-  luteal:     "Progesterone rise \u2014 prepare your spot treatments.",
-};
-
-// ── Design tokens ────────────────────────────────────────────────────────────
-const card = {
-  backgroundColor: "var(--surface)",
-  border: "1px solid var(--border)",
-  borderRadius: "20px",
-  boxShadow: "var(--shadow-sm)",
-  padding: "1.25rem",
-};
-
-const sLabel = {
-  fontSize: "0.6rem",
-  fontWeight: 600,
-  textTransform: "uppercase",
-  letterSpacing: "0.12em",
-  color: "var(--mauve)",
-  };
-
-// ── Phase config ─────────────────────────────────────────────────────────────
 const PHASES = ["menstrual", "follicular", "ovulatory", "luteal"];
 const PHASE_COLORS = {
   menstrual: "#C4849A",
@@ -146,73 +121,8 @@ const PHASE_LABELS = {
   ovulatory: "Ovulatory",
   luteal: "Luteal",
 };
-const PHASE_BRIEF_SKIN = {
-  menstrual: {
-    headline: "Menstrual Phase",
-    tip: "Oestrogen and progesterone are at their lowest — your skin barrier is compromised. Stick to a gentle hydrating cleanser and ceramide moisturiser. Avoid actives and exfoliants this week.",
-  },
-  follicular: {
-    headline: "Follicular Phase",
-    tip: "Rising oestrogen means your skin is at its most resilient and radiant. This is the best window to introduce Vitamin C serums or retinoids. Collagen production is peaking — lean into it.",
-  },
-  ovulatory: {
-    headline: "Ovulatory Phase",
-    tip: "Peak oestrogen gives a natural glow, but a testosterone spike can trigger oiliness and chin breakouts. Switch to an oil-free moisturiser and consider a light BHA toner to manage sebum.",
-  },
-  luteal: {
-    headline: "Luteal Phase",
-    tip: "Progesterone drives sebum production — expect oilier skin and potential cystic breakouts around the chin and jaw. Niacinamide and salicylic acid spot treatments are your best allies now.",
-  },
-};
-const PHASE_BRIEF_HAIR = {
-  menstrual: {
-    headline: "Menstrual Phase",
-    tip: "Low oestrogen makes strands more brittle and the scalp more sensitive. Avoid tight styles, reduce heat, and opt for a deeply hydrating mask. More shedding than usual is normal and expected.",
-  },
-  follicular: {
-    headline: "Follicular Phase",
-    tip: "High oestrogen extends the growth phase — this is your strongest hair week. The best time to deep condition, colour, or try a new cut. Take advantage of the resilience while it lasts.",
-  },
-  ovulatory: {
-    headline: "Ovulatory Phase",
-    tip: "A testosterone spike drives an oily scalp around ovulation. Roots may feel limp. Use a scalp-refreshing dry shampoo or a clarifying wash, and don't skip your conditioning step on the lengths.",
-  },
-  luteal: {
-    headline: "Luteal Phase",
-    tip: "Dropping hormones reduce moisture retention — frizz and dryness increase, and shedding upticks premenstrually. Layer a sealing product over your leave-in to lock in moisture and protect ends.",
-  },
-};
-
-// ── Cycle phase helpers ───────────────────────────────────────────────────────
-function getPhaseFromDay(cycleDay, cycleLen) {
-  if (cycleDay <= 5) return "menstrual";
-  if (cycleDay <= Math.round(cycleLen * 0.4)) return "follicular";
-  if (cycleDay <= Math.round(cycleLen * 0.55)) return "ovulatory";
-  return "luteal";
-}
-
-function getCurrentPhase(lastPeriodDate, cycleLen = 28) {
-  if (!lastPeriodDate) return null;
-  const today = new Date();
-  const last = parseISO(lastPeriodDate);
-  const diff = differenceInDays(today, last);
-  const cycleDay = (diff % cycleLen) + 1;
-  return getPhaseFromDay(cycleDay, cycleLen);
-}
-
-function getCheckinPhase(dateStr, lastPeriodDate, cycleLen = 28) {
-  if (!lastPeriodDate) return null;
-  const d = parseISO(dateStr);
-  const last = parseISO(lastPeriodDate);
-  const diff = differenceInDays(d, last);
-  if (diff < 0) return null;
-  const cycleDay = (diff % cycleLen) + 1;
-  return getPhaseFromDay(cycleDay, cycleLen);
-}
-
-// ── Scoring helpers ───────────────────────────────────────────────────────────
 function skinConditionScore(val) {
-  if (!val) return null;
+  if (typeof val !== "string") return null;
   const v = val.toLowerCase();
   if (v.includes("clear") || v.includes("glow")) return 5;
   if (v === "normal") return 4;
@@ -229,183 +139,17 @@ function hairSheddingScore(val) {
   return null;
 }
 
-const SKIN_CONDITION_COLORS = {
-  "Clear": { bg: "var(--sage-subtle)", color: "var(--sage)" },
-  "Glowing": { bg: "var(--sage-subtle)", color: "var(--sage)" },
-  "Normal": { bg: "var(--ivory-dark)", color: "var(--mauve)" },
-  "Mild breakout": { bg: "var(--rose-dust-subtle)", color: "var(--rose-dust)" },
-  "Very oily": { bg: "var(--mauve-subtle)", color: "var(--mauve)" },
-  "Moderate breakout": { bg: "var(--rose-dust-subtle)", color: "var(--rose-dust)" },
-  "Very dry": { bg: "var(--mauve-subtle)", color: "var(--mauve)" },
-};
-
-function conditionPillStyle(val) {
-  if (!val) return { bg: "var(--ivory-dark)", color: "var(--mauve)" };
-  for (const [k, v] of Object.entries(SKIN_CONDITION_COLORS)) {
-    if (val.toLowerCase().includes(k.toLowerCase())) return v;
-  }
-  return { bg: "var(--ivory-dark)", color: "var(--mauve)" };
-}
-
-function sheddingPillStyle(val) {
-  if (val === "Normal") return { bg: "var(--sage-subtle)", color: "var(--sage)" };
-  if (val === "More than usual") return { bg: "var(--mauve-subtle)", color: "var(--mauve)" };
-  if (val === "A lot") return { bg: "var(--rose-dust-subtle)", color: "var(--rose-dust)" };
-  return { bg: "var(--ivory-dark)", color: "var(--mauve)" };
-}
-
-// ── Phase bar chart component ─────────────────────────────────────────────────
-function PhaseBarChart({ data, color }) {
-  const chartData = PHASES.map((p) => ({
-    phase: PHASE_LABELS[p].slice(0, 3),
-    value: data[p] ?? 0,
-    fill: PHASE_COLORS[p],
-  }));
-  return (
-    <ResponsiveContainer width="100%" height={160}>
-      <BarChart data={chartData} barSize={32} margin={{ top: 4, right: 4, left: -28, bottom: 0 }}>
-        <XAxis
-          dataKey="phase"
-          tick={{ fontSize: 11, fill: "var(--mauve)", }}
-          axisLine={false}
-          tickLine={false}
-        />
-        <YAxis
-          tick={{ fontSize: 10, fill: "var(--mauve)", }}
-          axisLine={false}
-          tickLine={false}
-        />
-        <Tooltip
-          contentStyle={{
-            backgroundColor: "var(--surface)",
-            border: "1px solid var(--border)",
-            borderRadius: "12px",
-            fontSize: "12px",
-            color: "var(--plum)",
-            boxShadow: "var(--shadow-sm)",
-          }}
-          cursor={{ fill: "var(--ivory-dark)" }}
-          formatter={(val) => [val.toFixed(1), ""]}
-        />
-        <Bar dataKey="value" radius={[6, 6, 0, 0]}>
-          {chartData.map((entry, i) => (
-            <Cell key={i} fill={entry.fill} />
-          ))}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
-  );
-}
-
-// ── Score line chart ──────────────────────────────────────────────────────────
-function ScoreLineChart({ data, color, dataKey, yDomain }) {
-  return (
-    <ResponsiveContainer width="100%" height={140}>
-      <LineChart data={data} margin={{ top: 4, right: 4, left: -28, bottom: 0 }}>
-        <XAxis
-          dataKey="label"
-          tick={{ fontSize: 10, fill: "var(--mauve)", }}
-          axisLine={false}
-          tickLine={false}
-          interval="preserveStartEnd"
-        />
-        <YAxis
-          domain={yDomain}
-          tick={{ fontSize: 10, fill: "var(--mauve)", }}
-          axisLine={false}
-          tickLine={false}
-        />
-        <Tooltip
-          contentStyle={{
-            backgroundColor: "var(--surface)",
-            border: "1px solid var(--border)",
-            borderRadius: "12px",
-            fontSize: "12px",
-            color: "var(--plum)",
-            boxShadow: "var(--shadow-sm)",
-          }}
-          cursor={{ stroke: "var(--border)", strokeWidth: 1 }}
-          formatter={(val) => [val, ""]}
-        />
-        <Line
-          type="monotone"
-          dataKey={dataKey}
-          stroke={color}
-          strokeWidth={2.5}
-          dot={false}
-          activeDot={{ r: 4, fill: color, strokeWidth: 0 }}
-        />
-      </LineChart>
-    </ResponsiveContainer>
-  );
-}
-
-// ── Phase brief card ──────────────────────────────────────────────────────────
-function PhaseBriefCard({ phase, briefs }) {
-  if (!phase) return null;
-  const brief = briefs[phase];
-  return (
-    <div style={{ ...card, backgroundColor: "var(--ivory-dark)", borderColor: "var(--border-subtle)" }}>
-      <div className="flex items-center gap-2 mb-2">
-        <div
-          className="w-2 h-2 rounded-full flex-shrink-0"
-          style={{ backgroundColor: PHASE_COLORS[phase] }}
-        />
-        <p style={{ ...sLabel, color: PHASE_COLORS[phase] }}>{brief.headline}</p>
-      </div>
-      <p style={{ fontSize: "13px", color: "var(--plum)", lineHeight: 1.65 }}>
-        {brief.tip}
-      </p>
-    </div>
-  );
-}
-
-// ── Ingredient guide ─────────────────────────────────────────────────────────
-function IngredientGuide({ phase, mode }) {
-  if (!phase) return null;
-  const data = mode === "skin" ? SKIN_INGREDIENTS[phase] : HAIR_INGREDIENTS[phase];
-  if (!data) return null;
-  return (
-    <div style={card}>
-      <p style={sLabel}>This week \u2014 what to use</p>
-      <p style={{ fontSize: "11px", fontWeight: 700, color: "var(--plum)", marginBottom: "8px", marginTop: "10px" }}>Use</p>
-      {data.use.map((ing) => (
-        <div key={ing.name} style={{ display: "flex", gap: "10px", marginBottom: "8px", alignItems: "flex-start" }}>
-          <div style={{ width: "6px", height: "6px", borderRadius: "50%", backgroundColor: "var(--sage)", flexShrink: 0, marginTop: "5px" }} />
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--plum)", }}>{ing.name}</span>
-            <span style={{ fontSize: "11px", color: "var(--mauve)", lineHeight: 1.5 }}>{ing.why}</span>
-          </div>
-        </div>
-      ))}
-      <p style={{ fontSize: "11px", fontWeight: 700, color: "var(--rose-dust)", marginBottom: "8px", marginTop: "12px" }}>Avoid this week</p>
-      {data.avoid.map((ing) => (
-        <div key={ing.name} style={{ display: "flex", gap: "10px", marginBottom: "8px", alignItems: "flex-start" }}>
-          <div style={{ width: "6px", height: "6px", borderRadius: "50%", backgroundColor: "var(--rose-dust)", flexShrink: 0, marginTop: "5px" }} />
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--plum)", }}>{ing.name}</span>
-            <span style={{ fontSize: "11px", color: "var(--mauve)", lineHeight: 1.5 }}>{ing.why}</span>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ── Cycle skin forecast ───────────────────────────────────────────────────────
-const PHASE_ABBR = { menstrual: "Men", follicular: "Fol", ovulatory: "Ovu", luteal: "Lut" };
-
 function CycleSkinForecast({ profile }) {
   if (!profile?.last_period_start_date) return null;
-  const cycleLen = profile.cycle_avg_length || 28;
+  const cycleLen = profile.cycle_avg_length;
   const lastPeriod = parseISO(profile.last_period_start_date);
   const today = new Date();
-  const todayDay = (differenceInDays(today, lastPeriod) % cycleLen) + 1;
+  const todayDay = (differenceInCalendarDays(today, lastPeriod) % cycleLen) + 1;
 
   const days = Array.from({ length: 28 }, (_, i) => {
     const dayOfCycle = ((todayDay + i - 1) % cycleLen) + 1;
     const date = addDays(today, i);
-    const phase = getPhaseFromDay(dayOfCycle, cycleLen);
+    const phase = phaseForDay(dayOfCycle, profile);
     return { date, dayOfCycle, phase, daysFromNow: i };
   });
 
@@ -423,1147 +167,450 @@ function CycleSkinForecast({ profile }) {
   const nextSegment = segments.find((s) => s.startDaysFromNow > 0);
 
   return (
-    <div style={card}>
-      <style>{`.skin-forecast-scroll::-webkit-scrollbar{display:none;}`}</style>
-      <p style={sLabel} className="mb-3">28-day skin forecast</p>
-      <div
-        className="skin-forecast-scroll"
-        style={{ overflowX: "auto", display: "flex", gap: "8px", paddingBottom: "8px", scrollbarWidth: "none" }}
-      >
-        {segments.map((seg, i) => (
-          <div
-            key={i}
-            style={{
-              flexShrink: 0,
-              width: `${Math.max(64, seg.days.length * 20)}px`,
-              borderRadius: "14px",
-              padding: "10px 10px 12px",
-              backgroundColor: PHASE_COLORS[seg.phase] + "26",
-              border: "1px solid " + PHASE_COLORS[seg.phase] + "40",
-            }}
-          >
-            <p style={{ fontSize: "8px", fontWeight: 700, color: PHASE_COLORS[seg.phase], textTransform: "uppercase" }}>
-              {PHASE_ABBR[seg.phase]}
-            </p>
-            <p style={{ fontSize: "11px", fontWeight: 600, color: "var(--plum)", marginTop: "4px" }}>
-              {seg.days.length}d
-            </p>
-            {seg.startDaysFromNow === 0 && (
-              <p style={{ fontSize: "10px", fontWeight: 700, color: PHASE_COLORS[seg.phase], marginTop: "2px" }}>Today</p>
-            )}
+    <Card>
+      <h2 className="text-lg">28-day skin forecast</h2>
+      <p className="text-sm mb-3" style={{ color: C.slate }}>Estimated cycle phases from your saved dates.</p>
+      <div className="space-y-2">
+        {segments.map(segment => (
+          <div key={segment.startDaysFromNow} className="flex flex-wrap gap-2 justify-between text-sm">
+            <span>{segment.startDaysFromNow === 0 ? "Today" : format(segment.start, "d MMM")}</span>
+            <span>{PHASE_LABELS[segment.phase]} · {segment.days.length}d</span>
           </div>
         ))}
       </div>
-      {nextSegment && (
-        <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: "12px", lineHeight: 1.6 }}>
-          Your skin enters its {PHASE_LABELS[nextSegment.phase].toLowerCase()} phase in {nextSegment.startDaysFromNow} day{nextSegment.startDaysFromNow !== 1 ? "s" : ""} \u2014 {SKIN_FORECAST_COPY[nextSegment.phase]}
-        </p>
-      )}
-    </div>
+      {nextSegment && <p className="mt-3 text-sm">
+        Next estimated phase · {PHASE_LABELS[nextSegment.phase]} in {nextSegment.startDaysFromNow} {nextSegment.startDaysFromNow === 1 ? "day" : "days"}
+      </p>}
+    </Card>
   );
 }
 
-// ── Routine phase alert ───────────────────────────────────────────────────────
-function RoutinePhaseAlert({ skinRoutines, checkins, profile }) {
-  if (!skinRoutines.length || checkins.length < 14 || !profile?.last_period_start_date) return null;
-
-  const cycleLen = profile.cycle_avg_length || 28;
-  const scored = checkins.filter((c) => c.skin_condition).map((c) => ({
-    phase: getCheckinPhase(c.date, profile.last_period_start_date, cycleLen),
-    score: skinConditionScore(c.skin_condition),
-  })).filter((c) => c.phase && c.score);
-
-  if (!scored.length) return null;
-
-  const phaseAvgs = {};
-  PHASES.forEach((p) => {
-    const vals = scored.filter((c) => c.phase === p).map((c) => c.score);
-    if (vals.length) phaseAvgs[p] = vals.reduce((a, b) => a + b, 0) / vals.length;
-  });
-
-  const worstPhase = Object.keys(phaseAvgs).length
-    ? Object.entries(phaseAvgs).sort((a, b) => a[1] - b[1])[0][0]
-    : null;
-
-  if (!worstPhase) return null;
-
-  const missingSpf = !skinRoutines.some((r) => !r.ended_date && r.product_type === "SPF");
-  const missingTreatment = !skinRoutines.some((r) => !r.ended_date && r.product_type === "treatment");
-
-  const alerts = [];
-  if (worstPhase === "luteal" && missingTreatment) {
-    alerts.push("Your skin is worst in the luteal phase but you have no treatment (salicylic acid, niacinamide, or spot treatment) logged in your routine. This phase is when targeted actives matter most.");
-  }
-  if (worstPhase === "ovulatory" && missingSpf) {
-    alerts.push("Your skin struggles most around ovulation \u2014 a testosterone-driven surge that is worsened by UV exposure. Logging SPF in your morning routine helps you track whether sun protection is making a difference.");
-  }
-  if (worstPhase === "menstrual" && missingTreatment) {
-    alerts.push("Your skin is most reactive during menstruation. Adding a gentle barrier repair product (ceramides or centella) to your routine could help \u2014 log it to start tracking the impact.");
-  }
-
-  if (!alerts.length) return null;
-
-  return (
-    <div style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border)", borderRadius: "20px", padding: "16px", marginBottom: "16px" }}>
-      <p style={{ ...sLabel, color: "var(--rose-dust)" }}>Routine gap detected</p>
-      {alerts.map((alert, i) => (
-        <p key={i} style={{ fontSize: "13px", color: "var(--plum)", lineHeight: 1.65, marginTop: "8px" }}>
-          {alert}
-        </p>
-      ))}
-    </div>
-  );
+function phaseForDay(day, profile) {
+  const length = profile.cycle_avg_length;
+  if (day <= profile.period_length) return "menstrual";
+  if (day <= Math.round(length * 0.4)) return "follicular";
+  if (day <= Math.round(length * 0.55)) return "ovulatory";
+  return "luteal";
 }
 
-// ── Pattern insight card ──────────────────────────────────────────────────────
-function PatternInsightCard({ checkins, profile }) {
-  if (!profile?.last_period_start_date) return null;
-  const scored = checkins.filter((c) => c.skin_condition).map((c) => ({
-    phase: getCheckinPhase(c.date, profile.last_period_start_date, profile.cycle_avg_length || 28),
-    score: skinConditionScore(c.skin_condition),
-  })).filter((c) => c.phase && c.score);
-
-  if (scored.length < 14) return null;
-
-  const phaseScores = {};
-  PHASES.forEach((p) => {
-    const vals = scored.filter((c) => c.phase === p).map((c) => c.score);
-    phaseScores[p] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-  });
-
-  const best = PHASES.filter((p) => phaseScores[p]).sort((a, b) => phaseScores[b] - phaseScores[a])[0];
-  const worst = PHASES.filter((p) => phaseScores[p]).sort((a, b) => phaseScores[a] - phaseScores[b])[0];
-
-  // Chin/jaw dominance
-  const breakoutCounts = {};
-  checkins.forEach((c) => {
-    if (Array.isArray(c.breakout_location)) {
-      c.breakout_location.forEach((loc) => {
-        breakoutCounts[loc] = (breakoutCounts[loc] || 0) + 1;
-      });
-    }
-  });
-  const totalBreakouts = Object.values(breakoutCounts).reduce((a, b) => a + b, 0);
-  const chinJawCount = (breakoutCounts["Chin"] || 0) + (breakoutCounts["Jawline"] || 0);
-  const isHormonal = totalBreakouts > 0 && chinJawCount / totalBreakouts > 0.6;
-
-  return (
-    <div style={{ ...card, borderColor: "var(--rose-dust-light)", backgroundColor: "var(--rose-dust-subtle)" }}>
-      <p style={{ ...sLabel, color: "var(--rose-dust)", marginBottom: "8px" }}>Pattern insight</p>
-      <p style={{ fontSize: "13px", color: "var(--plum)", lineHeight: 1.65 }}>
-        {best && worst
-          ? `Your skin tends to be clearest in your ${PHASE_LABELS[best].toLowerCase()} phase and most reactive in your ${PHASE_LABELS[worst].toLowerCase()} phase.`
-          : "Keep logging to reveal your personal skin pattern."}
-        {isHormonal && " Chin and jaw breakouts dominate your logs — a pattern consistent with androgen-driven hormonal acne."}
-      </p>
-    </div>
-  );
+function phaseForDate(date, profile) {
+  if (!validDay(profile?.last_period_start_date) || !Number.isInteger(profile.cycle_avg_length) ||
+      !Number.isInteger(profile.period_length) || profile.period_length < 1 ||
+      profile.period_length >= profile.cycle_avg_length) return null;
+  const days = differenceInCalendarDays(parseISO(date), parseISO(profile.last_period_start_date));
+  if (days < 0) return null;
+  return phaseForDay((days % profile.cycle_avg_length) + 1, profile);
 }
 
-// ── Main page ─────────────────────────────────────────────────────────────────
-export default function SkinHair() {
-  const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [checkins, setCheckins] = useState([]);
-  const [timeRange, setTimeRange] = useState(30);
-  const [activeTab, setActiveTab] = useState("skin");
-  const [tryOnOpen, setTryOnOpen] = useState(false);
-  const [tryOnPhoto, setTryOnPhoto] = useState(null);
-  const [tryOnResult, setTryOnResult] = useState(null);
-  const [tryOnLoading, setTryOnLoading] = useState(false);
-  const [tryOnError, setTryOnError] = useState(null);
-  const [tryOnChangeType, setTryOnChangeType] = useState("colour");
-  const [tryOnChangeValue, setTryOnChangeValue] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [isPremium, setIsPremium] = useState(true);
-  const [dailyTip, setDailyTip] = useState(null);
-  const [trendItems, setTrendItems] = useState([]);
-  const [skinRoutines, setSkinRoutines] = useState([]);
-  const [hairRoutines, setHairRoutines] = useState([]);
-  const [showAddSkinProduct, setShowAddSkinProduct] = useState(false);
-  const [showAddWashDay, setShowAddWashDay] = useState(false);
-  const [newProduct, setNewProduct] = useState({ product_name: "", product_type: "cleanser", routine_slot: "morning", notes: "" });
-  const [newWashDay, setNewWashDay] = useState({ wash_date: new Date().toISOString().split("T")[0], shampoo: "", conditioner: "", treatment: "", heat_used: false, scalp_condition: "Normal", shedding_noted: false, notes: "" });
-  const [savingProduct, setSavingProduct] = useState(false);
-  const [savingWash, setSavingWash] = useState(false);
-
-  useEffect(() => {
-    (async () => {
-      try {
-      const u = await base44.auth.me();
-      setUser(u);
-      const [profiles, allCheckins, skinR, hairR, tipCards, trends] = await Promise.all([
-        base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.DailyCheckins.filter({ user_id: u.id }, "-date", 200).catch(() => []),
-        base44.entities.SkinRoutine.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.HairRoutine.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.InsightCards.filter({ type: "SKIN_TIP" }).catch(() => []),
-        base44.entities.LifestyleItems.filter({ content_type: "TREND" }, "-pub_date", 30).catch(() => []),
-      ]);
-      const sortedTips = tipCards.sort((a, b) => (b.created_date || '').localeCompare(a.created_date || ''));
-      setDailyTip(sortedTips[0] || null);
-      setTrendItems(trends.filter(t => ["Skincare", "Fashion", "Haircare"].includes(t.category)).slice(0, 10));
-      setProfile(profiles[0] || null);
-      const cutoff = subDays(new Date(), 90).toISOString().split("T")[0];
-      setCheckins(
-        allCheckins
-          .filter((c) => c.date >= cutoff)
-          .sort((a, b) => a.date.localeCompare(b.date))
-      );
-      // premium always enabled
-      setSkinRoutines(skinR.sort((a, b) => (b.started_date || "").localeCompare(a.started_date || "")));
-      setHairRoutines(hairR.sort((a, b) => (b.wash_date || "").localeCompare(a.wash_date || "")));
-      } catch (err) {
-        console.error("SkinHair page init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  const currentPhase = profile?.last_period_start_date
-    ? getCurrentPhase(profile.last_period_start_date, profile.cycle_avg_length || 28)
-    : null;
-
-  const cutoffDate = subDays(new Date(), timeRange).toISOString().split("T")[0];
-  const filtered = checkins.filter((c) => c.date >= cutoffDate);
-
-  const hasSkinData = filtered.some((c) => c.skin_condition || c.skin);
-  const hasHairData = filtered.some((c) => c.hair_shedding);
-  const hasAnyData = hasSkinData || hasHairData;
-
-  // ── Skin phase averages ──
-  const skinPhaseData = {};
-  if (profile?.last_period_start_date) {
-    const byPhase = {};
-    PHASES.forEach((p) => { byPhase[p] = []; });
-    filtered.forEach((c) => {
-      const score = skinConditionScore(c.skin_condition);
-      const phase = getCheckinPhase(c.date, profile.last_period_start_date, profile.cycle_avg_length || 28);
-      if (score && phase) byPhase[phase].push(score);
-    });
-    PHASES.forEach((p) => {
-      const vals = byPhase[p];
-      skinPhaseData[p] = vals.length ? parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2)) : 0;
-    });
+function phaseScores(rows, profile, field) {
+  const groups = Object.fromEntries(PHASES.map(phase => [phase, []]));
+  for (const row of rows) {
+    const phase = phaseForDate(row.date, profile);
+    const score = field === "skin" ? skinConditionScore(row.skin_condition) : hairSheddingScore(row.hair_shedding);
+    if (phase && score != null) groups[phase].push(score);
   }
-
-  // ── Hair phase averages ──
-  const hairPhaseData = {};
-  if (profile?.last_period_start_date) {
-    const byPhase = {};
-    PHASES.forEach((p) => { byPhase[p] = []; });
-    filtered.forEach((c) => {
-      const score = hairSheddingScore(c.hair_shedding);
-      const phase = getCheckinPhase(c.date, profile.last_period_start_date, profile.cycle_avg_length || 28);
-      if (score && phase) byPhase[phase].push(score);
-    });
-    PHASES.forEach((p) => {
-      const vals = byPhase[p];
-      hairPhaseData[p] = vals.length ? parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2)) : 0;
-    });
-  }
-
-  // ── Skin line data ──
-  const skinLineData = filtered
-    .filter((c) => c.skin != null)
-    .map((c) => ({ label: format(parseISO(c.date), "d MMM"), value: c.skin, date: c.date }));
-
-  // ── Hair line data ──
-  const hairLineData = filtered
-    .filter((c) => c.hair_shedding)
-    .map((c) => ({ label: format(parseISO(c.date), "d MMM"), value: hairSheddingScore(c.hair_shedding), date: c.date }));
-
-  // ── Breakout location map ──
-  const breakoutCounts = {};
-  filtered.forEach((c) => {
-    if (Array.isArray(c.breakout_location)) {
-      c.breakout_location.forEach((loc) => {
-        breakoutCounts[loc] = (breakoutCounts[loc] || 0) + 1;
-      });
-    }
+  return PHASES.map(phase => {
+    const values = groups[phase];
+    return { phase, count: values.length, score: values.length
+      ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1)) : null };
   });
-  const maxBreakout = Math.max(...Object.values(breakoutCounts), 1);
-  const breakoutEntries = Object.entries(breakoutCounts).sort((a, b) => b[1] - a[1]);
-  const totalBreakouts = Object.values(breakoutCounts).reduce((a, b) => a + b, 0);
-  const chinJawCount = (breakoutCounts["Chin"] || 0) + (breakoutCounts["Jawline"] || 0);
-  const showHormonalCallout = totalBreakouts > 0 && chinJawCount / totalBreakouts > 0.6;
+}
 
-  // ── Scalp condition breakdown ──
-  const scalpCounts = { Normal: 0, Oily: 0, "Dry/flaky": 0 };
-  filtered.forEach((c) => {
-    if (c.scalp_condition && scalpCounts[c.scalp_condition] !== undefined) {
-      scalpCounts[c.scalp_condition]++;
-    }
-  });
-  const totalScalp = Object.values(scalpCounts).reduce((a, b) => a + b, 0);
-
-  // ── Summary stats ──
-  const daysLogged = filtered.filter((c) => c.skin_condition || c.hair_shedding).length;
-  const skinConditionMode = (() => {
-    const freq = {};
-    filtered.forEach((c) => { if (c.skin_condition) freq[c.skin_condition] = (freq[c.skin_condition] || 0) + 1; });
-    const entries = Object.entries(freq);
-    if (!entries.length) return "—";
-    return entries.sort((a, b) => b[1] - a[1])[0][0];
-  })();
-  const worstHairPhase = PHASES.filter((p) => hairPhaseData[p] > 0).sort((a, b) => hairPhaseData[b] - hairPhaseData[a])[0];
-  const bestSkinPhase = PHASES.filter((p) => skinPhaseData[p] > 0).sort((a, b) => skinPhaseData[b] - skinPhaseData[a])[0];
-
-  // ── Recent skin log ──
-  const recentSkinLog = [...filtered].filter((c) => c.skin_condition).reverse().slice(0, 14);
-  const recentHairLog = [...filtered].filter((c) => c.hair_shedding).reverse().slice(0, 14);
-
-  if (loading) return <PageLoader />;
-
+function PhaseGuide({ phase, skin }) {
+  if (!phase) return null;
+  const guide = skin ? SKIN_INGREDIENTS[phase] : HAIR_INGREDIENTS[phase];
   return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-
-      {/* Header */}
-      <div
-        className="sticky top-0 z-40 px-4 pt-10 pb-4"
-        style={{
-          backgroundColor: "rgba(250,248,245,0.97)",
-          borderBottom: "1px solid var(--border)",
-          backdropFilter: "blur(20px)",
-        }}
-      >
-        <p style={sLabel} className="mb-1">Skin & Hair</p>
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="fw-display">
-            Your Glow Tracker
-          </h1>
-          {currentPhase && (
-            <span
-              className="text-xs font-semibold px-3 py-1 rounded-full flex-shrink-0"
-              style={{
-                backgroundColor: `${PHASE_COLORS[currentPhase]}20`,
-                color: PHASE_COLORS[currentPhase],
-                border: `1px solid ${PHASE_COLORS[currentPhase]}50`,
-                }}
-            >
-              {PHASE_LABELS[currentPhase]}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="max-w-2xl mx-auto px-4 pt-6 space-y-5">
-
-        {/* Daily tip card */}
-        {(() => {
-          const parsed = dailyTip?.content ? (() => { try { return JSON.parse(dailyTip.content); } catch { return null; } })() : null;
-          const fallbackTip = currentPhase ? PHASE_BRIEF_SKIN[currentPhase]?.tip : null;
-          return (
-            <div style={{ background: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)", borderRadius: 20, padding: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-                <span style={{ fontSize: 10, fontWeight: 600, color: "var(--rose-dust)", textTransform: "uppercase", letterSpacing: "0.1em", }}>Today's advice</span>
-                {currentPhase && <span style={{ fontSize: 10, fontWeight: 600, color: "var(--rose-dust)", background: "rgba(196,132,154,0.15)", borderRadius: 9999, padding: "2px 9px", }}>{PHASE_LABELS[currentPhase]}</span>}
-              </div>
-              {parsed ? (
-                <>
-                  <p style={{ fontSize: 14, color: "var(--plum)", lineHeight: 1.6, margin: 0 }}>{parsed.skin_tip}</p>
-                  <div style={{ borderTop: "1px solid var(--border-subtle)", margin: "10px 0" }} />
-                  <p style={{ fontSize: 10, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 4 }}>Hair</p>
-                  <p style={{ fontSize: 14, color: "var(--plum)", lineHeight: 1.6, margin: 0 }}>{parsed.hair_tip}</p>
-                </>
-              ) : fallbackTip ? (
-                <p style={{ fontSize: 14, color: "var(--plum)", lineHeight: 1.6, margin: 0 }}>{fallbackTip}</p>
-              ) : (
-                <p style={{ fontSize: 13, color: "var(--mauve)", margin: 0 }}>Log your check-in daily to unlock personalised skin and hair tips.</p>
-              )}
-            </div>
-          );
-        })()}
-
-        {/* Hairstyle try-on entry card */}
-        <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 20, padding: 20, marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div>
-            <p style={{ fontSize: 15, fontWeight: 600, color: "var(--plum)", margin: 0 }}>Hairstyle try-on</p>
-            <p style={{ fontSize: 12, color: "var(--mauve)", marginTop: 3 }}>See yourself in a different colour, style or length.</p>
-          </div>
-          <button
-            onClick={() => setTryOnOpen(true)}
-            style={{ backgroundColor: "var(--plum)", color: "white", borderRadius: 9999, padding: "8px 18px", fontSize: 13, fontWeight: 600, border: "none", cursor: "pointer", flexShrink: 0 }}
-          >
-            Try it
-          </button>
-        </div>
-
-        {/* Try-on sheet */}
-        {tryOnOpen && (
-          <div style={{ position: "fixed", inset: 0, zIndex: 51 }}>
-            <style>{`@keyframes sheet-up-tryon { from { transform: translateY(100%); } to { transform: translateY(0); } }`}</style>
-            <div
-              onClick={() => { setTryOnOpen(false); setTryOnPhoto(null); setTryOnResult(null); setTryOnError(null); }}
-              style={{ position: "absolute", inset: 0, backgroundColor: "rgba(42,32,53,0.4)", backdropFilter: "blur(4px)" }}
-            />
-            <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", maxHeight: "88vh", overflowY: "auto", animation: "sheet-up-tryon 0.3s ease" }}>
-              <div style={{ display: "flex", justifyContent: "center", paddingTop: 16, marginBottom: 16 }}>
-                <div style={{ width: 32, height: 4, borderRadius: 9999, backgroundColor: "var(--border)" }} />
-              </div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingLeft: 20, paddingRight: 20, marginBottom: 20 }}>
-                <h2 style={{ fontSize: 18, fontWeight: 600, color: "var(--plum)", margin: 0 }}>Try a new look</h2>
-                <button
-                  onClick={() => { setTryOnOpen(false); setTryOnPhoto(null); setTryOnResult(null); setTryOnError(null); }}
-                  style={{ width: 28, height: 28, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", border: "none", cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}
-                >x</button>
-              </div>
-              <div style={{ padding: "0 20px 32px" }}>
-                {/* Photo upload */}
-                <p style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", marginBottom: 8 }}>Your photo</p>
-                <label style={{ display: "block", border: "2px dashed var(--border)", borderRadius: 16, padding: 28, textAlign: "center", background: "var(--ivory)", cursor: "pointer", marginBottom: 20 }}>
-                  {tryOnPhoto
-                    ? <img src={tryOnPhoto} alt="Your photo" style={{ width: "100%", maxHeight: 200, objectFit: "cover", borderRadius: 12, display: "block" }} />
-                    : <p style={{ fontSize: 14, color: "var(--mauve)", }}>Tap to add a photo</p>
-                  }
-                  <input
-                    type="file" accept="image/*" capture="user" style={{ display: "none" }}
-                    onChange={e => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = ev => setTryOnPhoto(ev.target.result);
-                      reader.readAsDataURL(file);
-                    }}
-                  />
-                </label>
-
-                {/* What to change */}
-                <p style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", marginBottom: 8 }}>What to change</p>
-                <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
-                  {["colour", "style", "length"].map(t => (
-                    <button key={t} onClick={() => setTryOnChangeType(t)}
-                      style={{ flex: 1, borderRadius: 9999, padding: "7px 14px", fontSize: 13, fontWeight: 500, border: "none", cursor: "pointer", textTransform: "capitalize",
-                        backgroundColor: tryOnChangeType === t ? "var(--plum)" : "var(--ivory-dark)",
-                        color: tryOnChangeType === t ? "white" : "var(--plum)"
-                      }}>{t}</button>
-                  ))}
-                </div>
-
-                {/* Description */}
-                <p style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", marginBottom: 8 }}>Describe the change</p>
-                <input
-                  value={tryOnChangeValue}
-                  onChange={e => setTryOnChangeValue(e.target.value)}
-                  placeholder={tryOnChangeType === "colour" ? "e.g. dark auburn, platinum blonde, jet black" : tryOnChangeType === "style" ? "e.g. soft beach waves, sleek straight, tight curls" : "e.g. short bob, shoulder length, waist length"}
-                  style={{ border: "1px solid var(--border)", borderRadius: 12, padding: "10px 12px", fontSize: 14, color: "var(--plum)", background: "var(--ivory)", width: "100%", boxSizing: "border-box", marginBottom: 16, outline: "none" }}
-                />
-
-                {/* Generate button */}
-                <button
-                  disabled={tryOnLoading || !tryOnPhoto || !tryOnChangeValue.trim()}
-                  onClick={async () => {
-                    setTryOnLoading(true);
-                    setTryOnError(null);
-                    setTryOnResult(null);
-                    try {
-                      const promptStr = `Portrait photo of this exact person with ${tryOnChangeValue} hair ${tryOnChangeType === 'colour' ? 'colour' : tryOnChangeType === 'style' ? 'style' : 'length'}. Photorealistic. Same face, same skin tone, same expression. High quality fashion photography lighting. Natural looking result.`;
-                      const result = await base44.integrations.Core.GenerateImage({ prompt: promptStr, existing_image_urls: [tryOnPhoto] });
-                      setTryOnResult(result.url);
-                    } catch {
-                      setTryOnError("Generation failed. Please try again.");
-                    } finally {
-                      setTryOnLoading(false);
-                    }
-                  }}
-                  style={{ width: "100%", height: 52, borderRadius: 9999, background: "var(--rose-dust)", color: "white", fontSize: 15, fontWeight: 600, border: "none", cursor: "pointer", opacity: (tryOnLoading || !tryOnPhoto || !tryOnChangeValue.trim()) ? 0.5 : 1 }}
-                >
-                  {tryOnLoading ? "Generating..." : "Generate"}
-                </button>
-
-                {tryOnError && (
-                  <p style={{ fontSize: 13, color: "var(--rose-dust)", textAlign: "center", marginTop: 8 }}>{tryOnError}</p>
-                )}
-
-                {/* Result */}
-                {tryOnResult && (
-                  <div>
-                    <img src={tryOnResult} alt="Your new look" style={{ width: "100%", borderRadius: 16, marginTop: 16, maxHeight: 360, objectFit: "cover", display: "block" }} />
-                    <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                      <button onClick={() => window.open(tryOnResult, "_blank")} style={{ flex: 1, borderRadius: 9999, padding: "10px", fontSize: 13, fontWeight: 600, backgroundColor: "var(--plum)", color: "white", border: "none", cursor: "pointer", }}>Save image</button>
-                      <button onClick={() => { setTryOnResult(null); setTryOnChangeValue(""); }} style={{ flex: 1, borderRadius: 9999, padding: "10px", fontSize: 13, fontWeight: 600, backgroundColor: "var(--ivory-dark)", color: "var(--plum)", border: "1px solid var(--border)", cursor: "pointer", }}>Try again</button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Trending row */}
-        {trendItems.length > 0 && (
-          <div>
-            <p style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", marginBottom: 10 }}>Trending</p>
-            <style>{`.sh-trend-scroll::-webkit-scrollbar{display:none}`}</style>
-            <div className="sh-trend-scroll" style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 8, msOverflowStyle: "none", scrollbarWidth: "none" }}>
-              {trendItems.map(item => (
-                <div
-                  key={item.id}
-                  onClick={() => item.content_url && window.open(item.content_url, '_blank')}
-                  style={{ flexShrink: 0, width: 200, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, overflow: "hidden", cursor: "pointer" }}
-                >
-                  <div style={{ height: 100, background: "var(--ivory-dark)", overflow: "hidden" }}>
-                    {item.image_url && <img src={item.image_url} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} onError={e => { e.target.style.display = "none"; }} />}
-                  </div>
-                  <div style={{ padding: "10px 12px" }}>
-                    <p style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", lineHeight: 1.4, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", margin: "0 0 4px" }}>{item.title}</p>
-                    <p style={{ fontSize: 10, color: "var(--mauve)", margin: 0 }}>{item.source_name}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Summary stats */}
-        <div className="grid grid-cols-2 gap-3">
-          {[
-            { label: "Days logged", value: daysLogged || "—" },
-            { label: `Most common (${timeRange}d)`, value: skinConditionMode },
-            { label: "Most hair shedding", value: worstHairPhase ? PHASE_LABELS[worstHairPhase] : "—" },
-            { label: "Best skin phase", value: bestSkinPhase ? PHASE_LABELS[bestSkinPhase] : "—" },
-          ].map((stat) => (
-            <div key={stat.label} style={{ ...card, padding: "14px" }}>
-              <p style={sLabel} className="mb-1">{stat.label}</p>
-              <p
-                style={{
-                  fontSize: "15px",
-                  fontWeight: 700,
-                  color: "var(--plum)",
-                }}
-              >
-                {stat.value}
-              </p>
-            </div>
-          ))}
-        </div>
-
-        {/* Tab + time range controls */}
-        <div className="flex flex-col gap-2">
-          <div className="flex gap-1 p-1 rounded-[14px]" style={{ backgroundColor: "var(--ivory-dark)" }}>
-            {["skin", "hair"].map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className="flex-1 py-2.5 rounded-[10px] text-sm font-semibold capitalize transition-all"
-                style={{
-                  backgroundColor: activeTab === tab ? "var(--plum)" : "transparent",
-                  color: activeTab === tab ? "white" : "var(--mauve)",
-                  }}
-              >
-                {tab}
-              </button>
+    <Card>
+      <h2 className="text-lg">{PHASE_LABELS[phase]} phase</h2>
+      <details>
+        <summary className="cursor-pointer font-semibold">Ingredient guide</summary>
+        <p className="text-sm mb-3" style={{ color: C.slate }}>General reference for this phase. Your own routine may differ.</p>
+        {["use", "avoid"].map(key => (
+          <div key={key} className="space-y-2 mb-3">
+            <h3 className="font-semibold">{key === "use" ? "Products in the guide" : "Products to be cautious with"}</h3>
+            {guide[key].map(item => (
+              <p key={item.name} className="text-sm"><strong>{item.name}</strong> · {item.why}</p>
             ))}
           </div>
-          <div className="flex gap-1 p-1 rounded-[14px] self-end" style={{ backgroundColor: "var(--ivory-dark)" }}>
-            {[30, 60, 90].map((r) => (
-              <button
-                key={r}
-                onClick={() => setTimeRange(r)}
-                className="px-4 py-1.5 rounded-[10px] text-xs font-semibold transition-all"
-                style={{
-                  backgroundColor: timeRange === r ? "var(--plum)" : "transparent",
-                  color: timeRange === r ? "white" : "var(--mauve)",
-                  }}
-              >
-                {r}d
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* ── Empty state ── */}
-        {!hasAnyData && (
-          <div style={{ ...card, padding: "3rem 1.5rem", textAlign: "center" }}>
-            <div
-              className="w-10 h-10 rounded-2xl mx-auto mb-4 flex items-center justify-center"
-              style={{ backgroundColor: "var(--rose-dust-subtle)" }}
-            >
-              <div className="w-4 h-4 rounded-full" style={{ backgroundColor: "var(--rose-dust)" }} />
-            </div>
-            <h3
-              style={{
-                fontSize: "18px",
-                color: "var(--plum)",
-                fontWeight: 700,
-                marginBottom: "8px",
-              }}
-            >
-              No skin & hair data yet
-            </h3>
-            <p style={{ fontSize: "13px", color: "var(--mauve)", lineHeight: 1.6 }}>
-              Log your skin condition and hair shedding in the daily check-in to see your trends here.
-            </p>
-            <a
-              href={createPageUrl("Today")}
-              className="inline-block mt-5 text-sm font-semibold"
-              style={{
-                backgroundColor: "var(--plum)",
-                color: "white",
-                borderRadius: "12px",
-                padding: "12px 24px",
-                }}
-            >
-              Go to check-in
-            </a>
-          </div>
-        )}
-
-        {/* ── SKIN TAB ── */}
-        {hasAnyData && activeTab === "skin" && (
-          <div className="space-y-4">
-
-            {/* Phase brief */}
-            <PhaseBriefCard phase={currentPhase} briefs={PHASE_BRIEF_SKIN} />
-
-            {/* Ingredient guide */}
-            <IngredientGuide phase={currentPhase} mode="skin" />
-
-            {/* Connectivity — reflect / compare notes on phase skin + hair */}
-            <ContentActionBar
-              reflect={{ seed: "What my skin and hair seem to need this phase — ", type: "reflection" }}
-              discuss={{ room: "style", seed: "Phase skincare — what's actually working for you?" }}
-              jess="skincare for my cycle phase"
-            />
-
-            {/* Phase correlation */}
-            <div style={card}>
-              <p style={sLabel} className="mb-3">Skin clarity by phase</p>
-              {Object.values(skinPhaseData).some((v) => v > 0) ? (
-                <PhaseBarChart data={skinPhaseData} />
-              ) : (
-                <p style={{ fontSize: "13px", color: "var(--mauve)", }}>
-                  Not enough data yet for this period.
-                </p>
-              )}
-              <p style={{ fontSize: "11px", color: "var(--mauve)", marginTop: "8px" }}>
-                Higher score = clearer skin in that phase
-              </p>
-            </div>
-
-            {/* Skin score over time */}
-            {skinLineData.length >= 3 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Skin score over time</p>
-                <ScoreLineChart data={skinLineData} color="#C4849A" dataKey="value" yDomain={[0, 5]} />
-              </div>
-            )}
-
-            {/* Pattern insight */}
-            <PatternInsightCard checkins={filtered} profile={profile} />
-
-            {/* Breakout location map */}
-            {breakoutEntries.length > 0 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Breakout locations</p>
-                <div className="space-y-2.5">
-                  {breakoutEntries.map(([loc, count]) => (
-                    <div key={loc}>
-                      <div className="flex items-center justify-between mb-1">
-                        <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--plum)", }}>
-                          {loc}
-                        </span>
-                        <span style={{ fontSize: "11px", color: "var(--mauve)", }}>
-                          {count}x
-                        </span>
-                      </div>
-                      <div style={{ height: "6px", backgroundColor: "var(--ivory-dark)", borderRadius: "3px", overflow: "hidden" }}>
-                        <div
-                          style={{
-                            height: "100%",
-                            width: `${(count / maxBreakout) * 100}%`,
-                            backgroundColor: "var(--rose-dust)",
-                            borderRadius: "3px",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {showHormonalCallout && (
-                  <div
-                    className="mt-3 rounded-xl p-3"
-                    style={{ backgroundColor: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)" }}
-                  >
-                    <p style={{ fontSize: "12px", color: "var(--plum)", lineHeight: 1.6 }}>
-                      Chin and jaw account for over 60% of your logged breakouts — a pattern strongly associated with androgen-driven hormonal acne.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Skincare Routine Log */}
-            <SkincareRoutineSection
-              isPremium={isPremium}
-              routines={skinRoutines}
-              showAdd={showAddSkinProduct}
-              setShowAdd={setShowAddSkinProduct}
-              newProduct={newProduct}
-              setNewProduct={setNewProduct}
-              saving={savingProduct}
-              onSave={async () => {
-                if (!newProduct.product_name.trim()) return;
-                setSavingProduct(true);
-                const created = await base44.entities.SkinRoutine.create({
-                  user_id: user.id,
-                  ...newProduct,
-                  started_date: new Date().toISOString().split("T")[0],
-                });
-                setSkinRoutines((prev) => [created, ...prev]);
-                setNewProduct({ product_name: "", product_type: "cleanser", routine_slot: "morning", notes: "" });
-                setShowAddSkinProduct(false);
-                setSavingProduct(false);
-              }}
-              onRemove={async (id) => {
-                await base44.entities.SkinRoutine.delete(id);
-                setSkinRoutines((prev) => prev.filter((r) => r.id !== id));
-              }}
-            />
-
-            {/* Routine phase alert */}
-            <RoutinePhaseAlert skinRoutines={skinRoutines} checkins={filtered} profile={profile} />
-
-            {/* Recent skin log */}
-            {recentSkinLog.length > 0 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Recent skin log</p>
-                <div className="space-y-2">
-                  {recentSkinLog.map((c) => {
-                    const pill = conditionPillStyle(c.skin_condition);
-                    return (
-                      <div
-                        key={c.id || c.date}
-                        className="flex items-center justify-between gap-3 rounded-[14px] px-4 py-3"
-                        style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border-subtle)" }}
-                      >
-                        <span style={{ fontSize: "12px", color: "var(--mauve)", flexShrink: 0 }}>
-                          {format(parseISO(c.date), "d MMM")}
-                        </span>
-                        <div className="flex items-center gap-2 flex-wrap flex-1 justify-end">
-                          <span
-                            className="text-xs font-medium px-2.5 py-1 rounded-full"
-                            style={{ backgroundColor: pill.bg, color: pill.color, }}
-                          >
-                            {c.skin_condition}
-                          </span>
-                          {c.skin && (
-                            <span
-                              className="text-xs font-semibold px-2 py-1 rounded-full"
-                              style={{ backgroundColor: "var(--ivory-dark)", color: "var(--plum)", border: "1px solid var(--border)" }}
-                            >
-                              {c.skin}/5
-                            </span>
-                          )}
-                          {Array.isArray(c.breakout_location) && c.breakout_location.map((loc) => (
-                            <span
-                              key={loc}
-                              className="text-xs px-2 py-0.5 rounded-full"
-                              style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)", }}
-                            >
-                              {loc}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            {/* Cycle skin forecast */}
-            <CycleSkinForecast profile={profile} />
-
-          </div>
-        )}
-
-        {/* ── HAIR TAB ── */}
-        {hasAnyData && activeTab === "hair" && (
-          <div className="space-y-4">
-
-            {/* Phase brief */}
-            <PhaseBriefCard phase={currentPhase} briefs={PHASE_BRIEF_HAIR} />
-
-            {/* Ingredient guide */}
-            <IngredientGuide phase={currentPhase} mode="hair" />
-
-            {/* Hair phase correlation */}
-            <div style={card}>
-              <p style={sLabel} className="mb-3">Hair shedding by phase</p>
-              {Object.values(hairPhaseData).some((v) => v > 0) ? (
-                <PhaseBarChart data={hairPhaseData} />
-              ) : (
-                <p style={{ fontSize: "13px", color: "var(--mauve)", }}>
-                  Not enough data yet for this period.
-                </p>
-              )}
-              <p style={{ fontSize: "11px", color: "var(--mauve)", marginTop: "8px" }}>
-                Higher bar = more shedding in that phase
-              </p>
-            </div>
-
-            {/* Hair shedding over time */}
-            {hairLineData.length >= 3 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Shedding over time</p>
-                <ScoreLineChart data={hairLineData} color="#7A9E8E" dataKey="value" yDomain={[0, 3]} />
-              </div>
-            )}
-
-            {/* Scalp condition breakdown */}
-            {totalScalp > 0 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Scalp condition</p>
-                <div className="space-y-2.5">
-                  {Object.entries(scalpCounts).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([cond, count]) => (
-                    <div key={cond}>
-                      <div className="flex items-center justify-between mb-1">
-                        <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--plum)", }}>
-                          {cond}
-                        </span>
-                        <span style={{ fontSize: "11px", color: "var(--mauve)", }}>
-                          {count}x · {Math.round((count / totalScalp) * 100)}%
-                        </span>
-                      </div>
-                      <div style={{ height: "6px", backgroundColor: "var(--ivory-dark)", borderRadius: "3px", overflow: "hidden" }}>
-                        <div
-                          style={{
-                            height: "100%",
-                            width: `${(count / totalScalp) * 100}%`,
-                            backgroundColor: "var(--sage)",
-                            borderRadius: "3px",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {scalpCounts["Oily"] > 0 && (
-                  <div
-                    className="mt-3 rounded-xl p-3"
-                    style={{ backgroundColor: "var(--mauve-subtle)", border: "1px solid var(--mauve-light)" }}
-                  >
-                    <p style={{ fontSize: "12px", color: "var(--plum)", lineHeight: 1.6 }}>
-                      Oily scalp days are expected around ovulation due to a testosterone surge — this is a normal hormonal pattern, not a product issue.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Hair Shedding Trend Alert */}
-            <SheddingTrendAlert checkins={checkins} isPremium={isPremium} currentPhase={currentPhase} />
-
-            {/* Hair Routine Log */}
-            <HairRoutineSection
-              isPremium={isPremium}
-              routines={hairRoutines}
-              showAdd={showAddWashDay}
-              setShowAdd={setShowAddWashDay}
-              newWashDay={newWashDay}
-              setNewWashDay={setNewWashDay}
-              saving={savingWash}
-              onSave={async () => {
-                setSavingWash(true);
-                const created = await base44.entities.HairRoutine.create({
-                  user_id: user.id,
-                  ...newWashDay,
-                });
-                setHairRoutines((prev) => [created, ...prev]);
-                setNewWashDay({ wash_date: new Date().toISOString().split("T")[0], shampoo: "", conditioner: "", treatment: "", heat_used: false, scalp_condition: "Normal", shedding_noted: false, notes: "" });
-                setShowAddWashDay(false);
-                setSavingWash(false);
-              }}
-              onRemove={async (id) => {
-                await base44.entities.HairRoutine.delete(id);
-                setHairRoutines((prev) => prev.filter((r) => r.id !== id));
-              }}
-            />
-
-            {/* Recent hair log */}
-            {recentHairLog.length > 0 && (
-              <div style={card}>
-                <p style={sLabel} className="mb-3">Recent hair log</p>
-                <div className="space-y-2">
-                  {recentHairLog.map((c) => {
-                    const pill = sheddingPillStyle(c.hair_shedding);
-                    const scalpPill =
-                      c.scalp_condition === "Oily"
-                        ? { bg: "var(--mauve-subtle)", color: "var(--mauve)" }
-                        : c.scalp_condition === "Dry/flaky"
-                        ? { bg: "var(--rose-dust-subtle)", color: "var(--rose-dust)" }
-                        : { bg: "var(--sage-subtle)", color: "var(--sage)" };
-                    return (
-                      <div
-                        key={c.id || c.date}
-                        className="flex items-center justify-between gap-3 rounded-[14px] px-4 py-3"
-                        style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border-subtle)" }}
-                      >
-                        <span style={{ fontSize: "12px", color: "var(--mauve)", flexShrink: 0 }}>
-                          {format(parseISO(c.date), "d MMM")}
-                        </span>
-                        <div className="flex items-center gap-2 flex-wrap flex-1 justify-end">
-                          <span
-                            className="text-xs font-medium px-2.5 py-1 rounded-full"
-                            style={{ backgroundColor: pill.bg, color: pill.color, }}
-                          >
-                            {c.hair_shedding}
-                          </span>
-                          {c.scalp_condition && (
-                            <span
-                              className="text-xs px-2.5 py-1 rounded-full"
-                              style={{ backgroundColor: scalpPill.bg, color: scalpPill.color, }}
-                            >
-                              {c.scalp_condition}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+        ))}
+      </details>
+    </Card>
   );
 }
 
-// ── Skincare Routine Section ─────────────────────────────────────────────────
-const PRODUCT_TYPES = ["cleanser", "serum", "moisturiser", "SPF", "treatment", "eye_cream", "toner", "mask"];
-const ROUTINE_SLOTS = ["morning", "evening", "both"];
-
-function SkincareRoutineSection({ isPremium, routines, showAdd, setShowAdd, newProduct, setNewProduct, saving, onSave, onRemove }) {
-  const inner = (
-    <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: "20px", boxShadow: "var(--shadow-sm)", padding: "1.25rem" }}>
-      <div className="flex items-center justify-between mb-3">
-        <p style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Skincare routine</p>
-        {isPremium && (
-          <button
-            onClick={() => setShowAdd((v) => !v)}
-            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full transition-all"
-            style={{ backgroundColor: "var(--plum)", color: "white", }}
-          >
-            <Plus className="w-3 h-3" /> Add product
-          </button>
-        )}
-      </div>
-
-      {isPremium && showAdd && (
-        <div className="mb-4 space-y-3 rounded-[16px] p-4" style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border)" }}>
-          <input
-            placeholder="Product name *"
-            value={newProduct.product_name}
-            onChange={(e) => setNewProduct({ ...newProduct, product_name: e.target.value })}
-            className="w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
-            style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={newProduct.product_type}
-              onChange={(e) => setNewProduct({ ...newProduct, product_type: e.target.value })}
-              className="px-3 py-2.5 rounded-xl text-xs font-medium focus:outline-none capitalize"
-              style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-            >
-              {PRODUCT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-            <select
-              value={newProduct.routine_slot}
-              onChange={(e) => setNewProduct({ ...newProduct, routine_slot: e.target.value })}
-              className="px-3 py-2.5 rounded-xl text-xs font-medium focus:outline-none capitalize"
-              style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-            >
-              {ROUTINE_SLOTS.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
+function PhaseChart({ scores, skin }) {
+  const measured = scores.filter(row => row.count > 0);
+  const scale = skin ? 5 : 3;
+  return (
+    <Card>
+      <h2 className="text-lg mb-2">{skin ? "Skin clarity by phase" : "Hair shedding by phase"}</h2>
+      <p className="text-sm mb-3" style={{ color: C.slate }}>Higher scores reflect {skin ? "clearer skin" : "more shedding"} in the logged entries.</p>
+      {measured.length ? scores.map(({ phase, score, count }) => (
+        <div key={phase} className="mb-3">
+          <div className="flex justify-between gap-2 text-sm">
+            <span>{PHASE_LABELS[phase]}</span><strong>{score == null ? "—" : score + " · " + count + (count === 1 ? " day" : " days")}</strong>
           </div>
-          <input
-            placeholder="Notes (optional)"
-            value={newProduct.notes}
-            onChange={(e) => setNewProduct({ ...newProduct, notes: e.target.value })}
-            className="w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none"
-            style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-          />
-          <div className="flex gap-2">
-            <button onClick={() => setShowAdd(false)} className="flex-1 py-2 rounded-xl text-sm font-semibold" style={{ border: "1.5px solid var(--border)", color: "var(--mauve)", }}>Cancel</button>
-            <button onClick={onSave} disabled={!newProduct.product_name.trim() || saving} className="flex-1 py-2 rounded-xl text-sm font-semibold" style={{ backgroundColor: "var(--plum)", color: "white", opacity: (!newProduct.product_name.trim() || saving) ? 0.5 : 1 }}>
-              {saving ? "Saving..." : "Save"}
-            </button>
-          </div>
+          {score != null && <div className="h-2 rounded-full mt-1" style={{ background: C.hair }}>
+            <div className="h-2 rounded-full" style={{ width: score * 100 / scale + "%", background: PHASE_COLORS[phase] }} />
+          </div>}
         </div>
-      )}
-
-      {routines.length === 0 ? (
-        <p style={{ fontSize: "13px", color: "var(--mauve)", }}>No products logged yet. Add your current routine to track how products affect your skin.</p>
-      ) : (
-        <div className="space-y-2">
-          {["morning", "evening", "both"].map((slot) => {
-            const slotItems = routines.filter((r) => r.routine_slot === slot && !r.ended_date);
-            if (!slotItems.length) return null;
-            return (
-              <div key={slot}>
-                <p style={{ fontSize: "10px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.1em", color: "var(--mauve)", marginBottom: "6px", marginTop: "8px" }}>{slot}</p>
-                {slotItems.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5 mb-1.5" style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border-subtle)" }}>
-                    <div className="flex-1 min-w-0">
-                      <p style={{ fontSize: "13px", fontWeight: 500, color: "var(--plum)", }}>{r.product_name}</p>
-                      <p style={{ fontSize: "11px", color: "var(--mauve)", textTransform: "capitalize" }}>{r.product_type}</p>
-                    </div>
-                    {isPremium && (
-                      <button onClick={() => onRemove(r.id)} style={{ color: "var(--mauve)", padding: "4px" }}><X className="w-3.5 h-3.5" /></button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+      )) : <p>No readings with an estimated phase in this range.</p>}
+    </Card>
   );
-
-  return inner;
 }
 
-// ── Hair Routine Section ──────────────────────────────────────────────────────
-function HairRoutineSection({ isPremium, routines, showAdd, setShowAdd, newWashDay, setNewWashDay, saving, onSave, onRemove }) {
-  const inner = (
-    <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: "20px", boxShadow: "var(--shadow-sm)", padding: "1.25rem" }}>
-      <div className="flex items-center justify-between mb-3">
-        <p style={{ fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Wash day log</p>
-        {isPremium && (
-          <button
-            onClick={() => setShowAdd((v) => !v)}
-            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full"
-            style={{ backgroundColor: "var(--sage)", color: "white", }}
-          >
-            <Plus className="w-3 h-3" /> Log wash day
-          </button>
-        )}
+function TimeSeries({ rows, skin }) {
+  const series = rows.map(row => ({
+    date: row.date,
+    value: skin ? row.skin : hairSheddingScore(row.hair_shedding),
+  })).filter(row => Number.isFinite(row.value) && row.value >= 0 && row.value <= (skin ? 5 : 3)).reverse();
+  if (series.length < 3) return null;
+  const start = parseISO(series[0].date);
+  const days = differenceInCalendarDays(parseISO(series.at(-1).date), start);
+  const points = series.map(row => {
+    const x = 4 + 312 * differenceInCalendarDays(parseISO(row.date), start) / days;
+    const y = 124 - 118 * row.value / (skin ? 5 : 3);
+    return x + "," + y;
+  }).join(" ");
+  return (
+    <Card>
+      <h2 className="text-lg mb-3">{skin ? "Skin score over time" : "Shedding over time"}</h2>
+      <svg viewBox="0 0 320 130" aria-hidden className="w-full">
+        {[6, 65, 124].map(y => <line key={y} x1="4" x2="316" y1={y} y2={y} stroke={C.hair} />)}
+        <polyline points={points} fill="none" stroke={skin ? "#B7494D" : "#557D62"} strokeWidth="2.5" strokeLinejoin="round" />
+      </svg>
+      <div className="flex justify-between text-sm" style={{ color: C.slate }}>
+        <span>{format(start, "d MMM")}</span><span>{format(parseISO(series.at(-1).date), "d MMM")}</span>
       </div>
-
-      {isPremium && showAdd && (
-        <div className="mb-4 space-y-3 rounded-[16px] p-4" style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border)" }}>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <p style={{ fontSize: "10px", color: "var(--mauve)", marginBottom: "4px", }}>Date</p>
-              <input
-                type="date"
-                value={newWashDay.wash_date}
-                onChange={(e) => setNewWashDay({ ...newWashDay, wash_date: e.target.value })}
-                className="w-full px-3 py-2.5 rounded-xl text-xs focus:outline-none"
-                style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-              />
-            </div>
-            <div>
-              <p style={{ fontSize: "10px", color: "var(--mauve)", marginBottom: "4px", }}>Scalp</p>
-              <select
-                value={newWashDay.scalp_condition}
-                onChange={(e) => setNewWashDay({ ...newWashDay, scalp_condition: e.target.value })}
-                className="w-full px-3 py-2.5 rounded-xl text-xs focus:outline-none"
-                style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }}
-              >
-                {["Normal", "Oily", "Dry/flaky"].map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-          </div>
-          <input placeholder="Shampoo used" value={newWashDay.shampoo} onChange={(e) => setNewWashDay({ ...newWashDay, shampoo: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none" style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }} />
-          <input placeholder="Conditioner" value={newWashDay.conditioner} onChange={(e) => setNewWashDay({ ...newWashDay, conditioner: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none" style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }} />
-          <input placeholder="Treatment (mask, oil, deep condition — optional)" value={newWashDay.treatment} onChange={(e) => setNewWashDay({ ...newWashDay, treatment: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none" style={{ border: "1.5px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--surface)" }} />
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={newWashDay.heat_used} onChange={(e) => setNewWashDay({ ...newWashDay, heat_used: e.target.checked })} />
-              <span style={{ fontSize: "12px", color: "var(--plum)", }}>Heat used</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={newWashDay.shedding_noted} onChange={(e) => setNewWashDay({ ...newWashDay, shedding_noted: e.target.checked })} />
-              <span style={{ fontSize: "12px", color: "var(--plum)", }}>Shedding noted</span>
-            </label>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => setShowAdd(false)} className="flex-1 py-2 rounded-xl text-sm font-semibold" style={{ border: "1.5px solid var(--border)", color: "var(--mauve)", }}>Cancel</button>
-            <button onClick={onSave} disabled={saving} className="flex-1 py-2 rounded-xl text-sm font-semibold" style={{ backgroundColor: "var(--sage)", color: "white", opacity: saving ? 0.5 : 1 }}>
-              {saving ? "Saving..." : "Save"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {routines.length === 0 ? (
-        <p style={{ fontSize: "13px", color: "var(--mauve)", }}>No wash days logged yet. Track your wash routine to spot patterns between products and shedding.</p>
-      ) : (
-        <div className="space-y-2">
-          {routines.slice(0, 8).map((r) => (
-            <div key={r.id} className="flex items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5" style={{ backgroundColor: "var(--ivory)", border: "1px solid var(--border-subtle)" }}>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <p style={{ fontSize: "12px", fontWeight: 600, color: "var(--plum)", }}>
-                    {r.wash_date ? format(parseISO(r.wash_date), "d MMM") : "—"}
-                  </p>
-                  {r.scalp_condition && (
-                    <span className="text-xs px-2 py-0.5 rounded-full" style={{ backgroundColor: r.scalp_condition === "Oily" ? "var(--mauve-subtle)" : r.scalp_condition === "Dry/flaky" ? "var(--rose-dust-subtle)" : "var(--sage-subtle)", color: r.scalp_condition === "Oily" ? "var(--mauve)" : r.scalp_condition === "Dry/flaky" ? "var(--rose-dust)" : "var(--sage)", }}>{r.scalp_condition}</span>
-                  )}
-                  {r.shedding_noted && (
-                    <span className="text-xs px-2 py-0.5 rounded-full" style={{ backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)", }}>Shedding</span>
-                  )}
-                </div>
-                {r.shampoo && <p style={{ fontSize: "11px", color: "var(--mauve)", marginTop: "2px" }}>{r.shampoo}{r.conditioner ? ` · ${r.conditioner}` : ""}</p>}
-              </div>
-              {isPremium && (
-                <button onClick={() => onRemove(r.id)} style={{ color: "var(--mauve)", padding: "4px" }}><X className="w-3.5 h-3.5" /></button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+      <details>
+        <summary className="cursor-pointer font-semibold">View daily scores</summary>
+        {series.map(row => <p className="text-sm py-1" key={row.date}>{format(parseISO(row.date), "d MMM")} · {row.value}</p>)}
+      </details>
+    </Card>
   );
-
-  return inner;
 }
-
-// ── Shedding Trend Alert ──────────────────────────────────────────────────────
-function SheddingTrendAlert({ checkins, currentPhase }) {
-  const sorted = [...checkins].sort((a, b) => b.date.localeCompare(a.date));
-  let consecutive = 0;
-  for (const c of sorted) {
-    if (c.hair_shedding === "A lot") consecutive++;
-    else break;
-  }
-
-  if (consecutive >= 3) {
+function PatternSummary({ rows, scores, skin, products }) {
+  const measured = scores.filter(row => row.count).sort((a, b) => b.score - a.score);
+  const best = measured[0], worst = measured.at(-1);
+  const enough = measured.reduce((total, row) => total + row.count, 0) >= 14;
+  if (!skin) {
+    const logged = rows.filter(row => row.hair_shedding);
+    let consecutive = 0;
+    for (const row of logged) {
+      if (row.hair_shedding !== "A lot" ||
+          (consecutive && differenceInCalendarDays(parseISO(logged[consecutive - 1].date), parseISO(row.date)) !== 1)) break;
+      consecutive++;
+    }
+    const from = format(subDays(new Date(), 6), "yyyy-MM-dd");
+    const elevated = logged.filter(row => row.date >= from && ["A lot", "More than usual"].includes(row.hair_shedding)).length;
+    if (consecutive < 3 && elevated < 4) return null;
     return (
-      <div
-        className="rounded-[20px] p-4"
-        style={{ backgroundColor: "var(--rose-dust-subtle)", border: "1px solid var(--rose-dust-light)" }}
-      >
-        <p style={{ ...sLabel, color: "var(--rose-dust)", marginBottom: "6px" }}>Shedding alert</p>
-        <p style={{ fontSize: "13px", color: "var(--plum)", lineHeight: 1.65 }}>
-          You have logged significant shedding for {consecutive} consecutive days. High shedding can be linked to stress, iron deficiency, or hormonal shifts. Track your stress levels and consider speaking to a GP if it continues.
-        </p>
-      </div>
+      <Card>
+        <h2 className="text-lg mb-2">Shedding pattern</h2>
+        <p>{consecutive >= 3
+          ? "Your last " + consecutive + " consecutive daily records say “A lot”."
+          : "You noted more shedding on " + elevated + " of the last seven days."}</p>
+      </Card>
     );
   }
+  if (!enough || best.score === worst.score) return null;
+  const active = (products || []).filter(item => !item.ended_date);
+  const missing = worst.phase === "ovulatory" ? "SPF" : "treatment";
+  return (
+    <Card>
+      <h2 className="text-lg mb-2">Pattern insight</h2>
+      <p>The highest average score was in {PHASE_LABELS[best.phase].toLowerCase()} and the lowest was in {PHASE_LABELS[worst.phase].toLowerCase()}.</p>
+      {active.length > 0 && !active.some(item => item.product_type === missing) &&
+        <p className="mt-2 text-sm">Your current routine has no {missing} listed.</p>}
+    </Card>
+  );
+}
 
-  if (currentPhase === "follicular") {
-    const last7 = sorted.slice(0, 7);
-    const elevatedCount = last7.filter((c) => c.hair_shedding === "More than usual" || c.hair_shedding === "A lot").length;
-    if (elevatedCount >= 4) {
-      return (
-        <div
-          className="rounded-[20px] p-4"
-          style={{ backgroundColor: "var(--sage-subtle)", border: "1px solid var(--sage)" }}
-        >
-          <p style={{ ...sLabel, color: "var(--sage)", marginBottom: "6px" }}>Unusual shedding detected</p>
-          <p style={{ fontSize: "13px", color: "var(--plum)", lineHeight: 1.65 }}>
-            You are in the follicular phase \u2014 normally your lowest-shedding window \u2014 but you have logged elevated shedding recently. This can indicate stress, nutritional deficiency, or a delayed response to the previous cycle\u2019s hormonal drop. Tracking consistently this week will reveal whether it continues into the next phase.
-          </p>
-        </div>
-      );
+function Snapshot({ rows, skinScores, hairScores }) {
+  const counts = new Map();
+  for (const row of rows) {
+    if (typeof row.skin_condition === "string" && row.skin_condition.trim()) {
+      counts.set(row.skin_condition, (counts.get(row.skin_condition) || 0) + 1);
     }
   }
+  const common = [...counts].sort((a, b) => b[1] - a[1])[0];
+  const peak = scores => {
+    const byScore = scores.filter(row => row.count).sort((a, b) => b.score - a.score);
+    return byScore.length > 1 && byScore[0].score > byScore[1].score ? PHASE_LABELS[byScore[0].phase] : null;
+  };
+  const items = [
+    ["Most recorded skin condition", common?.[0]],
+    ["Highest skin score", peak(skinScores)],
+    ["Most shedding", peak(hairScores)],
+  ].filter(([, value]) => value);
+  if (!items.length) return null;
+  return (
+    <dl className="grid grid-cols-2 gap-2 text-sm">
+      {items.map(([label, value]) => <div key={label} className="rounded-2xl p-3" style={{ background: C.surface }}>
+        <dt style={{ color: C.slate }}>{label}</dt><dd className="font-semibold mt-1">{value}</dd>
+      </div>)}
+    </dl>
+  );
+}
 
-  return null;
+function Locations({ rows, skin }) {
+  const totals = new Map();
+  for (const row of rows) {
+    const values = skin ? row.breakout_location : [row.scalp_condition];
+    if (!Array.isArray(values)) continue;
+    for (const name of new Set(values)) {
+      if (typeof name === "string" && name.trim()) totals.set(name, (totals.get(name) || 0) + 1);
+    }
+  }
+  if (!totals.size) return null;
+  const sorted = [...totals].sort((a, b) => b[1] - a[1]);
+  const total = sorted.reduce((sum, [, count]) => sum + count, 0);
+  const chinJaw = (totals.get("Chin") || 0) + (totals.get("Jawline") || 0);
+  return (
+    <Card>
+      <h2 className="text-lg mb-3">{skin ? "Breakout locations" : "Scalp condition"}</h2>
+      {sorted.map(([name, count]) => (
+        <div key={name} className="mb-2">
+          <div className="flex justify-between gap-2 text-sm">
+            <span>{name}</span><strong>{count} {count === 1 ? "day" : "days"}{!skin && " · " + Math.round(count * 100 / total) + "%"}</strong>
+          </div>
+          <div className="h-2 rounded-full mt-1" style={{ background: C.hair }}>
+            <div className="h-2 rounded-full" style={{ width: count * 100 / (skin ? sorted[0][1] : total) + "%", background: skin ? "#B7494D" : "#557D62" }} />
+          </div>
+        </div>
+      ))}
+      {skin && chinJaw / total > 0.6 && <p className="text-sm">Chin and jaw account for {Math.round(chinJaw * 100 / total)}% of recorded locations.</p>}
+    </Card>
+  );
+}
+
+function RecentLog({ rows, skin }) {
+  const visible = rows.filter(row => skin ? row.skin_condition || Number.isFinite(row.skin) : row.hair_shedding || row.scalp_condition);
+  if (!visible.length) return null;
+  return (
+    <Card>
+      <h2 className="text-lg mb-3">{skin ? "Recent skin log" : "Recent hair log"}</h2>
+      {visible.slice(0, 14).map(row => (
+        <div key={row.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm" style={{ borderTop: "1px solid " + C.hair }}>
+          <span>{format(parseISO(row.date), "d MMM")}</span>
+          <span>{(skin ? [row.skin_condition, Number.isFinite(row.skin) ? row.skin + "/5" : null,
+            ...(Array.isArray(row.breakout_location) ? row.breakout_location : [])] :
+            [row.hair_shedding, row.scalp_condition]).filter(Boolean).join(" · ")}</span>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function Tip({ tip }) {
+  if (!tip) return null;
+  let parsed;
+  try { parsed = JSON.parse(tip.content); } catch { /* Legacy records use insight_text. */ }
+  const notes = [parsed?.skin_tip, parsed?.hair_tip].filter(value => typeof value === "string" && value.trim());
+  if (!notes.length && tip.insight_text) notes.push(tip.insight_text);
+  if (!notes.length) return null;
+  return (
+    <Card>
+      <h2 className="text-lg mb-2">{tip.title || "Your skin and hair notes"}</h2>
+      {notes.map((text, index) => <p key={index} className="text-sm mb-2">{text}</p>)}
+    </Card>
+  );
+}
+
+function Trending({ items }) {
+  if (!items?.length) return null;
+  return (
+    <section>
+      <h2 className="text-lg mb-3">Trending</h2>
+      <div className="flex gap-3 overflow-x-auto pb-2">
+        {items.map(item => {
+          const image = safeUrl(item.image_url);
+          const url = safeUrl(item.content_url);
+          return (
+            <article key={item.id} className="w-48 shrink-0 overflow-hidden rounded-2xl" style={{ background: C.surface }}>
+              {image && <img loading="lazy" decoding="async" alt="" referrerPolicy="no-referrer"
+                src={image} className="w-full h-24 object-cover" />}
+              <div className="p-3 text-sm">
+                {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="font-semibold underline">{item.title}</a> :
+                  <p>{item.title}</p>}
+                <p style={{ color: C.slate }}>{item.source_name}</p>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+const styles = `
+.fw-skin-hair :is(button, a, summary, select, label) { min-height:44px; min-width:44px; scroll-margin:16px 0 var(--fw-sheet-safe); }
+.fw-skin-hair :is(summary,label) { align-content:center; }
+.fw-skin-hair :focus-visible { outline:3px solid ${C.crimson}; outline-offset:3px; }
+.fw-skin-hair .fw-display { filter:none; font-size:clamp(32px, 9vw, 44px); }
+.fw-skin-hair { overflow-wrap:anywhere; }
+.fw-skin-hair .skin-action {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  border-radius:999px; padding:8px 14px; font-size:14px; font-weight:600;
+  border:1px solid ${C.hair}; background:${C.surface}; color:${C.ink};
+}
+.fw-skin-hair .skin-action[aria-pressed=true],.fw-skin-hair .skin-primary {
+  background:${C.ink}; color:${C.surface}; border-color:${C.ink};
+}
+.fw-skin-hair button:disabled { opacity:.6; }
+.fw-skin-hair label { font-size:14px; font-weight:600; }
+.fw-skin-hair :is(input:not([type=checkbox]),textarea,select) {
+  display:block; width:100%; max-width:100%; min-width:0; min-height:44px; font-size:16px; font-weight:400;
+  padding:8px; border-radius:12px; background:${C.surface}; border:1px solid ${C.hair};
+}
+.fw-skin-hair input[type=checkbox] { width:20px; height:20px; flex-shrink:0; }
+`;
+
+export default function SkinHair() {
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated && user?.id;
+  const navigate = useNavigate();
+  const location = useLocation();
+  const direct = location.state?.skinHairDirect ?? location.key === "default";
+  return (
+    <div className="fw-clean fw-skin-hair fw-sheet-safe min-h-screen" style={{ ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + styles}</style>
+      <div className="max-w-2xl mx-auto px-4 pt-12 space-y-5">
+        <header className="flex items-center gap-3">
+          <button aria-label="Back" className="rounded-full grid place-items-center shrink-0"
+            style={{ background: C.surface, border: "1px solid " + C.hair }}
+            onClick={() => direct ? navigate("/Health", { replace: true }) : navigate(-1)}>
+            <ArrowLeft size={20} aria-hidden />
+          </button>
+          <div>
+            <Eyebrow align="left" style={{ color: "#806634", marginBottom: 3 }}>Skin &amp; hair</Eyebrow>
+            <h1 className="fw-display">Your Glow Tracker</h1>
+          </div>
+        </header>
+        {owner ? <Tracker key={owner} owner={owner} direct={direct} /> : <p role="status">Sign in to view your tracker.</p>}
+      </div>
+    </div>
+  );
+}
+
+function Tracker({ owner, direct }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const isReturn = useNavigationType() === "POP";
+  const state = location.state?.skinHairReturn;
+  const returning = useRef(isReturn && state?.owner === owner ? state : null);
+  const [mode, setMode] = useState(returning.current?.mode === "hair" ? "hair" : "skin");
+  const [range, setRange] = useState([30, 60, 90].includes(returning.current?.range) ? returning.current.range : 30);
+  const [data, setData] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState(false);
+  const root = useRef(null);
+  const retry = useRef(null);
+  const skin = mode === "skin";
+  useEffect(() => {
+    document.body.classList.add("fw-clean-page");
+    return () => document.body.classList.remove("fw-clean-page");
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    setData(null);
+    loadTracker(owner).then(value => {
+      if (active) setData(value);
+    }).catch(() => {
+      if (active) setError(true);
+    });
+    return () => { active = false; };
+  }, [owner, attempt]);
+
+  const cutoff = format(subDays(new Date(), range - 1), "yyyy-MM-dd");
+  const rows = useMemo(() => (data?.checkins || []).filter(row => row.date >= cutoff), [data, cutoff]);
+  const phase = phaseForDate(today(), data?.profile);
+  const skinScores = useMemo(() => phaseScores(rows, data?.profile, "skin"), [rows, data?.profile]);
+  const hairScores = useMemo(() => phaseScores(rows, data?.profile, "hair"), [rows, data?.profile]);
+  const scores = skin ? skinScores : hairScores;
+  const logged = rows.filter(row => row.skin_condition || row.hair_shedding || Number.isFinite(row.skin) || row.scalp_condition).length;
+
+  useLayoutEffect(() => {
+    if (error) retry.current?.focus();
+    if (!data || !returning.current) return;
+    const entry = returning.current;
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      if (document.activeElement !== document.body) return;
+      const target = Array.from(root.current?.querySelectorAll("a") || []).find(link => link.getAttribute("href") === entry.href);
+      if (target) {
+        target.focus({ preventScroll: true });
+        if (window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, error]);
+
+  function remember(event) {
+    const link = event.target.closest("a");
+    if (!link || link.target || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    navigate(location.pathname + location.search, {
+      replace: true, preventScrollReset: true,
+      state: { ...location.state, skinHairDirect: direct, skinHairReturn: {
+        owner, mode, range, href: link.getAttribute("href"), scroll: window.scrollY,
+      } },
+    });
+  }
+
+  const retryButton = <button type="button" ref={retry} className="skin-action skin-primary" onClick={() => setAttempt(n => n + 1)}>Try again</button>;
+  if (error) return <div role="alert" className="space-y-3"><p>We couldn’t verify your tracker.</p>{retryButton}</div>;
+  if (!data) return <p role="status">Opening your tracker…</p>;
+  const updateRoutine = key => update => setData(previous => ({ ...previous, [key]: update(previous[key]) }));
+  const onAccountChange = () => {
+    setError(true);
+    setData(null);
+  };
+  return (
+    <div className="space-y-5" ref={root} onClickCapture={remember}>
+      {data.failures.length > 0 && <div role="alert" className="space-y-3">
+        <p>We couldn’t load {data.failures.join(", ")}.</p>{retryButton}
+      </div>}
+      <div className="flex flex-wrap justify-between gap-2">
+        <div role="group" aria-label="Tracker" className="flex gap-2">
+          {["skin", "hair"].map(key => <Chip key={key} on={mode === key} onClick={() => setMode(key)}
+            style={{ fontSize: 14, textTransform: "capitalize" }}>{key}</Chip>)}
+        </div>
+        <div role="group" aria-label="Time range" className="flex gap-2">
+          {[30, 60, 90].map(days => <Chip key={days} on={range === days} onClick={() => setRange(days)}
+            style={{ fontSize: 14 }}>{days}d</Chip>)}
+        </div>
+      </div>
+      {data.checkins && <p role="status" className="text-sm" style={{ color: C.slate }}>
+        {logged} {logged === 1 ? "day" : "days"} logged in the last {range} days
+        {phase && " · " + PHASE_LABELS[phase] + " phase"}
+      </p>}
+      {data.checkins && !logged && <Card>
+        <h2 className="text-lg">No skin or hair data yet</h2>
+        <Link to="/Today" className="skin-action mt-3">Go to check-in</Link>
+      </Card>}
+      {logged > 0 && <Snapshot rows={rows} skinScores={skinScores} hairScores={hairScores} />}
+      {["skin", "hair"].map(key => (
+        <div hidden={mode !== key} key={key}>
+          <SkinHairRoutine mode={key} owner={owner} items={data[key]} setItems={updateRoutine(key)} onAccountChange={onAccountChange} />
+        </div>
+      ))}
+      <Tip tip={data.tip} />
+      <HairTryOn owner={owner} onAccountChange={onAccountChange} />
+      <PhaseGuide phase={phase} skin={skin} />
+      {data.checkins && logged > 0 && (
+        <>
+          <PhaseChart scores={scores} skin={skin} />
+          <TimeSeries rows={rows} skin={skin} />
+          <Locations rows={rows} skin={skin} />
+          <PatternSummary rows={rows} scores={scores} skin={skin} products={data.skin} />
+          <RecentLog rows={rows} skin={skin} />
+        </>
+      )}
+      {skin && phase && <CycleSkinForecast profile={data.profile} />}
+      <Trending items={data.trends} />
+      <ContentActionBar reflect={{ seed: "What my skin and hair seem to need this phase — ", type: "reflection" }}
+        discuss={{ room: "style", seed: "Phase skincare — what's actually working for you?" }} jess="skincare for my cycle phase" />
+    </div>
+  );
 }

@@ -3,7 +3,7 @@
 // with two tabs: Log (4 swipeable cards) and Add (Quick Add type grid).
 //
 // Replaces SmartLoggerV4 as the global logger UI; subscribes to the existing
-// openLogger() singleton from UniversalLogger so the 50+ call sites that
+// openLogger() singleton from loggerState so the call sites that
 // already use it keep working. When openLogger(type) is called with a type id,
 // the sheet opens on the Add tab and jumps straight into the DetailForm for
 // that type.
@@ -38,10 +38,8 @@ import {
   subscribeLoggerState,
   getLoggerState,
   isCalendarRequest,
-  TYPES,
-  TypeGrid,
-  DetailForm,
-} from "@/components/UniversalLogger";
+} from "./loggerState";
+import { TYPES, TypeGrid, DetailForm } from "./UniversalLogger";
 
 // Re-export so consumers that prefer the new module path still work.
 export { openLogger, closeLogger };

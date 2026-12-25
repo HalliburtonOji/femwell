@@ -1,21 +1,11 @@
-const TONE_STYLES = {
-  rose:    { backgroundColor: "var(--rose-dust-subtle)",  color: "var(--rose-dust)" },
-  violet:  { backgroundColor: "var(--mauve-subtle)",       color: "var(--mauve)" },
-  amber:   { backgroundColor: "#FFF8EE",                   color: "#A07830" },
-  emerald: { backgroundColor: "var(--sage-subtle)",        color: "var(--sage)" },
-};
+import { C } from "@/components/brand/cleanTokens";
 
-export default function InsightStatCard({ label, value, subtext, tone = "rose" }) {
-  const toneStyle = TONE_STYLES[tone] || TONE_STYLES.rose;
-
+export default function InsightStatCard({ label, value, subtext }) {
   return (
-    <div className="rounded-2xl p-4"
-      style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-sm)" }}>
-      <div className="inline-flex rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide" style={toneStyle}>
-        {label}
-      </div>
-      <p className="mt-3 text-2xl font-black" style={{ color: "var(--plum)" }}>{value}</p>
-      <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--mauve)" }}>{subtext}</p>
+    <div className="min-w-0 rounded-2xl p-3" style={{ background: C.surface, border: "1px solid " + C.hair }}>
+      <p className="text-sm" style={{ color: C.slate }}>{label}</p>
+      <p className="mt-1 text-2xl font-semibold tabular-nums" style={{ color: C.ink }}>{value}</p>
+      <p className="mt-1 text-sm" style={{ color: C.slate }}>{subtext}</p>
     </div>
   );
 }

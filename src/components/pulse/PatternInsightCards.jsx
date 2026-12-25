@@ -1,13 +1,10 @@
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
 import { Link } from "react-router-dom";
-
-const PHASE_COLORS = {
-  menstrual:  { bg: "var(--rose-dust-subtle)", text: "var(--rose-dust)", border: "var(--rose-dust-light)" },
-  follicular: { bg: "var(--sage-subtle)",      text: "var(--sage)",      border: "var(--sage-light)" },
-  ovulatory:  { bg: "#F5F0E6",                 text: "#B89E6A",          border: "#E8D9B8" },
-  luteal:     { bg: "var(--mauve-subtle)",      text: "var(--mauve)",     border: "var(--mauve-light)" },
-};
+import { format } from "date-fns";
+import { base44 } from "@/api/base44Client";
+import { C, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
+import { validDate, verifyOwner } from "@/components/trends/trendData";
+import { withTimeout } from "@/utils/safeEntity";
+import { usePulseCardRows } from "./usePulseCardRows";
 
 const SOURCE_LABELS = {
   symptom_pattern: "Symptom pattern",
@@ -15,120 +12,84 @@ const SOURCE_LABELS = {
   period_prediction: "Period prediction",
 };
 
+function currentCard(row, today, now) {
+  if (!Object.hasOwn(SOURCE_LABELS, row.source)) return false;
+  if (typeof row.title !== "string" || !row.title.trim() ||
+    typeof row.insight_text !== "string" || !row.insight_text.trim()) return false;
+  const date = row.insight_date || row.created_date;
+  if (date && (typeof date !== "string" || !validDate(date.slice(0, 10)) || date.slice(0, 10) > today)) return false;
+  if (!row.expires_at) return true;
+  if (validDate(row.expires_at)) return row.expires_at >= today;
+  return typeof row.expires_at === "string" && Date.parse(row.expires_at) > now;
+}
+
+async function readPatterns(owner) {
+  const now = new Date();
+  const today = format(now, "yyyy-MM-dd");
+  const cards = [];
+  const seen = new Set();
+  const limit = 100;
+  const query = { user_id: owner, source: { $in: Object.keys(SOURCE_LABELS) } };
+  // Keep the existing 30-card display limit after removing expired cards,
+  // so unrelated or older rows cannot crowd out current patterns.
+  for (;;) {
+    const page = await withTimeout(base44.entities.InsightCards.filter(query, "-insight_date", limit, seen.size));
+    if (!Array.isArray(page) || page.length > limit) throw new Error("Patterns unavailable");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== owner || seen.has(row.id)) throw new Error("Unverified pattern");
+      seen.add(row.id);
+      if (currentCard(row, today, now)) cards.push(row);
+    }
+    if (page.length < limit || cards.length >= 30) return cards.slice(0, 30);
+    await verifyOwner(owner);
+  }
+}
+
+function internalRoute(value) {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") ||
+      /[\u0000-\u0020\\]/.test(value)) return null;
+  return value;
+}
+
 export default function PatternInsightCards({ userId }) {
-  const [cards, setCards] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    if (!userId) return;
-    (async () => {
-      const items = await base44.entities.InsightCards.filter(
-        { user_id: userId }, "-insight_date", 30
-      );
-      const today = new Date().toISOString().split("T")[0];
-      const filtered = items.filter(c =>
-        ["symptom_pattern", "skin_cycle_engine", "period_prediction"].includes(c.source) &&
-        (!c.expires_at || c.expires_at.split("T")[0] >= today)
-      );
-      setCards(filtered);
-      setLoading(false);
-    })();
-  }, [userId]);
-
-  if (loading || cards.length === 0) return null;
+  const { owner, rows, failed, retry } = usePulseCardRows(userId, readPatterns);
+  if (!owner) return <p role="status">Sign in to see your patterns.</p>;
+  if (failed) return (
+    <div role="alert">We couldn’t load your patterns.{" "}
+      <button className="min-h-11 underline" onClick={retry}>Try again</button>
+    </div>
+  );
+  if (!rows) return <p role="status">Checking your patterns…</p>;
+  if (!rows.length) return <p>No current pattern insights to show.</p>;
 
   return (
-    <div style={{ marginBottom: 24 }}>
-      <div style={{ marginBottom: 12 }}>
-        <p style={{
-          fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase",
-          letterSpacing: "0.14em", color: "var(--rose-dust)",
-          }}>Your patterns</p>
-        <p style={{
-          fontSize: "18px", fontWeight: 700, color: "var(--plum)",
-          marginTop: "3px",
-        }}>AI-detected insights</p>
-      </div>
-
-      <style>{`.pattern-scroll::-webkit-scrollbar{display:none}`}</style>
-      <div
-        className="pattern-scroll"
-        style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 8, scrollbarWidth: "none" }}
-      >
-        {cards.map(card => {
-          const phaseKey = card.cycle_phase?.toLowerCase();
-          const colors = PHASE_COLORS[phaseKey] || PHASE_COLORS.luteal;
+    <section className="mb-4">
+      <h3 className="mb-3 font-semibold text-lg" style={{ color: C.ink }}>Your patterns</h3>
+      <div className="pattern-scroll flex gap-3 overflow-x-auto pb-2" style={{ scrollSnapType: "x mandatory" }}>
+        {rows.map(card => {
+          const phase = typeof card.cycle_phase === "string" ? card.cycle_phase.toLowerCase() : "";
+          const route = internalRoute(card.recommended_action_route);
           return (
-            <div
-              key={card.id}
-              style={{
-                flexShrink: 0,
-                width: 240,
-                backgroundColor: "var(--surface)",
-                border: "1px solid var(--border)",
-                borderRadius: 20,
-                padding: 16,
-                boxShadow: "var(--shadow-sm)",
-              }}
-            >
-              {/* Phase badge */}
-              {phaseKey && (
-                <span style={{
-                  display: "inline-block",
-                  backgroundColor: colors.bg,
-                  color: colors.text,
-                  border: `1px solid ${colors.border}`,
-                  borderRadius: 9999,
-                  padding: "3px 10px",
-                  fontSize: 10,
-                  fontWeight: 700,
-                  textTransform: "capitalize",
-                  marginBottom: 10,
-                }}>
-                  {phaseKey}
-                </span>
+            <article key={card.id} className="shrink-0 rounded-[20px] p-4" style={{
+              width: 240, maxWidth: "100%", overflowWrap: "anywhere", scrollSnapAlign: "start",
+              background: C.surface, border: "1px solid " + C.hair, boxShadow: CLEAN_SHADOW,
+            }}>
+              {Object.hasOwn(PHASE_CLEAN, phase) && (
+                <p className="capitalize mb-2 font-semibold text-sm" style={{ color: C.ink, borderLeft: "3px solid " + PHASE_CLEAN[phase], paddingLeft: 8 }}>
+                  {phase}
+                </p>
               )}
-
-              {/* Source label */}
-              <p style={{
-                fontSize: 9, fontWeight: 700, textTransform: "uppercase",
-                letterSpacing: "0.1em", color: "var(--mauve)",
-                marginBottom: 6,
-              }}>
-                {SOURCE_LABELS[card.source] || card.source}
-              </p>
-
-              <p style={{
-                fontSize: 13, fontWeight: 700,
-                color: "var(--plum)",
-                marginBottom: 8, lineHeight: 1.3,
-              }}>
-                {card.title}
-              </p>
-
-              <p style={{
-                fontSize: 12, color: "var(--mauve)",
-                lineHeight: 1.6,
-              }}>
-                {card.insight_text}
-              </p>
-
-              {card.recommended_action_route && (
-                <Link
-                  to={card.recommended_action_route}
-                  style={{
-                    display: "inline-block", marginTop: 10,
-                    fontSize: 11, fontWeight: 600, color: colors.text,
-                    textDecoration: "none",
-                  }}
-                >
-                  Learn more →
-                </Link>
+              <p className="text-sm mb-2" style={{ color: C.slate }}>{SOURCE_LABELS[card.source]}</p>
+              <h4 className="font-semibold mb-2">{card.title}</h4>
+              <p className="text-sm leading-relaxed" style={{ color: C.ink }}>{card.insight_text}</p>
+              {route && (
+                <Link to={route} className="inline-flex min-h-11 items-center text-sm font-semibold underline"
+                  style={{ color: C.ink }}>Learn more →</Link>
               )}
-            </div>
+            </article>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

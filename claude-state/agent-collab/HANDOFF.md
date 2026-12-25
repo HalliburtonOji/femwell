@@ -160,6 +160,15 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC44 Community | Classic route, CommunityHub and CommunityElite | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
 | Codex | LC44 Journal | JournalHub and JournalClassic sharing gate, Echo, Witness, Sealed Letters | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
 | Codex | LC44 consent | Peer consent, owner safety, gated deep links and direct return verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
+| Codex | LC43 Calendar and Logger | Lazy tool mounting, calendar event and Logger state, owner checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Growth | GrowthLive intention and Day Off | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Skin | SkinHairLegacy routine and tracker | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 return | LifestylePlanSheet, Almanac and calendar returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Today | Today Clipboard action forms, owner proofs and responsive return | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 Insights | WeeklyInsights, Insights and Trends | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC41 Today and Community | Today sharing, Community gate, Echo receipts and presentation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 settings | Settings, profileData, device reminders, notification response minimisation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 device privacy | Offline queue, account and auth, Books notes, Nutrition preferences, safeEntity | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |

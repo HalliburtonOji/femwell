@@ -1,0 +1,141 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { format } from "date-fns";
+import TodayClipboardDemo from "./TodayClipboardDemo";
+import { nutritionToday } from "@/utils/nutritionSummary";
+
+const mocks = vi.hoisted(() => ({
+  owner: "a", auth: vi.fn(), rows: vi.fn(),
+}));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: mocks.owner } }) }));
+vi.mock("@/api/base44Client", () => ({
+  base44: {
+    auth: { me: mocks.auth },
+    entities: new Proxy({}, { get: (_, name) => ({ filter: (...args) => mocks.rows(name, ...args) }) }),
+    functions: { invoke: vi.fn() },
+  },
+}));
+vi.mock("@/components/growth/GrowthLive", () => ({
+  IntentionLive: () => null, LineOfDayLive: () => null, TinyMissionLive: () => null,
+  DayOffLive: () => null, ResonanceLive: () => null,
+}));
+vi.mock("@/components/brand/OmenAlmanac", () => ({ OmenAlmanac: () => null }));
+
+const view = active => <MemoryRouter initialEntries={["/Today"]}>
+  <TodayClipboardDemo routeActive={active} />
+</MemoryRouter>;
+const day = format(new Date(), "yyyy-MM-dd");
+const record = (user_id, fields = {}) => ({ id: "row:" + user_id, user_id, ...fields });
+const ready = async () => screen.findByRole("button", { name: "Open your cycle calendar" });
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  mocks.owner = "a";
+  mocks.auth.mockImplementation(async () => ({ id: mocks.owner }));
+  mocks.rows.mockImplementation(async (name, { user_id }) => name === "UserProfile"
+    ? [record(user_id, { display_name: user_id === "a" ? "Audrey" : "Beth" })] : []);
+});
+
+it("checks ownership again after the last private request and before showing Today", async () => {
+  let finish;
+  mocks.rows.mockImplementation(async name => name === "JournalEntries"
+    ? new Promise(resolve => { finish = resolve; }) : []);
+  render(view(true));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  mocks.auth.mockResolvedValue({ id: "b" });
+  await act(async () => finish([record("a", { text: "Previous account's journal" })]));
+  expect(await screen.findByRole("alert")).toHaveTextContent("verify your account");
+  expect(screen.queryByText(/Previous account's journal/)).toBeNull();
+  expect(localStorage.getItem("fw_demo6_intro_seen_v1:a")).toBeNull();
+  expect(mocks.auth).toHaveBeenLastCalledWith({ fresh: true });
+});
+
+it("opens the day while a secondary source is pending, then drops an account switch", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  let finish;
+  mocks.rows.mockImplementation(async name => name === "WeeklyInsights"
+    ? new Promise(resolve => { finish = resolve; }) : []);
+  render(view(true));
+  await ready();
+  mocks.auth.mockResolvedValue({ id: "b" });
+  await act(async () => finish([record("a", { insight_text: "Private pattern" })]));
+  expect(await screen.findByRole("alert")).toHaveTextContent("verify your account");
+  expect(screen.queryByText(/Private pattern/)).toBeNull();
+});
+
+it("drops mixed owner and wrong-day results, and never imports ownerless reading positions", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  localStorage.setItem("fw_reader_pos_514", JSON.stringify({ ts: Date.now(), chapterIndex: 1 }));
+  mocks.rows.mockImplementation(async name => ({
+    JournalEntries: [record("a", { text: "A valid note" }), record("b", { text: "Private note" })],
+    PlannerItems: [record("a", { date: "2001-02-03", title: "Old appointment" })],
+    WeeklyInsights: [record("b", { insight_text: "Foreign insight" })],
+    SymptomLogs: [record("b", { date: day, symptom_type: "foreign symptom" })],
+    LifestyleItems: [{ id: "read", provider: "FEMWELL_FICTION_PERSONAL", title: "Other read", tags: ["user:b"], status: "PUBLISHED" }],
+    UserPrograms: [record("b", { program_key: "other" })],
+  }[name] || []));
+  render(view(true));
+  await ready();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Some details couldn’t load");
+  expect(document.body.textContent).not.toMatch(/Private note|Old appointment|Foreign insight|foreign symptom|Other read|Pick up your current book/);
+  expect(mocks.rows.mock.calls.filter(([entity]) => entity === "Programs")).toHaveLength(0);
+});
+
+it.each(["a", "b"])("guards warm returns while verifying the owner, then resolves for %s", async owner => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const rendered = render(view(true));
+  await ready();
+  const draft = screen.getByPlaceholderText("Add your own…");
+  const track = document.getElementById("t-section-track");
+  track.scrollLeft = 320;
+  fireEvent.change(draft, { target: { value: "Private checklist draft" } });
+  rendered.rerender(view(false));
+  let finish;
+  mocks.auth.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  rendered.rerender(view(true));
+  expect(screen.getByRole("status")).toHaveTextContent("Opening your day");
+  expect(screen.getByText(/Good .*Audrey/)).not.toBeVisible();
+  expect(draft.closest("[inert]")).toBeTruthy();
+  expect(draft).toHaveValue("");
+  await act(async () => finish({ id: owner }));
+  if (owner === "a") {
+    expect(screen.getByText(/Good .*Audrey/)).toBeVisible();
+    expect(draft).toHaveValue("Private checklist draft");
+    expect(track.scrollLeft).toBe(320);
+    expect(track).toBe(document.getElementById("t-section-track"));
+  } else {
+    expect(screen.getByRole("alert")).toHaveTextContent("verify your account");
+    expect(screen.queryByText(/Good .*Audrey/)).toBeNull();
+    expect(screen.queryByPlaceholderText("Add your own…")).toBeNull();
+  }
+});
+
+it("shows a first-open ceremony once per owner and discards a previous owner’s mounted state", async () => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const rendered = render(view(true));
+  await ready();
+  expect(screen.getByText(/Good .*Audrey/)).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Welcome" })).toBeNull();
+  mocks.owner = "b";
+  rendered.rerender(view(true));
+  expect(screen.queryByText(/Good .*Audrey/)).toBeNull();
+  expect(await screen.findByRole("dialog", { name: "Welcome" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Begin" }));
+  expect(screen.getByText(/Good .*Beth/)).toBeVisible();
+  expect(localStorage.getItem("fw_demo6_intro_seen_v1:b")).toBe("1");
+  rendered.rerender(view(false));
+  mocks.auth.mockResolvedValue({ id: "c" });
+  rendered.rerender(view(true));
+  expect(await screen.findByRole("alert")).toHaveTextContent("verify your account");
+  expect(screen.queryByText(/Good .*Beth/)).toBeNull();
+});
+
+it("uses only owned meals and drinks on the requested day, without repeating the batch", async () => {
+  const rows = [record("a", { day_key: day, amount_ml: 250 }),
+    record("b", { day_key: day, amount_ml: 500 }), record("a", { day_key: "2021-02-03", amount_ml: 750 })];
+  const summary = await nutritionToday("a", null, day, { rows: { meals: rows, hydration: rows } });
+  expect(summary).toMatchObject({ mealCount: 1, hydrationMl: 250 });
+  expect(mocks.rows).not.toHaveBeenCalled();
+});

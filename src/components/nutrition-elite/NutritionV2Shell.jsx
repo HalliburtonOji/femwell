@@ -47,7 +47,11 @@ import { mealEstimate } from "@/utils/cofid";
 import { getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { withTimeout } from "@/utils/safeEntity";
 import {
-  RECIPE_LIBRARY, RECIPE_FILTERS, filterRecipes, shoppingCategoryFor, pantryCategoryFor,
+  changeKitchenRow, conflictsWithChoices, createKitchenRow, readKitchenRows,
+  removeKitchenRow, saveShopping, validateMenu, verifyNutritionOwner,
+} from "./nutritionWrites";
+import {
+  RECIPE_LIBRARY, RECIPE_FILTERS, filterRecipes, pantryCategoryFor,
   recipeMatchesPantry, generateRecipe, generatePlanDays, recipeByTitle,
 } from "@/data/recipeLibrary";
 import { NUTRITION_MYTHS } from "@/data/nutritionMyths";
@@ -281,12 +285,6 @@ function getListPreference(owner, setting, fromProfile) {
   return String(fromProfile || "").split(",").map(entry => entry.trim()).filter(Boolean);
 }
 
-async function verifyNutritionOwner(owner) {
-  const account = await withTimeout(base44.auth.me({ fresh: true }), 5000, "Account");
-  if (!owner || account?.id !== owner) throw new Error("Account changed");
-  return account;
-}
-
 // ── RECOVERED capability — the real meal-plan generator inputs (rides the EXISTING generateMealPlan fn) ──
 // Body goals (NutritionProfile.goal_mode enum), cuisine, dietary/allergy hard-constraints, quick ingredients.
 const GOAL_MODES = [
@@ -462,8 +460,8 @@ const V2QuickRow = QuickRow;
 
 // ════════════════════════════════════════════════════════════════════════════
 export default function NutritionV2Shell() {
-  const { user } = useAuth();
-  if (!user?.id) return <p role="status">Sign in to open your kitchen.</p>;
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your kitchen.</p>;
   return <NutritionKitchen key={user.id} owner={user.id} />;
 }
 
@@ -493,7 +491,10 @@ function NutritionKitchen({ owner }) {
   const [genRecipe, setGenRecipe] = useState(null);        // last "Generate"-d recipe (pinned to front)
   const [genSeed, setGenSeed] = useState(0);
   const [pantryInput, setPantryInput] = useState("");
-  const [busy, setBusy] = useState(false);                 // guards generate/build actions
+  const [busy, setBusy] = useState(false);
+  const actions = useRef(new Set());
+  const pendingShopping = useRef(null);
+  const pendingWeek = useRef(null);
 
   // overlays
   const [loggerOpen, setLoggerOpen] = useState(false);
@@ -526,6 +527,8 @@ function NutritionKitchen({ owner }) {
   const [profileError, setProfileError] = useState(false);
   const prefQueue = useRef(Promise.resolve());
   const profileRef = useRef(null);
+  const unsavedPrefs = useRef({});
+  const createPending = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -565,39 +568,54 @@ function NutritionKitchen({ owner }) {
     setPlanAllergens(getListPreference(owner, "allergens", profile?.allergens_avoid));
   }, [owner]);
 
-  // One create at most for a sequence of quick changes, even before the first receipt arrives.
+  // Reconcile a lost receipt before retrying. Never create a second profile
+  // when the previous request may already have reached the server.
   function saveNutPref(patch) {
-    if (!user || failed.includes("preferences")) return;
+    if (!user || failed.includes("preferences") || busy) return;
     prefQueue.current = prefQueue.current.then(async () => {
-      await verifyNutritionOwner(owner);
+      const values = { ...unsavedPrefs.current, ...patch };
+      unsavedPrefs.current = values;
+      const entity = base44.entities.NutritionProfile;
+      const rows = await readKitchenRows(entity, owner, {});
       if (!mounted.current) return;
-      const current = profileRef.current;
+      if (rows.length > 1) throw new Error("Ambiguous preferences");
+      const current = rows[0];
+      const same = row => Object.entries(values).every(([field, value]) => row[field] === value);
       const updated_at = nowISO();
-      const row = await withTimeout(current
-        ? base44.entities.NutritionProfile.update(current.id, { ...patch, updated_at })
-        : base44.entities.NutritionProfile.create({ user_id: owner, ...patch, created_at: updated_at, updated_at }),
-      6000, "Preferences");
-      if (!row?.id || row.user_id !== owner || (current && row.id !== current.id)) throw new Error("Preferences unavailable");
-      await verifyNutritionOwner(owner);
+      let saved = current;
+      if (current && !same(current)) {
+        saved = await changeKitchenRow(entity, owner, { id: current.id }, { ...values, updated_at },
+          (row, written) => !written || same(row));
+      } else if (!current) {
+        if (createPending.current || profileRef.current) throw new Error("Previous profile unconfirmed");
+        createPending.current = true;
+        saved = await createKitchenRow(entity, owner, { ...values, created_at: updated_at, updated_at }, same);
+      }
       if (!mounted.current) return;
-      profileRef.current = row;
-      setNutritionProfile(row);
+      createPending.current = false;
+      unsavedPrefs.current = {};
+      setProfileError(false);
+      profileRef.current = saved;
+      setNutritionProfile(saved);
     }).catch(() => { if (mounted.current) setProfileError(true); });
   }
   function setPlanGoalP(value) {
     const next = value === planGoal ? "" : value;
+    if (busy) return;
     setPlanGoal(next);
     remember("goalmode", next);
-    saveNutPref({ goal_mode: next || undefined });
+    saveNutPref({ goal_mode: next || null });
   }
-  const setPlanCuisineP = value => { setPlanCuisine(value); remember("cuisine", value); };
+  const setPlanCuisineP = value => { if (busy) return; setPlanCuisine(value); remember("cuisine", value); };
   function togglePlanDietary(value) {
+    if (busy) return;
     const next = planDietary.includes(value) ? planDietary.filter(item => item !== value) : [...planDietary, value];
     setPlanDietary(next);
     remember("dietary", JSON.stringify(next));
     saveNutPref({ diet_preferences: next.join(", ") });
   }
   function changeAllergens(next) {
+    if (busy) return;
     setPlanAllergens(next);
     remember("allergens", JSON.stringify(next));
     saveNutPref({ allergens_avoid: next.join(", ") });
@@ -625,7 +643,13 @@ function NutritionKitchen({ owner }) {
   };
   const removeIngredient = (g) => setPlanIngredients((p) => p.filter((x) => x !== g));
 
-  const flash = (m) => { setToast(m); window.clearTimeout(flash._t); flash._t = window.setTimeout(() => setToast(null), 2300); };
+  const toastTimer = useRef(null);
+  const flash = useCallback(message => {
+    setToast(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4400);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
 
   // ── cycle phase + derived targets ──────────────────────────────────────────
   const phaseKey = useMemo(() => getCurrentCyclePhase(profile), [profile]);
@@ -669,6 +693,7 @@ function NutritionKitchen({ owner }) {
       if (requests.current[name] !== request) return;
       apply(rows.filter(Boolean));
       setFailed(previous => previous.filter(key => key !== name));
+      return rows;
     } catch {
       if (requests.current[name] === request) {
         setFailed(previous => previous.includes(name) ? previous : [...previous, name]);
@@ -683,14 +708,22 @@ function NutritionKitchen({ owner }) {
       day.setDate(day.getDate() - 6 + i);
       return format(day, "yyyy-MM-dd");
     });
-    await read("meals", async () => {
+    return read("meals", async () => {
       const query = { user_id: u.id, day_key: { $gte: days[0], $lte: end } };
-      const rows = await base44.entities.MealLog.filter(query, "-day_key", 250);
-      if (rows.length < 250) return rows;
-      // A busy week may exceed the history window. Keep every current-day
-      // meal available even when the window cuts through today's entries.
-      const today = await base44.entities.MealLog.filter({ user_id: u.id, day_key: end });
-      return [...today, ...rows.filter(row => row?.day_key !== end)];
+      const rows = [];
+      const ids = new Set();
+      // Page a busy week rather than presenting a partial prior day as complete.
+      for (let page = 0; page < 8; page++) {
+        const result = await base44.entities.MealLog.filter(query, "-logged_at", 250, rows.length);
+        if (!Array.isArray(result) || result.length > 250) throw new Error("Incomplete week");
+        for (const row of result) {
+          if (!row?.id || ids.has(row.id)) throw new Error("Incomplete week");
+          ids.add(row.id);
+          rows.push(row);
+        }
+        if (result.length < 250) return rows;
+      }
+      throw new Error("Incomplete week");
     }, rows => {
       const owned = rows.filter(row => row.user_id === u.id && days.includes(row.day_key));
       const ordered = owned.filter(row => row.day_key === end)
@@ -843,379 +876,456 @@ function NutritionKitchen({ owner }) {
     };
   }, [attempt, owner, hydratePreferences, loadData, loadMeals, loadRecents, loadWater]);
 
-  // ── writers (all persist, optimistic + rollback) ───────────────────────────
-  const reLog = useCallback(async (name, mealType) => {
-    const text = (name || "").trim(); if (!user || !text) return;
+  // Single-flight by action. An uncertain result never triggers a second write.
+  async function runWrite(kind, work, errorMessage) {
+    if (!user || actions.current.has(kind)) return false;
+    actions.current.add(kind);
+    try {
+      await verifyNutritionOwner(owner);
+      if (!mounted.current) return false;
+      const message = await work();
+      await verifyNutritionOwner(owner);
+      if (mounted.current && message) flash(message);
+      return true;
+    } catch {
+      if (mounted.current) {
+        try {
+          await verifyNutritionOwner(owner);
+          flash(errorMessage);
+        } catch {
+          setUser(null);
+        }
+      }
+      return false;
+    } finally {
+      actions.current.delete(kind);
+    }
+  }
+
+  async function logMeals(meals, message) {
+    const day_key = todayKey();
+    const receipts = [];
+    try {
+      for (const meal of meals) {
+        if (!mounted.current) return;
+        const saved = await createKitchenRow(base44.entities.MealLog, owner,
+          { ...meal, day_key, logged_at: nowISO() },
+          row => row.day_key === day_key && row.raw_text === meal.raw_text && row.meal_type === meal.meal_type);
+        receipts.push(saved.id);
+      }
+    } finally {
+      if (mounted.current) {
+        const rows = await loadMeals(user);
+        loadRecents(user);
+        if (!rows || !receipts.every(id => rows.some(row => row.id === id && row.user_id === owner))) {
+          throw new Error("Couldn’t refresh meals");
+        }
+      }
+    }
+    return message;
+  }
+
+  function reLog(name, mealType) {
+    const text = (name || "").trim();
+    if (!text) return;
     const slot = mealType || inferMealTypeFromTime();
     const est = mealEstimate(text, slot);
-    const ai_analysis = est ? { summary: { calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g, fiber_g: est.fiber_g, iron_mg: est.iron_mg, folate_ug: est.folate_ug, calcium_mg: est.calcium_mg }, estimated: true } : undefined;
-    try {
-      await withTimeout(base44.entities.MealLog.create({ user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: slot, method: "text", raw_text: text, ai_analysis }), 6000, "save");
-      loadMeals(user); loadRecents(user);
-      flash(est && !numbersOff ? `Added — about ${est.kcal} kcal` : "Added to today");
-    } catch { flash("Couldn’t add — check your meals before trying again"); }
-  }, [user, loadMeals, loadRecents, numbersOff]);
+    const ai_analysis = est ? { summary: {
+      calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g,
+      fiber_g: est.fiber_g, iron_mg: est.iron_mg, folate_ug: est.folate_ug, calcium_mg: est.calcium_mg,
+    }, estimated: true } : undefined;
+    return runWrite("meals", () => logMeals(
+      [{ meal_type: slot, method: "text", raw_text: text, ai_analysis }],
+      est && !numbersOff ? `Added — about ${est.kcal} kcal` : "Added to today",
+    ), "Couldn’t confirm the meal. Check your log before trying again.");
+  }
 
-  const removeMeal = useCallback(async (meal) => {
-    if (!user || !meal?.id) return;
-    try {
-      await withTimeout(base44.entities.MealLog.delete(meal.id), 6000, "remove");
-      await loadMeals(user);
+  function removeMeal(meal) {
+    if (!meal?.id) return;
+    return runWrite("meals", async () => {
+      await removeKitchenRow(base44.entities.MealLog, owner, { id: meal.id, day_key: todayKey() });
+      const rows = await loadMeals(user);
       loadRecents(user);
-      flash("Removed from today");
-    } catch { flash("Couldn’t remove — try again"); }
-  }, [user, loadMeals, loadRecents]);
+      if (!rows || rows.some(row => row.id === meal.id)) throw new Error("Meal still present");
+      return "Removed from today";
+    }, "Couldn’t confirm removal. Check your log.");
+  }
 
-  const waterBusy = useRef(false);
-  const addWater = useCallback(async (ml) => {
-    if (!user || !ml || waterBusy.current) return;
-    waterBusy.current = true;
-    try {
-      await withTimeout(base44.entities.HydrationLog.create({ user_id: user.id, day_key: todayKey(), amount_ml: ml, logged_at: nowISO(), source: "quick" }), 6000, "save");
-      await loadWater(user);
-      flash(`+${ml} ml water`);
-    } catch { flash("Couldn’t add water — check your log before trying again"); }
-    finally { waterBusy.current = false; }
-  }, [user, loadWater]);
+  function addWater(ml) {
+    if (!ml) return;
+    return runWrite("water", async () => {
+      const day_key = todayKey();
+      const saved = await createKitchenRow(base44.entities.HydrationLog, owner,
+        { day_key, amount_ml: ml, logged_at: nowISO(), source: "manual" },
+        row => row.day_key === day_key && row.amount_ml === ml);
+      const rows = await loadWater(user);
+      if (!rows?.some(row => row.id === saved.id && row.user_id === owner && row.amount_ml === ml)) {
+        throw new Error("Water not confirmed");
+      }
+      return `+${ml} ml water`;
+    }, "Couldn’t confirm the water. Check your log before trying again.");
+  }
 
-  const toggleShop = useCallback(async (item) => {
-    if (!user || !item?.id) return;
-    const next = !item.is_checked;
-    setShopItems((l) => l.map((r) => r.id === item.id ? { ...r, is_checked: next } : r));
-    try { await withTimeout(base44.entities.ShoppingList.update(item.id, { is_checked: next }), 6000, "save"); }
-    catch { setShopItems((l) => l.map((r) => r.id === item.id ? { ...r, is_checked: !next } : r)); flash("Couldn't update — try again"); }
-  }, [user]);
+  const thisMonday = () => format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd");
 
-  const thisMonday = useCallback(() => format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd"), []);
+  function toggleShop(item) {
+    if (!item?.id || item.user_id !== owner || item.week_start !== thisMonday()) return;
+    return runWrite("shopping", async () => {
+      const next = !item.is_checked;
+      const row = await changeKitchenRow(base44.entities.ShoppingList, owner,
+        { id: item.id, week_start: item.week_start, ingredient_name: item.ingredient_name },
+        { is_checked: next }, (record, changed) => Boolean(record.is_checked) === (changed ? next : !next));
+      setShopItems(list => list.map(entry => entry.id === item.id ? row : entry));
+    }, "Couldn’t confirm the change. Check your shopping list.");
+  }
 
-  // ── Pantry (PantryItem) — add / remove, optimistic + rollback ───────────────
-  const addPantry = useCallback(async (rawName) => {
-    const name = (rawName || "").trim(); if (!user || !name) return;
-    const category = pantryCategoryFor(name);
-    const temp = { id: "tmp" + Date.now(), name, category };
-    setPantry((l) => [temp, ...l]); setPantryInput(""); flash(`Added ${name} to your pantry`);
-    try {
-      await withTimeout(base44.entities.PantryItem.create({ user_id: user.id, name, category }), 6000, "save");
-      loadPantry(user);
-    } catch { setPantry((l) => l.filter((r) => r.id !== temp.id)); flash("Couldn't add — try again"); }
-  }, [user, loadPantry]);
+  function addPantry(rawName) {
+    const name = (rawName || "").trim();
+    if (!name) return;
+    return runWrite("pantry", async () => {
+      const saved = await createKitchenRow(base44.entities.PantryItem, owner,
+        { name, category: pantryCategoryFor(name) }, row => row.name === name);
+      setPantry(list => [saved, ...list.filter(item => item.id !== saved.id)]);
+      setPantryInput(value => value.trim() === name ? "" : value);
+      return `Added ${name} to your pantry`;
+    }, "Couldn’t confirm the pantry item. Check your list.");
+  }
 
-  const removePantry = useCallback(async (item) => {
-    if (!user || !item?.id) return;
-    const prev = pantry; setPantry((l) => l.filter((r) => r.id !== item.id));
-    try { await withTimeout(base44.entities.PantryItem.delete(item.id), 6000, "remove"); }
-    catch { setPantry(prev); flash("Couldn't remove — try again"); }
-  }, [user, pantry]);
+  function removePantry(item) {
+    if (!item?.id || item.user_id !== owner) return;
+    return runWrite("pantry", async () => {
+      await removeKitchenRow(base44.entities.PantryItem, owner, { id: item.id, name: item.name });
+      setPantry(list => list.filter(entry => entry.id !== item.id));
+    }, "Couldn’t confirm removal. Check your pantry.");
+  }
 
-  // ── Shopping list: add your own item / remove an item (real ShoppingList writes, optimistic + rollback) ──
-  const addShopItem = useCallback(async (rawName) => {
-    const name = (rawName || "").trim(); if (!user || !name) return;
-    const week_start = thisMonday();
-    const category = shoppingCategoryFor(name);
-    const temp = { id: "tmp" + Date.now(), user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category, is_checked: false, source: "manual" };
-    setShopItems((l) => [temp, ...(l || [])]);
-    flash(`Added ${name}`);
-    try {
-      const created = await withTimeout(base44.entities.ShoppingList.create({ user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category, is_checked: false, source: "manual" }), 6000, "save");
-      if (created?.id) setShopItems((l) => l.map((r) => r.id === temp.id ? created : r));
-    } catch { setShopItems((l) => l.filter((r) => r.id !== temp.id)); flash("Couldn't add — try again"); }
-  }, [user, thisMonday]);
+  function addShopItem(rawName) {
+    const name = (rawName || "").trim();
+    if (!name) return;
+    return runWrite("shopping", async () => {
+      const rows = await saveShopping(owner, thisMonday(), [{ name }]);
+      setShopItems(rows);
+      return `On your list · ${name}`;
+    }, "Couldn’t confirm the item. Check your list.");
+  }
 
-  const removeShop = useCallback(async (item) => {
-    if (!user || !item?.id) return;
-    const prev = shopItems;
-    setShopItems((l) => l.filter((r) => r.id !== item.id));
-    if (String(item.id).startsWith("tmp")) return; // never persisted — nothing to delete
-    try { await withTimeout(base44.entities.ShoppingList.delete(item.id), 6000, "remove"); }
-    catch { setShopItems(prev); flash("Couldn't remove — try again"); }
-  }, [user, shopItems]);
+  function removeShop(item) {
+    if (!item?.id || item.user_id !== owner || item.week_start !== thisMonday()) return;
+    return runWrite("shopping", async () => {
+      await removeKitchenRow(base44.entities.ShoppingList, owner,
+        { id: item.id, week_start: item.week_start, ingredient_name: item.ingredient_name });
+      setShopItems(list => list.filter(entry => entry.id !== item.id));
+    }, "Couldn’t confirm removal. Check your shopping list.");
+  }
 
-  // ── Recipe → shopping (ShoppingList.create per ingredient) ──────────────────
-  const addRecipeToShopping = useCallback(async (recipe) => {
-    if (!user || !recipe) return;
-    const week_start = thisMonday();
-    const ings = recipe.ingredients || [];
-    flash(`Adding ${ings.length} items to your shopping list…`);
-    try {
-      const added = await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
-        user_id: user.id, week_start, ingredient_name: ing.name, quantity_text: ing.quantity_text || "",
-        category: shoppingCategoryFor(ing.name), is_checked: false, source: "manual",
-      }), 6000, "save").catch(() => null)));
-      loadKitchen(user, ["shopping"]);
-      flash(added.every(Boolean) ? "Added to your shopping list" : "Some items couldn’t be added. Check your list.");
-    } catch { flash("Couldn't add all — try again"); loadKitchen(user, ["shopping"]); }
-  }, [user, loadKitchen, thisMonday]);
+  function addRecipeToShopping(recipe) {
+    return runWrite("shopping", async () => {
+      const rows = await saveShopping(owner, thisMonday(), recipe.ingredients || []);
+      setShopItems(rows);
+      return "Ingredients on your shopping list";
+    }, "Some items may be missing. Check your shopping list and retry.");
+  }
 
-  // ── Recipe → log for dinner (MealLog.create, method "template") ─────────────
-  const logRecipe = useCallback(async (recipe) => {
-    if (!user || !recipe) return;
-    try {
-      await withTimeout(base44.entities.MealLog.create({
-        user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: "dinner", method: "template",
-        raw_text: recipe.title,
-        ai_analysis: { summary: { calories: recipe.rough_kcal, protein_g: recipe.rough_protein_g }, estimated: true },
-      }), 6000, "save");
-      loadMeals(user); loadRecents(user);
-      flash(`Logged ${recipe.title} for dinner`);
-    } catch { flash("Couldn't log — try again"); }
-  }, [user, loadMeals, loadRecents]);
+  function logRecipe(recipe) {
+    if (!recipe) return;
+    return runWrite("meals", () => logMeals([{
+      meal_type: "dinner", method: "template", raw_text: recipe.title,
+      ai_analysis: { summary: { calories: recipe.rough_kcal, protein_g: recipe.rough_protein_g }, estimated: true },
+    }], `Logged ${recipe.title} for dinner`), "Couldn’t confirm the recipe. Check your log.");
+  }
 
-  // ── Save recipe (MealTemplates.create — title + items[]) ────────────────────
-  const saveRecipe = useCallback(async (recipe) => {
-    if (!user || !recipe) return;
-    const already = (savedRecipes || []).some((r) => r.title === recipe.title);
-    if (already) { flash("Already in your saved recipes"); return; }
-    try {
-      await withTimeout(base44.entities.MealTemplates.create({
-        user_id: user.id, title: recipe.title,
-        items: (recipe.ingredients || []).map((ing) => ({ name: ing.name, quantity_text: ing.quantity_text || "" })),
-        default_meal_type: "dinner",
-      }), 6000, "save");
-      loadKitchen(user, ["recipes"]);
-      flash(`Saved ${recipe.title}`);
-    } catch { flash("Couldn't save — try again"); }
-  }, [user, savedRecipes, loadKitchen]);
-
-  // ── "Generate" a recipe (deterministic, stage/phase aware, no AI) ───────────
-  const generateRecipeNow = useCallback(() => {
-    const stage = profile?.life_stage || profile?.stage;
-    const diet = recipeFilter === "veg" || recipeFilter === "vegan" ? recipeFilter : "all";
-    const r = generateRecipe({ stage, phaseKey, diet, seed: genSeed });
-    setGenRecipe(r); setGenSeed((s) => s + 1); setCookInOnly(false);
-    flash(`Here's an idea — ${r.title}`);
-  }, [profile, phaseKey, recipeFilter, genSeed]);
-
-  // ── Meal-plan generator (MealPlans.create — plan_days) ──────────────────────
-  // RECOVERED: the REAL varied meal-plan generator — rides the existing generateMealPlan fn (NO new fn),
-  // 7 days × 4 meal types, honouring body goal · cuisine · dietary/allergy hard-constraints · ingredients ·
-  // calorie/protein targets. Falls back to the deterministic library plan so it can never break.
-  const generatePlan = useCallback(async () => {
-    if (!user || busy) return;
-    if (failed.includes("preferences")) {
-      flash("Check your preferences before building a week.");
+  function saveRecipe(recipe) {
+    if (!recipe) return;
+    if (savedRecipes.some(item => item.title === recipe.title)) {
+      flash("Already in your saved recipes");
       return;
     }
-    const stillOwned = async () => {
-      const current = await verifyNutritionOwner(owner).catch(() => null);
-      if (!current && mounted.current) setUser(null);
-      return !!current && mounted.current;
-    };
-    setBusy(true);
-    flash("Building your varied week…");
-    const week_start = thisMonday();
+    return runWrite("recipes", async () => {
+      const values = {
+        title: recipe.title, default_meal_type: "dinner",
+        items: (recipe.ingredients || []).map(ing => ({ name: ing.name, quantity_text: ing.quantity_text || "" })),
+      };
+      const row = await createKitchenRow(base44.entities.MealTemplates, owner, values,
+        saved => saved.title === values.title && saved.items?.length === values.items.length &&
+          values.items.every((item, index) => item.name === saved.items[index]?.name));
+      setSavedRecipes(list => [row, ...list.filter(entry => entry.id !== row.id)]);
+      return `Saved ${recipe.title}`;
+    }, "Couldn’t confirm the recipe. Check your saved recipes.");
+  }
+  const isAllowed = useCallback((name, recipe) =>
+    !failed.includes("preferences") && !conflictsWithChoices(name, planDietary, planAllergens, recipe),
+  [failed, planDietary, planAllergens]);
+
+  function generateRecipeNow() {
+    const stage = profile?.life_stage || profile?.stage;
+    const diet = recipeFilter === "veg" || recipeFilter === "vegan" ? recipeFilter : "all";
+    const candidate = generateRecipe({ stage, phaseKey, diet, seed: genSeed });
+    const candidates = filterRecipes(RECIPE_LIBRARY, diet).filter(recipe => isAllowed(recipe.title, recipe));
+    const recipe = candidates.includes(candidate) ? candidate : candidates[genSeed % candidates.length];
+    if (!recipe) return flash("No recipe matches these choices. Check your preferences.");
+    setGenRecipe(recipe);
+    setGenSeed(seed => seed + 1);
+    setCookInOnly(false);
+    flash(`Here’s an idea · ${recipe.title}`);
+  }
+
+  async function buildMenu(week_start) {
     const wellness = GOAL_TO_WELLNESS[planGoal] || (profile?.life_stage ? `${stageLabel(profile).toLowerCase()} support` : "a gentle, varied week");
-    // dietary_preferences = HARD constraints: dietary tags + allergies phrased as exclusions
-    const dietary = [...planDietary, ...planAllergens.map((a) => /(-|\s)free$/i.test(a) ? a : `No ${a}`)];
-    const pantryNamesNow = (pantry || []).map((p) => p?.name).filter(Boolean);
-    const ingredients = [...new Set([...(planIngredients || []), ...pantryNamesNow])].slice(0, 16);
+    const dietary = [...planDietary, ...planAllergens.map(name => /(-|\s)free$/i.test(name) ? name : `No ${name}`)];
+    const ingredients = [...new Set([...planIngredients, ...pantry.map(item => item.name)])]
+      .filter(name => name && isAllowed(name)).slice(0, 16);
+    let data;
+    let plan_days;
     try {
-      if (!await stillOwned()) return;
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "meal_plan",
-        wellness_goal: wellness,
-        ingredients,
-        duration_days: 7,
-        dietary_preferences: dietary,
-        included_meal_types: ["breakfast", "lunch", "dinner", "snack"],
-        cuisine_preference: planCuisine && planCuisine !== "Any" ? planCuisine : undefined,
+      const result = await withTimeout(base44.functions.invoke("generateMealPlan", {
+        mode: "meal_plan", wellness_goal: wellness, ingredients, duration_days: 7,
+        dietary_preferences: dietary, included_meal_types: ["breakfast", "lunch", "dinner", "snack"],
+        cuisine_preference: planCuisine !== "Any" ? planCuisine : undefined,
         calorie_target: nutritionProfile?.calories_target || calorieTarget,
         protein_target: nutritionProfile?.protein_target_g || proteinTarget,
       }), 45000, "meal plan");
-      const data = res?.data;
-      if (data?.error) throw new Error(data.error);
-      const days = data?.days || [];
-      if (!days.length) throw new Error("empty plan");
-      const plan_days = days.map((d, i) => ({
-        day: (d.day_number ? d.day_number - 1 : i) % 7,
-        breakfast: d.meals?.breakfast?.name ? [d.meals.breakfast.name] : [],
-        lunch: d.meals?.lunch?.name ? [d.meals.lunch.name] : [],
-        dinner: d.meals?.dinner?.name ? [d.meals.dinner.name] : [],
-        snack: d.meals?.snack?.name ? [d.meals.snack.name] : [],
-      }));
-      // Always CREATE a new row → every generated week is kept and revisitable in the history list.
-      if (!await stillOwned()) return;
-      await withTimeout(base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, dietary_preferences: dietary, is_active: true, created_at: nowISO() }), 8000, "save");
-      if (!await stillOwned()) return;
-      setPlanResult(data);
-      // build the shopping list from the plan's real shopping_list (best-effort, capped)
-      const sl = (data.shopping_list || []).filter(Boolean);
-      if (sl.length) {
-        try {
-          const old = await base44.entities.ShoppingList.filter({ user_id: user.id, week_start, source: "meal_plan" }).catch(() => []);
-          if (!await stillOwned()) return;
-          await Promise.all((old || []).filter(row => row?.user_id === owner && row.week_start === week_start && row.source === "meal_plan")
-            .map((o) => base44.entities.ShoppingList.delete(o.id).catch(() => null)));
-        } catch { /* ignore */ }
-        await Promise.all(sl.slice(0, 40).map((name) => withTimeout(base44.entities.ShoppingList.create({
-          user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category: shoppingCategoryFor(name), is_checked: false, source: "meal_plan", meal_plan_id: mealPlan?.id || "",
-        }), 6000, "save").catch(() => null)));
-      }
-      await loadKitchen(user);
-      flash("Your varied week is ready — 4 meals a day, made for you");
+      const response = result?.data;
+      if (response?.error || (response?.mode && response.mode !== "meal_plan")) throw new Error("Invalid response");
+      data = response?.data ?? response;
     } catch {
-      if (!await stillOwned()) return;
-      if (planAllergens.length || planDietary.length) {
-        flash("Couldn’t build a week with your preferences. Please try again.");
-        return;
-      }
-      // FALLBACK — deterministic but FULL & VARIED 4-meal week (never break the page, never "same 4 meals")
-      try {
-        const stage = profile?.life_stage || profile?.stage;
-        const diet = planDietary.includes("Vegan") ? "vegan" : (planDietary.includes("Vegetarian") ? "veg" : "all");
-        const base = generatePlanDays({ stage, phaseKey, diet });
-        // rotate breakfast + snack pools per day (offset by a daily seed) so all 4 meals vary across the week
-        const seed = Math.floor(Date.now() / 86400000);
-        const plan_days = base.map((d, i) => ({
-          ...d,
-          breakfast: [FALLBACK_BREAKFASTS[(i + seed) % FALLBACK_BREAKFASTS.length]],
-          snack: [FALLBACK_SNACKS[(i + seed + 2) % FALLBACK_SNACKS.length]],
-        }));
-        await base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, is_active: true, created_at: nowISO() });
-        await loadKitchen(user);
-        flash("Your week is ready");
-      } catch { flash("Couldn't build the plan — try again"); }
-    } finally { setBusy(false); }
-  }, [user, owner, failed, busy, planGoal, planCuisine, planDietary, planAllergens, planIngredients, pantry, profile, phaseKey, nutritionProfile, calorieTarget, proteinTarget, mealPlan, loadKitchen, thisMonday]);
-
-  // ── Build shopping list from this week's plan (ShoppingList.create, source meal_plan) ──
-  const buildShoppingFromPlan = useCallback(async () => {
-    if (!user || busy) return;
-    const planDays = (mealPlan?.plan_days || []).filter(Boolean);
-    if (planDays.length === 0) { flash("Generate a plan first, then build the list"); return; }
-    setBusy(true);
-    const week_start = thisMonday();
-    // collect dinner + lunch recipe titles → their library ingredients (de-duped by name)
-    const titles = new Set();
-    planDays.forEach((d) => { [...(d.dinner || []), ...(d.lunch || [])].forEach((t) => { if (t) titles.add(t); }); });
-    const byName = new Map();
-    titles.forEach((t) => { const r = recipeByTitle(t); (r?.ingredients || []).forEach((ing) => { if (!byName.has(ing.name)) byName.set(ing.name, ing); }); });
-    const ings = [...byName.values()];
-    if (ings.length === 0) { setBusy(false); flash("Nothing to add from this plan"); return; }
-    flash(`Building a list from your plan (${ings.length} items)…`);
-    try {
-      const added = await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
-        user_id: user.id, week_start, ingredient_name: ing.name, quantity_text: ing.quantity_text || "",
-        category: shoppingCategoryFor(ing.name), is_checked: false, source: "meal_plan", meal_plan_id: mealPlan?.id || "",
-      }), 6000, "save").catch(() => null)));
-      await loadKitchen(user, ["shopping"]); flash(added.every(Boolean) ? "Shopping list built from your plan" : "Some items couldn’t be added. Check your list.");
-    } catch { flash("Couldn't build the list — try again"); loadKitchen(user, ["shopping"]); }
-    finally { setBusy(false); }
-  }, [user, busy, mealPlan, loadKitchen, thisMonday]);
-
-  // ── Bring a saved week back — show a past MealPlans row as the current plan (history → active view) ──
-  const usePlan = useCallback((plan) => {
-    if (!plan) return;
-    setMealPlan(plan);
-    setPlanResult(null); // the focus/tip belongs to a fresh generate, not a recalled week
-    flash("Brought that week back");
-  }, []);
-
-  // ── SWAP a single meal in the active plan — updates INSTANTLY, persists to MealPlans in the background ──
-  const swapMeal = useCallback((dayIdx, slot) => {
-    if (!user || !mealPlan?.id) { flash("Generate a week first"); return null; }
-    const days = (mealPlan.plan_days || []).filter(Boolean);
-    const day = days.find((d) => d.day === dayIdx) || days[dayIdx];
-    if (!day) return null;
-    const current = cellName(day[slot]);
-    let next = null;
-    if (slot === "breakfast" || slot === "snack") {
-      const pool = slot === "breakfast" ? FALLBACK_BREAKFASTS : FALLBACK_SNACKS;
-      const opts = pool.filter((x) => x !== current);
-      next = opts[Math.floor(Math.random() * opts.length)] || pool[0];
-    } else {
-      const diet = planDietary.includes("Vegan") ? "vegan" : (planDietary.includes("Vegetarian") ? "veg" : "all");
-      let pool = RECIPE_LIBRARY.filter((r) => diet === "all" || (r.diet || []).includes(diet));
-      if (pool.length < 2) pool = RECIPE_LIBRARY;
-      const titles = pool.map((r) => r.title).filter((t) => t !== current);
-      next = titles[Math.floor(Math.random() * titles.length)] || (pool[0] && pool[0].title);
+      // A local menu is only an option if generation failed before any save
+      // and the user has no dietary, allergy or cuisine requirements.
+      if (dietary.length || planCuisine !== "Any") throw new Error("Menu unavailable");
     }
-    if (!next || next === current) return null;
-    const newDays = days.map((d) => (d.day === day.day ? { ...d, [slot]: [next] } : d));
-    setMealPlan((p) => ({ ...p, plan_days: newDays })); // instant, optimistic
-    flash("Swapped — a new idea");
-    // persist in the background so the card/sheet never wait on the network
-    withTimeout(base44.entities.MealPlans.update(mealPlan.id, { plan_days: newDays, updated_at: nowISO() }), 8000, "swap").catch(() => flash("Swapped here, but couldn't save — try again"));
-    return next;
-  }, [user, mealPlan, planDietary]);
+    if (data) {
+      plan_days = validateMenu(data, planDietary, planAllergens);
+    } else {
+      if (dietary.length || planCuisine !== "Any") throw new Error("Menu unavailable");
+      const base = generatePlanDays({ stage: profile?.life_stage || profile?.stage, phaseKey, diet: "all" });
+      const seed = Math.floor(Date.now() / 86400000);
+      plan_days = base.map((day, i) => ({
+        ...day,
+        lunch: day.lunch.length ? day.lunch : base[(i + 3) % base.length].dinner,
+        breakfast: [FALLBACK_BREAKFASTS[(i + seed) % FALLBACK_BREAKFASTS.length]],
+        snack: [FALLBACK_SNACKS[(i + seed + 2) % FALLBACK_SNACKS.length]],
+      }));
+    }
+    return {
+      data,
+      values: { week_start, plan_days, wellness_goal: wellness, dietary_preferences: dietary, is_active: true, created_at: nowISO() },
+    };
+  }
 
-  // ── Add one meal's ingredients (or the meal itself) to the shopping list — real ShoppingList write ──
-  const shopMeal = useCallback(async (name) => {
-    if (!user || !name) return;
-    const recipe = findRecipeFor(name);
-    if (recipe && (recipe.ingredients || []).length) { await addRecipeToShopping(recipe); return; }
+  function sameDays(stored, expected) {
+    return Array.isArray(stored) && stored.length === expected.length && expected.every(day => {
+      const match = stored.find(item => item?.day === day.day);
+      return match && SLOT_META.every(([slot]) => JSON.stringify(day[slot]) === JSON.stringify(match[slot]));
+    });
+  }
+
+  async function generatePlan() {
+    if (!user || busy || actions.current.has("shopping")) return;
+    if (failed.includes("preferences") || failed.includes("saved weeks") || profileError || allergyInput.trim()) {
+      flash("Check your preferences and saved weeks before building a week.");
+      return;
+    }
     const week_start = thisMonday();
-    flash("Adding to your shopping list…");
+    const signature = JSON.stringify([week_start, planDietary, planAllergens, planCuisine, planGoal, planIngredients]);
+    setBusy(true);
+    flash("Building your varied week…");
     try {
-      await withTimeout(base44.entities.ShoppingList.create({ user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category: shoppingCategoryFor(name), is_checked: false, source: "manual" }), 6000, "save");
-      loadKitchen(user, ["shopping"]); flash("Added to your shopping list");
-    } catch { flash("Couldn't add — try again"); }
-  }, [user, addRecipeToShopping, loadKitchen, thisMonday]);
+      await runWrite("shopping", async () => {
+        await prefQueue.current;
+        if (!mounted.current) return;
+        if (Object.keys(unsavedPrefs.current).length) throw new Error("Preferences unconfirmed");
+        await verifyNutritionOwner(owner);
+        const pending = pendingWeek.current;
+        let menu;
+        let saved;
+        if (pending) {
+          // A lost acknowledgement is ambiguous. Read back this exact attempt
+          // before considering another creation or another generation.
+          if (pending.signature !== signature) throw new Error("Confirm the earlier week first");
+          menu = pending.menu;
+          const rows = await readKitchenRows(base44.entities.MealPlans, owner,
+            { week_start, created_at: menu.values.created_at });
+          if (rows.length > 1) throw new Error("Multiple weeks found");
+          saved = rows[0];
+        } else {
+          menu = await buildMenu(week_start);
+        }
+        if (!mounted.current) return;
+        const matches = row => row.week_start === week_start && sameDays(row.plan_days, menu.values.plan_days);
+        if (!saved) {
+          pendingWeek.current = { signature, menu };
+          saved = await createKitchenRow(base44.entities.MealPlans, owner, menu.values, matches);
+        } else if (!matches(saved)) {
+          throw new Error("Week does not match");
+        }
+        if (!mounted.current) return;
+        pendingWeek.current = null;
+        setMealPlan(saved);
+        setPlanHistory(list => [saved, ...list.filter(entry => entry.id !== saved.id)]);
+        setPlanResult(menu.data || null);
+        pendingShopping.current = null;
+        const entries = menu.data?.shopping_list?.map(name => ({ name })) || [];
+        if (entries.length) {
+          pendingShopping.current = { id: saved.id, week: week_start, entries };
+          try {
+            const rows = await saveShopping(owner, week_start, entries, saved.id, true);
+            pendingShopping.current = null;
+            setShopItems(rows);
+          } catch {
+            await loadKitchen(user, ["shopping"]);
+            return "Week saved. Some shopping items need another try.";
+          }
+        }
+        return menu.data ? "Your week is saved." : "Your week is saved using the recipe library.";
+      }, "Couldn’t confirm your week. Check your choices and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  // ── Log a whole day's plan for today — writes 4 MealLog rows (real; persists) ──
-  const logPlanDay = useCallback(async (dayIdx) => {
-    if (!user || !mealPlan || busy) return;
+  async function buildShoppingFromPlan() {
+    if (!user || busy || !mealPlan?.id || mealPlan.user_id !== owner) return;
+    if (failed.includes("preferences")) return flash("Check your preferences before building a list.");
+    const week = thisMonday();
+    const pending = pendingShopping.current;
+    const retry = pending?.id === mealPlan.id && pending.week === week;
+    const entries = retry ? pending.entries : [];
+    if (!retry) {
+      for (const day of mealPlan.plan_days || []) {
+        for (const [slot] of SLOT_META) {
+          const title = cellName(day[slot]);
+          if (!title) continue;
+          const recipe = recipeByTitle(title);
+          if (!isAllowed(title, recipe)) return flash("Check this week against your current choices first.");
+          if (recipe) entries.push(...recipe.ingredients);
+          else entries.push({ name: title });
+        }
+      }
+    }
+    if (!entries.length) return flash("Nothing to add from this plan.");
+    setBusy(true);
+    try {
+      await runWrite("shopping", async () => {
+        const [current] = await readKitchenRows(base44.entities.MealPlans, owner, { id: mealPlan.id });
+        if (!current || !sameDays(current.plan_days, mealPlan.plan_days)) throw new Error("Plan changed");
+        if (!mounted.current) return;
+        try {
+          const rows = await saveShopping(owner, week, entries, mealPlan.id, retry);
+          setShopItems(rows);
+          if (retry) pendingShopping.current = null;
+          return "Shopping list built from your plan";
+        } catch (error) {
+          await loadKitchen(user, ["shopping"]);
+          throw error;
+        }
+      }, "Some items may be missing. Check your list and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function usePlan(plan) {
+    if (!plan || plan.user_id !== owner || busy) return;
+    setMealPlan(plan);
+    setPlanResult(null);
+    flash("Brought that week back");
+  }
+
+  async function swapMeal(dayIdx, slot) {
+    if (!user || !mealPlan?.id || busy || mealPlan.user_id !== owner || failed.includes("preferences")) return;
     const days = (mealPlan.plan_days || []).filter(Boolean);
-    const day = days.find((d) => d.day === dayIdx) || days[dayIdx];
+    const day = days.find(item => item.day === dayIdx);
     if (!day) return;
-    const meals = SLOT_META.map(([slot]) => ({ slot, name: cellName(day[slot]) })).filter((m) => m.name);
-    if (!meals.length) { flash("Nothing to log for this day"); return; }
+    const current = cellName(day[slot]);
+    const pool = slot === "breakfast" ? FALLBACK_BREAKFASTS : slot === "snack" ? FALLBACK_SNACKS
+      : RECIPE_LIBRARY.map(recipe => recipe.title);
+    const choices = pool.filter(name => name !== current && isAllowed(name));
+    if (!choices.length) {
+      flash("No other idea matches these choices.");
+      return;
+    }
+    const next = choices[Math.floor(Math.random() * choices.length)];
+    const changed = days.map(item => item.day === dayIdx ? { ...item, [slot]: [next] } : item);
     setBusy(true);
-    flash(`Logging ${meals.length} meals for today…`);
     try {
-      const logged = await Promise.all(meals.map((m) => { const est = mealEstimate(m.name, m.slot); return withTimeout(base44.entities.MealLog.create({
-        user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: m.slot, method: "template", raw_text: m.name,
-        ai_analysis: { summary: { calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g, fiber_g: est.fiber_g, iron_mg: est.iron_mg }, estimated: true },
-      }), 6000, "log").catch(() => null); }));
-      loadMeals(user); loadRecents(user); flash(logged.every(Boolean) ? "Today's plan, logged" : "Some meals couldn’t be logged. Check your day.");
-    } catch { flash("Couldn't log all — try again"); }
-    finally { setBusy(false); }
-  }, [user, mealPlan, busy, loadMeals, loadRecents]);
+      const confirmed = await runWrite("plan", async () => {
+        const saved = await changeKitchenRow(base44.entities.MealPlans, owner,
+          { id: mealPlan.id, week_start: mealPlan.week_start },
+          { plan_days: changed, updated_at: nowISO() },
+          (row, written) => sameDays(row.plan_days, written ? changed : days));
+        setMealPlan(saved);
+        setPlanHistory(list => list.map(item => item.id === saved.id ? saved : item));
+        pendingShopping.current = null;
+        return "Meal swap saved";
+      }, "Couldn’t confirm this swap. Check your saved week.");
+      if (confirmed) return next;
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  // ── +2: "Same as yesterday" — re-log yesterday's real MealLog rows (creates real rows; persists) ──
-  const logYesterday = useCallback(async () => {
-    if (!user || busy) return;
-    setBusy(true);
-    const y = new Date(); y.setDate(y.getDate() - 1);
-    const key = format(y, "yyyy-MM-dd");
-    try {
-      const rows = await withTimeout(base44.entities.MealLog.filter({ user_id: user.id, day_key: key }), 6000, "Yesterday");
-      const meals = (rows || []).filter((r) => r?.user_id === user.id && r.day_key === key && r.raw_text);
-      if (meals.length === 0) { flash("Nothing logged yesterday to copy"); setBusy(false); return; }
-      flash(`Copying ${meals.length} meal${meals.length === 1 ? "" : "s"} from yesterday…`);
-      const copied = await Promise.all(meals.map((m) => withTimeout(base44.entities.MealLog.create({
-        user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: m.meal_type || "meal",
-        method: "text", raw_text: m.raw_text, ai_analysis: m.ai_analysis,
-      }), 6000, "save").catch(() => null)));
-      await loadMeals(user); loadRecents(user);
-      flash(copied.every(Boolean) ? "Yesterday, brought forward" : "Some meals couldn’t be copied. Check your log.");
-    } catch { flash("Couldn't copy — try again"); }
-    finally { setBusy(false); }
-  }, [user, busy, loadMeals, loadRecents]);
+  function shopMeal(name) {
+    if (!name) return;
+    const recipe = recipeByTitle(name);
+    if (!isAllowed(name, recipe)) return flash("Check your current choices before adding this meal.");
+    if (recipe?.ingredients?.length) return addRecipeToShopping(recipe);
+    return addShopItem(name);
+  }
+  function logPlanDay(dayIdx) {
+    if (!user || !mealPlan || busy) return;
+    const day = mealPlan.plan_days?.find(item => item?.day === dayIdx);
+    if (!day) return;
+    const meals = SLOT_META.map(([slot]) => ({ slot, name: cellName(day[slot]) })).filter(meal => meal.name);
+    if (!meals.length) return flash("Nothing to log for this day");
+    return runWrite("meals", async () => {
+      const records = meals.map(({ slot, name }) => {
+        const est = mealEstimate(name, slot);
+        return {
+          meal_type: slot, method: "template", raw_text: name,
+          ai_analysis: est ? { summary: {
+            calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g,
+            fiber_g: est.fiber_g, iron_mg: est.iron_mg, folate_ug: est.folate_ug, calcium_mg: est.calcium_mg,
+          }, estimated: true } : undefined,
+        };
+      });
+      return logMeals(records, "Today’s plan logged");
+    }, "Some meals may be missing. Check your log before trying again.");
+  }
 
-  // ── +2: "Share to the table" — a real persisting write to JournalEntries (tagged), reload-surviving ──
-  const shareToTable = useCallback(async (text) => {
-    if (!user) return;
-    const body = (text || dinner?.name || "Tonight's plate").toString().slice(0, 280);
-    try {
-      await withTimeout(base44.entities.JournalEntries.create({
-        user_id: user.id, session_date: todayKey(), text: body,
-        tags: ["kitchen-table", "shared-plate"], prompt: "Shared to the kitchen table", card_type: "free", card_color: "cream",
-      }), 6000, "save");
+  function logYesterday() {
+    return runWrite("meals", async () => {
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const rows = await readKitchenRows(base44.entities.MealLog, owner, { day_key: format(yesterday, "yyyy-MM-dd") });
+      const meals = rows.filter(row => row.raw_text).map(row => ({
+        meal_type: row.meal_type || "lunch", method: "text", raw_text: row.raw_text, ai_analysis: row.ai_analysis,
+      }));
+      if (!meals.length) return "Nothing logged yesterday to copy";
+      return logMeals(meals, "Yesterday’s meals copied");
+    }, "Couldn’t confirm every meal. Check today’s log before trying again.");
+  }
+
+  function shareToTable(text) {
+    const body = (text || dinner?.name || "Tonight’s plate").toString().slice(0, 280);
+    return runWrite("share", async () => {
+      const session_date = todayKey();
+      await createKitchenRow(base44.entities.JournalEntries, owner, {
+        session_date, text: body, tags: ["kitchen-table", "shared-plate"],
+        prompt: "Shared to the kitchen table", card_type: "free", card_color: "cream",
+      }, row => row.session_date === session_date && row.text === body && row.tags?.includes("shared-plate"));
       const count = Number(getPreference(owner, "shared_count")) || 0;
       remember("shared_count", String(count + 1));
       setSharedCount(count + 1);
-      flash("Shared to the table");
-    } catch { flash("Couldn’t share — try again"); }
-  }, [user, owner]);
-
+      return "Shared to the table";
+    }, "Couldn’t confirm your entry. Check your journal.");
+  }
   // recipes for the lens: filter pills, then "cook what's in" (pantry overlap), then pin a generated one
   const pantryNames = useMemo(() => (pantry || []).map((p) => p?.name).filter(Boolean), [pantry]);
   const recipeList = useMemo(() => {
-    let list = filterRecipes(RECIPE_LIBRARY, recipeFilter);
+    let list = filterRecipes(RECIPE_LIBRARY, recipeFilter).filter(recipe => isAllowed(recipe.title, recipe));
     if (cookInOnly) list = list.filter((r) => recipeMatchesPantry(r, pantryNames));
-    if (genRecipe) list = [genRecipe, ...list.filter((r) => r.youtube_id !== genRecipe.youtube_id)];
+    if (genRecipe && isAllowed(genRecipe.title, genRecipe)) list = [genRecipe, ...list.filter((r) => r.youtube_id !== genRecipe.youtube_id)];
     return list;
-  }, [recipeFilter, cookInOnly, pantryNames, genRecipe]);
+  }, [recipeFilter, cookInOnly, pantryNames, genRecipe, isAllowed]);
 
   // distinct plant foods logged today — for the "30 plants this week" gentle tally
   const plantsToday = useMemo(() => countPlants(dayMealRows), [dayMealRows]);
@@ -1229,7 +1339,9 @@ function NutritionKitchen({ owner }) {
   };
 
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal, sky = cwOf("sky").petal;
-  const dinner = suggestedDinner(mealPlan, savedRecipes, profile);
+  const suggested = suggestedDinner(mealPlan, savedRecipes, profile);
+  const dinner = isAllowed(suggested.name) ? suggested : { name: "", why: "Check your preferences before choosing dinner." };
+  const logDinner = () => dinner.name ? reLog(dinner.name, "dinner") : openLogger();
   const BOARDS = [
     { t: "Eat today", sub: "Plate · log · water · plan" },
     { t: "Cook tonight", sub: "Recipes · cook videos · pantry" },
@@ -1272,13 +1384,16 @@ function NutritionKitchen({ owner }) {
           <button disabled={retrying} onClick={retry}>{retrying ? "Checking…" : "Try again"}</button>
         </div>}
         {localError && <p role="status">This device couldn’t keep your choices for next time.</p>}
-        {profileError && <p role="status">We couldn’t confirm the change to your nutrition profile.</p>}
+        {profileError && <div role="status">
+          We couldn’t confirm the change to your nutrition profile.
+          <button disabled={busy} onClick={() => saveNutPref({})}>Try saving preferences again</button>
+        </div>}
         {/* FLORAL HERO with TAP-TO-BLOOM — the small cards below it ARE the controller (same flower, different bloom stage) */}
         {(() => {
           const HERO_CARDS = [
             { id: "plan", Icon: CalendarDays, label: "Plan", title: "Your week", line: "Set it once, and 6pm sorts itself.", openness: 0.5, cw: "sage", creature: "ladybird", action: { label: "Open the planner", on: openPlanner } },
             { id: "snap", Icon: Camera, label: "Snap", title: firstName ? `${firstName}'s plate` : "Your plate", line: "A photo now, and I'll do the maths — you just eat.", openness: 0.8, cw: "gold", creature: "bee", action: { label: "Snap a photo", on: () => openLogger("photo") } },
-            { id: "tonight", Icon: ChefHat, label: "Tonight", title: "Tonight", line: dinner.why || "Something warm to come home to.", openness: 1, cw: "crimson", creature: "butterfly", action: { label: "Log tonight's dinner", on: () => reLog(dinner.name, "dinner") } },
+            { id: "tonight", Icon: ChefHat, label: "Tonight", title: "Tonight", line: dinner.why || "Something warm to come home to.", openness: 1, cw: "crimson", creature: "butterfly", action: { label: "Log tonight's dinner", on: logDinner } },
             { id: "cook", Icon: PlayCircle, label: "Cook", title: "In the kitchen", line: "Short clips you can actually cook from.", openness: 0.92, cw: "sage", creature: "dragonfly", action: { label: "Browse cook videos", on: () => jumpTo(1) } },
             { id: "body", Icon: HeartPulse, label: "Body", title: "For your body", line: "Gentle, sensible steers — never clinical.", openness: 0.66, cw: "plum", creature: "bee", action: { label: "Open for your body", on: () => jumpTo(3) } },
           ];
@@ -1425,7 +1540,7 @@ function NutritionKitchen({ owner }) {
                       hasPlan={(mealPlan?.plan_days || []).filter(Boolean).length > 0}
                       distinctDinners={new Set((mealPlan?.plan_days || []).map((d) => cellName(d?.dinner)).filter(Boolean)).size}
                       onOpen={openPlanner} /></Panel>,
-                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}>{failed.includes("saved weeks") ? <p>Saved weeks unavailable. Try again above.</p> : <MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={() => reLog(dinner.name, "dinner")} onOpen={() => setCalOpen(true)} onGenerate={openPlanner} busy={busy} />}</Panel>,
+                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}>{failed.includes("saved weeks") ? <p>Saved weeks unavailable. Try again above.</p> : <MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={logDinner} onOpen={() => setCalOpen(true)} onGenerate={openPlanner} busy={busy} />}</Panel>,
                     <Panel key="saved" label="Saved recipes" Icon={BookOpen} accent={sage}>{failed.includes("recipes") ? <p>Recipes unavailable. Try again above.</p> : <SavedRecipesLens recipes={savedRecipes} onReLog={reLog} onExplore={() => jumpTo(1)} />}</Panel>,
                   ]}
                   bottom={[
@@ -1474,7 +1589,7 @@ function NutritionKitchen({ owner }) {
         <div style={{ marginTop: 22 }}>
           <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: OXBLOOD, margin: "0 2px 9px" }}>Handy right now</div>
           <V2QuickRow items={[
-            { Icon: Check, cw: "crimson", label: "Log tonight's dinner", onClick: () => reLog(dinner.name, "dinner") },
+            { Icon: Check, cw: "crimson", label: "Log tonight's dinner", onClick: logDinner },
             { Icon: ShoppingBasket, cw: "plum", label: "This week's shopping", onClick: openPlanner },
             { Icon: ChefHat, cw: "sage", label: "Cook videos", onClick: () => jumpTo(1) },
             { Icon: CalendarDays, cw: "gold", label: "Saved weeks", onClick: openPlanner },
@@ -1508,7 +1623,7 @@ function NutritionKitchen({ owner }) {
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
           onUsePlan={usePlan} onOpenWeek={() => { setPlannerOpen(false); setCalOpen(true); }}
-          onBuildShopping={buildShoppingFromPlan} onLogMeal={reLog} onSwapMeal={swapMeal} onShopMeal={shopMeal} onLogDay={logPlanDay} busy={busy}
+          onBuildShopping={buildShoppingFromPlan} isAllowed={isAllowed} toast={toast} onLogMeal={reLog} onSwapMeal={swapMeal} onShopMeal={shopMeal} onLogDay={logPlanDay} busy={busy}
         />
       )}
       {loggerOpen && user && (
@@ -1516,7 +1631,7 @@ function NutritionKitchen({ owner }) {
           <UnifiedLogger user={user} profile={profile} initialView={loggerView} numbersOff={numbersOff} onLogged={() => { loadMeals(user); loadRecents(user); setLoggerOpen(false); setLoggerView(null); flash("Added to today"); }} />
         </KitchenDialog>
       )}
-      {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
+      {toast && !plannerOpen && <div role="status" className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
   );
 }
@@ -1725,7 +1840,7 @@ function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDiet
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{PLAN_DIETARY.map((d) => <button key={d} onClick={() => onToggleDietary(d)} className="fw-elite-press" style={chip(dietary.includes(d), plum)}>{d}</button>)}</div>
       </div>
       <div>
-        <div style={{ ...lbl, color: crim, marginBottom: 5 }}>Allergies — never on your plate</div>
+        <div style={{ ...lbl, color: crim, marginBottom: 5 }}>Allergies to avoid</div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>{allergens.map((a) => (
           <span key={a} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontFamily: UI, fontSize: 12, fontWeight: 600, color: crim, background: `${crim}14`, border: `1px solid ${crim}`, borderRadius: 999, padding: "5px 7px 5px 11px" }}>{a}<button onClick={() => onRemoveAllergen(a)} aria-label={`Remove ${a}`} className="fw-elite-press" style={{ background: "transparent", border: "none", cursor: "pointer", color: crim, display: "grid", placeItems: "center", padding: 0 }}><X size={12} /></button></span>
         ))}</div>
@@ -1751,6 +1866,9 @@ function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDiet
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{QUICK_PLAN_INGREDIENTS.filter((g) => !ingredients.some((x) => x.toLowerCase() === g.toLowerCase())).map((g) => <button key={g} onClick={() => onToggleIngredient(g)} className="fw-elite-press" style={chip(false, sage)}>{g}</button>)}</div>
       </div>
       <div style={{ marginTop: "auto", paddingTop: 6 }}>
+        {(allergens.length > 0 || dietary.length > 0) && <p className="text-sm mb-2">
+          Check ingredients and labels before cooking. A dish name alone can’t confirm what it contains.
+        </p>}
         <Pill Icon={Sparkles} cw="gold" filled onClick={busy ? undefined : onGenerate}>{busy ? "Building your week…" : "Generate my varied week"}</Pill>
       </div>
     </div>
@@ -1842,7 +1960,11 @@ function ShoppingLens({ items, onToggle, onAdd, onRemove, onBuildFromPlan, hasPl
   };
   const doCopy = async () => { try { await navigator.clipboard.writeText(buildText()); flashNote("Copied to clipboard"); } catch { flashNote("Couldn't copy — try again"); } };
   const doShare = async () => { const text = buildText(); try { if (navigator.share) { await navigator.share({ title: "My shopping list", text }); } else { await navigator.clipboard.writeText(text); flashNote("Copied (sharing not supported here)"); } } catch { /* user cancelled the share sheet */ } };
-  const submitAdd = (e) => { e.preventDefault(); const v = (inputRef.current?.value || "").trim(); if (!v) return; onAdd(v); if (inputRef.current) inputRef.current.value = ""; };
+  const submitAdd = async event => {
+    event.preventDefault();
+    const name = inputRef.current?.value.trim();
+    if (name && await onAdd(name) && inputRef.current?.value.trim() === name) inputRef.current.value = "";
+  };
   const ghost = { display: "inline-flex", alignItems: "center", gap: 5, fontFamily: UI, fontSize: 12, fontWeight: 700, color: plum, background: `${plum}12`, border: `1px solid ${plum}44`, borderRadius: 999, padding: "6px 11px", cursor: "pointer" };
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -2269,9 +2391,10 @@ function PlanDayBlock({ day, isToday, numbersOff, onOpenMeal, onLogDay, busy }) 
   );
 }
 // meal detail sheet — opens over the planner (recipe · embedded cook video · ingredients · real actions)
-function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy }) {
+function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy, isAllowed }) {
   const meta = SLOT_FULL[meal.slot]; const c = cwOf(meta.cw).petal;
-  const recipe = findRecipeFor(meal.name);
+  const match = findRecipeFor(meal.name);
+  const recipe = match && isAllowed(meal.name, match) ? match : null;
   const m = planMacros(meal.name, meal.slot);
   return (
     <KitchenDialog title={meal.name} eyebrowText={meta.label} onClose={onClose}>
@@ -2303,7 +2426,7 @@ function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy }) {
 }
 
 // ── FULL-SCREEN meal-generator overlay — elite cards: a day at a time, each meal its own tappable card ──
-function GeneratorOverlay({ onClose, setup, mealPlan, planResult, history, activeId, numbersOff, onUsePlan, onOpenWeek, onBuildShopping, onLogMeal, onSwapMeal, onShopMeal, onLogDay, busy }) {
+function GeneratorOverlay({ toast, isAllowed, onClose, setup, mealPlan, planResult, history, activeId, numbersOff, onUsePlan, onOpenWeek, onBuildShopping, onLogMeal, onSwapMeal, onShopMeal, onLogDay, busy }) {
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal;
   const planDays = [...((mealPlan?.plan_days || []).filter(Boolean))].sort((a, b) => (a.day ?? 0) - (b.day ?? 0));
   const todayIdx = (new Date().getDay() + 6) % 7;
@@ -2311,14 +2434,17 @@ function GeneratorOverlay({ onClose, setup, mealPlan, planResult, history, activ
   const [openMeal, setOpenMeal] = useState(null);
   const Section = ({ children }) => <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 19, fontWeight: 600, color: OXBLOOD, margin: "20px 2px 9px" }}>{children}</div>;
   const card = { background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 18, padding: "13px 14px" };
-  const doLog = (meal) => { onLogMeal(meal.name, meal.slot); setOpenMeal(null); };
-  // synchronous — swapMeal returns the new name immediately; batches with its own setMealPlan into one render
-  const doSwap = (meal) => { const nn = onSwapMeal(meal.dayIdx, meal.slot); if (nn) setOpenMeal((mm) => (mm ? { ...mm, name: nn } : mm)); };
+  const doLog = async meal => { if (await onLogMeal(meal.name, meal.slot)) setOpenMeal(null); };
+  const doSwap = async meal => {
+    const name = await onSwapMeal(meal.dayIdx, meal.slot);
+    if (name) setOpenMeal(previous => previous === meal ? { ...meal, name } : previous);
+  };
   const doShop = (meal) => { onShopMeal(meal.name); };
   return (
     <KitchenDialog title="Plan your week" eyebrowText="Plan & cook" onClose={onClose} fullPage>
+        {toast && <p role="status" className="sticky top-0 z-10 rounded-xl p-3" style={{ background: C.ink, color: C.surface }}>{toast}</p>}
         <Section>Tell me what would help</Section>
-        <div style={card}><div style={{ display: "flex", flexDirection: "column", minHeight: 10 }}><PlanSetupLens {...setup} busy={busy} /></div></div>
+        <div style={card}><fieldset disabled={busy} style={{ display: "flex", flexDirection: "column", minHeight: 10 }}><PlanSetupLens {...setup} busy={busy} /></fieldset></div>
 
         {planDays.length > 0 && (<>
           <Section>Your week</Section>
@@ -2342,7 +2468,7 @@ function GeneratorOverlay({ onClose, setup, mealPlan, planResult, history, activ
         <Section>Saved weeks</Section>
         <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "0 2px 9px", lineHeight: 1.45 }}>Every week you generate is kept here — tap one to bring it back.</p>
         <SavedPlansLens history={history} activeId={activeId} onUse={onUsePlan} />
-      {openMeal && <MealSheet meal={openMeal} numbersOff={numbersOff} onClose={() => setOpenMeal(null)} onLog={doLog} onSwap={doSwap} onShop={doShop} busy={busy} />}
+      {openMeal && <MealSheet isAllowed={isAllowed} meal={openMeal} numbersOff={numbersOff} onClose={() => setOpenMeal(null)} onLog={doLog} onSwap={doSwap} onShop={doShop} busy={busy} />}
     </KitchenDialog>
   );
 }

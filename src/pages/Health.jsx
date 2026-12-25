@@ -16,9 +16,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { Circle, CircleDot, RefreshCw, Flower2, Leaf, PlusCircle, Sparkles, Check, Flame } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import JumpToButton from "@/components/layout/JumpToButton";
 // Brand-P2 lush layer (BRAND_IDENTITY §3 heart · §4 botanicals · §5.3 Cycle/Health = phase-hue).
@@ -920,16 +921,61 @@ function HealthSheet({ children, onClose }) {
   </Dialog.Root>;
 }
 
+function readDraft(key) {
+  const raw = sessionStorage.getItem(key);
+  const rows = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(rows)) throw new Error("Draft unavailable");
+  return validNotes(rows);
+}
+
+function saveDraft(key, entries) {
+  const data = JSON.stringify(entries);
+  sessionStorage.setItem(key, data);
+  if (sessionStorage.getItem(key) !== data) throw new Error("Questions unavailable");
+}
+
+function questionText(question) {
+  return `"I read that ${question.text.replace(/^["“]|["”]$/g, "")}" — could this be relevant for me?`;
+}
+
+function validNotes(notes) {
+  if (notes === undefined || notes === null) return [];
+  if (!Array.isArray(notes) || notes.some(note => typeof note?.text !== "string" ||
+      !note.text.trim() || typeof note.sectionTitle !== "string" || typeof note.letterTitle !== "string")) {
+    throw new Error("Notes unavailable");
+  }
+  return notes;
+}
+
+async function verifyHealthOwner(ownerId) {
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
+  if (!ownerId || user?.id !== ownerId) throw new Error("Account changed");
+  return user;
+}
+
 export default function Health() {
-  const [letterIndex, setLetterIndex] = useState(0);
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Health.</p>;
+  return <HealthLetters key={user.id} ownerId={user.id} />;
+}
+
+function HealthLetters({ ownerId }) {
+  const location = useLocation();
+  const returning = useNavigationType() === "POP" && location.state?.healthReturn?.ownerId === ownerId;
+  const previous = returning ? location.state.healthReturn : null;
+  const [letterIndex, setLetterIndex] = useState(() => LETTERS[previous?.letterIndex] ? previous.letterIndex : 0);
   const [showLibrary, setShowLibrary] = useState(false);
   const touchStartX = useRef(null);
   const activeTab = LETTERS[letterIndex]?.id || "story";
   const currentLetter = LETTERS[letterIndex] || LETTERS[0];
-  const [expanded, setExpanded] = useState({});
+  const [expanded, setExpanded] = useState(() => previous?.expanded || {});
   const [profile, setProfile] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadStatus, setLoadStatus] = useState("loading");
+  const [failedSources, setFailedSources] = useState([]);
+  const [verified, setVerified] = useState(false);
+  const mounted = useRef(false);
+  const restore = useRef(previous);
   const [noteError, setNoteError] = useState("");
   const savingNote = useRef(false);
   // ── Real entity data wired into Story tab + dynamic salutation/postscript ──
@@ -941,13 +987,16 @@ export default function Health() {
   const navigate = useNavigate();
 
   // ── GP question builder + saved notes + toast (new feature batch) ──
-  const [gpQuestions, setGpQuestions] = useState(() => {
-    if (typeof window === "undefined") return [];
-    try { return JSON.parse(window.sessionStorage.getItem("gp_questions") || "[]"); }
-    catch { return []; }
-  });
+  const [gpQuestions, setGpQuestions] = useState([]);
+  const [gpError, setGpError] = useState("");
+  const [gpBusy, setGpBusy] = useState(false);
+  const gpLock = useRef(false);
   const [gpSheetOpen, setGpSheetOpen] = useState(false);
   const [healthNotes, setHealthNotes] = useState([]);
+  const [draftNotes, setDraftNotes] = useState([]);
+  const questionsKey = "gp_questions:" + ownerId;
+  const exportKey = "gp_draft_questions:" + ownerId;
+  const notesKey = "health_notes_draft:" + ownerId;
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
   const showToast = useCallback((text) => {
@@ -955,12 +1004,13 @@ export default function Health() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 2000);
   }, []);
-  // Persist GP questions whenever the list changes.
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    try { window.sessionStorage.setItem("gp_questions", JSON.stringify(gpQuestions)); }
-    catch { /* private mode */ }
-  }, [gpQuestions]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Preserve the available parts of a letter when one of its sources fails.
   useEffect(() => {
@@ -968,9 +1018,8 @@ export default function Health() {
     setLoadStatus("loading");
     (async () => {
       try {
-        const user = await withTimeout(base44.auth.me(), 3500, "Account");
+        const user = await verifyHealthOwner(ownerId);
         if (cancelled) return;
-        if (!user?.id) throw new Error("No account");
         const owner = { user_id: user.id };
         const sources = [
           ["UserProfile"], ["SymptomLogs", "-date", 30], ["DailyCheckins", "-date", 30],
@@ -979,25 +1028,46 @@ export default function Health() {
         const results = await Promise.allSettled(sources.map(async ([entity, ...args]) => {
           const request = entity === "UserProfile" ? readProfileRows(user.id) : base44.entities[entity].filter(owner, ...args);
           const rows = await withTimeout(request, 6000, entity);
-          if (!Array.isArray(rows)) throw new Error("Unavailable");
-          return rows.filter(row => row?.user_id === user.id);
+          if (!Array.isArray(rows) || rows.some(row => row?.user_id !== user.id)) throw new Error("Unavailable");
+          if (entity === "UserProfile") validNotes(pickProfile(rows)?.health_notes);
+          return rows;
         }));
+        await verifyHealthOwner(ownerId);
         if (cancelled) return;
-        const [profiles, symptoms, checkins, recentHabits, drinks] = results.map(result => result.value || []);
-        const primary = pickProfile(profiles);
-        setProfile(primary || { full_name: user.full_name });
-        setHealthNotes(Array.isArray(primary?.health_notes) ? primary.health_notes : []);
-        setRecentSymptoms(symptoms);
-        setRecentCheckins(checkins);
-        setHabits(recentHabits);
-        setHydration(drinks);
-        setLoadStatus(results.some(result => result.status === "rejected") ? "partial" : "ready");
+        const failed = sources.filter((_, i) => results[i].status === "rejected").map(([entity]) => entity);
+        const [profiles, symptoms, checkins, recentHabits, drinks] = results.map(result => result.value);
+        if (profiles) {
+          const primary = pickProfile(profiles);
+          setProfile(primary || { full_name: user.full_name });
+          setHealthNotes(validNotes(primary?.health_notes));
+        }
+        if (symptoms) setRecentSymptoms(symptoms);
+        if (checkins) setRecentCheckins(checkins);
+        if (recentHabits) setHabits(recentHabits);
+        if (drinks) setHydration(drinks);
+        setFailedSources(failed);
+        setVerified(true);
+        try {
+          setGpQuestions(readDraft(questionsKey));
+          setGpError("");
+        } catch {
+          setGpError("Your GP list couldn’t open in this tab.");
+        }
+        try {
+          setDraftNotes(readDraft(notesKey));
+        } catch {
+          setNoteError("Your note drafts couldn’t open in this tab.");
+        }
+        setLoadStatus(failed.length ? "partial" : "ready");
       } catch {
-        if (!cancelled) setLoadStatus("partial");
+        if (!cancelled) {
+          setVerified(false);
+          setLoadStatus("account");
+        }
       }
     })();
     return () => { cancelled = true; };
-  }, [loadAttempt]);
+  }, [loadAttempt, ownerId, questionsKey, notesKey]);
 
   const cycle = useCycleDay(profile);
   const phase = Number.isFinite(cycle?.cycleDay) ? cycle.phase : null;
@@ -1066,11 +1136,18 @@ export default function Health() {
     document.head.appendChild(l1);
   }, []);
 
-  // ─── Sections start collapsed on every tab change. The reader chooses
-  // what to open — the letter reads as scannable summaries first. ───
+  // Returning from the export keeps the source letter, expanded sections and opener.
   useEffect(() => {
-    setExpanded({});
-  }, [activeTab]);
+    if (!verified || !restore.current) return;
+    const { scroll } = restore.current;
+    const frame = requestAnimationFrame(() => {
+      const opener = document.querySelector('[aria-label="Open my GP question list"]');
+      opener?.focus({ preventScroll: true });
+      if (Number.isFinite(scroll)) window.scrollTo(0, scroll);
+      restore.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [verified]);
 
   const tab = TABS.find((t) => t.id === activeTab) || TABS[0];
   const tabContent = HEALTH_CONTENT[activeTab] || HEALTH_CONTENT.overview;
@@ -1097,8 +1174,9 @@ export default function Health() {
   const name = profile?.preferred_name || profile?.display_name || profile?.full_name?.split?.(" ")?.[0] || "friend";
   const today = new Date();
   const formattedDate = today.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const stageLbl = LIFE_STAGE_LABEL[stage] || (loadStatus === "partial" ? "Life stage unavailable" : "Life stage not set");
-  const phaseLbl = PHASE_LABEL[phase] || (loadStatus === "partial" ? "Cycle unavailable" : "Cycle not set");
+  const profileUnavailable = failedSources.includes("UserProfile");
+  const stageLbl = LIFE_STAGE_LABEL[stage] || (profileUnavailable ? "Life stage unavailable" : "Life stage not set");
+  const phaseLbl = PHASE_LABEL[phase] || (profileUnavailable ? "Cycle unavailable" : "Cycle not set");
 
   const baseOpener = OPENERS[activeTab]?.[phase] || `Here’s your letter on ${currentLetter.title.toLowerCase()}.`;
 
@@ -1193,62 +1271,122 @@ export default function Health() {
     window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { initialPrompt: prompt } }));
   }, [tab.label]);
 
-  // ── GP question builder — save a key insight as a clinical question.
-  const saveForGp = useCallback((text, sectionTitle) => {
-    if (!text || typeof text !== "string") return;
-    setGpQuestions((prev) => {
-      // Dedupe by text content.
-      if (prev.some((q) => q.text === text)) {
-        showToast("Already on your GP list");
-        return prev;
+  const runGpAction = useCallback(async action => {
+    if (!verified || gpLock.current) return;
+    gpLock.current = true;
+    setGpBusy(true);
+    setGpError("");
+    try {
+      const user = await verifyHealthOwner(ownerId).catch(() => null);
+      if (!mounted.current) return;
+      if (!user) {
+        setVerified(false);
+        setLoadStatus("account");
+        setGpSheetOpen(false);
+        return;
       }
-      const next = [...prev, { text, sectionTitle, letterTitle: tab.label, savedAt: new Date().toISOString() }];
-      showToast("Saved for your GP list");
-      return next;
-    });
-  }, [tab.label, showToast]);
+      action(readDraft(questionsKey));
+    } catch {
+      if (mounted.current) setGpError("We couldn’t confirm your GP list. Check your account and try again.");
+    } finally {
+      gpLock.current = false;
+      if (mounted.current) setGpBusy(false);
+    }
+  }, [verified, ownerId, questionsKey]);
 
-  // ── Health notes — long-press a paragraph to save it.
-  const saveNote = useCallback(async (text, sectionTitle) => {
-    if (!text || typeof text !== "string") return;
-    const note = { text, sectionTitle, letterTitle: tab.label, savedAt: new Date().toISOString() };
-    if (savingNote.current) return;
-    if (!profile?.id || !profile.user_id) {
-      setNoteError("Your profile is unavailable. Open Health again before saving a note.");
+  const saveForGp = useCallback((text, sectionTitle) => {
+    if (typeof text !== "string" || !text.trim()) return;
+    runGpAction(questions => {
+      if (questions.some(q => q.text === text)) {
+        setGpQuestions(questions);
+        showToast("Already on your GP list");
+        return;
+      }
+      const next = [...questions, { text, sectionTitle, letterTitle: tab.label, savedAt: new Date().toISOString() }];
+      saveDraft(questionsKey, next);
+      setGpQuestions(next);
+      showToast("Saved for your GP list");
+    });
+  }, [tab.label, runGpAction, questionsKey, showToast]);
+
+  const removeQuestion = text => runGpAction(questions => {
+    const draft = sessionStorage.getItem(exportKey);
+    if (draft !== null) {
+      const sent = JSON.parse(draft);
+      if (!Array.isArray(sent)) throw new Error("Export unavailable");
+      const removed = questionText({ text });
+      if (sent.includes(removed)) saveDraft(exportKey, sent.filter(item => item !== removed));
+    }
+    const next = questions.filter(question => question.text !== text);
+    saveDraft(questionsKey, next);
+    setGpQuestions(next);
+  });
+
+  const sendGpToExport = () => runGpAction(questions => {
+    if (!questions.length) {
+      setGpQuestions([]);
       return;
     }
+    saveDraft(exportKey, questions.map(questionText));
+    navigate(location.pathname + location.search, {
+      replace: true,
+      preventScrollReset: true,
+      state: { ...location.state, healthReturn: { ownerId, letterIndex, expanded, scroll: window.scrollY } },
+    });
+    navigate("/DoctorExport?preset=full", { state: { lifestyleSource: "/Health" } });
+  });
+
+  // Keep an owned tab draft until the full note is present on the exact profile.
+  const saveNote = useCallback(async (text, sectionTitle, letterTitle = tab.label) => {
+    if (!verified || typeof text !== "string" || !text.trim() || savingNote.current) return;
+    const note = { text, sectionTitle, letterTitle, savedAt: new Date().toISOString() };
+    const matches = item => item.text === text && item.sectionTitle === sectionTitle;
     savingNote.current = true;
     setNoteError("");
+    let retained = false;
     try {
-      const owner = { id: profile.id, user_id: profile.user_id };
+      await verifyHealthOwner(ownerId);
+      if (!mounted.current) return;
+      const drafts = readDraft(notesKey);
+      const pending = drafts.some(matches) ? drafts : [...drafts, note];
+      saveDraft(notesKey, pending);
+      setDraftNotes(pending);
+      retained = true;
+      if (!profile?.id || profile.user_id !== ownerId) throw new Error("Profile unavailable");
+      const owner = { id: profile.id, user_id: ownerId };
       const read = async () => {
         const rows = await withTimeout(base44.entities.UserProfile.filter(owner), 5000, "Health notes");
-        const row = rows.find(r => r.id === owner.id && r.user_id === owner.user_id);
-        if (!row) throw new Error("Profile unavailable");
-        return Array.isArray(row.health_notes) ? row.health_notes : [];
+        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== owner.id || rows[0].user_id !== ownerId) {
+          throw new Error("Profile unavailable");
+        }
+        await verifyHealthOwner(ownerId);
+        if (!mounted.current) throw new Error("Reader closed");
+        return validNotes(rows[0].health_notes);
       };
-      if ((await base44.auth.me())?.id !== owner.user_id) throw new Error("Account changed");
       const notes = await read();
-      if (!notes.some(item => item.text === text && item.sectionTitle === sectionTitle)) {
-        await withTimeout(base44.entities.UserProfile.update(owner.id, { health_notes: [...notes, note] }), 6000, "Save note");
+      if (!notes.some(matches)) {
+        const saved = await withTimeout(base44.entities.UserProfile.update(owner.id, { health_notes: [...notes, note] }), 6000, "Save note");
+        if (saved?.error || saved?.success === false || (saved?.id && saved.id !== owner.id) ||
+            (saved?.user_id && saved.user_id !== ownerId)) throw new Error("Note unavailable");
       }
       const confirmed = await read();
-      if (!confirmed.some(item => item.text === text && item.sectionTitle === sectionTitle)) throw new Error("Note unavailable");
+      if (!confirmed.some(matches) || !notes.every(before => confirmed.some(after =>
+        before.text === after.text && before.sectionTitle === after.sectionTitle))) {
+        throw new Error("Note unavailable");
+      }
       setHealthNotes(confirmed);
+      const remaining = pending.filter(item => !matches(item));
+      saveDraft(notesKey, remaining);
+      setDraftNotes(remaining);
       showToast("Saved to your health notes");
     } catch {
-      setNoteError("We couldn’t confirm your note. Check your notes before trying again.");
+      if (mounted.current) setNoteError(retained
+        ? "We couldn’t confirm your note. Your draft is in the GP list for this tab."
+        : "We couldn’t save your note. Check your account and try again.");
     } finally {
       savingNote.current = false;
     }
-  }, [tab.label, profile, showToast]);
-
-  // ── Hand the GP list off to /DoctorExport and navigate there.
-  const sendGpToExport = useCallback(() => {
-    try { sessionStorage.setItem("gp_draft_questions", JSON.stringify(gpQuestions)); } catch (_) {}
-    setGpSheetOpen(false);
-    navigate("/DoctorExport?preset=full");
-  }, [gpQuestions, navigate]);
+  }, [tab.label, profile, showToast, ownerId, notesKey, verified]);
 
   // (Relationship tier + preface are inlined above where the opener is
   // composed, since the opener reads them.)
@@ -1266,6 +1404,13 @@ export default function Health() {
   }, [sections]);
 
   const isStory = activeTab === "story";
+  const notesUnavailable = !verified || profileUnavailable;
+  if (loadStatus === "account") {
+    return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 24 }}>
+      <p role="alert">We couldn’t verify your account. Try opening Health again.</p>
+      <button style={{ minHeight: 44 }} onClick={() => setLoadAttempt(n => n + 1)}>Try again</button>
+    </div>;
+  }
 
   return (
     <div
@@ -1285,6 +1430,7 @@ export default function Health() {
       <style>{`
         ${CLEAN_CSS}
         .health-page button, .fw-health-sheet button { min-height: 44px; min-width: 44px; }
+        .fw-health-sheet { overflow-wrap: anywhere; }
         .health-page :focus-visible, .fw-health-sheet :focus-visible { outline: 3px solid #51444e; outline-offset: 2px; }
         .health-page * { -webkit-tap-highlight-color: transparent; }
         .health-page button,
@@ -1325,6 +1471,7 @@ export default function Health() {
       <div className="hc-no-print" style={{ position: "relative", zIndex: 1 }}>
         <FwFloraHero
           title="Health"
+          compactScene
           bloom={{ menstrual: "poppy", follicular: "daisy", ovulatory: "daisy", luteal: "peony" }[phase] || "daisy"}
           colorway={PHASE_CW[phase] || "sage"}
           flankL="snowdrop"
@@ -1441,6 +1588,7 @@ export default function Health() {
         Some health details couldn’t load. <button onClick={() => setLoadAttempt(n => n + 1)}>Try again</button>
       </div>}
       {noteError && <p role="alert" style={{ padding: "12px 18px", color: C.ink }}>{noteError}</p>}
+      {!gpSheetOpen && gpError && <p role="alert" style={{ padding: "12px 18px", color: C.ink }}>{gpError}</p>}
       {/* ─── Letter history strip (Feature 5) ─── */}
       <div className="hc-no-print" style={{ position: "relative", zIndex: 1 }}>
         <LetterHistoryStrip currentPhase={phaseLbl} />
@@ -1604,6 +1752,7 @@ export default function Health() {
                 askJess={askJess}
                 onSaveForGp={saveForGp}
                 onSaveNote={saveNote}
+                saveDisabled={gpBusy || !verified}
               />
             </div>
           ))}
@@ -1619,6 +1768,7 @@ export default function Health() {
               cycle={cycle}
               phase={phase}
               loadStatus={loadStatus}
+              failedSources={failedSources}
               recentCheckins={recentCheckins}
               recentSymptoms={recentSymptoms}
               habits={habits}
@@ -1632,6 +1782,7 @@ export default function Health() {
           <div className="hc-no-print" style={{ marginTop: 32 }}>
             <button
               onClick={() => setGpSheetOpen(true)}
+              disabled={!verified}
               aria-label="Open my GP question list"
               style={{
                 display: "inline-flex", alignItems: "center", gap: 10,
@@ -1802,7 +1953,9 @@ export default function Health() {
                 <div style={{
                   fontSize: 12, color: "#2E261B", marginTop: 2,
                 }}>
-                  {gpQuestions.length} saved insight{gpQuestions.length === 1 ? "" : "s"} · {healthNotes.length} note{healthNotes.length === 1 ? "" : "s"}
+                  {gpError ? "Check your GP list" : `${gpQuestions.length} saved insight${gpQuestions.length === 1 ? "" : "s"}`}
+                  {" · "}
+                  {notesUnavailable ? "Notes unavailable" : `${healthNotes.length} note${healthNotes.length === 1 ? "" : "s"}`}
                 </div>
               </div>
               <button
@@ -1816,7 +1969,10 @@ export default function Health() {
             </div>
 
             {/* Saved insights → reframed as clinical questions */}
-            {gpQuestions.length === 0 && healthNotes.length === 0 ? (
+            {gpError && <p role="alert">{gpError}</p>}
+            {noteError && <p role="alert">{noteError}</p>}
+            {notesUnavailable && <p role="status">We couldn’t check your saved notes.</p>}
+            {gpQuestions.length === 0 && healthNotes.length === 0 && draftNotes.length === 0 && !gpError && !notesUnavailable ? (
               <div style={{
                 fontSize: 16, fontStyle: "italic", color: "#2E261B",
                 padding: "16px 4px",
@@ -1831,8 +1987,8 @@ export default function Health() {
                   fontSize: 12, fontWeight: 700, letterSpacing: 1.5, textTransform: "uppercase",
                   color: "#2E261B", marginBottom: 8,
                 }}>Questions to ask</div>
-                {gpQuestions.map((q, i) => (
-                  <div key={i} style={{
+                {gpQuestions.map(q => (
+                  <div key={q.text} style={{
                     padding: "12px 14px",
                     background: "rgba(168,137,63,0.08)",
                     border: "1px solid rgba(168,137,63,0.2)",
@@ -1846,10 +2002,12 @@ export default function Health() {
                       fontSize: 15, fontWeight: 600, color: "#0B0805",
                       lineHeight: 1.5, marginBottom: 6,
                     }}>
-                      "I read that {String(q.text).replace(/^["“]|["”]$/g, "")}" — could this be relevant for me?
+                      {questionText(q)}
                     </div>
                     <button
-                      onClick={() => setGpQuestions((prev) => prev.filter((_, j) => j !== i))}
+                      disabled={gpBusy}
+                      aria-label={`Remove question about ${q.sectionTitle}`}
+                      onClick={() => removeQuestion(q.text)}
                       style={{
                         background: "none", border: "none", cursor: "pointer",
                         fontSize: 12, color: "#2E261B", padding: 0,
@@ -1860,6 +2018,17 @@ export default function Health() {
               </div>
             )}
 
+            {draftNotes.length > 0 && (
+              <div style={{ marginBottom: 18 }}>
+                <h3>Drafts in this tab</h3>
+                {draftNotes.map(note => (
+                  <div key={note.text + note.sectionTitle}>
+                    <p>{note.text}</p>
+                    <button onClick={() => saveNote(note.text, note.sectionTitle, note.letterTitle)}>Retry note</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {healthNotes.length > 0 && (
               <div style={{ marginBottom: 18 }}>
                 <div style={{
@@ -1878,7 +2047,7 @@ export default function Health() {
                     }}>{n.letterTitle} · {n.sectionTitle}</div>
                     <div style={{
                       fontSize: 14, color: "#0B0805", lineHeight: 1.5,
-                    }}>{n.text.length > 200 ? n.text.slice(0, 200) + "…" : n.text}</div>
+                    }}>{n.text}</div>
                   </div>
                 ))}
               </div>
@@ -1887,6 +2056,7 @@ export default function Health() {
             {gpQuestions.length > 0 && (
               <button
                 onClick={sendGpToExport}
+                disabled={gpBusy}
                 style={{
                   width: "100%", padding: "14px 16px",
                   background: "#0B0805", color: "#ECE7DA",
@@ -1894,7 +2064,7 @@ export default function Health() {
                   fontSize: 14, fontWeight: 700, letterSpacing: 0.3,
                   cursor: "pointer",
                 }}
-              >Send to GP Export →</button>
+              >{gpBusy ? "Checking your list…" : "Send to GP Export →"}</button>
             )}
       </HealthSheet>}
       {/* ─── Toast ─── */}
@@ -1922,7 +2092,7 @@ export default function Health() {
 // ════════════════════════════════════════════════════════════════════════════
 // LETTER SECTION
 // ════════════════════════════════════════════════════════════════════════════
-const LetterSection = memo(function LetterSection({ section, isExpanded, onToggle, askJess, onSaveForGp, onSaveNote }) {
+const LetterSection = memo(function LetterSection({ section, isExpanded, onToggle, askJess, onSaveForGp, onSaveNote, saveDisabled }) {
   // Long-press support on paragraphs — touchstart starts a 500ms timer; if
   // it elapses without a touchend (or cancel), call onSaveNote with the
   // paragraph text. Tap-and-release short of 500ms does nothing.
@@ -2000,6 +2170,7 @@ const LetterSection = memo(function LetterSection({ section, isExpanded, onToggl
             <button
               className="hc-no-print"
               onClick={() => onSaveForGp(section.keyFact, section.title)}
+              disabled={saveDisabled}
               aria-label={`Save "${section.title}" key insight for my GP question list`}
               style={{
                 marginTop: 10,
@@ -2241,7 +2412,7 @@ const TILE_LABEL = {
   letterSpacing: 1.5, textTransform: "uppercase",
   color: "#2E261B", marginBottom: 12,
 };
-function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, recentSymptoms, habits, hydration }) {
+function StoryDashboard({ profile, cycle, phase, loadStatus, failedSources, recentCheckins, recentSymptoms, habits, hydration }) {
   const cycleDay = phase ? cycle?.cycleDay : null;
   const cycleLen = cycle?.cycleLen || cycle?.cycleLength || 28;
   const periodLen = profile?.period_length || profile?.menstrual_length || 5;
@@ -2401,7 +2572,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
 
       ) : <div style={TILE}>
         <div style={TILE_LABEL}>Your cycle</div>
-        <p>{loadStatus === "partial" ? "Cycle details unavailable." : loadStatus === "loading" ? "Opening your cycle details…" : "No cycle dates yet."}</p>
+        <p>{failedSources.includes("UserProfile") ? "Cycle details unavailable." : loadStatus === "loading" ? "Opening your cycle details…" : "No cycle dates yet."}</p>
       </div>}
 
       {/* 2. Mood + Energy sparkline — axis labels, thicker lines, soft fill */}
@@ -2460,7 +2631,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            {loadStatus === "partial" ? "Check-ins unavailable." : loadStatus === "loading" ? "Loading…" : "No check-ins logged yet. Today is a good day to start."}
+            {failedSources.includes("DailyCheckins") ? "Check-ins unavailable." : loadStatus === "loading" ? "Loading…" : "No check-ins logged yet. Today is a good day to start."}
           </div>
         )}
         <div style={{ display: "flex", gap: 18, marginTop: 10, fontSize: 12, color: "#2E261B", fontWeight: 600 }}>
@@ -2491,7 +2662,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            {loadStatus === "partial" ? "Symptom entries unavailable." : loadStatus === "loading" ? "Loading…" : "No symptoms logged yet — start tracking to see patterns."}
+            {failedSources.includes("SymptomLogs") ? "Symptom entries unavailable." : loadStatus === "loading" ? "Loading…" : "No symptoms logged yet — start tracking to see patterns."}
           </div>
         )}
       </div>
@@ -2533,7 +2704,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            {loadStatus === "partial" ? "Habit entries unavailable." : loadStatus === "loading" ? "Loading…" : "No active streaks — build one today."}
+            {failedSources.includes("HabitLogs") ? "Habit entries unavailable." : loadStatus === "loading" ? "Loading…" : "No active streaks — build one today."}
           </div>
         )}
       </div>
@@ -2542,6 +2713,9 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
       <div style={TILE}>
         <div style={TILE_LABEL}>Hydration this week</div>
         {(() => {
+          if (failedSources.includes("HydrationLog")) return <p>Hydration unavailable.</p>;
+          if (loadStatus === "loading") return <p>Opening your hydration log…</p>;
+          if (!weekHydMl) return <p>No drinks logged this week yet.</p>;
           const pct = Math.min(1, avgMlPerDay / hydTarget);
           const meetsTarget = avgMlPerDay >= hydTarget;
           const fillColour = meetsTarget ? "#8FAF8F" : "#2E261B";
@@ -2574,7 +2748,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
                 <div style={{
                   fontSize: 28, fontWeight: 700, color: "#0B0805", lineHeight: 1,
                 }}>
-                  {(avgMlPerDay / 1000).toFixed(1)}L / {(hydTarget / 1000).toFixed(1)}L today
+                  {(avgMlPerDay / 1000).toFixed(1)}L / {(hydTarget / 1000).toFixed(1)}L daily average
                 </div>
                 <div style={{
                   marginTop: 6,

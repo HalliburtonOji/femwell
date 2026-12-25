@@ -7,7 +7,7 @@ import { plannerItemToBlock } from "./plannerItems";
 
 const mock = vi.hoisted(() => ({ filter: vi.fn(), empty: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: new Proxy({}, { get: (_, name) => name === "PlannerItems" ? { filter: mock.filter, update: mock.update, delete: mock.remove } : { filter: mock.empty } }), auth: { me: async () => ({ id: "owner" }) } } }));
-vi.mock("@/components/UniversalLogger", () => {
+vi.mock("@/components/loggerState", () => {
   const state = { open: false };
   return { openLogger: vi.fn(), getLoggerState: () => state, subscribeLoggerState: () => () => {} };
 });
