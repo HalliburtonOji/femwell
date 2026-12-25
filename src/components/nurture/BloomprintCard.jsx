@@ -1,3 +1,4 @@
+import GardenArt from "@/components/garden-elite/GardenArt";
 // BloomprintCard — her PERSONAL FLORA IDENTITY, shown on her own pages (Profile · Garden).
 // Self-contained: loads its own data (companion + milestones + chapters + tier) so a surface
 // only drops it in. Shows her SIGNATURE (her flower × her fingerprint colourway, carrying a
@@ -115,7 +116,7 @@ export default function BloomprintCard({ userId: userIdProp = null, garden = nul
     <div style={{ background: C.surface, border: `1px solid ${C.hair}`, borderLeft: `4px solid ${cw.petal}`, borderRadius: 18, padding: "16px 15px", boxShadow: CLEAN_SHADOW, position: "relative", overflow: "hidden" }}>
       <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
         <span style={{ position: "relative", width: 84, height: 84, borderRadius: "50%", display: "grid", placeItems: "center", flexShrink: 0, background: `radial-gradient(circle, ${cw.petal}22 0%, ${cw.petal}0C 55%, transparent 72%)`, border: `1px solid ${cw.petal}55` }}>
-          <RichBloomV2 form={lush(sig.form)} color={cw.petal} color2={cw.tip} accent={cw.accent} size={76} soft={false} headOnly animate={!garden} openness={0.95} idx="bpcard" />
+          <GardenArt width={76} height={80}><RichBloomV2 form={lush(sig.form)} color={cw.petal} color2={cw.tip} accent={cw.accent} size={76} soft={false} headOnly animate={!garden} openness={0.95} idx="bpcard" /></GardenArt>
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: ".14em", textTransform: "uppercase", color: "#51444e", display: "flex", alignItems: "center", gap: 6 }}><Heart size={11} /> Your Bloomprint</div>
