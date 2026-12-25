@@ -1,6 +1,6 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { format } from "date-fns";
 import NutritionV2Shell from "./NutritionV2Shell";
 
@@ -11,10 +11,12 @@ const api = vi.hoisted(() => {
     "ShoppingList", "PantryItem", "WeeklyInsights", "NutritionInsight",
   ].map(name => [name, empty]));
   entities.MealLog = { filter: vi.fn(), subscribe: vi.fn() };
+  entities.NutritionProfile = { filter: vi.fn(), create: vi.fn(), update: vi.fn() };
   entities.HydrationLog = { filter: vi.fn(), create: vi.fn(), subscribe: vi.fn() };
-  return { auth: { me: vi.fn() }, entities };
+  return { auth: { me: vi.fn() }, entities, functions: { invoke: vi.fn() }, account: { id: "owner" } };
 });
 vi.mock("@/api/base44Client", () => ({ base44: api }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: api.account }) }));
 vi.mock("@/components/planner/MonthlyCalendarCard", () => ({ default: () => null }));
 vi.mock("@/components/planner/DayDetailSheet", () => ({ default: () => null }));
 vi.mock("@/components/brand/PageTop", () => ({ FwFloraHero: ({ title }) => <h1>{title}</h1> }));
@@ -31,13 +33,84 @@ const meal = {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  api.account = { id: "owner" };
   api.auth.me.mockResolvedValue({ id: "owner" });
+  api.entities.NutritionProfile.filter.mockResolvedValue([]);
   api.entities.MealLog.filter.mockResolvedValue([meal, { ...meal, user_id: "other", id: "foreign" }]);
   api.entities.HydrationLog.filter.mockResolvedValue([]);
   api.entities.HydrationLog.create.mockResolvedValue({ id: "glass" });
 });
 
 describe("Nutrition, opened kitchen", () => {
+  it("keeps legacy preferences untouched and restores only choices made under the active account", async () => {
+    const legacy = {
+      fw_nutri_numbers_off: "1", fw_nutri_condition: "endo", fw_nutri_glp1: "1",
+      ["fw_nutri_fullness_" + today]: "satisfied", fw_nutri_allergens: '["legacy nuts"]',
+      fw_nutri_goalmode: "energy", fw_nutri_shared_count: "20",
+    };
+    Object.entries(legacy).forEach(([key, value]) => localStorage.setItem(key, value));
+    api.entities.NutritionProfile.filter.mockImplementation(async ({ user_id }) => [
+      { id: user_id + "-profile", user_id, allergens_avoid: user_id === "owner" ? "peanuts" : "sesame" },
+    ]);
+    const view = render(<NutritionV2Shell />);
+    const toggle = await screen.findByRole("button", { name: /Numbers are on/ });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Endometriosis" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show me these tips" }));
+    fireEvent.click(screen.getByRole("button", { name: "Still hungry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the planner" }));
+    const planner = screen.getByRole("dialog", { name: "Plan your week" });
+    expect(within(planner).getByRole("button", { name: "Remove peanuts" })).toBeVisible();
+    expect(within(planner).queryByText("legacy nuts")).toBeNull();
+    fireEvent.click(within(planner).getByRole("button", { name: "Indian" }));
+    api.account = { id: "other" };
+    api.auth.me.mockResolvedValue(api.account);
+    view.rerender(<NutritionV2Shell />);
+    expect(screen.queryByText("peanuts")).toBeNull();
+    await screen.findByRole("button", { name: /Numbers are on/ });
+    expect(screen.queryByText("Tips are on")).toBeNull();
+    expect(screen.queryByText(/Saved for today/)).toBeNull();
+    expect(screen.queryByText(/You've shared/)).toBeNull();
+    expect(screen.queryByText("No peanuts")).toBeNull();
+    expect(screen.getByText("No sesame")).toBeVisible();
+    api.account = { id: "owner" };
+    api.auth.me.mockResolvedValue(api.account);
+    view.rerender(<NutritionV2Shell />);
+    await screen.findByRole("button", { name: /Numbers are off/ });
+    expect(screen.getByText("Tips are on")).toBeVisible();
+    expect(screen.getByText(/Saved for today/)).toBeVisible();
+    expect(screen.getByText("Indian")).toBeVisible();
+    expect(screen.getByText("No peanuts")).toBeVisible();
+    for (const [key, value] of Object.entries(legacy)) expect(localStorage.getItem(key)).toBe(value);
+  });
+
+  it("holds back private data when the owner changes while preferences load", async () => {
+    let resolve;
+    api.entities.NutritionProfile.filter.mockReturnValue(new Promise(done => { resolve = done; }));
+    render(<NutritionV2Shell />);
+    await waitFor(() => expect(api.entities.NutritionProfile.filter).toHaveBeenCalled());
+    api.auth.me.mockResolvedValue({ id: "other" });
+    await act(async () => resolve([{ id: "profile", user_id: "owner", allergens_avoid: "peanuts" }]));
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t open");
+    expect(screen.queryByText("No peanuts")).toBeNull();
+    expect(api.auth.me).toHaveBeenCalledWith({ fresh: true });
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("does not create a profile or generate a plan from unknown allergies", async () => {
+    api.entities.NutritionProfile.filter.mockRejectedValueOnce(new Error("offline"));
+    render(<NutritionV2Shell />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("preferences");
+    fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the planner" }));
+    const planner = screen.getByRole("dialog", { name: "Plan your week" });
+    fireEvent.click(within(planner).getByRole("button", { name: "Vegan" }));
+    fireEvent.click(within(planner).getByRole("button", { name: "Generate my varied week" }));
+    expect(api.entities.NutritionProfile.create).not.toHaveBeenCalled();
+    expect(api.functions.invoke).not.toHaveBeenCalled();
+  });
+
   it("loads the week once and recovers just the failed source without showing an empty plate", async () => {
     api.entities.MealLog.filter.mockRejectedValueOnce(new Error("Offline"));
     render(<NutritionV2Shell />);

@@ -25,6 +25,7 @@ import {
   Eye, EyeOff, Dumbbell, Baby, HeartPulse, ChevronRight, PlayCircle, ChevronUp, ChevronDown, Copy, Share2, Trash2,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import { format, startOfWeek } from "date-fns";
 import { T as editorial, SERIF, UI } from "@/components/journal/Editorial";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -258,10 +259,33 @@ const GLP1_POINTS = [
   { Icon: Droplet, label: "Keep drinking water", note: "thirst is easy to miss when you’re less hungry" },
   { Icon: Leaf, label: "Make small meals count", note: "fewer bites, so add colour and variety" },
 ];
-// localStorage preference helpers (real, reload-surviving — no schema change, no new function)
-const lsGet = (k, fb) => { try { const v = window.localStorage.getItem(k); return v == null ? fb : v; } catch { return fb; } };
-const lsSet = (k, v) => { try { window.localStorage.setItem(k, v); } catch { /* private mode */ } };
-const lsGetArr = (k) => { try { return JSON.parse(window.localStorage.getItem(k) || "[]"); } catch { return []; } };
+// A legacy device-wide preference has no owner. Only read and write the verified account's keys.
+function preferenceKey(owner, setting) {
+  return `fw_nutri_v2_${encodeURIComponent(owner)}__${setting}`;
+}
+function getPreference(owner, setting) {
+  try { return localStorage.getItem(preferenceKey(owner, setting)); } catch { return null; }
+}
+function setPreference(owner, setting, value) {
+  try {
+    localStorage.setItem(preferenceKey(owner, setting), value);
+    return true;
+  } catch { return false; }
+}
+function getListPreference(owner, setting, fromProfile) {
+  const raw = getPreference(owner, setting);
+  try {
+    const list = JSON.parse(raw);
+    if (Array.isArray(list) && list.every(entry => typeof entry === "string" && entry.trim())) return list;
+  } catch { /* use the owned profile for damaged device data */ }
+  return String(fromProfile || "").split(",").map(entry => entry.trim()).filter(Boolean);
+}
+
+async function verifyNutritionOwner(owner) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 5000, "Account");
+  if (!owner || account?.id !== owner) throw new Error("Account changed");
+  return account;
+}
 
 // ── RECOVERED capability — the real meal-plan generator inputs (rides the EXISTING generateMealPlan fn) ──
 // Body goals (NutritionProfile.goal_mode enum), cuisine, dietary/allergy hard-constraints, quick ingredients.
@@ -294,8 +318,7 @@ const pickAt = (arr, s) => (arr.length ? arr[((s % arr.length) + arr.length) % a
 // Module-level so they SURVIVE a remount (the platform re-mounts this route periodically); they reset
 // on a real page reload — which is exactly "varies each load" for the seed, and a reliable sheet toggle.
 let _v2Seed = null;
-let _v2SheetOpen = false;
-let _v2HeroCard = 1; // which controller card drives the hero bloom (1 = Snap → "Your plate" identity)
+let lastKitchen = null;
 const v2Seed = () => { if (_v2Seed === null) _v2Seed = Math.floor(Math.random() * 100000); return _v2Seed; };
 function nutritionJessSummary(seed, ctx) {
   const { firstName, kcalLeft, glasses, glassesTarget, phaseKey, hasPlan, numbersOff, plants, loggedCount } = ctx;
@@ -439,6 +462,12 @@ const V2QuickRow = QuickRow;
 
 // ════════════════════════════════════════════════════════════════════════════
 export default function NutritionV2Shell() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open your kitchen.</p>;
+  return <NutritionKitchen key={user.id} owner={user.id} />;
+}
+
+function NutritionKitchen({ owner }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nutritionProfile, setNutritionProfile] = useState(null);
@@ -475,62 +504,113 @@ export default function NutritionV2Shell() {
   const openPlanner = () => setPlannerOpen(true);
   // V2 · seed + Jess-sheet open-state are backed by module vars so they survive the route's periodic re-mounts
   const [loadSeed] = useState(v2Seed);
-  const [jessSheetOpen, setJessSheetRaw] = useState(() => _v2SheetOpen);
-  const setJessSheetOpen = (v) => { _v2SheetOpen = v; setJessSheetRaw(v); };
-  const [heroCard, setHeroCardRaw] = useState(() => _v2HeroCard); // tap-to-bloom hero controller
-  const setHeroCard = (i) => { _v2HeroCard = i; setHeroCardRaw(i); };
+  const [jessSheetOpen, setJessSheetOpen] = useState(() => lastKitchen?.owner === owner && lastKitchen.sheet);
+  const [heroCard, setHeroCard] = useState(() => lastKitchen?.owner === owner ? lastKitchen.card : 1);
+  useEffect(() => {
+    lastKitchen = { owner, card: heroCard, sheet: jessSheetOpen };
+  }, [owner, heroCard, jessSheetOpen]);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const sliderRef = useRef(null);
 
-  // ── +2 LEVEL-UP state (preferences persist to localStorage; reload-surviving) ──
-  const [numbersOff, setNumbersOff] = useState(() => lsGet("fw_nutri_numbers_off", "0") === "1");
-  const [condition, setCondition] = useState(() => lsGet("fw_nutri_condition", "pcos"));
-  const [glp1, setGlp1] = useState(() => lsGet("fw_nutri_glp1", "0") === "1");
-  const [fullness, setFullness] = useState(() => lsGet(`fw_nutri_fullness_${todayKey()}`, ""));
-  const [sharedCount, setSharedCount] = useState(() => Number(lsGet("fw_nutri_shared_count", "0")) || 0);
-  const setNumbersOffP = (v) => { setNumbersOff(v); lsSet("fw_nutri_numbers_off", v ? "1" : "0"); };
-  const setConditionP = (v) => { setCondition(v); lsSet("fw_nutri_condition", v); };
-  const setGlp1P = (v) => { setGlp1(v); lsSet("fw_nutri_glp1", v ? "1" : "0"); };
-  const setFullnessP = (v) => { setFullness(v); lsSet(`fw_nutri_fullness_${todayKey()}`, v); flash("Noticed — thank you for checking in"); };
+  const [numbersOff, setNumbersOff] = useState(false);
+  const [condition, setCondition] = useState("pcos");
+  const [glp1, setGlp1] = useState(false);
+  const [fullness, setFullness] = useState("");
+  const [sharedCount, setSharedCount] = useState(0);
+  const [planGoal, setPlanGoal] = useState("");
+  const [planCuisine, setPlanCuisine] = useState("Any");
+  const [planDietary, setPlanDietary] = useState([]);
+  const [planAllergens, setPlanAllergens] = useState([]);
+  const [localError, setLocalError] = useState(false);
+  const [profileError, setProfileError] = useState(false);
+  const prefQueue = useRef(Promise.resolve());
+  const profileRef = useRef(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  // ── RECOVERED: meal-plan preferences (body goal · cuisine · dietary/allergy · ingredients) ──
-  // Persist to localStorage (instant, reload-surviving) AND to NutritionProfile (real entity fields:
-  // goal_mode, diet_preferences, allergens_avoid). Fed into the real generateMealPlan fn.
-  const [planGoal, setPlanGoal] = useState(() => lsGet("fw_nutri_goalmode", ""));
-  const [planCuisine, setPlanCuisine] = useState(() => lsGet("fw_nutri_cuisine", "Any"));
-  const [planDietary, setPlanDietary] = useState(() => lsGetArr("fw_nutri_dietary"));
-  const [planAllergens, setPlanAllergens] = useState(() => lsGetArr("fw_nutri_allergens"));
+  function remember(setting, value) {
+    if (!setPreference(owner, setting, value)) setLocalError(true);
+  }
+  const setNumbersOffP = value => { setNumbersOff(value); remember("numbers_off", value ? "1" : "0"); };
+  const setConditionP = value => { setCondition(value); remember("condition", value); };
+  const setGlp1P = value => { setGlp1(value); remember("glp1", value ? "1" : "0"); };
+  const setFullnessP = value => {
+    setFullness(value);
+    remember(`fullness_${todayKey()}`, value);
+    flash("Noticed — thank you for checking in");
+  };
+
   const [planIngredients, setPlanIngredients] = useState([]); // picks + free-typed "cook from what I have"
   const [ingredientInput, setIngredientInput] = useState(""); // free-text ingredient the user types in
   const [allergyInput, setAllergyInput] = useState("");
   const [planResult, setPlanResult] = useState(null); // last generateMealPlan result (focus + tip)
   const [planHistory, setPlanHistory] = useState([]); // every saved MealPlans row (look-back history)
-  const prefHydrated = useRef(false);
+  // Empty lists and a cleared goal are deliberate choices. Only an absent key falls back to the profile.
+  const hydratePreferences = useCallback(profile => {
+    setNumbersOff(getPreference(owner, "numbers_off") === "1");
+    const savedCondition = getPreference(owner, "condition");
+    setCondition(CONDITIONS.some(item => item.id === savedCondition) ? savedCondition : "pcos");
+    setGlp1(getPreference(owner, "glp1") === "1");
+    const savedFullness = getPreference(owner, `fullness_${todayKey()}`);
+    setFullness(FULLNESS.some(([id]) => id === savedFullness) ? savedFullness : "");
+    const count = Number(getPreference(owner, "shared_count"));
+    setSharedCount(Number.isSafeInteger(count) && count >= 0 ? count : 0);
+    setPlanGoal(getPreference(owner, "goalmode") ?? profile?.goal_mode ?? "");
+    setPlanCuisine(getPreference(owner, "cuisine") || "Any");
+    setPlanDietary(getListPreference(owner, "dietary", profile?.diet_preferences));
+    setPlanAllergens(getListPreference(owner, "allergens", profile?.allergens_avoid));
+  }, [owner]);
 
-  // hydrate preferences from the real NutritionProfile once it loads (if the user hasn't set them locally)
-  useEffect(() => {
-    if (!nutritionProfile || prefHydrated.current) return;
-    prefHydrated.current = true;
-    if (!lsGet("fw_nutri_goalmode", "") && nutritionProfile.goal_mode) setPlanGoal(nutritionProfile.goal_mode);
-    if (lsGetArr("fw_nutri_dietary").length === 0 && nutritionProfile.diet_preferences) setPlanDietary(String(nutritionProfile.diet_preferences).split(",").map((s) => s.trim()).filter(Boolean));
-    if (lsGetArr("fw_nutri_allergens").length === 0 && nutritionProfile.allergens_avoid) setPlanAllergens(String(nutritionProfile.allergens_avoid).split(",").map((s) => s.trim()).filter(Boolean));
-  }, [nutritionProfile]);
-
-  // saver — best-effort write of preferences to the real NutritionProfile (create if none)
-  const saveNutPref = useCallback(async (patch) => {
-    if (!user) return;
-    try {
-      if (nutritionProfile?.id) await withTimeout(base44.entities.NutritionProfile.update(nutritionProfile.id, { ...patch, updated_at: nowISO() }), 6000, "pref");
-      else { const created = await withTimeout(base44.entities.NutritionProfile.create({ user_id: user.id, ...patch, created_at: nowISO(), updated_at: nowISO() }), 6000, "pref"); setNutritionProfile(created); }
-    } catch { /* localStorage already holds it */ }
-  }, [user, nutritionProfile]);
-
-  const setPlanGoalP = (v) => { const nv = v === planGoal ? "" : v; setPlanGoal(nv); lsSet("fw_nutri_goalmode", nv); saveNutPref({ goal_mode: nv || undefined }); };
-  const setPlanCuisineP = (v) => { setPlanCuisine(v); lsSet("fw_nutri_cuisine", v); };
-  const togglePlanDietary = (d) => { setPlanDietary((p) => { const next = p.includes(d) ? p.filter((x) => x !== d) : [...p, d]; lsSet("fw_nutri_dietary", JSON.stringify(next)); saveNutPref({ diet_preferences: next.join(", ") }); return next; }); };
-  const addAllergen = (raw) => { const a = (raw || "").trim(); if (!a) return; setPlanAllergens((p) => { if (p.some((x) => x.toLowerCase() === a.toLowerCase())) return p; const next = [...p, a]; lsSet("fw_nutri_allergens", JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); setAllergyInput(""); };
-  const removeAllergen = (a) => { setPlanAllergens((p) => { const next = p.filter((x) => x !== a); lsSet("fw_nutri_allergens", JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); };
+  // One create at most for a sequence of quick changes, even before the first receipt arrives.
+  function saveNutPref(patch) {
+    if (!user || failed.includes("preferences")) return;
+    prefQueue.current = prefQueue.current.then(async () => {
+      await verifyNutritionOwner(owner);
+      if (!mounted.current) return;
+      const current = profileRef.current;
+      const updated_at = nowISO();
+      const row = await withTimeout(current
+        ? base44.entities.NutritionProfile.update(current.id, { ...patch, updated_at })
+        : base44.entities.NutritionProfile.create({ user_id: owner, ...patch, created_at: updated_at, updated_at }),
+      6000, "Preferences");
+      if (!row?.id || row.user_id !== owner || (current && row.id !== current.id)) throw new Error("Preferences unavailable");
+      await verifyNutritionOwner(owner);
+      if (!mounted.current) return;
+      profileRef.current = row;
+      setNutritionProfile(row);
+    }).catch(() => { if (mounted.current) setProfileError(true); });
+  }
+  function setPlanGoalP(value) {
+    const next = value === planGoal ? "" : value;
+    setPlanGoal(next);
+    remember("goalmode", next);
+    saveNutPref({ goal_mode: next || undefined });
+  }
+  const setPlanCuisineP = value => { setPlanCuisine(value); remember("cuisine", value); };
+  function togglePlanDietary(value) {
+    const next = planDietary.includes(value) ? planDietary.filter(item => item !== value) : [...planDietary, value];
+    setPlanDietary(next);
+    remember("dietary", JSON.stringify(next));
+    saveNutPref({ diet_preferences: next.join(", ") });
+  }
+  function changeAllergens(next) {
+    setPlanAllergens(next);
+    remember("allergens", JSON.stringify(next));
+    saveNutPref({ allergens_avoid: next.join(", ") });
+  }
+  function addAllergen(raw) {
+    const next = [...planAllergens];
+    for (const value of raw.split(",").map(item => item.trim()).filter(Boolean)) {
+      if (!next.some(item => item.toLowerCase() === value.toLowerCase())) next.push(value);
+    }
+    if (next.length !== planAllergens.length) changeAllergens(next);
+    setAllergyInput("");
+  }
+  const removeAllergen = value => changeAllergens(planAllergens.filter(item => item !== value));
   const togglePlanIngredient = (g) => setPlanIngredients((p) => p.includes(g) ? p.filter((x) => x !== g) : [...p, g]);
   // free-text ingredient add (type your own — not just the preset chips). Accepts comma-separated too.
   const addIngredient = (raw) => {
@@ -695,8 +775,15 @@ export default function NutritionV2Shell() {
     };
     add("profile", () => read("profile", () => readProfileRows(u.id),
       rows => setProfile(pickProfile(rows.filter(row => row.user_id === u.id)))));
-    add("preferences", () => read("preferences", () => base44.entities.NutritionProfile.filter({ user_id: u.id }),
-      rows => setNutritionProfile(rows.find(row => row.user_id === u.id) || null)));
+    add("preferences", () => read("preferences", async () => {
+      const rows = await base44.entities.NutritionProfile.filter({ user_id: u.id });
+      await verifyNutritionOwner(u.id);
+      return rows;
+    }, rows => {
+      if (rows.some(row => !row.id || row.user_id !== u.id)) throw new Error("Preferences unavailable");
+      profileRef.current = rows[0] || null;
+      setNutritionProfile(profileRef.current);
+    }));
     add("measurements", () => read("measurements", () => base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1),
       rows => setBodyMetrics(rows.find(row => row.user_id === u.id) || null)));
     add("meals", () => loadMeals(u));
@@ -716,8 +803,15 @@ export default function NutritionV2Shell() {
       return;
     }
     setRetrying(true);
-    await loadData(user, failed);
-    setRetrying(false);
+    try {
+      await loadData(user, failed);
+      await verifyNutritionOwner(owner);
+      if (mounted.current && failed.includes("preferences")) hydratePreferences(profileRef.current);
+    } catch {
+      setUser(null);
+    } finally {
+      setRetrying(false);
+    }
   };
 
   useEffect(() => {
@@ -726,11 +820,13 @@ export default function NutritionV2Shell() {
     let unsubMeals;
     (async () => {
       try {
-        const u = await withTimeout(base44.auth.me(), 5000, "Account");
-        if (!alive || !u?.id) return;
-        setUser(u);
-        await loadData(u);
+        const u = await verifyNutritionOwner(owner);
         if (!alive) return;
+        await loadData(u);
+        await verifyNutritionOwner(owner);
+        if (!alive) return;
+        hydratePreferences(profileRef.current);
+        setUser(u);
         try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadWater(u)); } catch { /* manual refresh available */ }
         try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadMeals(u); loadRecents(u); }); } catch { /* manual refresh available */ }
       } catch {
@@ -745,7 +841,7 @@ export default function NutritionV2Shell() {
       unsubHydration?.();
       unsubMeals?.();
     };
-  }, [attempt, loadData, loadMeals, loadRecents, loadWater]);
+  }, [attempt, owner, hydratePreferences, loadData, loadMeals, loadRecents, loadWater]);
 
   // ── writers (all persist, optimistic + rollback) ───────────────────────────
   const reLog = useCallback(async (name, mealType) => {
@@ -895,6 +991,15 @@ export default function NutritionV2Shell() {
   // calorie/protein targets. Falls back to the deterministic library plan so it can never break.
   const generatePlan = useCallback(async () => {
     if (!user || busy) return;
+    if (failed.includes("preferences")) {
+      flash("Check your preferences before building a week.");
+      return;
+    }
+    const stillOwned = async () => {
+      const current = await verifyNutritionOwner(owner).catch(() => null);
+      if (!current && mounted.current) setUser(null);
+      return !!current && mounted.current;
+    };
     setBusy(true);
     flash("Building your varied week…");
     const week_start = thisMonday();
@@ -904,6 +1009,7 @@ export default function NutritionV2Shell() {
     const pantryNamesNow = (pantry || []).map((p) => p?.name).filter(Boolean);
     const ingredients = [...new Set([...(planIngredients || []), ...pantryNamesNow])].slice(0, 16);
     try {
+      if (!await stillOwned()) return;
       const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
         mode: "meal_plan",
         wellness_goal: wellness,
@@ -927,14 +1033,18 @@ export default function NutritionV2Shell() {
         snack: d.meals?.snack?.name ? [d.meals.snack.name] : [],
       }));
       // Always CREATE a new row → every generated week is kept and revisitable in the history list.
+      if (!await stillOwned()) return;
       await withTimeout(base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, dietary_preferences: dietary, is_active: true, created_at: nowISO() }), 8000, "save");
+      if (!await stillOwned()) return;
       setPlanResult(data);
       // build the shopping list from the plan's real shopping_list (best-effort, capped)
       const sl = (data.shopping_list || []).filter(Boolean);
       if (sl.length) {
         try {
           const old = await base44.entities.ShoppingList.filter({ user_id: user.id, week_start, source: "meal_plan" }).catch(() => []);
-          await Promise.all((old || []).map((o) => base44.entities.ShoppingList.delete(o.id).catch(() => null)));
+          if (!await stillOwned()) return;
+          await Promise.all((old || []).filter(row => row?.user_id === owner && row.week_start === week_start && row.source === "meal_plan")
+            .map((o) => base44.entities.ShoppingList.delete(o.id).catch(() => null)));
         } catch { /* ignore */ }
         await Promise.all(sl.slice(0, 40).map((name) => withTimeout(base44.entities.ShoppingList.create({
           user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category: shoppingCategoryFor(name), is_checked: false, source: "meal_plan", meal_plan_id: mealPlan?.id || "",
@@ -943,6 +1053,7 @@ export default function NutritionV2Shell() {
       await loadKitchen(user);
       flash("Your varied week is ready — 4 meals a day, made for you");
     } catch {
+      if (!await stillOwned()) return;
       if (planAllergens.length || planDietary.length) {
         flash("Couldn’t build a week with your preferences. Please try again.");
         return;
@@ -964,7 +1075,7 @@ export default function NutritionV2Shell() {
         flash("Your week is ready");
       } catch { flash("Couldn't build the plan — try again"); }
     } finally { setBusy(false); }
-  }, [user, busy, planGoal, planCuisine, planDietary, planAllergens, planIngredients, pantry, profile, phaseKey, nutritionProfile, calorieTarget, proteinTarget, mealPlan, loadKitchen, thisMonday]);
+  }, [user, owner, failed, busy, planGoal, planCuisine, planDietary, planAllergens, planIngredients, pantry, profile, phaseKey, nutritionProfile, calorieTarget, proteinTarget, mealPlan, loadKitchen, thisMonday]);
 
   // ── Build shopping list from this week's plan (ShoppingList.create, source meal_plan) ──
   const buildShoppingFromPlan = useCallback(async () => {
@@ -1090,10 +1201,12 @@ export default function NutritionV2Shell() {
         user_id: user.id, session_date: todayKey(), text: body,
         tags: ["kitchen-table", "shared-plate"], prompt: "Shared to the kitchen table", card_type: "free", card_color: "cream",
       }), 6000, "save");
-      setSharedCount(n => { const next = n + 1; lsSet("fw_nutri_shared_count", String(next)); return next; });
+      const count = Number(getPreference(owner, "shared_count")) || 0;
+      remember("shared_count", String(count + 1));
+      setSharedCount(count + 1);
       flash("Shared to the table");
     } catch { flash("Couldn’t share — try again"); }
-  }, [user]);
+  }, [user, owner]);
 
   // recipes for the lens: filter pills, then "cook what's in" (pantry overlap), then pin a generated one
   const pantryNames = useMemo(() => (pantry || []).map((p) => p?.name).filter(Boolean), [pantry]);
@@ -1158,6 +1271,8 @@ export default function NutritionV2Shell() {
           <p>Couldn’t refresh your {failed.join(", ")}. Check your connection and try again.</p>
           <button disabled={retrying} onClick={retry}>{retrying ? "Checking…" : "Try again"}</button>
         </div>}
+        {localError && <p role="status">This device couldn’t keep your choices for next time.</p>}
+        {profileError && <p role="status">We couldn’t confirm the change to your nutrition profile.</p>}
         {/* FLORAL HERO with TAP-TO-BLOOM — the small cards below it ARE the controller (same flower, different bloom stage) */}
         {(() => {
           const HERO_CARDS = [
@@ -1331,7 +1446,7 @@ export default function NutritionV2Shell() {
                     <Panel key="feeding" label="Pregnancy & feeding" Icon={Baby} accent={sage}><FeedingLens /></Panel>,
                   ]}
                   bottom={[
-                    <Panel key="intuitive" label="How hungry, how full?" Icon={HeartPulse} accent={cwOf("blush").petal}><IntuitiveLens value={fullness} onSet={setFullnessP} /></Panel>,
+                    <Panel key="intuitive" label="How hungry, how full?" Icon={HeartPulse} accent={cwOf("blush").petal}><IntuitiveLens value={fullness} onSet={setFullnessP} localError={localError} /></Panel>,
                     <Panel key="nevergrade" label="We never grade food" Icon={ShieldCheck} accent={sage}><NeverGradeLens /></Panel>,
                   ]} />
               </KitchenBoard>
@@ -2051,7 +2166,7 @@ function FeedingLens() {
   );
 }
 const FULLNESS = [["hungry", "Still hungry"], ["satisfied", "Satisfied"], ["full", "A bit full"], ["comfort", "Ate for comfort — that's ok"]];
-function IntuitiveLens({ value, onSet }) {
+function IntuitiveLens({ value, onSet, localError }) {
   const blush = cwOf("blush").petal;
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
@@ -2063,7 +2178,7 @@ function IntuitiveLens({ value, onSet }) {
           <span style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink }}>{label}</span>
         </button>;
       })}</div>
-      <p style={{ marginTop: "auto", paddingTop: 10, fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted }}>{value ? "Saved for today — thank you for listening to your body." : "However you feel is information, never a verdict."}</p>
+      <p style={{ marginTop: "auto", paddingTop: 10, fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted }}>{value && !localError ? "Saved for today — thank you for listening to your body." : "However you feel is information, never a verdict."}</p>
     </div>
   );
 }
