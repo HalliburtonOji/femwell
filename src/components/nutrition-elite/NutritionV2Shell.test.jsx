@@ -14,6 +14,7 @@ const api = vi.hoisted(() => {
   for (const name of ["MealPlans", "ShoppingList", "PantryItem", "MealTemplates", "JournalEntries"]) {
     entities[name] = { filter: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
   }
+  entities.UserProfile = { filter: vi.fn() };
   entities.MealLog = { filter: vi.fn(), subscribe: vi.fn(), create: vi.fn(), delete: vi.fn() };
   entities.NutritionProfile = { filter: vi.fn(), create: vi.fn(), update: vi.fn() };
   entities.HydrationLog = { filter: vi.fn(), create: vi.fn(), subscribe: vi.fn() };
@@ -39,6 +40,7 @@ beforeEach(() => {
   localStorage.clear();
   api.account = { id: "owner" };
   api.auth.me.mockResolvedValue({ id: "owner" });
+  api.entities.UserProfile.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: true }]);
   api.entities.NutritionProfile.filter.mockResolvedValue([]);
   api.entities.MealLog.filter.mockResolvedValue([meal, { ...meal, user_id: "other", id: "foreign" }]);
   api.entities.HydrationLog.filter.mockResolvedValue([]);
@@ -163,6 +165,21 @@ describe("Nutrition, opened kitchen", () => {
     expect(screen.queryByText(/330 of 2000 kcal/)).toBeNull();
   });
 
+  it("keeps denied AI generation separate from a deliberate library choice", async () => {
+    api.entities.UserProfile.filter.mockResolvedValue([{ id: "profile", user_id: "owner", consent_ai_processing: false }]);
+    render(<NutritionV2Shell />);
+    fireEvent.click(await screen.findByRole("button", { name: "Plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the planner" }));
+    const planner = within(screen.getByRole("dialog", { name: "Plan your week" }));
+    fireEvent.click(planner.getByRole("button", { name: "Generate my varied week" }));
+    await planner.findByText(/Turn on AI insights/);
+    expect(api.functions.invoke).not.toHaveBeenCalled();
+    expect(api.entities.MealPlans.create).not.toHaveBeenCalled();
+    expect(planner.getByRole("button", { name: "Build a week from the recipe library" })).toBeEnabled();
+    fireEvent.click(planner.getByRole("button", { name: "Vegan" }));
+    expect(planner.queryByRole("button", { name: "Build a week from the recipe library" })).toBeNull();
+  });
+
   it("loads the week once and recovers just the failed source without showing an empty plate", async () => {
     api.entities.MealLog.filter.mockRejectedValueOnce(new Error("Offline"));
     render(<NutritionV2Shell />);
@@ -210,7 +227,7 @@ describe("Nutrition, opened kitchen", () => {
       day_number: index + 1,
       meals: { breakfast: { name: "Oats" }, lunch: { name: "Rice" }, dinner: { name: "Lentils" }, snack: { name: "Pear" } },
     })) };
-    api.functions.invoke.mockResolvedValueOnce({ data: { mode: "meal_plan", data: menu } });
+    api.functions.invoke.mockResolvedValueOnce({ data: { ok: true, user_id: "owner", mode: "meal_plan", data: menu } });
     api.entities.MealPlans.create.mockImplementationOnce(async values => {
       plans.push({ ...values, id: "week" });
       throw new Error("Lost receipt");
@@ -229,6 +246,8 @@ describe("Nutrition, opened kitchen", () => {
     fireEvent.click(generate());
     await planner.findByText("Your week is saved.");
     expect(api.functions.invoke).toHaveBeenCalledTimes(1);
+    expect(api.functions.invoke).toHaveBeenCalledWith("generateMealPlan",
+      expect.objectContaining({ user_id: "owner", mode: "meal_plan", duration_days: 7 }));
     expect(api.entities.MealPlans.create).toHaveBeenCalledTimes(1);
   });
 

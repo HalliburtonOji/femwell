@@ -84,23 +84,42 @@ Deno.serve(async (req) => {
       (consent.health && ["gut_health", "anti_inflammatory", "hormone_support", "weight_balance"].includes(wellness_goal))
       ? wellness_goal : null;
 
+    const macros = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"];
+    function usable(data: any, items: any[]) {
+      return data && !data.error && !data.failed && !data.partial && !data.analysis_unavailable &&
+        data.ok !== false && data.success !== false && items.length > 0 &&
+        items.every(item => typeof item?.name === "string" && item.name.trim() &&
+          (item.quantity_text == null || typeof item.quantity_text === "string") &&
+          macros.every(key => item[key] === undefined || (Number.isFinite(item[key]) && item[key] >= 0))) &&
+        macros.some(key => Math.round(items.reduce((sum, item) => sum + (item[key] || 0), 0)) > 0);
+    }
+
     async function saveItems(items: any[]) {
-      if (!meal_log_id || !items.length) return;
-      const receipts = await Promise.all(items.map(item =>
-        withTimeout(base44.asServiceRole.entities.MealItems.create({
-          meal_log_id,
-          name: item.name,
-          quantity_text: item.quantity_text || "",
-          calories: item.calories || 0,
-          protein_g: item.protein_g || 0,
-          carbs_g: item.carbs_g || 0,
-          fat_g: item.fat_g || 0,
-          fiber_g: item.fiber_g || 0,
-          source: "ai",
-        }), 6000, "write")
-      ));
-      if (receipts.some(row => !validRecord(row) || row.meal_log_id !== meal_log_id)) {
-        throw new Error("Item write unconfirmed");
+      if (!meal_log_id) return;
+      const entity = base44.asServiceRole.entities.MealItems;
+      const existing = await withTimeout(entity.filter({ meal_log_id, source: "ai" }, "-created_date", 21), 4000, "items");
+      if (!Array.isArray(existing) || existing.length > items.length || existing.error || existing.failed ||
+          existing.partial || existing.ok === false || existing.success === false ||
+          new Set(existing.map(row => row?.id)).size !== existing.length) throw new Error("Items unconfirmed");
+      const pending = items.map(item => ({
+        meal_log_id, source: "ai", name: item.name, quantity_text: item.quantity_text || "",
+        calories: item.calories || 0, protein_g: item.protein_g || 0, carbs_g: item.carbs_g || 0,
+        fat_g: item.fat_g || 0, fiber_g: item.fiber_g || 0,
+      }));
+      const matches = (row: any, item: any) => validRecord(row) && !row.partial &&
+        (!row.user_id || row.user_id === userId) && Object.keys(item).every(key => row[key] === item[key]);
+      // Reconcile an earlier attempt without replacing manual items or guessing
+      // which of two differently estimated portions should win.
+      for (const row of existing) {
+        const index = pending.findIndex(item => matches(row, item));
+        if (index < 0) throw new Error("Previous estimate differs");
+        pending.splice(index, 1);
+      }
+      for (let index = 0; index < pending.length; index += 5) {
+        if (!await stillAllowed()) throw new Error("Access changed");
+        const batch = pending.slice(index, index + 5);
+        const receipts = await Promise.all(batch.map(item => withTimeout(entity.create(item), 6000, "write")));
+        if (receipts.some((row, i) => !matches(row, batch[i]))) throw new Error("Item write unconfirmed");
       }
     }
 
@@ -310,7 +329,7 @@ Identify up to 5 visible items. summary MUST be the sum of items' macros. All ma
 
     // Server-side sum recompute so the summary is never out of step with items.
     const items = Array.isArray(data?.items) ? data.items.slice(0, 5) : [];
-    if (items.some(item => typeof item?.name !== "string" || !item.name.trim())) return Response.json(UNAVAILABLE);
+    if (!usable(data, items)) return Response.json(UNAVAILABLE);
     data.items = items;
     data.summary = {
       calories: Math.round(items.reduce((s, i) => s + (i.calories || 0), 0)),
@@ -323,7 +342,7 @@ Identify up to 5 visible items. summary MUST be the sum of items' macros. All ma
     if (!await stillAllowed()) return denied();
     await saveItems(items);
 
-    return Response.json(data);
+    return Response.json({ ...data, user_id: userId, meal_log_id });
   } catch {
     return Response.json({ error: 'Analysis unavailable', analysis_unavailable: true }, { status: 503 });
   }

@@ -2,6 +2,10 @@
 
 Owner: Codex. Halli's staged-delivery instruction, 7 October 2026. Forward queue only: STATUS.md remains authoritative for what actually shipped; critique/STATE.json holds the precise resumable cursor. Revise this plan with evidence and decisions, preserving completed outcomes in STATUS/reports.
 
+**LC49, 25 December.** [Media, notifications and offline recovery](critique/lifestyle-lc49-2026-12-25.md) shipped. Finish the guarded Sky and meal paths, voice and checkout receipts. Keep the Director, parallel builds and independent reviews.
+
+**LC48, 25 December.** [Lower-end mobile loading and shared rooms](critique/lifestyle-lc48-2026-12-25.md) shipped. Verify the media, notification and offline queue batch, then continue with Sky, privacy and consent. Keep the Director, parallel builds and independent reviews.
+
 **LC47, 25 December.** [Reading, Saved and media continuity](critique/lifestyle-lc47-2026-12-25.md) shipped. Measure deferred rooms, Morning Brief and Community on lower-end mobile profiles. Keep the Director, parallel builds and independent reviews.
 
 **LC46, 25 December.** [Jess consent, chat history and voice](critique/lifestyle-lc46-2026-12-25.md) shipped. Finish scoped reading, saved media and exact chapter returns, then measure startup and warm mobile performance. Keep the Director, parallel builds and independent reviews.

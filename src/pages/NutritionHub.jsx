@@ -254,6 +254,7 @@ function Hub({ owner }) {
 
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [nutritionProfile, setNutritionProfile] = useState(null);
   const [checkin, setCheckin] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -487,8 +488,12 @@ function Hub({ owner }) {
     if (!user) return;
     try {
       const profiles = await readKitchenRows(base44.entities.NutritionProfile, user.id, {});
+      await settingsAccount(user.id);
+      if (profiles.length > 1) throw new Error("Conflicting preferences");
       setNutritionProfile(profiles[0] || null);
+      setPreferencesReady(true);
     } catch {
+      setPreferencesReady(false);
       toast.error("Couldn’t refresh your nutrition preferences.");
     }
   }, [user]);
@@ -513,7 +518,8 @@ function Hub({ owner }) {
         if (!active) return;
         setUser(u);
         setProfile(picked);
-        setNutritionProfile(nutProfiles[0] || null);
+        setNutritionProfile(nutProfiles.length === 1 ? nutProfiles[0] : null);
+        setPreferencesReady(nutProfiles.length <= 1);
         setCheckin(checkins[0] || null);
         setBodyMetrics(body[0] || null);
         loadRecents(u);
@@ -594,8 +600,8 @@ function Hub({ owner }) {
     switch (id) {
       case "today":    return <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin} />;
       case "plan":     return <NutritionPlanTab user={user} nutritionProfile={nutritionProfile} />;
-      case "recipes":  return <UnifiedRecipesTab user={user} profile={profile} nutritionProfile={nutritionProfile} />;
-      case "mealgen":  return <UnifiedMealPlanTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
+      case "recipes":  return <UnifiedRecipesTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} />;
+      case "mealgen":  return <UnifiedMealPlanTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
       case "shopping": return <UnifiedShoppingTab user={user} profile={profile} />;
       case "progress": return <UnifiedProgressTab user={user} profile={profile} nutritionProfile={nutritionProfile} onProfileUpdated={loadNutritionProfile} />;
       case "insights": return <UnifiedInsightsTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;

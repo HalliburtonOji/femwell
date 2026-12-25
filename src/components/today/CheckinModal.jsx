@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { requireAiConsent } from "@/utils/aiConsent";
 import { settingsAccount } from "@/components/profile/profileData";
 import { withTimeout } from "@/utils/safeEntity";
 import { base44 } from "@/api/base44Client";
@@ -263,9 +262,6 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
       await settingsAccount(userId);
       if (!log?.id || log.user_id !== userId || log.day_key !== todayDs || log.raw_text !== raw_text ||
         log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
-      requireAiConsent(userId).then(() => base44.functions.invoke("analyzeMeal", {
-        user_id: userId, meal_log_id: log.id, raw_text,
-      })).catch(() => {});
       setMealText("");
       setMealSaved(true);
       setTimeout(() => setMealSaved(false), 2500);
