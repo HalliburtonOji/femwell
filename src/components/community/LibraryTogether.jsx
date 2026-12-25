@@ -22,7 +22,9 @@ import { useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { T, SERIF, UI, Eyebrow, Script, Hand, PAPER_BG, useEditorialFonts } from "@/components/journal/Editorial";
 import { CornerSprig, FlowerGlyph, cwOf } from "@/components/brand/flora";
-import { loadBookClubPick, clubReached } from "@/components/community/bookClubConfig";
+import { loadBookClubPick } from "@/components/community/bookClubConfig";
+import { useClubCheckpoint } from "./useClubCheckpoint";
+import { checkCommunityOwner } from "./communityRooms";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { cohortReachedCount } from "@/components/community/readingActivity";
 import { loadShelf, readLocal, bookKey, addBook, setStatus as setShelfStatusRemote, removeBook } from "@/components/community/bookshelf";
@@ -338,7 +340,7 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   const [shelf, setShelf] = useState([]);            // {key,title,author,gutenberg_id,status,cover_hint,_row}
   const [addOpen, setAddOpen] = useState(false);
   const [filter, setFilter] = useState("all");
-  const [cohort, setCohort] = useState(undefined);   // season's-read cohort (k-floored)
+  const [cohortResult, setCohort] = useState(null);
   const [myHash, setMyHash] = useState(null);
   const [buddyBook, setBuddyBook] = useState(null);  // book whose buddy-read sheet is open
   const [mood, setMood] = useState(MOOD_SHELVES[0].key);
@@ -347,6 +349,9 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   const owner = useRef({ id: uid, generation: 0 });
   if (owner.current.id !== uid) owner.current = { id: uid, generation: owner.current.generation + 1 };
   const [pick, setPick] = useState(null);
+  const reached = useClubCheckpoint(pick?.pick_key, uid);
+  const cohort = cohortResult?.uid === uid && cohortResult?.pick === pick && cohortResult?.reached === reached
+    ? cohortResult.count : reached === null || !pick?.gutenberg_id ? null : undefined;
   const [clubError, setClubError] = useState("");
   const [clubLoading, setClubLoading] = useState(true);
   const [shelfLoading, setShelfLoading] = useState(true);
@@ -384,12 +389,20 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   }, [uid, refreshShelf]);
   useEffect(() => {
     let alive = true;
-    setCohort(undefined);
-    if (!pick?.gutenberg_id) return () => { alive = false; };
-    const at = Math.max(0, clubReached(pick.pick_key));
-    cohortReachedCount(String(pick.gutenberg_id), at).then((n) => { if (alive) setCohort(typeof n === "number" ? n : null); }).catch(() => { if (alive) setCohort(null); });
+    setCohort(null);
+    if (!pick?.gutenberg_id || reached === null) return () => { alive = false; };
+    const refresh = async () => {
+      try {
+        const count = await cohortReachedCount(String(pick.gutenberg_id), Math.max(0, reached));
+        await checkCommunityOwner(uid);
+        if (alive) setCohort({ uid, pick, reached, count: typeof count === "number" ? count : null });
+      } catch {
+        if (alive) setCohort({ uid, pick, reached, count: null });
+      }
+    };
+    refresh();
     return () => { alive = false; };
-  }, [pick?.pick_key, pick?.gutenberg_id]);
+  }, [pick, reached, uid]);
 
   const talk = useCallback((book) => {
     const id = book.gutenberg_id || slug(book.title);

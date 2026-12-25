@@ -1,8 +1,37 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({ picks: vi.fn(), checkpoints: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { entities: { BookClubPick: { filter: api.picks }, ClubCheckpoint: { filter: api.checkpoints } } } }));
-import { loadBookClubPick, SEED_PICK } from "./bookClubConfig";
-beforeEach(() => { vi.clearAllMocks(); api.picks.mockResolvedValue([]); api.checkpoints.mockResolvedValue([]); });
+import { clubReached, setClubReached, loadBookClubPick, SEED_PICK } from "./bookClubConfig";
+import { writeMembership } from "./membershipStorage";
+beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); api.picks.mockResolvedValue([]); api.checkpoints.mockResolvedValue([]); });
+it("keeps checkpoints monotonic and specific to the owner and exact book", () => {
+  localStorage.setItem("fw_club_first", "9");
+  expect(clubReached("first", "alice")).toBe(-1);
+  expect(setClubReached("first", 0, "alice")).toBe(0);
+  expect(setClubReached("first", 3, "alice")).toBe(3);
+  expect(setClubReached("first", 1, "alice")).toBe(3);
+  expect(clubReached("first", "bob")).toBe(-1);
+  expect(clubReached("second", "alice")).toBe(-1);
+  expect(clubReached("first", "alice")).toBe(3);
+  expect(localStorage.getItem("fw_club_first")).toBe("9");
+});
+it("keeps unowned, malformed or unconfirmed checkpoints locked", () => {
+  expect(setClubReached("first", 1)).toBe(-1);
+  expect(setClubReached("first", 1, " ")).toBe(-1);
+  expect(setClubReached("first", 1.5, "alice")).toBe(-1);
+  expect(setClubReached("a/b", 1, "alice")).toBe(-1);
+  for (const value of ["", " ", "1.5", "1e4", "-1", "Infinity", "9007199254740992"]) {
+    writeMembership("alice", "checkpoint", "first", value);
+    expect(clubReached("first", "alice")).toBe(-1);
+  }
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Full"); });
+  try {
+    expect(setClubReached("first", 1, "alice")).toBe(-1);
+    expect(clubReached("first", "alice")).toBe(-1);
+  } finally {
+    spy.mockRestore();
+  }
+});
 it("uses actual live book and only its sorted, unique checkpoints", async () => {
   api.picks.mockResolvedValue([{ pick_key: "persuasion", title: "Persuasion", gutenberg_id: 105, active: true }]);
   api.checkpoints.mockResolvedValue([{ pick_key: "persuasion", index: 2, label: "End" }, { pick_key: "foreign", index: 0, label: "Other book" }, { pick_key: "persuasion", index: 0, label: "Start" }, { pick_key: "persuasion", index: 2, label: "Duplicate" }]);

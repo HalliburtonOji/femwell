@@ -24,7 +24,8 @@ import { readingPosition, isChapterRead } from "@/components/lifestyle/dailyStor
 import { readingDaySet } from "@/components/community/readingActivity";
 import { readBookExcerpt, readChapterNote } from "@/components/community/readingNotes";
 import { monthlySet, DOORWAYS, DOORWAY_KEYS, getDoorway, setDoorway, passBook } from "@/components/lifestyle/booksMonthly";
-import { clubReached, loadBookClubPick } from "@/components/community/bookClubConfig";
+import { loadBookClubPick } from "@/components/community/bookClubConfig";
+import { useClubCheckpoint } from "@/components/community/useClubCheckpoint";
 import { loadShelf, readLocal, addBook, setStatus } from "@/components/community/bookshelf";
 import { readTimeLabel, countWords } from "@/components/brand/ReadingColumn";
 import { createPageUrl } from "@/utils";
@@ -245,7 +246,7 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
 
   // the club — ALREADY BUILT, finally surfaced. Her checkpoint is self-attested + device-local
   // (clubReached), so the conversation is gated by her own position: it structurally cannot spoil.
-  const reached = club ? clubReached(club.pick_key) : -1;
+  const reached = useClubCheckpoint(club?.pick_key, userId) ?? -1;
   const nextCp = club?.checkpoints?.find(cp => cp.index > reached) || club?.checkpoints?.at(-1) || null;
 
   const summary = pos

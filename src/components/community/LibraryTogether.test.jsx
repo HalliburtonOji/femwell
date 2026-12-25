@@ -1,9 +1,14 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+const club = vi.hoisted(() => ({ owner: vi.fn(), reached: vi.fn(), cohort: vi.fn(), pick: vi.fn() }));
 vi.mock("@/api/base44Client",()=>({base44:{entities:{}}}));
-vi.mock("@/components/community/bookClubConfig",()=>({loadBookClubPick:vi.fn(),clubReached:()=>-1}));
-import { AddBookSheet } from "./LibraryTogether";
+vi.mock("@/components/community/bookClubConfig",()=>({loadBookClubPick:club.pick,clubReached:club.reached}));
+vi.mock("./communityRooms", () => ({ checkCommunityOwner: club.owner }));
+vi.mock("./readingActivity", () => ({ cohortReachedCount: club.cohort }));
+vi.mock("./bookshelf", async original => ({ ...await original(), loadShelf: async () => [], readLocal: () => [] }));
+import LibraryTogether, { AddBookSheet } from "./LibraryTogether";
 beforeEach(()=>{vi.clearAllMocks();});
 it("waits for actual add acknowledgement before closing and preserves the exact draft on failure",async()=>{
   let reject; const gate=new Promise((_resolve,r)=>{reject=r;}); const add=vi.fn().mockReturnValueOnce(gate).mockResolvedValue(true),close=vi.fn();
@@ -21,4 +26,20 @@ it("waits for actual add acknowledgement before closing and preserves the exact 
 it("keeps the sheet open when its parent reports an unconfirmed change",async()=>{
   const close=vi.fn(); render(<AddBookSheet onAdded={vi.fn().mockResolvedValue(false)} onClose={close}/>);
   fireEvent.click(screen.getByRole("button",{name:/Little Women/})); await screen.findByRole("alert"); expect(close).not.toHaveBeenCalled();
+});
+it("requests the exact owner’s checkpoint and drops a stale cohort on account change", async () => {
+  const pick = { title: "Persuasion", pick_key: "pick", gutenberg_id: "105" };
+  club.pick.mockResolvedValue(pick);
+  club.reached.mockImplementation((key, userId) => userId === "alice" ? 3 : 1);
+  let finish;
+  club.cohort.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(5);
+  const library = id => <MemoryRouter><LibraryTogether user={{ id }} /></MemoryRouter>;
+  const { rerender } = render(library("alice"));
+  await waitFor(() => expect(club.cohort).toHaveBeenCalledWith("105", 3));
+  rerender(library("bob"));
+  await waitFor(() => expect(club.cohort).toHaveBeenCalledWith("105", 1));
+  expect(await screen.findByText("5 of us are reading along.")).toBeVisible();
+  await act(async () => finish(99));
+  expect(screen.queryByText("99 of us are reading along.")).toBeNull();
+  expect(club.owner).toHaveBeenCalledWith("bob");
 });

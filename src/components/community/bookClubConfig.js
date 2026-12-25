@@ -12,6 +12,7 @@
 // latecomer-safe. (Auto-unlock from live reader progress is a later refinement.)
 
 import { base44 } from "@/api/base44Client";
+import { readMembership, writeMembership } from "./membershipStorage";
 
 export const SEED_PICK = {
   pick_key: "littlewomen-2026q3",
@@ -32,8 +33,24 @@ export const SEED_PICK = {
 
 // device-local self-attested progress (highest checkpoint index reached; -1 = none yet).
 // A checkpoint i is unlocked only when reached >= i → spoiler-safe, including checkpoint 0.
-export const clubReached = (pickKey) => { try { const v = localStorage.getItem("fw_club_" + pickKey), idx = v === null ? -1 : Number(v); return Number.isInteger(idx) && idx >= -1 ? idx : -1; } catch { return -1; } };
-export const setClubReached = (pickKey, idx) => { try { const cur = clubReached(pickKey); if (Number.isInteger(idx) && idx >= 0 && idx > cur) localStorage.setItem("fw_club_" + pickKey, String(idx)); } catch { /* ignore */ } };
+export function clubReached(pickKey, ownerId) {
+  if (!validClubPickKey(pickKey)) return -1;
+  const value = readMembership(ownerId, "checkpoint", pickKey);
+  if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return -1;
+  const index = Number(value);
+  return Number.isSafeInteger(index) ? index : -1;
+}
+
+export function setClubReached(pickKey, idx, ownerId) {
+  if (!validClubPickKey(pickKey) || !Number.isSafeInteger(idx) || idx < 0) return -1;
+  const current = clubReached(pickKey, ownerId);
+  if (current >= idx) return current;
+  writeMembership(ownerId, "checkpoint", pickKey, idx);
+  const confirmed = clubReached(pickKey, ownerId);
+  if (confirmed < idx) return -1;
+  window.dispatchEvent(new CustomEvent("fw_club_checkpoint_changed", { detail: { userId: ownerId, pickKey } }));
+  return confirmed;
+}
 
 // Never substitute another book on error or borrow the seed's spoiler prompts.
 export function validClubPickKey(key) {
