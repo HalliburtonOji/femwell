@@ -61,7 +61,11 @@ const T = { ...editorial, paper: C.sunk, paperHi: C.surface, paperDeep: C.hair, 
 const NUTRITION_CSS = `
 #main-content > div.fw-nutrition { background-image: none !important; }
 .fw-nutrition .fw-clipboard-track section, .fw-nutrition[role="dialog"] { overflow-wrap: anywhere; }
-.fw-nutrition .fw-clipboard-track button[aria-label*="board"], .fw-nutrition .fw-clipboard-track button[aria-label*="lens"] { min-width: 44px; }
+.fw-nutrition button[aria-label*="board"], .fw-nutrition button[aria-label*="lens"] { min-width: 44px; min-height: 44px; }
+.fw-nutrition button[aria-label^="Board "], .fw-nutrition button[aria-label^="Lens "] { min-width: 44px; min-height: 44px; background-clip: content-box !important; padding: 18px !important; }
+.fw-nutrition .fw-clipboard-track + div { gap: 4px !important; }
+.fw-nutrition .fw-clipboard-track + div > div, .fw-nutrition .fw-deck-track + div > div { gap: 0 !important; }
+.fw-nutrition button[aria-label="Previous board"], .fw-nutrition button[aria-label="Next board"] { background: ${C.surface} !important; border-color: ${C.hair} !important; }
 .fw-nutrition button[aria-label="Remove"], .fw-nutrition button[aria-label^="Remove "] { min-width: 44px; }
 .fw-nutrition .fw-clipboard-track section button:focus-visible { outline-offset: -2px; }
 .fw-nutrition .fw-clipboard-track section [style*="background: rgb(236, 231, 218)"] { background: ${C.sunk} !important; }
@@ -369,7 +373,14 @@ function KitchenDialog({ title, eyebrowText, onClose, children, fullPage = false
 }
 
 function JessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen, onClose }) {
-  // open-state is LIFTED to the parent (stable across the page's frequent re-renders) so the sheet is reliable
+  const launcher = useRef(null);
+  const close = useRef(null);
+  const previouslyOpen = useRef(open);
+  useEffect(() => {
+    if (open === previouslyOpen.current) return;
+    previouslyOpen.current = open;
+    (open ? close : launcher).current?.focus({ preventScroll: true });
+  }, [open]);
   return (
     <FwCard snap={false} minHeight={SWIPE_H} accent={accent} Icon={Leaf} eyebrow={eyebrow} flower="camellia" idx="v2-jess">
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -381,15 +392,15 @@ function JessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen,
           </div>
         ))}</div>
         <div style={{ marginTop: "auto", paddingTop: 12 }}>
-          <button onClick={onOpen} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, width: "100%", boxSizing: "border-box", background: accent, color: "#fff", border: "none", borderRadius: 12, padding: "12px 16px", fontFamily: UI, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Open Jess's full read <ChevronUp size={16} /></button>
+          <button ref={launcher} aria-expanded={open} onClick={onOpen} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, width: "100%", boxSizing: "border-box", background: accent, color: "#fff", border: "none", borderRadius: 12, padding: "12px 16px", fontFamily: UI, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Open Jess's full read <ChevronUp size={16} /></button>
         </div>
       </div>
       {/* upward-sliding inner sheet — slides up WITHIN the card so it holds much more without growing it */}
-      <div inert={!open} aria-hidden={!open} style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
+      <div onKeyDown={event => { if (event.key === "Escape") onClose(); }} inert={!open} aria-hidden={!open} style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "15px 20px 10px", borderBottom: `1px solid ${T.paperDeep}` }}>
           <Leaf size={15} color={accent} />
           <span style={{ flex: 1, fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: FW_OXBLOOD }}>Jess's full read</span>
-          <button onClick={onClose} aria-label="Close Jess’s full read" className="fw-elite-press" style={{ width: 44, height: 30, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
+          <button ref={close} onClick={onClose} aria-label="Close Jess’s full read" className="fw-elite-press" style={{ width: 44, height: 30, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "13px 20px 18px", display: "flex", flexDirection: "column", gap: 15 }}>{sheetSections.map((s) => (
           <div key={s.title}>
@@ -1856,7 +1867,7 @@ function RecipesBoard({ recipes, filter, onFilter, cookInOnly, onCookIn, hasPant
       {/* filter pills + cook-what's-in + generate */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8, flexShrink: 0 }}>
         {RECIPE_FILTERS.map((f) => (
-          <button key={f.id} onClick={() => onFilter(f.id)} className="fw-elite-press" style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, padding: "5px 11px", borderRadius: 999, cursor: "pointer", border: `1px solid ${filter === f.id ? gold : T.paperDeep}`, background: filter === f.id ? gold : `${gold}10`, color: filter === f.id ? "#fff" : T.inkSoft }}>{f.label}</button>
+          <button key={f.id} aria-pressed={filter === f.id} onClick={() => onFilter(f.id)} className="fw-elite-press" style={{ minWidth: 44, fontFamily: UI, fontSize: 12, fontWeight: 700, padding: "5px 11px", borderRadius: 999, cursor: "pointer", border: `1px solid ${filter === f.id ? gold : T.paperDeep}`, background: filter === f.id ? gold : `${gold}10`, color: filter === f.id ? "#fff" : T.inkSoft }}>{f.label}</button>
         ))}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 8, flexShrink: 0 }}>
