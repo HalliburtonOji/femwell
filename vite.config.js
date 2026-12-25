@@ -12,8 +12,8 @@ function splitPageImports() {
     transform(source, id) {
       if (!id.endsWith("/src/pages.config.js")) return;
       const code = source.replace(
-        /^import (\w+) from (["']\.\/(?:pages|components)\/[^"']+["']);?$/gm,
-        (_, name, path) => `const ${name} = lazyPage(() => import(${path}));`,
+        /^import (\w+) from (["']\.\/(?:pages|components)\/[^"']+["']);?([ \t]*\/\/.*)?$/gm,
+        (_, name, path, comment = "") => `const ${name} = lazyPage(() => import(${path}));${comment}`,
       );
       if (code !== source) return `import { lazy as lazyPage } from "react";\n${code}`;
     },

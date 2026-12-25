@@ -33,7 +33,11 @@ const Terms = lazy(() => import('./pages/Terms'));
 const Privacy = lazy(() => import('./pages/Privacy'));
 const SealedLetters = lazy(() => import('./pages/SealedLetters'));
 
-const { Pages, Layout, mainPage } = pagesConfig;
+const { Layout, mainPage } = pagesConfig;
+// The live route owns its data. Loading the clipboard preview wrapper here
+// would also download its legacy tools before the first Planner interaction.
+const Planner = lazy(() => import('./components/planner-elite/PlannerEliteShell'));
+const Pages = { ...pagesConfig.Pages, Planner, PlannerElite: Planner };
 const { SkinHair } = Pages;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 
