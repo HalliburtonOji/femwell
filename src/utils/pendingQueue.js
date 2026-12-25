@@ -65,16 +65,23 @@ export function withPendingLock(action) {
   return request;
 }
 
+// An ID alone cannot confirm a failed write. Also check collection flags
+// before interpreting an empty result as permission to create a row.
+export function loggerReceipt(value) {
+  return !!value && typeof value === "object" && !value.error && !value.failed && !value.partial &&
+    value.ok !== false && value.success !== false && value.confirmed !== false && value.saved !== false &&
+    !["failed", "error", "partial"].includes(value.status) && !(Number(value.status) >= 400);
+}
+
 async function account(sdk, expected) {
   const user = await withTimeout(sdk.auth.me({ fresh: true }), 4000, "Account");
-  if (typeof user?.id !== "string" || !user.id.trim() || user.error || user.failed || user.partial ||
-      user.ok === false || user.success === false ||
+  if (typeof user?.id !== "string" || !user.id.trim() || !loggerReceipt(user) ||
       (expected && user.id !== expected)) throw new Error("Account changed");
   return user.id;
 }
 
 function matches(row, fields) {
-  return !!row?.id && !row.error && !row.failed && !row.partial && row.success !== false && row.ok !== false &&
+  return typeof row?.id === "string" && !!row.id.trim() && loggerReceipt(row) &&
     Object.entries(fields).every(([key, value]) => JSON.stringify(row[key]) === JSON.stringify(value));
 }
 
@@ -149,8 +156,7 @@ function pendingWrites(rows, owner) {
 
 async function readTarget(entity, scope) {
   const rows = await withTimeout(entity.filter(scope, "-created_date", 2), 6000, "Queued record");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.error || rows.partial || rows.failed ||
-      rows.ok === false || rows.success === false || rows.some(row => !matches(row, scope))) {
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(row => !matches(row, scope))) {
     throw new Error("Queued record unavailable");
   }
   return rows[0];

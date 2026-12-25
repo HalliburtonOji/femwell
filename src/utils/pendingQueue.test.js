@@ -190,7 +190,9 @@ describe("offline replay", () => {
     expect(getPending()).toHaveLength(1);
   });
 
-  it.each([null, { ...checkin, id: "record", user_id: "other" }, { ...checkin, id: "record", error: "failed" }])(
+  it.each([null, { ...checkin, id: "record", user_id: "other" }, { ...checkin, id: "record", error: "failed" },
+    { ...checkin, id: "record", failed: true }, { ...checkin, id: "record", partial: true },
+    { ...checkin, id: "record", confirmed: false }, { ...checkin, id: "record", status: "failed" }])(
     "keeps an unconfirmed create receipt %j", async receipt => {
       enqueue(checkin);
       entity.create.mockResolvedValueOnce(receipt);

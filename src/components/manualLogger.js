@@ -1,18 +1,21 @@
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
-import { addToPending, genQueueId, getPending, withPendingLock, pendingCount } from "@/utils/pendingQueue";
+import { addToPending, genQueueId, getPending, withPendingLock, pendingCount, loggerReceipt } from "@/utils/pendingQueue";
 
 const nowISO = () => new Date().toISOString();
+
+export { loggerReceipt };
 
 export async function getUserId() {
   try {
     const me = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    return me?.id && !me.error && !me.failed && me.ok !== false && me.success !== false ? me.id : null;
+    return me?.id && loggerReceipt(me) ? me.id : null;
   } catch { return null; }
 }
 
 const checkinWrites = new Map();
 const unconfirmedDays = new Map();
+const dailyReads = new Map();
 
 export async function checkOwner(ownerId) {
   if (!ownerId || await getUserId() !== ownerId) throw new Error("Account changed");
@@ -20,10 +23,46 @@ export async function checkOwner(ownerId) {
 
 async function readCheckin(scope) {
   const rows = await withTimeout(base44.entities.DailyCheckins.filter(scope, "-updated_at", 2));
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-    !row?.id || row.user_id !== scope.user_id || row.date !== scope.date || row.error || row.failed || row.success === false || row.ok === false
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(row =>
+    !validRow(row, scope.user_id) || row.date !== scope.date
   )) throw new Error("Check-in unavailable");
   return rows[0] || null;
+}
+
+function pendingDay(scope) {
+  if (pendingCount(scope.user_id) === null) throw new Error("Check-in unavailable");
+  return getPending().filter(entry => entry?.entityType === "DailyCheckins" &&
+    entry.data?.user_id === scope.user_id && entry.data?.date === scope.date);
+}
+
+function withPendingDay(previous, queued) {
+  const result = { ...previous };
+  for (const item of queued) {
+    if (item.action === "create") Object.assign(result, item.data);
+    else if (item.action === "update" && item.data.id === previous?.id) Object.assign(result, item.data.patch);
+    else throw new Error("Check-in waiting to sync");
+  }
+  return result;
+}
+
+export async function readDailyCheckin(ownerId, date) {
+  const key = JSON.stringify([ownerId, date]);
+  const scope = { user_id: ownerId, date };
+  let request = dailyReads.get(key);
+  if (!request) {
+    request = (async () => {
+      await checkOwner(ownerId);
+      const previous = await readCheckin(scope);
+      await checkOwner(ownerId);
+      return previous;
+    })();
+    dailyReads.set(key, request);
+  }
+  try {
+    return withPendingDay(await request, pendingDay(scope));
+  } finally {
+    if (dailyReads.get(key) === request) dailyReads.delete(key);
+  }
 }
 
 async function queueCheckin(scope, body, previous) {
@@ -31,8 +70,7 @@ async function queueCheckin(scope, body, previous) {
   // recheck may fail, but a known account switch must stop the producer.
   try {
     const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    if (account?.id !== scope.user_id || account.error || account.failed ||
-        account.ok === false || account.success === false) return false;
+    if (account?.id !== scope.user_id || !loggerReceipt(account)) return false;
   } catch (error) {
     if ([401, 403].includes(error?.response?.status || error?.status)) return false;
   }
@@ -52,24 +90,26 @@ async function queueCheckin(scope, body, previous) {
   return queued;
 }
 
-async function saveCheckin(scope, patch, pulse, key) {
+async function saveCheckin(scope, patch, pulse, key, openingRead) {
   await checkOwner(scope.user_id);
+  const queued = pendingDay(scope);
+  const creating = queued.some(entry => entry.action === "create");
+  const previous = creating ? null : await (openingRead || readCheckin(scope));
+  await checkOwner(scope.user_id);
+  const current = withPendingDay(previous, queued);
+  if (typeof patch === "function") patch = patch(current);
   const body = { ...patch, updated_at: nowISO() };
-  if (pendingCount(scope.user_id) === null) throw new Error("Check-in unavailable");
-  const queued = getPending().filter(entry => entry?.entityType === "DailyCheckins" &&
-    entry.data?.user_id === scope.user_id && entry.data?.date === scope.date);
+  const draft = { ...current, ...body, queued: true };
   if (queued.some(entry => entry.action === "create")) {
     // Don't start a second online create while the first intent waits for replay.
-    if (await queueCheckin(scope, body, null)) return { queued: true };
+    if (await queueCheckin(scope, body, null)) return draft;
     throw new Error("Check-in unavailable");
   }
-  const previous = await readCheckin(scope);
-  await checkOwner(scope.user_id);
   if (queued.some(entry => entry.action === "update")) {
     // Keep a later tap behind the earlier edit. Otherwise an older retry can
     // overwrite the newest choice after the connection recovers.
     if (previous && queued.every(entry => entry.data.id === previous.id) &&
-        await queueCheckin(scope, body, previous)) return { queued: true };
+        await queueCheckin(scope, body, previous)) return draft;
     throw new Error("Check-in unavailable");
   }
   if (unconfirmedDays.has(key)) {
@@ -86,11 +126,11 @@ async function saveCheckin(scope, patch, pulse, key) {
   } catch (error) {
     if (await queueCheckin(scope, body, previous)) {
       unconfirmedDays.delete(key);
-      return { queued: true };
+      return draft;
     }
     throw error;
   }
-  if (!result?.id || result.error || result.failed || result.success === false || result.ok === false ||
+  if (!result?.id || !loggerReceipt(result) ||
       (result.user_id != null && result.user_id !== scope.user_id) ||
       (result.date != null && result.date !== scope.date) ||
       (!previous && (result.user_id !== scope.user_id || result.date !== scope.date)) ||
@@ -114,8 +154,10 @@ export function writeCheckin(ownerId, patch, pulse, date) {
   const key = JSON.stringify([ownerId, scope.date]);
   // Every tap must read the result of the preceding tap before deciding to
   // create a day. A timeout must never release the underlying write early.
-  const previous = checkinWrites.get(key) || Promise.resolve();
-  const request = previous.then(() => withPendingLock(() => saveCheckin(scope, patch, pulse, key))).catch(() => null);
+  const previous = checkinWrites.get(key);
+  const openingRead = previous ? null : dailyReads.get(key);
+  const request = (previous || Promise.resolve()).then(() =>
+    withPendingLock(() => saveCheckin(scope, patch, pulse, key, openingRead))).catch(() => null);
   checkinWrites.set(key, request);
   request.finally(() => {
     if (checkinWrites.get(key) === request) checkinWrites.delete(key);
@@ -126,13 +168,12 @@ export function writeCheckin(ownerId, patch, pulse, date) {
 export const hydratingDrinks = new Set(["water", "tea", "coffee", "juice", "smoothie", "milk"]);
 
 function validRow(row, owner) {
-  return row?.id && row.user_id === owner && !row.error && !row.failed &&
-    row.success !== false && row.ok !== false;
+  return typeof row?.id === "string" && !!row.id.trim() && row.user_id === owner && loggerReceipt(row);
 }
 
 export async function readManualDay(owner, day, name) {
   const rows = await withTimeout(base44.entities[name].filter({ user_id: owner, day_key: day }, "-logged_at", 500));
-  if (!Array.isArray(rows) || rows.length >= 500 ||
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length >= 500 ||
       rows.some(row => !validRow(row, owner) || row.day_key !== day) ||
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Incomplete log");
   return rows;
@@ -176,7 +217,7 @@ export async function saveManualLog(owner, name, fields, active) {
       const query = attempt.id ? { user_id: owner, id: attempt.id } : { user_id: owner, created_at };
       const rows = await withTimeout(entity.filter(query, undefined, 2));
       await checkOwner(owner);
-      if (!active() || !Array.isArray(rows) || rows.length > 1 ||
+      if (!active() || !Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 ||
           rows.some(item => !matches(item) || (attempt.id ? item.id !== attempt.id : item.created_at !== created_at))) {
         throw new Error("Unconfirmed save");
       }
