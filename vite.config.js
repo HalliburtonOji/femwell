@@ -3,6 +3,23 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 
 // https://vite.dev/config/
+// The Base44 page catalogue is generated. Keep its aliases and rollbacks
+// intact, but let Vite split each page at its existing import boundary.
+function splitPageImports() {
+  return {
+    name: "femwell-page-imports",
+    enforce: "pre",
+    transform(source, id) {
+      if (!id.endsWith("/src/pages.config.js")) return;
+      const code = source.replace(
+        /^import (\w+) from (["']\.\/(?:pages|components)\/[^"']+["']);?$/gm,
+        (_, name, path) => `const ${name} = lazyPage(() => import(${path}));`,
+      );
+      if (code !== source) return `import { lazy as lazyPage } from "react";\n${code}`;
+    },
+  };
+}
+
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   if (command === 'build' && !env.VITE_BASE44_APP_ID?.trim()) {
@@ -11,6 +28,7 @@ export default defineConfig(({ command, mode }) => {
   return {
   logLevel: 'error', // Suppress warnings, only show errors
   plugins: [
+    splitPageImports(),
     base44({
       // Support for legacy code that imports the base44 SDK with @/integrations, @/entities, etc.
       // can be removed if the code has been updated to use the new SDK imports from @base44/sdk

@@ -5,8 +5,7 @@ import { queryClientInstance } from '@/lib/query-client'
 import { pagesConfig } from './pages.config'
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 // Sprint 10 — public partner-view route, mounted OUTSIDE the auth gate.
-import Partner from './pages/Partner';
-import { useEffect, useLayoutEffect, useRef, useState, memo } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, memo, lazy, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { scheduleNotifications } from '@/utils/notifications';
@@ -15,28 +14,6 @@ import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
-import Saved from './pages/Saved';
-import Search from './pages/Search';
-import Deals from './pages/Deals';
-import Events from './pages/Events';
-import WeeklyInsights from './pages/WeeklyInsights';
-import LifestyleDetail from './pages/LifestyleDetail';
-import SkinHair from './pages/SkinHair';
-import Health from './pages/Health';
-import AdminMigrations from './pages/AdminMigrations';
-import AdminJessConversations from './pages/AdminJessConversations';
-import DoctorExport from './pages/DoctorExport';
-import PartnerSettings from './pages/PartnerSettings';
-import PartnerView from './pages/PartnerView';
-import Community from './pages/Community';
-import CommunityMP8 from './pages/CommunityMP8';
-import Settings from './pages/Settings';
-import Terms from './pages/Terms';
-import Privacy from './pages/Privacy';
-import Upgrade from './pages/Upgrade';
-import Planner from './pages/Planner';
-import SealedLetters from './pages/SealedLetters';
-import BookReader from './pages/BookReader';
 import UnifiedTabLogger from './components/UnifiedTabLogger';
 import CalendarOverlay from './components/calendar/CalendarOverlay';
 import MorningBriefSheet from './components/planner/MorningBriefSheet';
@@ -44,14 +21,25 @@ import { pickProfile } from '@/utils/userProfile';
 import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
 
 
+const Partner = lazy(() => import('./pages/Partner'));
+const Health = lazy(() => import('./pages/Health'));
+const AdminMigrations = lazy(() => import('./pages/AdminMigrations'));
+const AdminJessConversations = lazy(() => import('./pages/AdminJessConversations'));
+const PartnerSettings = lazy(() => import('./pages/PartnerSettings'));
+const PartnerView = lazy(() => import('./pages/PartnerView'));
+const CommunityMP8 = lazy(() => import('./pages/CommunityMP8'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Terms = lazy(() => import('./pages/Terms'));
+const Privacy = lazy(() => import('./pages/Privacy'));
+const SealedLetters = lazy(() => import('./pages/SealedLetters'));
+
 const { Pages, Layout, mainPage } = pagesConfig;
+const { SkinHair } = Pages;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
-const MainPage = mainPageKey ? Pages[mainPageKey] : <></>;
 
 // KEEP-ALIVE — the primary nav-tab pages stay MOUNTED once visited (visibility-
 // toggled) so returning to them is INSTANT: no remount, no refetch (every page
-// here fetches raw on mount, so a remount = a full reload). They're also warmed
-// during idle after first paint so even the first tap is instant. Everything
+// here fetches raw on mount, so a remount = a full reload). Everything
 // else routes normally (mount/unmount) through the animated swap below.
 const KEEP_ALIVE = ["Today", "Lifestyle", "Profile"];
 // Cached pages may own first-open overlays and scroll locks. Give each its
@@ -100,7 +88,7 @@ const AuthenticatedApp = () => {
   const navigationType = useNavigationType();
   const currentPageName = pageNameFromPath(location.pathname);
 
-  // The three warmed tabs share the browser's one scroll position. Remember
+  // The three persistent tabs share the browser's one scroll position. Remember
   // each destination while its own page is visible, and remember history keys
   // separately so Back returns to the exact earlier place. Keep this in the
   // persistent router, not inside pages that can unmount or stay hidden.
@@ -151,25 +139,11 @@ const AuthenticatedApp = () => {
     return () => { cancelAnimationFrame(frame); clearTimeout(retry); };
   }, [location.key, location.pathname, currentPageName, navigationType]);
 
-  // Keep-alive bookkeeping — which keep-alive pages have been mounted ("warmed").
+  // Mount on first visit and retain only visited tabs.
   const [warm, setWarm] = useState(() => new Set([currentPageName]));
   useEffect(() => {
     setWarm((w) => (w.has(currentPageName) ? w : new Set(w).add(currentPageName)));
   }, [currentPageName]);
-  // Warm the other nav tabs during idle after first paint so the FIRST tap to
-  // each is already instant (not just returns). requestIdleCallback so it never
-  // competes with the landing page's own load.
-  useEffect(() => {
-    const ric = window.requestIdleCallback || ((cb) => setTimeout(cb, 1500));
-    const cancel = window.cancelIdleCallback || clearTimeout;
-    const warmAll = () => setWarm((w) => {
-      const n = new Set(w);
-      KEEP_ALIVE.forEach((k) => n.add(k));
-      return n;
-    });
-    const id = ric(warmAll, { timeout: 3000 });
-    return () => cancel(id);
-  }, []);
   // Sprint 8 — once-per-day Morning Brief auto-launch.
   // We resolve user + profile in a tiny background effect so the brief
   // is data-aware (cycle phase, display name) without blocking router
@@ -290,7 +264,7 @@ const AuthenticatedApp = () => {
       {/* reducedMotion="user" → under prefers-reduced-motion framer drops the
           y-slide and the swap becomes a plain opacity cross-fade. */}
       <MotionConfig reducedMotion="user">
-      {/* KEEP-ALIVE nav tabs — mounted once warmed, visibility-toggled so
+      {/* KEEP-ALIVE nav tabs — mounted on first visit, visibility-toggled so
           switching between them is INSTANT (no remount/refetch) and scroll
           position is preserved. The non-keep-alive routes swap below. */}
       {KEEP_ALIVE.map((name) => {
@@ -304,7 +278,9 @@ const AuthenticatedApp = () => {
             aria-hidden={active ? undefined : true}
             style={{ display: active ? "block" : "none" }}
           >
-            <KeepAlivePage Comp={PageComp} routeActive={active} />
+            <Suspense fallback={<PageLoader />}>
+              <KeepAlivePage Comp={PageComp} routeActive={active} />
+            </Suspense>
           </div>
         );
       })}
@@ -318,17 +294,12 @@ const AuthenticatedApp = () => {
           animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: [0.4, 0, 0.2, 1] } }}
           exit={{ opacity: 0, y: -4, transition: { duration: 0.12, ease: "easeIn" } }}
         >
+          <Suspense fallback={<PageLoader />}>
           <Routes location={location}>
-            <Route path="/" element={<MainPage />} />
             {Object.entries(Pages).filter(([path]) => !KEEP_ALIVE.includes(path)).map(([path, Page]) => (
               <Route key={path} path={`/${path}`} element={<Page />} />
             ))}
             <Route path="/Track" element={<Navigate to="/Today" replace />} />
-            <Route path="/Saved" element={<Saved />} />
-            <Route path="/Deals" element={<Deals />} />
-            <Route path="/Events" element={<Events />} />
-            <Route path="/WeeklyInsights" element={<WeeklyInsights />} />
-            <Route path="/LifestyleDetail" element={<LifestyleDetail />} />
             <Route path="/Health" element={<Health />} />
             <Route path="/health" element={<Navigate to="/Health" replace />} />
             <Route path="/SkinHair" element={<Navigate to="/Health" replace />} />
@@ -337,23 +308,18 @@ const AuthenticatedApp = () => {
             <Route path="/HealthDashboard" element={<Navigate to="/Health" replace />} />
             <Route path="/CareBridge" element={<Navigate to="/DoctorExport" replace />} />
             <Route path="/Care-Bridge" element={<Navigate to="/DoctorExport" replace />} />
-            <Route path="/DoctorExport" element={<DoctorExport />} />
             <Route path="/PartnerSettings" element={<PartnerSettings />} />
             {/* M1 route correction: /Community now serves the editorial hybrid (Community.jsx).
                 MP8 (the retired likes-forum) kept at /CommunityMP8 only for reference. */}
-            <Route path="/Community" element={<Community />} />
             <Route path="/CommunityMP8" element={<CommunityMP8 />} />
             <Route path="/Settings" element={<Settings />} />
             <Route path="/terms" element={<Terms />} />
             <Route path="/privacy" element={<Privacy />} />
-            <Route path="/Upgrade" element={<Upgrade />} />
-            <Route path="/Planner" element={<Planner />} />
             {/* V3 sprint Task 4 — Search across journal/symptoms/meals/tasks. */}
-            <Route path="/Search" element={<Search />} />
             <Route path="/SealedLetters" element={<SealedLetters />} />
-            <Route path="/BookReader" element={<BookReader />} />
             <Route path="*" element={<PageNotFound />} />
           </Routes>
+          </Suspense>
         </motion.div>
       </AnimatePresence>
       )}
@@ -423,6 +389,7 @@ function App() {
               before signing up. All four bypass AuthenticatedApp's
               loading spinner so a non-logged-in visitor doesn't get
               stuck on the auth screen. */}
+          <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/partner" element={<Partner />} />
             <Route path="/Privacy" element={<Privacy />} />
@@ -431,6 +398,7 @@ function App() {
             <Route path="/terms"   element={<Terms />} />
             <Route path="*" element={<AuthenticatedApp />} />
           </Routes>
+          </Suspense>
         </Router>
         <Toaster />
         {/* Universal Logger — the proven programmatic writer for all 50+ openLogger()
