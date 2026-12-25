@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import Search from "./Search";
+import ExploreDemo from "./ExploreDemo";
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({
   base44: {
     auth: { me: vi.fn() },
     entities: {
+      ContentItems: { list: vi.fn() },
       JournalEntries: { filter: vi.fn() },
       SymptomLogs: { filter: vi.fn() },
       MealLog: { filter: vi.fn() },
@@ -100,7 +102,24 @@ describe("Private search", () => {
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 
-  it("replaces Explore's query in history and returns directly to Explore", async () => {
+  it("passes Explore's query through account-scoped router state and returns directly", async () => {
+    base44.entities.ContentItems.list.mockResolvedValue([]);
+    const router = createMemoryRouter([
+      { path: "/ExploreDemo", element: <ExploreDemo /> },
+      { path: "/Search", element: <Search /> },
+    ], { initialEntries: ["/ExploreDemo"] });
+    render(<RouterProvider router={router} />);
+    const input = await screen.findByPlaceholderText(/search anything/i);
+    fireEvent.change(input, { target: { value: " Walk in the rain " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await result(sources[0])).toBeVisible();
+    expect(screen.getByRole("searchbox")).toHaveValue("Walk in the rain");
+    expect(router.state.location.search).toBe("");
+    await act(() => router.navigate(-1));
+    expect(router.state.location.pathname).toBe("/ExploreDemo");
+  });
+
+  it("removes a legacy query from history and returns directly to Explore", async () => {
     const router = renderSearch("/Search?q=Walk%20in%20the%20rain");
     expect(await result(sources[0])).toBeVisible();
     expect(screen.getByRole("searchbox")).toHaveValue("Walk in the rain");
@@ -174,6 +193,31 @@ describe("Private search", () => {
     }
     fireEvent.click(retry);
     expect(await result(sources[0])).toBeVisible();
+  });
+
+  it("checks the account once after the batch and discards all rows if the owner changed", async () => {
+    base44.auth.me.mockResolvedValueOnce(owner).mockResolvedValueOnce({ id: "other" });
+    renderSearch();
+    searchFor("Walk");
+    expect(await screen.findByRole("button", { name: /retry account/i })).toBeVisible();
+    expect(base44.auth.me).toHaveBeenCalledTimes(2);
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    for (const source of sources) {
+      expect(base44.entities[source.entity].filter).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("clears earlier results if the account changes during a source retry", async () => {
+    base44.entities.MealLog.filter.mockRejectedValueOnce(new Error("Unavailable"));
+    renderSearch();
+    searchFor("Walk");
+    const retry = await screen.findByRole("button", { name: /retry meals/i });
+    expect(await result(sources[0])).toBeVisible();
+    base44.auth.me.mockResolvedValueOnce(owner).mockResolvedValueOnce(null);
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: /retry account/i })).toBeVisible();
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    expect(screen.getByRole("searchbox")).toHaveFocus();
   });
 
   it("does not restore a previous account's private query or results on back", async () => {

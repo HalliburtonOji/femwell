@@ -62,29 +62,35 @@ function useSearchRows(owner, active) {
           { user_id: owner }, "-" + date, ROW_LIMIT,
         ));
         if (!Array.isArray(rows)) throw new Error("Invalid search response");
-        const owned = rows.filter(row => row?.id && row.user_id === owner);
-        if (!cancelled) setSlices(previous => ({ ...previous, [kind]: owned }));
+        return [kind, rows.filter(row => row?.id && row.user_id === owner)];
       } catch {
-        if (!cancelled) setSlices(previous => ({ ...previous, [kind]: null }));
+        return [kind, null];
       }
+    }
+
+    async function verifyOwner() {
+      const account = await withTimeout(base44.auth.me());
+      if (account?.id !== owner) throw new Error("Account changed");
     }
 
     async function load(kind) {
       if (kind) setSlices(previous => ({ ...previous, [kind]: undefined }));
       try {
-        const account = await withTimeout(base44.auth.me());
+        await verifyOwner();
         if (cancelled) return;
-        if (account?.id !== owner) throw new Error("Account changed");
+        const batch = kind ? [kind] : Object.keys(SOURCES);
+        const rows = await Promise.all(batch.map(read));
+        if (cancelled) return;
+        // Verify the session once for the entire batch before showing any rows.
+        await verifyOwner();
+        if (!cancelled) setSlices(previous => ({ ...previous, ...Object.fromEntries(rows) }));
       } catch {
         if (!cancelled) {
           cancelled = true;
           setSlices({});
           setAccountError(true);
         }
-        return;
       }
-      if (kind) read(kind);
-      else Object.keys(SOURCES).forEach(read);
     }
 
     retrySource.current = load;
