@@ -1,6 +1,6 @@
 import React from "react";
 import { MemoryRouter, Routes, Route, useNavigate } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import PlannerEliteShell, { plannerReturnLink, preserveBlockNotes, parsePlannerPhrase } from "./PlannerEliteShell";
 import { createPlannerRow } from "./plannerDay";
@@ -21,6 +21,62 @@ beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.
   mock.blocks.mockResolvedValue([result]);
   return result;
 });mock.remove.mockResolvedValue();});
+
+describe("Planner local day rollover", () => {
+  const first = "2026-12-31";
+  const next = "2027-01-01";
+  const wake = () => {
+    vi.setSystemTime(new Date(2027, 0, 1, 8));
+    act(() => window.dispatchEvent(new Event("focus")));
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 31, 23, 50));
+    mock.blocks.mockImplementation(async ({ date }) => [{ ...block, date, title: "Plan " + date }]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("refreshes the unpinned day and daily tools once, without repeating account-wide lists", async () => {
+    render(<PlannerEliteShell />);
+    await screen.findAllByText("Plan " + first);
+    wake();
+    await screen.findAllByText("Plan " + next);
+    expect(screen.queryByText("Plan " + first)).toBeNull();
+    expect(mock.blocks).toHaveBeenCalledTimes(2);
+    expect(mock.anchors).toHaveBeenLastCalledWith({ user_id: "owner", date: next }, "-created_date", 100, 0);
+    expect(mock.checkin).toHaveBeenLastCalledWith({ user_id: "owner", date: next }, "-created_date", 2, 0);
+    expect(mock.admin).toHaveBeenCalledOnce();
+    expect(mock.invisible).toHaveBeenCalledOnce();
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(mock.blocks).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves an explicit selected date and week across midnight", async () => {
+    render(<MemoryRouter initialEntries={["/Planner?date=" + first]}><PlannerEliteShell /></MemoryRouter>);
+    await screen.findAllByText("Plan " + first);
+    const date = screen.getByRole("button", { name: /31 Dec.*Today/ });
+    const week = [...date.parentElement.children].map(button => button.textContent);
+    wake();
+    await waitFor(() => expect(date).toHaveAccessibleName(/31 Dec$/));
+    expect(date).toHaveAttribute("aria-pressed", "true");
+    expect([...date.parentElement.children].map(button => button.textContent)).toEqual(week);
+    expect(screen.getAllByText("Plan " + first).length).toBeGreaterThan(0);
+    expect(mock.blocks.mock.calls.filter(([query]) => query.date === first)).toHaveLength(1);
+  });
+
+  it("does not move an unfinished inline draft to a different day", async () => {
+    render(<PlannerEliteShell />);
+    await screen.findAllByText("Plan " + first);
+    const input = screen.getByRole("textbox", { name: "Add to Today" });
+    fireEvent.change(input, { target: { value: "A late thought" } });
+    wake();
+    expect(input).toHaveValue("A late thought");
+    expect(input).toHaveAccessibleName(/31 Dec/);
+    expect(screen.queryByText("Plan " + next)).toBeNull();
+    fireEvent.change(input, { target: { value: "" } });
+    await screen.findAllByText("Plan " + next);
+  });
+});
 
 it("returns to Plan a day after closing the calendar, even when a tap did not focus its opener", async () => {
   render(<MemoryRouter initialEntries={["/Planner"]}><PlannerEliteShell /></MemoryRouter>);

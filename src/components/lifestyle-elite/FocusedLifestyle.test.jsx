@@ -2,10 +2,11 @@
 import {it,expect,vi,beforeEach} from 'vitest';
 import {render,screen,fireEvent,waitFor,act} from '@testing-library/react';
 import {FocusedCardContents,ExpandDetailCard} from '@/components/brand/expandCards';
+import {queryClientInstance} from '@/lib/query-client';
 import FocusedLifestyleRooms from '@/components/lifestyle-elite/FocusedLifestyleRooms';
 const sdk=vi.hoisted(()=>({auth:{me:vi.fn()},entities:{LifestyleItems:{filter:vi.fn()},Goal:{filter:vi.fn(),create:vi.fn()}}}));
 vi.mock('@/api/base44Client',()=>({base44:sdk}));vi.mock('@/hooks/usePodcastPlayer',()=>({usePodcastPlayer:()=>null}));
-beforeEach(()=>{vi.clearAllMocks();sdk.entities.LifestyleItems.filter.mockResolvedValue([]);sdk.auth.me.mockResolvedValue({id:'owner-a'});sdk.entities.Goal.create.mockResolvedValue({id:'new-goal'});});
+beforeEach(()=>{queryClientInstance.clear();vi.clearAllMocks();sdk.entities.LifestyleItems.filter.mockResolvedValue([]);sdk.auth.me.mockResolvedValue({id:'owner-a'});sdk.entities.Goal.create.mockResolvedValue({id:'new-goal'});});
 const base={id:'real-piece',type:'article',title:'Real confidence source',body:[],summary:'Source opening',meta:[],actions:[]};
 const roomsProps={active:true,onClose:vi.fn(),user:{id:'owner-a'},profile:{},shellItems:[],toCard:r=>({...base,...r}),isSaved:()=>false,onSave:vi.fn(),onStory:vi.fn(),onSky:vi.fn()};
 it('cleans decorative publisher title marks without changing the source row',async()=>{

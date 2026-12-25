@@ -34,6 +34,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { useLifestyleKeeps } from "./useLifestyleKeeps";
 import { readLifestyleFindAuthority, readSavedFindAuthority } from "@/lib/savedCollections";
+import { completeSavedReceipt as validLifestyleReceipt } from "@/lib/savedReceipt";
 import { calmLifestyleDestination } from "@/lib/lifestyleAppearance";
 import { useLifestyleFeed } from "./useLifestyleFeed";
 import { authoredJoyId, timeFit, rankedReads, gutenbergReaderHref, newestOwnedReading, eveningListen, smallJoysFirst, visibleLifestyleItems } from "./finishLifestyle";
@@ -271,10 +272,6 @@ const catalogueQueries = {
   fiction: [{ content_type: "FICTION" }, "-created_date", 24],
   videos: [{ media_type: "VIDEO" }, "-engagement_score", 80],
 };
-function validLifestyleReceipt(row) {
-  return !!row && !row.error && !row.partial && !row.failed && row.ok !== false && row.success !== false;
-}
-
 async function freshAccount() {
   const account = await readAccount();
   if (account && (!validLifestyleReceipt(account) || typeof account.id !== "string" || !account.id.trim())) {
@@ -573,6 +570,18 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const [accountFailed, setAccountFailed] = useState(false);
   const [returnCheck, setReturnCheck] = useState("ready");
   const routeActive = routeVisible && returnCheck === "ready";
+  const refreshProfile = useRef(false);
+  const profileMutationRevision = useRef(0);       // confirmed saves outrank older profile reads
+  useLayoutEffect(() => {
+    if (!user?.id) return;
+    const invalidate = event => {
+      if (event.detail?.ownerId && event.detail.ownerId !== user.id) return;
+      refreshProfile.current = true;
+      setReturnCheck(current => current === "changed" ? current : "checking");
+    };
+    window.addEventListener("femwell:profile-updated", invalidate);
+    return () => window.removeEventListener("femwell:profile-updated", invalidate);
+  }, [user?.id]);
   // Preserve the room and its draft while the active owner is checked.
   useLayoutEffect(() => {
     if (!routeVisible && user?.id) setReturnCheck(current => current === "changed" ? current : "checking");
@@ -580,8 +589,30 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   useEffect(() => {
     if (!routeVisible || returnCheck !== "checking" || !user?.id) return;
     let cancelled = false;
-    freshAccount().then(account => {
-      if (!cancelled) setReturnCheck(account?.id === user.id ? "ready" : "changed");
+    freshAccount().then(async account => {
+      if (cancelled) return;
+      if (account?.id !== user.id) {
+        setReturnCheck("changed");
+        return;
+      }
+      if (refreshProfile.current) {
+        const revision = profileMutationRevision.current;
+        const profiles = await readProfiles(user.id);
+        if (cancelled) return;
+        const verified = await freshAccount();
+        if (cancelled) return;
+        if (verified?.id !== user.id) {
+          setReturnCheck("changed");
+          return;
+        }
+        if (revision !== profileMutationRevision.current) throw new Error("Profile changed");
+        const chosen = pickProfile(profiles);
+        setProfile(chosen);
+        setSavedIds(chosen?.saved_item_ids || []);
+        setProfileKeepsError(false);
+        refreshProfile.current = false;
+      }
+      setReturnCheck("ready");
     }).catch(() => {
       if (!cancelled) setReturnCheck("failed");
     });
@@ -655,7 +686,6 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const [chapters, setChapters] = useState([]);    // the whole active series (one gating contract)
   const [horoscope, setHoroscope] = useState(null);// today's HoroscopeReading
   const [savedIds, setSavedIds] = useState([]);    // UserProfile.saved_item_ids (the SAVE field)
-  const profileMutationRevision = useRef(0);       // confirmed saves outrank older profile reads
   const acceptAcknowledgedSavedIds = useCallback(ids => {
     profileMutationRevision.current += 1;
     setSavedIds(ids);
@@ -1121,7 +1151,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           ? await base44.entities.UserProfile.update(latest.id, { saved_item_ids: next })
           : await base44.entities.UserProfile.create({ user_id: owner, user_email: user.email, saved_item_ids: next });
         if (!validLifestyleReceipt(result) || typeof result.id !== "string" || !result.id.trim()) throw new Error("Wrong acknowledgement");
-        const matches = row => validLifestyleReceipt(row) && row.id === result.id && row.user_id === owner && (!latest || row.id === latest.id) && Array.isArray(row.saved_item_ids) && JSON.stringify(row.saved_item_ids) === JSON.stringify(next);
+        const matches = row => validLifestyleReceipt(row) && row.id === result.id && row.user_id === owner && (!latest || row.id === latest.id) && Array.isArray(row.saved_item_ids) && validLifestyleReceipt(row.saved_item_ids) && JSON.stringify(row.saved_item_ids) === JSON.stringify(next);
         if (!matches(result)) {
           if (!result?.id || (latest && result.id !== latest.id) || (result.user_id && result.user_id !== owner)) throw new Error("Wrong acknowledgement");
           await assertOwner();

@@ -5,6 +5,7 @@ import SavedItemCard from "@/components/saved/SavedItemCard";
 import { ArrowLeft, Bookmark, BookMarked } from "lucide-react";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
+import { completeSavedReceipt } from "@/lib/savedReceipt";
 import { withTimeout } from "@/utils/safeEntity";
 import { readExportRows } from "@/utils/readExportRows";
 import { useInRouterContext, useLocation, useNavigate, useNavigationType } from "react-router-dom";
@@ -38,8 +39,8 @@ function survivingProfile(profile, snapshot) {
   return removed ? { ...profile, saved_item_ids: (profile.saved_item_ids || []).filter(id => !removed.has(id)) } : profile;
 }
 function isOwnedKeepProfile(profile, id, ownerId) {
-  return profile?.id === id && profile.user_id === ownerId
-    && Array.isArray(profile.saved_item_ids)
+  return completeSavedReceipt(profile) && profile.id === id && profile.user_id === ownerId
+    && Array.isArray(profile.saved_item_ids) && completeSavedReceipt(profile.saved_item_ids)
     && profile.saved_item_ids.every(value => typeof value === "string" && value.trim());
 }
 function confirmedKeepRemoval(profile, id, ownerId, intendedIds) {
@@ -110,7 +111,7 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
       try {
         const currentUser = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
-        if (!currentUser?.id || (ownerId && ownerId !== currentUser.id)) throw new Error("No authenticated owner");
+        if (!completeSavedReceipt(currentUser) || !currentUser.id || (ownerId && ownerId !== currentUser.id)) throw new Error("No authenticated owner");
         if (confirmed.current?.ownerId !== currentUser.id) {
           confirmed.current = ownerSnapshot(currentUser.id);
           removingRef.current = false;
@@ -126,8 +127,8 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
         if (request !== generation.current) return;
         const messages = [];
         if (savedRead.status === "rejected") messages.push("Some saves couldn’t load.");
-        const profileComplete = profileRead.status === "fulfilled" && Array.isArray(profileRead.value) &&
-          profileRead.value.every(row => row?.id && row.user_id === currentUser.id && !row.error && row.success !== false &&
+        const profileComplete = profileRead.status === "fulfilled" && Array.isArray(profileRead.value) && completeSavedReceipt(profileRead.value) &&
+          profileRead.value.every(row => completeSavedReceipt(row) && row.id && row.user_id === currentUser.id &&
             (row.saved_item_ids === undefined || isOwnedKeepProfile(row, row.id, currentUser.id)));
         if (!profileComplete) messages.push("Your Lifestyle keeps couldn’t load.");
         if (profileComplete) {
@@ -160,7 +161,7 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
         }
         const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
-        if (verified?.id !== currentUser.id) throw new Error("Account changed");
+        if (!completeSavedReceipt(verified) || verified.id !== currentUser.id) throw new Error("Account changed");
         // An acknowledged removal can finish while a refresh is in flight. Apply its
         // owner-local tombstones again so neither failed nor stale read-back revives it.
         snapshot.rows = saved.filter(row => !snapshot.deletedRows.has(row.id));
@@ -233,7 +234,9 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
     if (snapshot?.ownerId !== user.id) return;
     const stillOwner = () => confirmed.current === snapshot;
     const assertOwner = async () => {
-      if (!stillOwner() || (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id !== snapshot.ownerId || !stillOwner()) throw new Error("Account changed");
+      if (!stillOwner()) throw new Error("Account changed");
+      const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+      if (!completeSavedReceipt(account) || account.id !== snapshot.ownerId || !stillOwner()) throw new Error("Account changed");
     };
     const removal = {};
     const removalKey = JSON.stringify([item.item_type, item.item_id || item.id]);
@@ -248,19 +251,24 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
         await assertOwner();
         if (record.user_id !== snapshot.ownerId) throw new Error("Owner changed");
         if (snapshot.deletedRows.has(record.id)) continue;
+        let needsDelete = true;
         if (attempts.has(record.id)) {
           const before = await withTimeout(base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1));
           await assertOwner();
-          if (!Array.isArray(before) || before.some(row => row?.id !== record.id || row.user_id !== snapshot.ownerId)) throw new Error("Save removal not confirmed");
-          if (before.length) await withTimeout(base44.entities.SavedItems.delete(record.id));
+          if (!Array.isArray(before) || !completeSavedReceipt(before) || before.length > 1 ||
+              before.some(row => !completeSavedReceipt(row) || row.id !== record.id || row.user_id !== snapshot.ownerId)) throw new Error("Save removal not confirmed");
+          needsDelete = before.length > 0;
         } else {
           attempts.set(record.id, record); // A failed request may still have deleted the row.
-          await withTimeout(base44.entities.SavedItems.delete(record.id));
+        }
+        if (needsDelete) {
+          const deleted = await withTimeout(base44.entities.SavedItems.delete(record.id));
+          if (deleted != null && !completeSavedReceipt(deleted)) throw new Error("Save removal not confirmed");
         }
         await assertOwner();
         const surviving = await withTimeout(base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1));
         await assertOwner();
-        if (!Array.isArray(surviving) || surviving.length) throw new Error("Save removal not confirmed");
+        if (!Array.isArray(surviving) || !completeSavedReceipt(surviving) || surviving.length) throw new Error("Save removal not confirmed");
         attempts.delete(record.id);
         // Record each acknowledgement, not only the final all-or-nothing UI outcome.
         snapshot.deletedRows.add(record.id);
@@ -275,17 +283,19 @@ function SavedPage({ search, hash = "", navigate, state, remember, restore, owne
       if (item._profileId) {
         const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id: snapshot.ownerId }));
         await assertOwner();
-        const ownerProfile = Array.isArray(profiles) && profiles.find(row => row?.id === item._profileId && row.user_id === snapshot.ownerId);
+        const ownerProfile = Array.isArray(profiles) && completeSavedReceipt(profiles) &&
+          profiles.find(row => row?.id === item._profileId && row.user_id === snapshot.ownerId);
         if (!isOwnedKeepProfile(ownerProfile, item._profileId, snapshot.ownerId)) throw new Error("Profile unavailable");
         const intendedIds = ownerProfile.saved_item_ids.filter(id => id !== item.item_id);
         await assertOwner();
         const updated = await withTimeout(base44.entities.UserProfile.update(ownerProfile.id, { saved_item_ids: intendedIds }));
         await assertOwner();
+        if (updated != null && !completeSavedReceipt(updated)) throw new Error("Profile removal not confirmed");
         acknowledgedProfile = confirmedKeepRemoval(updated, ownerProfile.id, snapshot.ownerId, intendedIds);
         if (!acknowledgedProfile) {
           const readBack = await withTimeout(base44.entities.UserProfile.filter({ id: ownerProfile.id, user_id: snapshot.ownerId }, undefined, 1));
           await assertOwner();
-          acknowledgedProfile = Array.isArray(readBack) && readBack.length === 1
+          acknowledgedProfile = Array.isArray(readBack) && completeSavedReceipt(readBack) && readBack.length === 1
             ? confirmedKeepRemoval(readBack[0], ownerProfile.id, snapshot.ownerId, intendedIds) : null;
         }
         if (!acknowledgedProfile) throw new Error("Profile removal not confirmed");

@@ -57,6 +57,20 @@ describe("Today calendar day actions", () => {
     expect(api.open).toHaveBeenLastCalledWith("event", { date, scope: "today-calendar" });
   });
 
+  it("updates the today heading while retaining the open block and edit draft", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 2, 15, 23, 50));
+    const editor = await edit();
+    const title = editor.getByRole("textbox", { name: "Title" });
+    fireEvent.change(title, { target: { value: "Keep this draft" } });
+    vi.setSystemTime(new Date(2026, 2, 16));
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(title).toHaveValue("Keep this draft");
+    fireEvent.click(button("Close", editor));
+    expect(screen.getByText("Plan this day, hour by hour")).toBeVisible();
+    expect(api.filter).toHaveBeenCalledOnce();
+  });
+
   it("keeps a failed read distinct from an empty day, then retries", async () => {
     api.filter.mockRejectedValueOnce(new Error("Offline"));
     renderDay();

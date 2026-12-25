@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
+import { useLocalDay } from "@/hooks/useLocalDay";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MonthRibbon — Planner Phase 2 A2-1 (MP-A2).
@@ -172,9 +173,12 @@ function buildActivityByDate(habitLogs) {
   return out;
 }
 
-export default function MonthRibbon({ profile, habitLogs = [], today = new Date(), initialMonth = today, onNavigateToToday, onOpenCycle }) {
+export default function MonthRibbon({ profile, habitLogs = [], today: suppliedToday, initialMonth, onNavigateToToday, onOpenCycle }) {
+  const localDay = useLocalDay();
+  const today = suppliedToday || new Date(localDay + "T00:00:00");
+  const initial = initialMonth || today;
   const routed = useInRouterContext();
-  const [cursor, setCursor] = useState(() => new Date(initialMonth.getFullYear(), initialMonth.getMonth(), 1));
+  const [cursor, setCursor] = useState(() => new Date(initial.getFullYear(), initial.getMonth(), 1));
 
   const weeks = useMemo(() => buildMonthGrid(cursor.getFullYear(), cursor.getMonth()), [cursor]);
   const phaseByDay = useMemo(() => {

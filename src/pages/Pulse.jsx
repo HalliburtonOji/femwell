@@ -147,7 +147,7 @@ function PulseDetails({ user, data, retry, selectionRef }) {
   const selectedMetric = showSymptoms
     ? (symptomTypes.includes(selection) ? selection : symptomTypes[0])
     : (CHECKIN_METRICS.some(metric => metric.id === selection) ? selection : "cramps");
-  const cutoffDate = format(subMonths(new Date(), timeRange), "yyyy-MM-dd");
+  const cutoffDate = format(subMonths(parseISO(data.today), timeRange), "yyyy-MM-dd");
   const { phaseData, timeSeriesData, hasCycleData } = useMemo(() => {
     const rows = showSymptoms ? symptomLogs : checkins;
     const series = readings(rows.filter(row => row.date >= cutoffDate),

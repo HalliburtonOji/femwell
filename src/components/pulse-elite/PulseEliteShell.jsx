@@ -140,7 +140,9 @@ function PulseReport({ user }) {
       returning.current = null;
       if (document.activeElement !== document.body) return;
       if (!entry) {
-        jumpTo(view.current.board, true);
+        const board = view.current.board;
+        view.current = null;
+        jumpTo(board, true);
         return;
       }
       const tracks = sliderRef.current?.querySelectorAll(".fw-clipboard-track, .fw-deck-track, .fw-pulse-metrics");
@@ -184,13 +186,13 @@ function PulseReport({ user }) {
     return n ? String(n).trim().split(/\s+/)[0] : "";
   }, [profile, user]);
   const phaseKey = useMemo(() => {
-    if (!validDate(profile?.last_period_start_date) || profile.last_period_start_date > format(new Date(), "yyyy-MM-dd")) return null;
+    if (!validDate(profile?.last_period_start_date) || profile.last_period_start_date > data?.today) return null;
     return getCurrentCyclePhase(profile);
-  }, [profile]);
+  }, [profile, data?.today]);
   const ph = phaseMeta(phaseKey);
 
   const periodStarts = useMemo(() => periodStartDates(cycleEvents), [cycleEvents]);
-  const cutoffDate = useMemo(() => format(subMonths(new Date(), timeRange), "yyyy-MM-dd"), [timeRange, data?.week]);
+  const cutoffDate = useMemo(() => data ? format(subMonths(parseISO(data.today), timeRange), "yyyy-MM-dd") : "", [timeRange, data]);
   const hasCycleData = periodStarts.length > 0;
 
   // Use the same filtered observations for both charts. The previous phase

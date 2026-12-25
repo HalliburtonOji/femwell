@@ -169,6 +169,7 @@ function SettingsSave({ user, profile, onProfileChange, patch, onSavingChange })
       const saved = await saveSettingsProfile(user, profile, patch, active);
       if (!active()) return;
       onProfileChange(saved);
+      window.dispatchEvent(new CustomEvent("femwell:profile-updated", { detail: { ownerId: user.id } }));
       savedPatch.current = JSON.stringify(patch);
       setStatus("saved");
       timer.current = setTimeout(() => setStatus(""), 2200);

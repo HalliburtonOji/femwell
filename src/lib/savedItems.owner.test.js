@@ -24,7 +24,10 @@ beforeEach(() => {
 });
 
 describe("an expected owner's saved collection", () => {
-  it.each([{ partial: true }, { failed: true }, { success: false }, { ok: false }])("rejects incomplete authority %o", async failure => {
+  it.each([
+    { partial: true }, { failed: true }, { success: false }, { ok: false },
+    { confirmed: false }, { saved: false }, { status: "partial" },
+  ])("rejects incomplete authority %o", async failure => {
     mock.filter.mockResolvedValueOnce(Object.assign([], failure));
     await expect(saveItem({ itemType: "LIFESTYLE", itemId: row("a").item_id, expectedOwnerId: "a" })).rejects.toThrow();
     expect(mock.create).not.toHaveBeenCalled();

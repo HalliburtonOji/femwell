@@ -1,4 +1,4 @@
-import { addDays, format, subDays, subMonths } from "date-fns";
+import { addDays, format, parseISO, subDays, subMonths } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { readTrendRows, validDate, verifyOwner, verifyTrendPage } from "@/components/trends/trendData";
 import { withTimeout } from "@/utils/safeEntity";
@@ -50,9 +50,9 @@ function dailyCheckins(rows) {
   return [...days.values()];
 }
 
-export async function loadPulse(owner, weeklyLimit = 1) {
+export async function loadPulse(owner, weeklyLimit = 1, day) {
   await verifyOwner(owner);
-  const now = new Date();
+  const now = day ? parseISO(day) : new Date();
   const today = format(now, "yyyy-MM-dd");
   const tomorrow = format(addDays(now, 1), "yyyy-MM-dd");
   const week = format(subDays(now, 6), "yyyy-MM-dd");
@@ -74,5 +74,5 @@ export async function loadPulse(owner, weeklyLimit = 1) {
   const results = await Promise.allSettled(Object.values(sources));
   await verifyOwner(owner);
   const data = Object.fromEntries(Object.keys(sources).map((key, index) => [key, results[index].value ?? null]));
-  return { ...data, week };
+  return { ...data, today, week };
 }

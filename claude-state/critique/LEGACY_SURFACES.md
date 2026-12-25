@@ -1,5 +1,13 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC64
+
+[Local days, playback and private returns](lifestyle-lc64-2026-12-25.md) records the latest changes. Today, Planner and Pulse refresh by local day. Settings, player and catalogue checks preserve the signed-in owner and exact return focus. The Sky diary retains earlier timestamped cycle events. Verify the Library privacy promise and the account checks on four existing backend functions.
+
+## 25 December · LC63
+
+[Private returns, reading and listening](lifestyle-lc63-2026-12-25.md) records the latest changes. LC59–63 protect profile and shelf reads, keep private drafts and restore the originating reader, Planner and Listen views. Today and Sky report confirmed activity. Verify day rollover, playback and account changes, then complete the account-boundary repairs.
+
 ## 25 December · LC58
 
 [Daily records, mobile performance and protected reading](lifestyle-lc58-2026-12-25.md) records the latest changes. LC56–58 verify daily and offline records, correct medication entries, keep private drafts in memory and protect Good life profiles, direct readers and Tonight. Reconcile the remaining Lifestyle, media, account and hydration journeys and recheck warm returns.

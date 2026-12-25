@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, Plus, X, Check, Trash2, Footprints, Pill, CalendarClock, ListChecks, Stethoscope, CalendarDays, Utensils } from "lucide-react";
 import { openLogger } from "@/components/loggerState";
 import { phaseForDay } from "@/hooks/useCycleDay";
+import { useLocalDay } from "@/hooks/useLocalDay";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW, PHASE_CLEAN } from "@/components/brand/cleanTokens";
 import { plannerBlockPatch, plannerItemToBlock } from "@/components/planner-v2/plannerItems";
 import { changePlannerRow, plannerPageSize, readPlannerDay } from "@/components/planner-elite/plannerDay";
@@ -12,7 +13,6 @@ const TYPES = { habit: Footprints, task: ListChecks, med: Pill, event: CalendarC
 const tones = { habit: PHASE_CLEAN.follicular, task: PHASE_CLEAN.luteal, med: C.crimson, event: C.gold };
 const hours = Array.from({ length: 18 }, (_, i) => i + 6);
 const cap = value => value.charAt(0).toUpperCase() + value.slice(1);
-const toISO = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const hourText = hour => `${hour % 12 || 12} ${hour < 12 ? "AM" : "PM"}`;
 const hourTime = hour => `${String(hour).padStart(2, "0")}:00`;
 
@@ -86,7 +86,7 @@ function DaySchedule({ dateISO, userId, returnTarget, onClose }) {
   const restoredFocus = useRef(false);
   const dateObj = new Date(dateISO + "T00:00:00");
   const now = new Date();
-  const isToday = dateISO === toISO(now);
+  const isToday = dateISO === useLocalDay();
   useEffect(() => {
     let alive = true;
     readPlannerDay(userId, dateISO, undefined, 0, { strict: true }).then(rows => {
@@ -255,6 +255,7 @@ function BlockEditSheet({ block, onClose, onSaved }) {
 }
 
 export function DayActionsSheet({ dateISO, cycle, onPlanDay, onClose }) {
+  const today = useLocalDay();
   const date = new Date(dateISO + "T00:00:00");
   const phase = phaseForDateISO(cycle, dateISO);
   const phaseHint = {
@@ -284,7 +285,7 @@ export function DayActionsSheet({ dateISO, cycle, onPlanDay, onClose }) {
     <div style={actions}>
       <button type="button" data-day-action="event" onClick={() => logForDay("event", dateISO)} style={secondary}>Add to plan</button>
       <button type="button" data-day-action="meal" onClick={() => logForDay("meal", dateISO)} style={secondary}><Utensils size={15} /> Log a meal</button>
-      {dateISO <= toISO(new Date()) && <button type="button" data-day-action="symptom" onClick={() => logForDay("symptom", dateISO)} style={secondary}>
+      {dateISO <= today && <button type="button" data-day-action="symptom" onClick={() => logForDay("symptom", dateISO)} style={secondary}>
         <Stethoscope size={15} /> Log a symptom
       </button>}
     </div>

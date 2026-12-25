@@ -13,10 +13,11 @@
 //   • Invisible labour → InvisibleTask (new entity).  • Life admin → LifeAdminItem (new entity).
 //   • Season of life → UserProfile.life_season (new field).  • Recovery → WearableSync / DailyCheckins (graceful fallback).
 //   • Capacity / energy → derived from the real blocks + the real cycle phase (UserProfile).
-import { memo, useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import { memo, useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import SearchResultTarget from "@/components/SearchResultTarget";
-import { differenceInCalendarDays, parseISO } from "date-fns";
+import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns";
+import { useLocalDay } from "@/hooks/useLocalDay";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/loggerState";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -140,8 +141,12 @@ function energyCurve(phaseKey) {
   return ENERGY_HOURS.map((h) => { const base = h < 9 ? 0.4 + (h - 7) * 0.12 : h <= 12 ? 0.7 + (h - 9) * 0.1 : h <= 15 ? 0.95 - (h - 12) * 0.13 : h <= 18 ? 0.6 + (h - 15) * 0.04 : 0.7 - (h - 18) * 0.12; return Math.max(0.12, Math.min(1, base * (0.7 + mult * 0.3))); });
 }
 const pad = (n) => String(n).padStart(2, "0");
-const dkOf = (off) => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const dayLabel = (off) => { const d = new Date(); d.setDate(d.getDate() + off); const b = d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }); return off === 0 ? `${b} · Today` : off === 1 ? `${b} · Tomorrow` : b; };
+const shiftDay = (day, offset) => format(addDays(parseISO(day), offset), "yyyy-MM-dd");
+const dayLabel = (day, today) => {
+  const label = parseISO(day).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  if (day === today) return `${label} · Today`;
+  return day === shiftDay(today, 1) ? `${label} · Tomorrow` : label;
+};
 const nowISO = () => new Date().toISOString();
 
 export function parsePlannerPhrase(value, defaultHour) {
@@ -219,15 +224,19 @@ function RoutedPlanner() {
     });
   };
   const back = location.state?.lifestylePlan ? () => navigate(-1) : null;
-  return <PlannerDay key={location.key} target={target} back={back} openSource={openSource} />;
+  return <PlannerDay key={location.key} initialDate={valid ? date : null} target={target} back={back} openSource={openSource} />;
 }
 
-function PlannerDay({ target, back, openSource }) {
+function PlannerDay({ initialDate, target, back, openSource }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [offset, setOffset] = useState(() => target ? differenceInCalendarDays(parseISO(target.date), new Date()) : 0);
+  const [selectedDate, setSelectedDate] = useState(initialDate);
+  const [draftDate, setDraftDate] = useState(null);
+  const today = useLocalDay();
+  const todayRef = useRef(today);
+  todayRef.current = today;
   const [pendingTarget, setPendingTarget] = useState(target);
   const [missingTarget, setMissingTarget] = useState(false);
   const [blocks, setBlocks] = useState([]);
@@ -241,8 +250,8 @@ function PlannerDay({ target, back, openSource }) {
   const toolOpener = useRef(null);
   const anchorRequest = useRef(0);
   const intentRequest = useRef(0);
-  const today = dkOf(0);
-  toolOwner.current = user?.id && `${user.id}:${today}`;
+  const previousDay = useRef(null);
+  toolOwner.current = user?.id;
   const [intentions, setIntentions] = useState([]);
   const [invisible, setInvisible] = useState([]);
   const [admin, setAdmin] = useState([]);
@@ -255,7 +264,7 @@ function PlannerDay({ target, back, openSource }) {
   const profileError = listStatus.season === "failed";
   const [editBlock, setEditBlock] = useState(null);
   const [intentDraft, setIntentDraft] = useState(null);
-  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(null);
   const voiceOpener = useRef(null);
   const [calOpen, setCalOpen] = useState(false);
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -287,11 +296,15 @@ function PlannerDay({ target, back, openSource }) {
   };
   const openSchedule = () => {
     const target = calendarDay.dayData.ds;
-    setOffset(differenceInCalendarDays(parseISO(target), new Date()));
+    setSelectedDate(target);
     setScheduleDate(target);
   };
   const [hourReturn, setHourReturn] = useState(null);
-  const date = dkOf(offset);
+  const date = selectedDate || draftDate || voiceOpen || editBlock?.date || loggerOpener.current?.date || today;
+  const offset = differenceInCalendarDays(parseISO(date), parseISO(today));
+  const label = dayLabel(date, today);
+  const weekOrigin = useRef(today);
+  if (!selectedDate && date === today) weekOrigin.current = today;
   activeDay.current = user?.id && `${user.id}:${date}`;
   const [blockLoading, setBlockLoading] = useState(true);
   const [nextPage, setNextPage] = useState(0);
@@ -330,16 +343,15 @@ function PlannerDay({ target, back, openSource }) {
   const over = pct != null && load > capacity;
 
   // ── loaders ────────────────────────────────────────────────────────────────
-  const loadBlocks = useCallback(async (uid, off) => {
+  const loadBlocks = useCallback(async (uid, day) => {
     const request = ++blockLoadRef.current;
     setBlockLoading(true);
     setNextPage(0);
     setExtraPageError(false);
     setLoadingMore(false);
-    const intentLoad = off === 0 && ++intentRequest.current;
+    const intentLoad = day === todayRef.current && ++intentRequest.current;
     if (intentLoad) setIntentionStatus("loading");
     try {
-      const day = dkOf(off);
       const rows = await readPlannerDay(uid, day);
       const pageLength = rows.length;
       if (request !== blockLoadRef.current && !intentLoad) return;
@@ -394,26 +406,26 @@ function PlannerDay({ target, back, openSource }) {
       if (request === blockLoadRef.current) setLoadingMore(false);
     }
   };
-  const loadIntentions = async () => {
-    if (offset === 0) return loadBlocks(user.id, 0);
+  const loadIntentions = useCallback(async (uid, day) => {
     const request = ++intentRequest.current;
     setIntentionStatus("loading");
     try {
-      const rows = await readPlannerDay(user.id, today);
+      const rows = await readPlannerDay(uid, day);
       if (request !== intentRequest.current) return;
       setIntentions(rows.filter(row => isIntent(row.notes)).map(toIntention));
       setIntentionStatus("ready");
     } catch {
       if (request === intentRequest.current) setIntentionStatus("failed");
     }
-  };
+  }, []);
 
-  const loadAnchors = useCallback(async uid => {
+  const loadAnchors = useCallback(async (uid, day) => {
     const request = ++anchorRequest.current;
     setAnchorStatus("loading");
     try {
-      const logs = await readTools("HabitLogs", uid, { date: dkOf(0) });
-      if (request !== anchorRequest.current) return;
+      const logs = await readTools("HabitLogs", uid, { date: day });
+      await checkPlannerOwner(uid);
+      if (request !== anchorRequest.current || day !== todayRef.current) return;
       setAnchors(ANCHORS.map(anchor => {
         const log = logs.find(row => row.habit_type === anchor.habit);
         return { ...anchor, done: !!(log?.completed || log?.is_completed), _raw: log };
@@ -500,7 +512,6 @@ function PlannerDay({ target, back, openSource }) {
         if (!u?.id || u.error || u.ok === false || u.success === false) throw new Error("Account unavailable");
         setUser(u);
         loadProfile(u.id);
-        loadAnchors(u.id);
         loadList(u.id, "invisible");
         loadList(u.id, "admin");
       } catch { /* unauth / offline — render gracefully */ }
@@ -513,7 +524,23 @@ function PlannerDay({ target, back, openSource }) {
       intentRequest.current++;
       listRequests.current = {};
     };
-  }, [loadProfile, loadAnchors, loadList, target, attempt]);
+  }, [loadProfile, loadList, target, attempt]);
+
+  useLayoutEffect(() => {
+    if (!user) return;
+    setAnchors([]);
+    setIntentions([]);
+    loadAnchors(user.id, today);
+    if (activeDay.current !== `${user.id}:${today}`) {
+      if (previousDay.current) loadIntentions(user.id, today);
+      else setIntentionStatus("idle");
+    }
+    previousDay.current = today;
+    return () => {
+      anchorRequest.current++;
+      intentRequest.current++;
+    };
+  }, [user, today, loadAnchors, loadIntentions]);
 
   useEffect(() => {
     if (!user) return;
@@ -534,10 +561,15 @@ function PlannerDay({ target, back, openSource }) {
     };
   }, [user, date, loadRecovery]);
 
-  useEffect(() => {
-    if (user) loadBlocks(user.id, offset);
+  useLayoutEffect(() => {
+    if (user) {
+      setBlocks([]);
+      setBlockError(false);
+      setPlanMessage("");
+      loadBlocks(user.id, date);
+    }
     return () => { blockLoadRef.current++; };
-  }, [offset, user, loadBlocks]);
+  }, [date, user, loadBlocks]);
 
   useEffect(() => {
     if (!pendingTarget || blockLoading || blockError || !user) return;
@@ -569,12 +601,11 @@ function PlannerDay({ target, back, openSource }) {
     const saved = logger.savedEvent;
     if (target.fromCalendar && saved?.user_id === user.id) setScheduleDate(saved.date);
     if (saved?.user_id === user.id) {
-      const off = differenceInCalendarDays(parseISO(saved.date), new Date());
-      if (offset === off) loadBlocks(user.id, off);
-      else setOffset(off);
+      setSelectedDate(saved.date);
+      if (date === saved.date) loadBlocks(user.id, saved.date);
     }
     setHourReturn({ ...target, blockId: saved?.id });
-  }, [logger, user, offset, loadBlocks]);
+  }, [logger, user, date, loadBlocks]);
 
   useEffect(() => {
     if (!hourReturn || blockLoading || logger.open || blockError) return;
@@ -611,7 +642,7 @@ function PlannerDay({ target, back, openSource }) {
       }, pendingCreate.current, isCurrent);
       if (isCurrent()) {
         setBlocks(previous => sortBlocks([...previous.filter(block => block.id !== row.id), toBlock(row)]));
-        flash(`Added to ${dayLabel(offset)}`);
+        flash(`Added to ${label}`);
       }
       return true;
     } catch {
@@ -710,6 +741,7 @@ function PlannerDay({ target, back, openSource }) {
       ...(!anchor._raw ? { user_id: user.id, habit_category: "mindfulness", created_at: nowISO() } : {}),
     };
     writeTool("anchors", active => saveTool("HabitLogs", anchor._raw, patch, pendingCreate.current, active), saved => {
+      if (todayRef.current !== today) return;
       setAnchors(items => items.map(item => item.habit === habit ? { ...item, done: next, _raw: saved } : item));
     });
   };
@@ -717,16 +749,16 @@ function PlannerDay({ target, back, openSource }) {
   const editIntention = (draft, opener) => {
     toolOpener.current = opener;
     setToolError(null);
-    setIntentDraft(draft);
+    setIntentDraft({ ...draft, day: today });
   };
   const saveIntention = draft => {
     if (intentionStatus !== "ready" || !draft.text.trim()) return;
     const patch = { title: draft.text.trim(), notes: intNotes(draft.domain, draft._raw?.notes), updated_at: nowISO() };
     writeTool("intentions", active => draft._raw
       ? changePlannerRow(draft._raw, patch, pendingRemove.current, active)
-      : createPlannerRow({ ...patch, user_id: user.id, date: today, category: "wellbeing", is_completed: false, created_at: nowISO() }, pendingCreate.current, active),
+      : createPlannerRow({ ...patch, user_id: user.id, date: draft.day, category: "wellbeing", is_completed: false, created_at: nowISO() }, pendingCreate.current, active),
     saved => {
-      setIntentions(items => draft.id
+      if (todayRef.current === draft.day) setIntentions(items => draft.id
         ? items.map(item => item.id === saved.id ? toIntention(saved) : item)
         : [toIntention(saved), ...items.filter(item => item.id !== saved.id)]);
       setIntentDraft(null);
@@ -742,7 +774,7 @@ function PlannerDay({ target, back, openSource }) {
     });
   };
   const toolMessage = kind => toolError?.kind === kind ? toolError.message : "";
-  const anchorState = { status: anchorStatus, busy: !!toolWrite, error: toolMessage("anchors"), retry: () => loadAnchors(user.id) };
+  const anchorState = { status: anchorStatus, busy: !!toolWrite, error: toolMessage("anchors"), retry: () => loadAnchors(user.id, today) };
   const listState = kind => ({
     status: listStatus[kind], busy: !!toolWrite, error: toolMessage(kind),
     retry: () => loadList(user.id, kind),
@@ -843,7 +875,7 @@ function PlannerDay({ target, back, openSource }) {
         </div>
 
         {profileError && <ToolStatus status="failed" name="profile" retry={() => loadProfile(user.id)} />}
-        <SummaryCard eyebrow={offset === 0 ? "Today, at a glance" : dayLabel(offset)} rows={[
+        <SummaryCard eyebrow={offset === 0 ? "Today, at a glance" : label} rows={[
           { Icon: CalendarDays, label: "Your day", text: blockError ? "Plans unavailable. Try again below." : blockLoading ? "Opening this day…" : `${blocks.length}${nextPage ? "+" : ""} on the plan${peakLabel ? ` · estimated peak ${peakLabel}` : ""}`, onClick: () => jumpTo(0) },
           { Icon: Gauge, label: "Reserves", text: pct == null ? "Check your plans and recovery" : `${pct}% of a ${ph.label.toLowerCase()} day — ${over ? "a little full" : "room for more"}`, onClick: () => jumpTo(1) },
           { Icon: Layers, label: "The load", text: listStatus.admin === "failed" || listStatus.invisible === "failed" ? "Load unavailable. Try again in Reserves."
@@ -852,7 +884,7 @@ function PlannerDay({ target, back, openSource }) {
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-          <button onClick={event => { voiceOpener.current = event.currentTarget; setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
+          <button onClick={event => { voiceOpener.current = event.currentTarget; setPlanMessage(""); setVoiceOpen(date); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
           <button onClick={openCalendar} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
         </div>
 
@@ -865,14 +897,15 @@ function PlannerDay({ target, back, openSource }) {
                 {back && <button type="button" onClick={back} style={{ ...inputBase, minHeight: 44, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
                   <ChevronLeft size={16} aria-hidden="true" /> Back to Lifestyle
                 </button>}
-                <DateStepper offset={offset} onStep={step => setOffset(previous => previous + step)} phase={ph} pct={pct} over={over} />
+                <DateStepper label={label} onStep={step => setSelectedDate(shiftDay(date, step))} phase={ph} pct={pct} over={over} />
                 {missingTarget && target.date === date && <p role="alert">We couldn’t find that plan on this day.</p>}
-                <AddInline onAdd={addToDay} busy={creating} dayName={dayLabel(offset).split(" · ").pop()} />
+                <AddInline onAdd={addToDay} busy={creating} dayName={label.split(" · ").pop()}
+                  onDraft={value => setDraftDate(value ? date : null)} />
                 {planMessage && !voiceOpen && <p role="alert">{planMessage}</p>}
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <Deck accent={gold}>
                     <Panel label="Agenda" Icon={ListChecks} accent={gold}>
-                      {blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, offset)}>Try again</button></p>}
+                      {blockError && <p role="alert">Your blocks couldn’t load. <button onClick={() => user?.id && loadBlocks(user.id, date)}>Try again</button></p>}
                       {blockLoading ? <p role="status">Opening this day…</p> : <Agenda blocks={blocks} anchors={anchors} peakIdx={peakIdx} phase={ph}
                         offset={offset} dataUnavailable={blockError} onToggle={toggleBlock} onEdit={openEditor} onAnchor={toggleAnchor}
                         anchorState={anchorState} linkedDay={target?.date === date} openSource={openSource} />}
@@ -887,7 +920,7 @@ function PlannerDay({ target, back, openSource }) {
                         : <Hours key={date} blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
                     </Panel>
                     <Panel label="The week" Icon={CalendarDays} accent={gold}>
-                      <Week active={offset} onPick={setOffset} blockCount={blockLoading || blockError || nextPage ? null : blocks.length} profile={profile} />
+                      <Week active={date} today={today} origin={weekOrigin.current} onPick={setSelectedDate} blockCount={blockLoading || blockError || nextPage ? null : blocks.length} profile={profile} />
                     </Panel>
                   </Deck>
                 </div>
@@ -917,7 +950,7 @@ function PlannerDay({ target, back, openSource }) {
               <BoardBody>
                 <StackedCard topAccent={crimson} bottomAccent={gold}
                   top={[
-                    <Panel key="today" label="Today's intentions" Icon={Sparkles} accent={crimson}><Intentions intentions={intentions} phaseKey={plannerCycle(profile, today)?.phase} onEdit={editIntention} onRemove={removeIntention} busy={!!toolWrite} error={toolMessage("intentions")} status={intentionStatus} retry={loadIntentions} /></Panel>,
+                    <Panel key="today" label="Today's intentions" Icon={Sparkles} accent={crimson}><Intentions intentions={intentions} phaseKey={plannerCycle(profile, today)?.phase} onEdit={editIntention} onRemove={removeIntention} busy={!!toolWrite} error={toolMessage("intentions")} status={intentionStatus} retry={() => date === today ? loadBlocks(user.id, today) : loadIntentions(user.id, today)} /></Panel>,
                     <Panel key="anchors" label="Anchors" Icon={Sun} accent={crimson}><AnchorsLens anchors={anchors} onToggle={toggleAnchor} state={anchorState} /></Panel>,
                   ]}
                   bottom={[
@@ -936,7 +969,7 @@ function PlannerDay({ target, back, openSource }) {
 
       {intentDraft && <IntentionSheet draft={intentDraft} busy={!!toolWrite} error={toolMessage("intentions")}
         restoreFocus={() => toolOpener.current?.focus()} onClose={() => !toolWrite && setIntentDraft(null)} onSave={saveIntention} />}
-      {voiceOpen && <VoiceSheet day={dayLabel(offset)} peakHour={peakHour} restoreFocus={() => voiceOpener.current?.focus()}
+      {voiceOpen && <VoiceSheet day={label} peakHour={peakHour} restoreFocus={() => voiceOpener.current?.focus()}
         onClose={() => !creating && setVoiceOpen(false)} onParse={async text => {
           if (await addToDay(text)) setVoiceOpen(false);
         }} busy={creating} error={planMessage} />}
@@ -955,10 +988,10 @@ function PlannerDay({ target, back, openSource }) {
       {scheduleDate && !logger.open && <SheetShell title="Day schedule" eyebrowText={scheduleDate}
         onClose={() => setScheduleDate(null)} restoreFocus={() => document.querySelector("[data-open-schedule]")?.focus()}>
         {blockLoading || date !== scheduleDate ? <p role="status">Opening this day…</p>
-          : blockError ? <p role="alert">Your blocks couldn’t load. <button onClick={() => loadBlocks(user.id, offset)}>Try again</button></p>
+          : blockError ? <p role="alert">Your blocks couldn’t load. <button onClick={() => loadBlocks(user.id, date)}>Try again</button></p>
           : <Hours key={date} blocks={blocks} peakHour={peakHour} onEdit={openEditor} onAddHour={openHour} />}
       </SheetShell>}
-      {easeOpen && <SheetShell title="Ease your load" eyebrowText={dayLabel(offset)} onClose={() => setEaseOpen(false)}>
+      {easeOpen && <SheetShell title="Ease your load" eyebrowText={label} onClose={() => setEaseOpen(false)}>
         <p>Select one task to review. You can edit it or choose Remove.</p>
         <div style={{ display: "grid", gap: 8 }}>
           {lighterTasks.map(block => <button key={block.id} onClick={() => {
@@ -1051,13 +1084,13 @@ function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, 
   );
 }
 
-function DateStepper({ offset, onStep, phase, pct, over }) {
+function DateStepper({ label, onStep, phase, pct, over }) {
   const barColor = over ? T.crimson : pct >= 85 ? T.gold : cwOf("sage").petal;
   return (
     <div style={{ marginBottom: 10, flexShrink: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
         <button onClick={() => onStep(-1)} aria-label="Previous day" className="fw-elite-press" style={{ width: 30, height: 30, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.inkSoft, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronLeft size={16} /></button>
-        <span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: T.ink }}>{dayLabel(offset)}</span>
+        <span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: T.ink }}>{label}</span>
         <button onClick={() => onStep(1)} aria-label="Next day" className="fw-elite-press" style={{ width: 30, height: 30, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.inkSoft, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronRight size={16} /></button>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1073,15 +1106,16 @@ function DateStepper({ offset, onStep, phase, pct, over }) {
     </div>
   );
 }
-function AddInline({ onAdd, dayName, busy }) {
+function AddInline({ onAdd, dayName, busy, onDraft }) {
   const [text, setText] = useState("");
+  const update = value => { setText(value); onDraft(value.trim()); };
   const submit = async () => {
     if (!text.trim() || busy) return;
-    if (await onAdd(text)) setText("");
+    if (await onAdd(text)) update("");
   };
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "6px 6px 6px 12px", borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, marginBottom: 10, flexShrink: 0 }}>
-      <input disabled={busy} aria-label={`Add to ${dayName}`} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} placeholder={`Add to ${dayName.toLowerCase()}…`} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", fontFamily: SERIF, fontSize: 15, color: T.ink }} />
+      <input disabled={busy} aria-label={`Add to ${dayName}`} value={text} onChange={(e) => update(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} placeholder={`Add to ${dayName.toLowerCase()}…`} style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", fontFamily: SERIF, fontSize: 15, color: T.ink }} />
       <button disabled={busy || !text.trim()} onClick={submit} aria-label="Add to your day" className="fw-elite-press" style={{ width: 34, height: 34, borderRadius: 999, flexShrink: 0, background: cwOf("gold").petal, border: "none", color: "#fff", display: "grid", placeItems: "center", cursor: "pointer" }}><Plus size={16} /></button>
     </div>
   );
@@ -1177,19 +1211,21 @@ function Hours({ blocks, peakHour, onEdit, onAddHour }) {
     </div>
   );
 }
-function Week({ active, onPick, blockCount, profile }) {
+function Week({ active, today, origin, onPick, blockCount, profile }) {
+  const offset = differenceInCalendarDays(parseISO(active), parseISO(origin));
+  const start = shiftDay(origin, Math.floor(offset / 7) * 7);
   return (
     <div style={{ flex: 1 }}>
       <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, marginBottom: 10 }}>{profile?.last_period_start_date ? "Your week at a glance. Each colour shows an estimated phase." : "Pick a day to plan. Log a period to see estimated phases."}</div>
       <div style={{ display: "flex", gap: 5 }}>
         {Array.from({ length: 7 }, (_, index) => {
-          const o = Math.floor(active / 7) * 7 + index;
-          const phase = plannerCycle(profile, dkOf(o));
+          const day = shiftDay(start, index);
+          const phase = plannerCycle(profile, day);
           const hue = PHASE[phase?.phase]?.hue || C.hair;
-          const dd = new Date(); dd.setDate(dd.getDate() + o);
-          const wd = dd.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 2); const isActive = o === active;
+          const dd = parseISO(day);
+          const wd = dd.toLocaleDateString("en-GB", { weekday: "short" }).slice(0, 2); const isActive = day === active;
           return (
-            <button key={o} aria-label={dayLabel(o)} aria-pressed={isActive} onClick={() => onPick(o)} className="fw-elite-press" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 5, padding: "8px 1px", borderRadius: 11, cursor: "pointer", background: isActive ? `${hue}1F` : "transparent", border: isActive ? `1.5px solid ${hue}` : `1px solid ${T.paperDeep}` }}>
+            <button key={day} aria-label={dayLabel(day, today)} aria-pressed={isActive} onClick={() => onPick(day)} className="fw-elite-press" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 5, padding: "8px 1px", borderRadius: 11, cursor: "pointer", background: isActive ? `${hue}1F` : "transparent", border: isActive ? `1.5px solid ${hue}` : `1px solid ${T.paperDeep}` }}>
               <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: isActive ? T.ink : T.muted }}>{wd}</span>
               <span style={{ fontFamily: UI, fontSize: 15, fontWeight: 700, color: T.ink }}>{dd.getDate()}</span>
               <span style={{ width: 7, height: 7, borderRadius: 99, background: hue }} />
@@ -1332,6 +1368,7 @@ function ToolStatus({ status, error, retry, name }) {
 }
 
 function Intentions({ intentions, phaseKey, onEdit, onRemove, busy, status, retry, error }) {
+  if (status === "idle") return <button style={actionButton} onClick={retry}>Show today’s intentions</button>;
   if (status !== "ready") return <ToolStatus status={status} retry={retry} name="intentions" />;
   const lean = { menstrual: ["rest", "self"], follicular: ["career", "create"], ovulatory: ["career", "love"], luteal: ["rest", "friend"] }[phaseKey] || ["self"];
   return (
@@ -1481,7 +1518,7 @@ function IntentionSheet({ draft, onClose, onSave, busy, error, restoreFocus }) {
   const [d, setD] = useState(draft);
   const dom = domainOf(d.domain);
   return (
-    <SheetShell title="An intention" eyebrowText="What matters today" restoreFocus={restoreFocus} onClose={onClose}>
+    <SheetShell title="An intention" eyebrowText={`What matters · ${draft.day}`} restoreFocus={restoreFocus} onClose={onClose}>
       <fieldset disabled={busy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
       <label style={fieldLabel}>Which part of life?</label>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>{DOMAINS.map((x) => <button key={x.id} aria-pressed={d.domain === x.id} onClick={() => setD((s) => ({ ...s, domain: x.id }))} style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "7px 11px", borderRadius: 999, background: d.domain === x.id ? cwOf(x.cw).petal : T.paper, color: d.domain === x.id ? "#fff" : T.inkSoft, border: `1px solid ${d.domain === x.id ? cwOf(x.cw).petal : T.paperDeep}`, fontFamily: UI, fontSize: 12, fontWeight: 700, cursor: "pointer" }}><x.Icon size={12} color={d.domain === x.id ? "#fff" : cwOf(x.cw).petal} /> {x.label}</button>)}</div>

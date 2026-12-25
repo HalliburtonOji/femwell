@@ -38,6 +38,8 @@ describe("Settings exports and saved choices", () => {
   });
 
   it("keeps privacy choices after a wrong receipt and verifies the retry", async () => {
+    const updated = vi.fn();
+    window.addEventListener("femwell:profile-updated", updated, { once: true });
     open("privacy");
     const toggle = await screen.findByRole("switch", { name: "Public profile" });
     fireEvent.click(toggle);
@@ -46,6 +48,7 @@ describe("Settings exports and saved choices", () => {
     fireEvent.click(save);
     await screen.findByRole("alert");
     expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(updated).not.toHaveBeenCalled();
     api.entities.UserProfile.update.mockImplementationOnce(async (id, patch) => {
       const saved = { ...profile, ...patch };
       api.entities.UserProfile.filter.mockResolvedValue([saved]);
@@ -53,6 +56,7 @@ describe("Settings exports and saved choices", () => {
     });
     fireEvent.click(save);
     await screen.findByText("Saved");
+    expect(updated).toHaveBeenCalledWith(expect.objectContaining({ detail: { ownerId: "owner" } }));
     expect(api.entities.UserProfile.update).toHaveBeenLastCalledWith(profile.id, expect.objectContaining({ profile_is_public: true }));
   });
 

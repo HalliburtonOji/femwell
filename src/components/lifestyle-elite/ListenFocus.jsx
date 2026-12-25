@@ -13,6 +13,7 @@ import { SelectedRoomDetail } from "./SelectedLifestyleHeader";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 import { episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
 import { CalmFindRow, CalmMore } from "./CalmLifestyle";
+import { focusForOpen } from "./focusForOpen";
 import { knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import { playableListenChoices } from "@/data/listenEditorial";
 
@@ -96,7 +97,7 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
   const summary = presentation ? `${audioCards.length} listen${audioCards.length === 1 ? "" : "s"} · ${videoCards.length} watch${videoCards.length === 1 ? "" : "es"}${fDur ? ` · start with ${fDur}` : ""}.` : featured
     ? `Something to hear — ${featured.title}${fDur ? ` (${fDur})` : ""}. Press play and it keeps going while you wander.`
     : "Something to hear — press play and it keeps going while you wander the app.";
-  const renderAudio = it => calmLayout && it.audioSrc ? <div key={it.id} className="fw-calm-audio-row"><h4>{resolveCard(it).title}</h4>{editorialPreview && it.editorialReason && <p style={{fontFamily:SERIF,fontSize:15,lineHeight:1.35,color:C.slate,margin:"0 0 6px"}}>{it.editorialFollowedCategory ? `From your ${it.editorialFollowedCategory} shelf · ` : ""}{it.editorialReason}</p>}<FloraAudio compact presentation="focused" src={it.audioSrc} label={it.sourceName || "Podcast"} accent="#567861" item={it} initialDuration={it.duration || 0}/><button onClick={()=>onOpen?.(it)}>Details &amp; tools</button></div> : <CoverCard presentation={presentation} previewText={calmLayout ? "" : undefined} key={it.id} item={it} compact onOpen={() => onOpen && onOpen(it)} />;
+  const renderAudio = it => calmLayout && it.audioSrc ? <div key={it.id} className="fw-calm-audio-row"><h4>{resolveCard(it).title}</h4>{editorialPreview && it.editorialReason && <p style={{fontFamily:SERIF,fontSize:15,lineHeight:1.35,color:C.slate,margin:"0 0 6px"}}>{it.editorialFollowedCategory ? `From your ${it.editorialFollowedCategory} shelf · ` : ""}{it.editorialReason}</p>}<FloraAudio compact presentation="focused" src={it.audioSrc} label={it.sourceName || "Podcast"} accent="#567861" item={it} initialDuration={it.duration || 0}/><button onClick={focusForOpen(() => onOpen?.(it))}>Details &amp; tools</button></div> : <CoverCard presentation={presentation} previewText={calmLayout ? "" : undefined} key={it.id} item={it} compact onOpen={() => onOpen && onOpen(it)} />;
   const renderWatch = it => <CoverCard presentation={presentation} previewText={calmLayout ? "" : undefined} key={it.id} item={it} compact onOpen={() => onOpen && onOpen(it)} />;
 
   if (calmLayout) {
@@ -117,7 +118,7 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
         <h4>{resolveCard(featured).title}</h4>
         <FloraAudio compact presentation="focused" src={featured.audioSrc} label={featured.sourceName || "Podcast"} accent="#567861" item={featured} initialDuration={featured.duration || 0}/>
         {featured.editorialReason && <p style={{ fontFamily: SERIF, color: C.slate, margin: "10px 0 0", lineHeight: 1.35 }}>{featured.editorialFollowedCategory ? `From your ${featured.editorialFollowedCategory} shelf · ` : ""}{featured.editorialReason}</p>}
-        <button type="button" onClick={() => onOpen?.(featured)}>Episode notes &amp; tools</button>
+        <button type="button" onClick={focusForOpen(() => onOpen?.(featured))}>Episode notes &amp; tools</button>
       </div> : featured && <>
         <p style={{ fontFamily: SERIF, color: C.slate, margin: "0 0 12px", lineHeight: 1.45 }}>
           {active ? "Your last listen is ready where you left it." : editorialPreview && featured.editorialReason ? `${featured.editorialFollowedCategory ? `From your ${featured.editorialFollowedCategory} shelf · ` : ""}${featured.editorialReason}` : isCheckedRoundtable(featured) ? "Mel, AJ and Elizabeth on friendship and reinvention. Forty-five minutes; includes Dove sponsorship." : featured.audioSrc ? "Press play. Let someone else hold the floor." : featured.type === "video" ? "A watch, ready here." : "This show opens at its source."}
@@ -129,7 +130,7 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
         {alternate.type === "video" && alternate.youtubeId && !alternate.external ? <div className="fw-calm-watch-choice">
           <h4>{resolveCard(alternate).title}</h4>
           <FloraYouTube videoId={alternate.youtubeId} item={alternate} accent="#8faa9a"/>
-          <button type="button" onClick={() => onOpen?.(alternate)}>Details &amp; tools</button>
+          <button type="button" onClick={focusForOpen(() => onOpen?.(alternate))}>Details &amp; tools</button>
         </div> : <CalmFindRow item={alternate} onOpen={alternateSourceAction ? () => alternateSourceAction.onClick() : onOpen} onDetails={alternateSourceAction ? onOpen : undefined} label={alternateSourceAction ? "Watch at source" : alternate.type === "video" ? "Details" : "Listen"} context={alternate.type === "video" && !alternate.duration ? "Creator video" : durOf(alternate)}/>}
       </div>}
       <CalmMore enabled={moreCount > 0} title={`Browse all listens & watches · ${moreCount}`}

@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, Sprout, Flower2, Feather, Moon, Trees, Shirt, Dumbbell, Users, Compass, PartyPopper, Coffee, Coins } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { goodLifeCatalogPage, goodLifeVisibleRows } from "@/data/goodLifeCatalog";
 import { isClickbait } from "@/utils/clickbait";
 import { cleanTitle } from "@/utils/cleanTitle";
 import { checkingMoneyIntent, keepMoneyIntention } from "./moneyIntention";
 import { FocusedCardContents, focusedSourceParagraphs, resolveCard } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet, { firstSentences, FocusedText } from "./FocusedLifestyleSheet";
-import { visibleLifestyleItems } from "./finishLifestyle";
 import * as BLUEPRINTS from "./roomBlueprints";
 import { LIFESTYLE_EDITORIAL_DRAFTS } from "@/data/lifestyleEditorialDrafts";
 import { GOOD_LIFE_ROOM_EDITIONS } from "@/data/goodLifeRoomEditions";
@@ -166,38 +165,55 @@ export function validGoodLifeRoom(name) {
   return ROOMS.some(([room]) => room === name);
 }
 
-export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onFullRoom, user, profile, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview, initialRoom, initialTopic, initialReturn }) {
+export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onFullRoom, user, shellItems, toCard, isSaved, onSave, onStory, onSky, horoscope, phaseKey, editorialPreview = false, visualEdition = editorialPreview, initialRoom, initialTopic, initialReturn }) {
   const [room,setRoom]=useState(() => ROOMS.some(([name]) => name === initialRoom) ? initialRoom : "Becoming");
   const [choices,setChoices]=useState(() => ({ [room]: initialTopic }));
   const [turns,setTurns]=useState({}), [visibleCounts,setVisibleCounts]=useState({});
   const [library,setLibrary]=useState(null), [libraryError,setLibraryError]=useState(""), [revision,setRevision]=useState(0), [loading,setLoading]=useState(false);
   const [browseRequested,setBrowseRequested]=useState(!visualEdition);
+  const [browseOpen,setBrowseOpen]=useState(false);
   const [libraryHasMore,setLibraryHasMore]=useState(false);
-  const offset = useRef(0);
-  const [item,setItem]=useState(null), [saving,setSaving]=useState(false), [saveError,setSaveError]=useState("");
+  const offset = useRef(0), pageRequest = useRef(null);
+  const [opened,setItem]=useState(null), [saving,setSaving]=useState(false), [saveError,setSaveError]=useState("");
+  const item = opened?.owner === user?.id ? opened?.card : null;
   const [intention,setIntention]=useState(BLUEPRINTS.Money.INTENTIONS[0]), [goalStatus,setGoalStatus]=useState(""), [goalBusy,setGoalBusy]=useState(false);
   const sheet=useRef(null), positions=useRef({}), pending=useRef(false), owner=useRef(user?.id);
   const returning = useRef(initialReturn?.room === room && initialReturn?.topic === initialTopic
     ? { room, owner: user?.id, scrollTop: initialReturn.scrollTop }
     : null);
-  const fullRoom = useRef(null);
+  const fullRoom = useRef(null), returnToSource = useRef(null);
   owner.current=user?.id;
-  // One catalogue edition shared across all rooms. Its 500-row history belongs
-  // behind the optional Browse disclosure, not to every room opening.
-  useEffect(()=>{
-    if (!browseRequested || room === "Make" || library) return;
-    let alive=true;setLoading(true);setLibraryError("");
-    base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500).then(rows=>{
-      if (!Array.isArray(rows)) throw new Error("Unexpected library reply");
-      if(alive){offset.current=rows.length;setLibrary(visibleLifestyleItems(rows,user?.id));setLibraryHasMore(rows.length===500);}
-    }).catch(()=>{if(alive)setLibraryError("The wider library didn’t refresh. Anything already shown here is still available.");}).finally(()=>{if(alive)setLoading(false);});
-    return ()=>{alive=false;};
-  // Initial room is Becoming. Switching rooms reuses this in-flight/read edition.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[browseRequested,library,revision,user?.id]);
-  // Do not repeat the edition request on room changes while it is in flight.
+  // The shared edition contains public rows only. Owned entries come from the
+  // active account’s shell and are checked again before joining the room.
+  const needsLibrary = browseRequested && room !== "Make" && !library;
+  useEffect(() => {
+    if (!needsLibrary) return;
+    let alive = true;
+    setLoading(true);
+    setLibraryError("");
+    goodLifeCatalogPage().then(page => {
+      if (!alive) return;
+      offset.current = page.count;
+      setLibrary(page.rows);
+      setLibraryHasMore(page.hasMore);
+    }).catch(() => {
+      if (alive) setLibraryError("The wider library didn’t refresh. Anything already shown here is still available.");
+    }).finally(() => {
+      if (alive) setLoading(false);
+    });
+    return () => { alive = false; };
+  }, [needsLibrary, revision]);
+  useLayoutEffect(() => {
+    returnToSource.current = null;
+    setItem(null);
+    setSaveError("");
+    setSaving(false);
+    pending.current = false;
+    return () => { pending.current = false; };
+  }, [user?.id]);
+  useEffect(() => () => { pageRequest.current = null; }, []);
   const d=BLUEPRINTS[room], topics=roomTopics(room), topic=topics.find(value=>value.key===choices[room]) || topics[0];
-  const eligible = visibleLifestyleItems([...(shellItems || []), ...(library || [])], user?.id);
+  const eligible = goodLifeVisibleRows([...(shellItems || []), ...(library || [])], user?.id);
   const edition = [...new Map(eligible.map(row => [row.id, row])).values()];
   let pool=roomPool(room,edition);
   if(room === "Mirror")pool=pool.filter(row=>{
@@ -232,9 +248,67 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onF
   const RoomIcon=ROOMS.find(([name])=>name===room)[1];
   useLayoutEffect(()=>{if(sheet.current)sheet.current.scrollTop=item ? 0 : positions.current[room] || 0;},[item,room]);
   const switchRoom=next=>{if(sheet.current)positions.current[room]=sheet.current.scrollTop;setRoom(next);setItem(null);setSaveError("");};
-  const open=row=>{positions.current[room]=sheet.current?.scrollTop || 0;const card=toCard({...row,title:cleanTitle(row.title)},null);if(card.type === "book" && card.actions?.[0]){onClose();card.actions[0].onClick?.(card);return;}setItem(card);setSaveError("");};
-  const loadMoreLibrary=async()=>{if(loading)return;setLoading(true);setLibraryError("");try{const rows=await base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500,offset.current);if(!Array.isArray(rows))throw new Error("Unexpected library reply");offset.current+=rows.length;setLibrary(previous=>[...(previous || []),...visibleLifestyleItems(rows,owner.current)]);setLibraryHasMore(rows.length===500);}catch{setLibraryError("Couldn’t load more of the library. Your current pieces are still here.");}finally{setLoading(false);}};
-  const save=async()=>{if(pending.current)return;pending.current=true;setSaving(true);setSaveError("");try{if(await onSave(!isSaved(item),item)===false)throw new Error("Save not acknowledged");}catch{setSaveError("That save didn’t stick. Try again.");}finally{pending.current=false;setSaving(false);}};
+  const open = row => {
+    positions.current[room] = sheet.current?.scrollTop || 0;
+    const card = toCard({ ...row, title: cleanTitle(row.title) }, null);
+    if (card.type === "book" && card.actions?.[0]) {
+      onClose();
+      card.actions[0].onClick?.(card);
+      return;
+    }
+    returnToSource.current = row.id;
+    setItem({ card, owner: user?.id });
+    setSaveError("");
+  };
+  const sourceButton = useRef(null);
+  useLayoutEffect(() => {
+    if (!item && returnToSource.current) {
+      sourceButton.current?.focus({ preventScroll: true });
+      returnToSource.current = null;
+    }
+  }, [item]);
+  const loadMoreLibrary = async () => {
+    if (loading || pageRequest.current || !libraryHasMore) return;
+    const request = {};
+    pageRequest.current = request;
+    setLoading(true);
+    setLibraryError("");
+    try {
+      const page = await goodLifeCatalogPage(offset.current);
+      if (pageRequest.current !== request) return;
+      const seen = new Set(library.map(row => row.id));
+      if (page.rows.some(row => seen.has(row.id)) || (page.hasMore && !page.rows.length)) {
+        throw new Error("The library page did not advance");
+      }
+      offset.current += page.count;
+      setLibrary([...library, ...page.rows]);
+      setLibraryHasMore(page.hasMore);
+    } catch {
+      if (pageRequest.current === request) setLibraryError("Couldn’t load more of the library. Your current pieces are still here.");
+    } finally {
+      if (pageRequest.current === request) {
+        pageRequest.current = null;
+        setLoading(false);
+      }
+    }
+  };
+  const save = async () => {
+    if (pending.current) return;
+    const request = {};
+    pending.current = request;
+    setSaving(true);
+    setSaveError("");
+    try {
+      if (await onSave(!isSaved(item), item) === false) throw new Error("Save not acknowledged");
+    } catch {
+      if (pending.current === request) setSaveError("That save didn’t stick. Try again.");
+    } finally {
+      if (pending.current === request) {
+        pending.current = false;
+        setSaving(false);
+      }
+    }
+  };
   const moneyRequest = useRef(null);
   useLayoutEffect(() => {
     setGoalStatus("");
@@ -281,9 +355,9 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onF
   </section>;
   const libraryResults=<>
     {loading && <p role="status" className="fw-focused-note">Opening the library…</p>}{libraryError && <div role="alert"><p className="fw-focused-note">{libraryError}</p><button className="fw-focused-button" disabled={loading} onClick={()=>library ? loadMoreLibrary() : setRevision(value=>value+1)}>Try again</button></div>}
-    <ul className="fw-focused-room-list">{rows.map(row=><li key={row.id}><button onClick={()=>open(row)}><span style={{flex:1}}>{resolveCard({title:cleanTitle(row.title)}).title}<small>{/^FEMWELL_AI/i.test(String(row.provider || "")) ? "Archive · source review pending" : row.source_name || row.channel_name || row.author_name || "Older library"}{String(row.media_type || "").toUpperCase() === "VIDEO" && !Number(row.duration_seconds) ? " · length unverified" : ""}</small></span><ArrowRight size={16}/></button></li>)}</ul>
+    <ul className="fw-focused-room-list">{rows.map(row=><li key={row.id}><button ref={returnToSource.current === row.id ? sourceButton : undefined} onClick={()=>open(row)}><span style={{flex:1}}>{resolveCard({title:cleanTitle(row.title)}).title}<small>{/^FEMWELL_AI/i.test(String(row.provider || "")) ? "Archive · source review pending" : row.source_name || row.channel_name || row.author_name || "Older library"}{String(row.media_type || "").toUpperCase() === "VIDEO" && !Number(row.duration_seconds) ? " · length unverified" : ""}</small></span><ArrowRight size={16}/></button></li>)}</ul>
     {ordered.length>rows.length && <button className="fw-focused-button" onClick={()=>setVisibleCounts(values=>({...values,[`${room}:${topic.key}`]:(values[`${room}:${topic.key}`] || 3)+6}))}>More in this room</button>}
-    {libraryHasMore && <details className="fw-focused-depth"><summary>Browse the wider library</summary><button className="fw-focused-button" disabled={loading} onClick={loadMoreLibrary}>{loading ? "Loading…" : "Load more published pieces"}</button></details>}
+    {libraryHasMore && !libraryError && <details className="fw-focused-depth"><summary>More published pieces</summary><button className="fw-focused-button" disabled={loading} onClick={loadMoreLibrary}>{loading ? "Loading…" : "Load more published pieces"}</button></details>}
     {!rows.length && !loading && !libraryError && topic.key!=="solitude" && <p role="status" className="fw-focused-note">{topic.key === "all" ? "No published pieces here yet." : `No ${topic.label.toLowerCase()} in this selection. Try All reads in this room${libraryHasMore ? " or load more" : ""}.`}</p>}
   </>;
   const followInternal = (event, href) => {
@@ -313,7 +387,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onF
         {room !== "Make" && <div className="fw-life-topic"><label htmlFor="fw-room-topic">{room === "Move" ? "How do you feel?" : room === "Kindred" ? "What’s your heart asking for?" : "What do you fancy?"}</label><select id="fw-room-topic" value={topic.key} onChange={event=>setChoices(values=>({...values,[room]:event.target.value}))}>{topics.map(value=><option value={value.key} key={value.key}>{value.label}</option>)}</select></div>}</div>
         {roomDraft && <section className="fw-life-opening" aria-label={`${room} first piece`}>
           <p className="fw-life-signature">{signature}</p>
-          <h2><button className="fw-life-title-action" onClick={()=>open(roomDraft)}>
+          <h2><button className="fw-life-title-action" ref={returnToSource.current === roomDraft.id ? sourceButton : undefined} onClick={()=>open(roomDraft)}>
             <span>{roomDraft.title}</span><small>Read this piece <ArrowRight size={17} aria-hidden="true"/></small>
           </button></h2>
           <p className="fw-life-standfirst">{roomDraft.summary}</p>
@@ -343,7 +417,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, onF
         {topic.line && topicStart && <details className="fw-focused-depth"><summary>Why this topic?</summary><p className="fw-focused-note">{firstSentences(topic.line,1)}</p></details>}
         {room === "Kindred" && topic.nudge && <details className="fw-focused-depth"><summary>A little reach-out idea</summary><p className="fw-focused-prose">{d.REACH_OUT}</p></details>}
         {editorialPreview && !roomDraft && <p className="fw-focused-note">The reading shelf for {room.toLowerCase()} is being checked. The little idea above is ready now.</p>}
-        {visualEdition ? <details className="fw-focused-depth" onToggle={event=>{if(event.currentTarget.open)setBrowseRequested(true);}}><summary>{editorialPreview ? "Browse unreviewed library" : "Browse the wider library"}{library ? ` · ${ordered.length}` : ""}</summary>{browseRequested ? libraryResults : <p className="fw-focused-note">Open to see older pieces from this room.</p>}</details> : libraryResults}
+        {visualEdition ? <details className="fw-focused-depth" open={browseOpen} onToggle={event=>{setBrowseOpen(event.currentTarget.open);if(event.currentTarget.open)setBrowseRequested(true);}}><summary>{editorialPreview ? "Browse unreviewed library" : "Browse the wider library"}{library ? ` · ${ordered.length}` : ""}</summary>{browseRequested ? libraryResults : <p className="fw-focused-note">Open to see older pieces from this room.</p>}</details> : libraryResults}
       </section>}
       {visualEdition && moneyIntention}
       <details className="fw-focused-depth"><summary>Carry it on</summary><div className="fw-focused-room-links">{CONNECT[room].map(destination=>destination === "Jess" ? <button key={destination} className="fw-focused-button" onClick={()=>{onClose();window.dispatchEvent(new CustomEvent("fw_open_assistant",{detail:{prompt:`I’d like to talk about ${room.toLowerCase()}.`}}));}}>Ask Jess</button> : <a key={destination} className="fw-focused-button" href={`/${destination}`} onClick={event=>followInternal(event,`/${destination}`)}>{destination}</a>)}</div></details>

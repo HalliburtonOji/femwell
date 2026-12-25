@@ -119,6 +119,29 @@ it('restores the exact directory launcher after returning to the verified Listen
   await waitFor(() => expect(button).toHaveFocus(), { timeout: 5000 });
 });
 
+it('refreshes only the current account profile after a verified change while the room is hidden', async () => {
+  let current = { id: "profile", user_id: "owner", display_name: "First" };
+  api.filter.mockImplementation(async entity => entity === "UserProfile" ? [current] : []);
+  const room = active => <MemoryRouter initialEntries={["/Lifestyle?section=read"]}>
+    <Lifestyle routeActive={active} accountId="owner" />
+  </MemoryRouter>;
+  const view = render(room(true));
+  await waitFor(() => expect(view.container).toHaveTextContent(/First.*reading/i), { timeout: 5000 });
+  const reads = () => api.filter.mock.calls.filter(([entity]) => entity === "UserProfile").length;
+  const initial = reads();
+  view.rerender(room(false));
+  current = { ...current, display_name: "Revised" };
+  window.dispatchEvent(new CustomEvent("femwell:profile-updated", { detail: { ownerId: "other" } }));
+  view.rerender(room(true));
+  await waitFor(() => expect(view.container.querySelector("[data-section]")).not.toHaveAttribute("inert"));
+  expect(reads()).toBe(initial);
+  view.rerender(room(false));
+  window.dispatchEvent(new CustomEvent("femwell:profile-updated", { detail: { ownerId: "owner" } }));
+  view.rerender(room(true));
+  await waitFor(() => expect(view.container).toHaveTextContent(/Revised.*reading/i), { timeout: 5000 });
+  expect(reads()).toBe(initial + 1);
+});
+
 it('holds the cached room until the authenticated owner is confirmed on return', async () => {
   const room = active => <MemoryRouter initialEntries={['/Lifestyle?section=books']}>
     <Lifestyle routeActive={active} />

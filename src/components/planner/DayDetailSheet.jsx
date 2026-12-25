@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { X, Plus, Check, Clock, Droplets, Activity, Heart, Pill, ClipboardList } from "lucide-react";
 import { format } from "date-fns";
+import { useLocalDay } from "@/hooks/useLocalDay";
 import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
 import { changeTrackEntry, createTrackEntry, rowsFor } from "@/pages/trackData";
 import { createDayTask, changeDayTask, readDayTasks } from "./dayTasks";
@@ -514,7 +515,7 @@ function DaySheet({ date, dateStr, userId, onClose, onDataChanged, onSchedule })
   const busy = useRef(false);
   const request = useRef(0);
   const dateDisplay = format(date, "EEEE, MMMM d");
-  const future = dateStr > format(new Date(), "yyyy-MM-dd");
+  const future = dateStr > useLocalDay();
 
   useLayoutEffect(() => {
     const current = ++request.current;

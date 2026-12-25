@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { CalendarDays } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/AuthContext";
-import FloatingSidebar from "./components/layout/FloatingSidebar";
+import { PageLoader } from "./components/common/LoadingSpinner";
 import AssistantOverlay from "./components/assistant/AssistantOverlay";
 import MobileBottomNav from "./components/layout/MobileBottomNav";
 import LazyTool from "./components/common/LazyTool";
@@ -18,6 +18,7 @@ import ExpandedPlayer from "./components/lifestyle/listen/ExpandedPlayer";
 
 const HIDE_NAV = ["Onboarding", "ContentPlayer", "CycleSettings"];
 const LITE_NAV = ["ProgramDay", "ProgramDetail"];
+const FloatingSidebar = lazy(() => import("./components/layout/FloatingSidebar"));
 
 async function loadQuickLog(launch) {
   const [{ default: CheckinModal }, { quickDay, readQuickCheckin, saveQuickCheckin }] = await Promise.all([
@@ -139,15 +140,20 @@ export default function Layout({ children, currentPageName }) {
           <CalendarDays size={20} color="#7A1A12" strokeWidth={1.9} />
         </button>
       )}
-      {hasProgrammeDrawer && <FloatingSidebar currentPageName={navPageName} mode="lite" openQuickLog={openQuickLog} />}
-      <main
-        id="main-content"
-        data-clean-ground={cleanPreview || undefined}
-        role="main"
-        className={showNav ? "pb-36" : ""}
-      >
-        <ErrorBoundary>{children}</ErrorBoundary>
-      </main>
+      {/* Reveal programme controls together with their drawer listener. */}
+      <ErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          {hasProgrammeDrawer && <FloatingSidebar currentPageName={navPageName} mode="lite" openQuickLog={openQuickLog} />}
+          <main
+            id="main-content"
+            data-clean-ground={cleanPreview || undefined}
+            role="main"
+            className={showNav ? "pb-36" : ""}
+          >
+            {children}
+          </main>
+        </Suspense>
+      </ErrorBoundary>
       {showNav && currentPageName !== "Today" && (
         <footer
           role="contentinfo"

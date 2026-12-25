@@ -1,7 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { format, subDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -27,6 +27,7 @@ const insight = {
 const watches = base44.entities.WearableSync.filter;
 const patterns = base44.entities.InsightCards.filter;
 const page = (Card, userId = owner.id) => <MemoryRouter><Card userId={userId} /></MemoryRouter>;
+afterEach(() => vi.useRealTimers());
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -40,6 +41,16 @@ describe.each([
   { Card: WearableWeekCard, read: watches, row: wearable, text: "60.0" },
   { Card: PatternInsightCards, read: patterns, row: insight, text: "A pattern" },
 ])("Pulse card access", ({ Card, read, row, text }) => {
+  it("refreshes its local day on return and hides expired observations", async () => {
+    render(page(Card));
+    await screen.findByText(text);
+    vi.setSystemTime(subDays(new Date(), -8));
+    read.mockResolvedValueOnce([]);
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
   it("holds private results if the owner changes during a read", async () => {
     base44.auth.me.mockResolvedValueOnce(owner).mockResolvedValueOnce(other);
     render(page(Card));

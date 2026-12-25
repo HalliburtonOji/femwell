@@ -440,6 +440,42 @@ describe('latest episode intent and cached metadata', () => {
 });
 
 describe('acknowledged owner-safe listen persistence', () => {
+  it.each([
+    ['partial page', Object.assign([], { partial: true })],
+    ['failed row', [saved('episode-a', { failed: true })]],
+    ['unconfirmed row', [saved('episode-a', { confirmed: false })]],
+    ['repeated identifier', [saved(), saved()]],
+  ])('never restores or overwrites a saved place from a %s', async (_, rows) => {
+    sdk.filter.mockResolvedValue(rows);
+    await mount();
+    const pending = await begin();
+    await act(async () => { await pending.promise; audio.metadata(); await flush(); });
+    expect(audio.currentTime).toBe(0);
+    expect(context.progressError).toBeTruthy();
+    await act(async () => { context.pause(); await flush(); });
+    expect(sdk.create).not.toHaveBeenCalled();
+    expect(sdk.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps an incomplete receipt retryable and confirms the same row without another create', async () => {
+    await mount();
+    await begin();
+    act(() => audio.metadata());
+    let row;
+    sdk.create.mockImplementation(async data => {
+      row = { ...data, id: "saved-place" };
+      return { ...row, partial: true };
+    });
+    sdk.filter.mockImplementation(async () => row ? [row] : []);
+    await act(async () => { audio.currentTime = 43; context.pause(); await flush(); });
+    await waitFor(() => expect(context.progressError).toBeTruthy());
+    sdk.update.mockImplementation(async (id, data) => ({ id, ...data }));
+    await act(async () => { await context.retryProgress(); await flush(); });
+    expect(sdk.create).toHaveBeenCalledTimes(1);
+    expect(sdk.update).toHaveBeenCalledWith("saved-place", expect.objectContaining({ position_sec: 43 }));
+    expect(context.progressError).toBeNull();
+  });
+
   it('should not create a listen when pause or Close cannot confirm the existing collection', async () => {
     await mount(); await begin(); act(() => audio.metadata());
     sdk.filter.mockRejectedValue(new Error('Offline lookup'));
@@ -506,6 +542,46 @@ describe('acknowledged owner-safe listen persistence', () => {
     await act(async () => { audio.currentTime = 91; context.pause(); await flush(); });
     await waitFor(() => expect(sdk.update).toHaveBeenCalledWith('newer-listen', expect.objectContaining({ position_sec: 91 })));
     expect(sdk.create).not.toHaveBeenCalled();
+  });
+
+  it('does not confirm an older position when a newer record wins the next resume', async () => {
+    const first = saved('episode-a', { updated_at: '2026-01-01T12:00:00Z' });
+    sdk.filter.mockResolvedValue([first]);
+    await mount();
+    const pending = await begin();
+    await act(async () => { await pending.promise; audio.metadata(); await flush(); });
+    sdk.update.mockResolvedValueOnce({ id: first.id });
+    sdk.filter.mockResolvedValueOnce([first]).mockResolvedValueOnce([
+      { ...first, position_sec: 70 },
+      { ...first, id: 'newer', updated_at: '2026-01-02T12:00:00Z', position_sec: 89 },
+    ]);
+    await act(async () => { audio.currentTime = 70; context.pause(); await flush(); });
+    await waitFor(() => expect(context.progressError).toBeTruthy());
+  });
+
+  it('requires a trusted readback for a string-valued position acknowledgement', async () => {
+    sdk.filter.mockResolvedValue([saved()]);
+    await mount();
+    const pending = await begin();
+    await act(async () => { await pending.promise; audio.metadata(); await flush(); });
+    sdk.update.mockImplementationOnce(async (id, data) => ({
+      id, ...data, position_sec: String(data.position_sec), duration_sec: String(data.duration_sec),
+    }));
+    sdk.filter.mockResolvedValueOnce([saved()]).mockResolvedValueOnce(Object.assign([], { partial: true }));
+    await act(async () => { audio.currentTime = 70; context.pause(); await flush(); });
+    await waitFor(() => expect(context.progressError).toBeTruthy());
+  });
+
+  it('clears the original transport if the active account changes before pause is saved', async () => {
+    await mount();
+    const pending = await begin();
+    await act(async () => { await pending.promise; audio.metadata(); await flush(); });
+    owner = 'other';
+    await act(async () => { audio.currentTime = 43; context.pause(); await flush(); });
+    await waitFor(() => expect(context.currentEpisode).toBeNull());
+    expect(audio.getAttribute("src")).toBeNull();
+    expect(sdk.create).not.toHaveBeenCalled();
+    expect(sdk.update).not.toHaveBeenCalled();
   });
 
   it('should retain an unsynced place and retry that acknowledged snapshot rather than a later seek', async () => {

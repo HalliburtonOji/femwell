@@ -1,6 +1,8 @@
 import React from 'react';
 import {beforeEach,expect,it,vi} from 'vitest';
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {queryClientInstance} from '@/lib/query-client';
+import {goodLifePublishedCatalog} from '@/data/goodLifeCatalog';
 
 const api=vi.hoisted(()=>({filter:vi.fn()}));
 vi.mock('@/api/base44Client',()=>({base44:{entities:{LifestyleItems:{filter:api.filter}}}}));
@@ -12,12 +14,65 @@ vi.mock('./FocusedLifestyleSheet',()=>({
 import FocusedLifestyleRooms from './FocusedLifestyleRooms';
 
 beforeEach(()=>{
+  queryClientInstance.clear();
   vi.clearAllMocks();
   api.filter.mockResolvedValue([
     {id:'strength',title:'Strength with small weights',category:'Fitness',status:'PUBLISHED'},
     {id:'yoga',title:'Gentle yoga at home',category:'Fitness',status:'PUBLISHED'},
     {id:'walk',title:'A mood-lifting walk',category:'Fitness',status:'PUBLISHED'},
   ]);
+});
+
+it('shares the first page on Browse and keeps owned shell items scoped to their account',async()=>{
+  const props={active:true, visualEdition:true, initialRoom:'Move', initialTopic:'strength',
+    shellItems:[{id:'personal',user_id:'alice',title:'My strength guide',category:'Fitness'},
+      {id:'foreign',user_id:'other',title:'Someone else’s strength guide',category:'Fitness'}],
+    toCard:row=>row, isSaved:()=>false, onSave:vi.fn(), onClose:vi.fn()};
+  const {rerender}=render(<FocusedLifestyleRooms {...props} user={{id:'alice'}}/>);
+  expect(api.filter).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Browse the wider library'));
+  expect(await screen.findByText('Strength with small weights')).toBeVisible();
+  expect(screen.getByText('My strength guide')).toBeVisible();
+  expect(screen.queryByText('Someone else’s strength guide')).toBeNull();
+  await goodLifePublishedCatalog();
+  expect(api.filter).toHaveBeenCalledExactlyOnceWith({status:'PUBLISHED'},'-engagement_score',500);
+  rerender(<FocusedLifestyleRooms {...props} user={{id:'bob'}}/>);
+  expect(screen.queryByText('My strength guide')).toBeNull();
+  expect(screen.getByText('Strength with small weights')).toBeVisible();
+});
+
+it('retries a partial response in the same room and topic',async()=>{
+  api.filter.mockResolvedValueOnce(Object.assign([], {partial:true}));
+  render(<FocusedLifestyleRooms active visualEdition initialRoom="Move" initialTopic="strength" user={{id:'alice'}}
+    shellItems={[]} toCard={row=>row} isSaved={()=>false} onSave={vi.fn()} onClose={vi.fn()}/>);
+  fireEvent.click(screen.getByText('Browse the wider library'));
+  fireEvent.click(await screen.findByRole('button',{name:'Try again'}));
+  expect(await screen.findByText('Strength with small weights')).toBeVisible();
+  expect(screen.getByLabelText('Room')).toHaveValue('Move');
+  expect(screen.getByLabelText('How do you feel?')).toHaveValue('strength');
+  expect(api.filter).toHaveBeenCalledTimes(2);
+});
+
+it('retains confirmed pieces and retries a duplicate page at the original offset',async()=>{
+  const page=Array.from({length:500},(_,index)=>({id:String(index),title:'Strength training',category:'Fitness',hidden:index>0}));
+  api.filter.mockResolvedValueOnce(page).mockResolvedValueOnce(page)
+    .mockResolvedValueOnce([{id:'next',title:'Strength and power',category:'Fitness'}]);
+  render(<FocusedLifestyleRooms active visualEdition initialRoom="Move" initialTopic="strength" user={{id:'alice'}}
+    shellItems={[]} toCard={row=>row} isSaved={()=>false} onSave={vi.fn()} onClose={vi.fn()}/>);
+  fireEvent.click(screen.getByText('Browse the wider library'));
+  fireEvent.click(await screen.findByText('More published pieces'));
+  fireEvent.click(screen.getByRole('button',{name:'Load more published pieces'}));
+  const retry=await screen.findByRole('button',{name:'Try again'});
+  expect(screen.getByText('Strength training')).toBeVisible();
+  fireEvent.click(retry);
+  expect(await screen.findByText('Strength and power')).toBeVisible();
+  expect(api.filter.mock.calls.map(args=>args[3])).toEqual([undefined,500,500]);
+  expect(screen.queryByText('More published pieces')).toBeNull();
+  fireEvent.click(screen.getByText('Strength training'));
+  fireEvent.click(screen.getByRole('button',{name:'Back to Move'}));
+  expect(screen.getByText('Strength and power')).toBeVisible();
+  expect(screen.getByRole('button',{name:/Strength training/})).toHaveFocus();
+  expect(api.filter).toHaveBeenCalledTimes(3);
 });
 
 it('keeps a chosen room topic exact and restores the wider list only when All reads is chosen',async()=>{
@@ -52,7 +107,7 @@ it('keeps every old source in optional depth while giving only topic-fit Ideas d
   expect(screen.getByRole('button',{name:/The payment you forgot about/})).toBeVisible();
   const older=screen.getByText(/Browse unreviewed library/).closest('details');
   expect(older.open).toBe(true);
-  expect(within(older).getByText('Budgeting with a friend')).toBeVisible();
+  expect(await within(older).findByText('Budgeting with a friend')).toBeVisible();
   expect(within(older).queryByText('Strength with small weights')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button',{name:/The payment you forgot about/}));
   expect(screen.getByRole('heading',{name:'The payment you forgot about'})).toBeVisible();

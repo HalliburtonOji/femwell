@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { format, subDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -49,6 +49,7 @@ const item = (id, fields) => ({ user_id: owner.id, id, ...fields });
 const page = () => <MemoryRouter><PulseEliteShell /></MemoryRouter>;
 const summary = () => screen.queryByRole("button", { name: "Generate smart insight" });
 const unavailable = /Smart insights need a verified account/;
+afterEach(() => vi.useRealTimers());
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -60,6 +61,45 @@ beforeEach(() => {
 });
 
 describe("Pulse reading boundaries", () => {
+  it.each(["/Pulse", "/PulseHub"])("refreshes %s after midnight while retaining the selected metrics and week", async path => {
+    vi.setSystemTime(new Date(2026, 9, 25, 23, 59, 30));
+    const classic = path === "/PulseHub";
+    entities.DailyCheckins.filter.mockResolvedValue([item("older", { date: day(6), mood: 3 })]);
+    entities.WeeklyInsights.filter.mockResolvedValue([item("one", { week_start: day(0), insight_text: "Newest" }),
+      item("two", { week_start: day(7), insight_text: "Earlier" })].slice(0, classic ? 12 : 1));
+    render(<MemoryRouter initialEntries={[path]}>{classic ? <Pulse /> : <PulseEliteShell />}</MemoryRouter>);
+    await screen.findByRole("button", { name: "Generate smart insight" });
+    if (classic) fireEvent.click(screen.getByRole("button", { name: "Older summary" }));
+    else expect(screen.getByText("0 reflections · 1 check-ins this week")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "6 months" }));
+    fireEvent.click(screen.getByRole("button", { name: "Energy" }));
+    vi.setSystemTime(new Date(2026, 9, 26, 0, 1));
+    entities.WeeklyInsights.filter.mockResolvedValue([item("new", { week_start: day(0), insight_text: "A new week" }),
+      item("one", { week_start: day(1), insight_text: "Newest" }), item("two", { week_start: day(8), insight_text: "Earlier" })].slice(0, classic ? 12 : 1));
+    act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await waitFor(() => expect(entities.DailyCheckins.filter).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: "Generate smart insight" });
+    if (classic) expect(screen.getByText("Earlier")).toBeVisible();
+    else expect(screen.getByText("0 reflections · 0 check-ins this week")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Energy" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "6 months" })).toHaveAttribute("aria-pressed", "true");
+    expect(entities.DailyCheckins.filter.mock.calls.at(-1)[0].date.$lte).toBe("2026-10-26");
+  });
+
+  it("rechecks the same day on a restored page and ignores an earlier owner’s changes", async () => {
+    render(page());
+    await screen.findByText("0 reflections · 1 check-ins this week");
+    entities.DailyCheckins.filter.mockResolvedValue([]);
+    act(() => window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId: "different", entities: ["DailyCheckins"] },
+    })));
+    expect(entities.DailyCheckins.filter).toHaveBeenCalledOnce();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 260)); });
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(await screen.findByText("0 reflections · 0 check-ins this week")).toBeVisible();
+    expect(entities.DailyCheckins.filter).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["UserProfile", "failed", "profiles"], ["DailyCheckins", "partial", "checkins"],
     ["SymptomLogs", "truncated", "symptoms"], ["HabitLogs", "failed", "habits"],

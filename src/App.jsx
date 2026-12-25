@@ -12,7 +12,6 @@ import { withTimeout } from '@/utils/safeEntity';
 import { pageScrollY } from '@/utils/useScrollLock';
 import { needsStartupSchedule, scheduleNotifications } from '@/utils/notifications';
 // next-themes removed — caused duplicate React instance (invalid hook call)
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import AccountResume from './components/common/AccountResume';
@@ -37,6 +36,10 @@ const Terms = lazy(() => import('./pages/Terms'));
 const Privacy = lazy(() => import('./pages/Privacy'));
 const Search = lazy(() => import('./pages/Search'));
 const SealedLetters = lazy(() => import('./pages/SealedLetters'));
+// The persistent tabs never animate between routes. Load the transition only
+// when a page uses it, and keep navigation available if its chunk fails.
+const RouteTransition = lazy(() => import('./components/common/RouteTransition')
+  .catch(() => ({ default: ({ children }) => children })));
 
 const { Layout, mainPage } = pagesConfig;
 // The live route owns its data. Loading the clipboard preview wrapper here
@@ -354,9 +357,6 @@ const AuthenticatedApp = () => {
     {/* ONE persistent shell (nav/sidebar/footer) wraps the animated page swap.
         The page cross-fades; the nav stays put + its active pill migrates. */}
     <LayoutWrapper currentPageName={currentPageName}>
-      {/* reducedMotion="user" → under prefers-reduced-motion framer drops the
-          y-slide and the swap becomes a plain opacity cross-fade. */}
-      <MotionConfig reducedMotion="user">
       {/* KEEP-ALIVE nav tabs — mounted on first visit, visibility-toggled so
           switching between them is INSTANT (no remount/refetch) and scroll
           position is preserved. The non-keep-alive routes swap below. */}
@@ -381,13 +381,8 @@ const AuthenticatedApp = () => {
       {/* Everything else: animated mount/unmount swap. Not rendered while on a
           keep-alive tab, so the active tab never double-mounts. */}
       {!KEEP_ALIVE.includes(currentPageName) && (
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={location.pathname}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: [0.4, 0, 0.2, 1] } }}
-          exit={{ opacity: 0, y: -4, transition: { duration: 0.12, ease: "easeIn" } }}
-        >
+      <Suspense fallback={<PageLoader />}>
+        <RouteTransition pathname={location.pathname}>
           <Suspense fallback={<PageLoader />}>
           <Routes location={location}>
             {Object.entries(Pages).filter(([path]) => !KEEP_ALIVE.includes(path)).map(([path, Page]) => (
@@ -416,10 +411,9 @@ const AuthenticatedApp = () => {
             <Route path="*" element={<PageNotFound />} />
           </Routes>
           </Suspense>
-        </motion.div>
-      </AnimatePresence>
+        </RouteTransition>
+      </Suspense>
       )}
-      </MotionConfig>
     </LayoutWrapper>
     </>
   );

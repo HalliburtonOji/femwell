@@ -13,15 +13,13 @@
 // as fear. Curiosity for aliveness NOW. The science is real (curiosity lights up the reward
 // circuit — Gruber/Ranganath, Neuron 2014) but it's the WHY-it-feels-good, never a promise.
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { base44 } from "@/api/base44Client";
-import { goodLifePublishedCatalog } from "@/data/goodLifeCatalog";
+import { goodLifePublishedCatalog, readGoodLifePage } from "@/data/goodLifeCatalog";
 import { ArrowLeft, Telescope, Landmark, Brain, Palette, Shuffle, Sparkles, Headphones, MessageCircle, Feather, CalendarHeart, Users } from "lucide-react";
 import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard, ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink, GoodLifeTopicRoom } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
-import { storyScope } from "@/components/lifestyle/readStorySource";
 import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
@@ -84,8 +82,8 @@ function CuriousRoom({ initialTopic }) {
         if (alive) { setItems((Array.isArray(rows) ? rows : []).filter((r) => !isClickbait(r && r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
       } catch { if (alive) setItemsStatus("error"); }
       try {
-        const pods = await base44.entities.LifestyleItems.filter({ status: "PUBLISHED", media_type: "PODCAST" }, "-created_date", 60);
-        if (alive) { setPodcasts(Array.isArray(pods) ? pods.filter(row => storyScope(row) === "public") : []); setPodcastsStatus("ready"); }
+        const { rows } = await readGoodLifePage({ status: "PUBLISHED", media_type: "PODCAST" }, "-created_date", 60);
+        if (alive) { setPodcasts(rows); setPodcastsStatus("ready"); }
       } catch { if (alive) setPodcastsStatus("error"); }
     })();
     return () => { alive = false; };

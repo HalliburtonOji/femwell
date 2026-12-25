@@ -51,6 +51,7 @@ import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
+import { useLocalDay } from "@/hooks/useLocalDay";
 import { loggerReceipt, readWater, readManualDay, syncWater } from "@/components/manualLogger";
 import { WaterNotice } from "@/components/WaterNotice";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
@@ -244,7 +245,9 @@ function buildDayParagraph({ name, tod, phase, day, season, nut, journalCount, l
     food = nut.hydrationMl ? ` You've logged ${nut.hydrationMl} ml of fluids so far.` : ` Nothing logged yet — a warm breakfast would be a kind start.`;
   }
   let jrn;
-  if (lastJournalDays === 0) jrn = ` You left a line today — thank you for telling me.`;
+  if (journalCount == null) jrn = " Your journal is unavailable. Try again to refresh it.";
+  else if (lastJournalDays === 0) jrn = ` You left a line today — thank you for telling me.`;
+  else if (journalCount > 0 && lastJournalDays == null) jrn = " Your latest journal date is unavailable.";
   else if (journalCount > 0) jrn = ` It's been ${lastJournalDays === 1 ? "a day" : `${lastJournalDays} days`} since you wrote; a sentence is plenty if you fancy it.`;
   else jrn = ` Your journal's a fresh page whenever you want it.`;
   const NUDGES = {
@@ -359,14 +362,15 @@ function buildNutritionInsight(nut, phase) {
 }
 function buildJournalInsight(journal, phase) {
   const prompt = PHASE_PROMPT[phase] || "What would feel like enough today?";
-  if (!journal || journal.count === 0) return { hook: "A fresh page", line: `Your journal's quiet — a first line is plenty. Try: “${prompt}”`, inset: null };
+  if (!journal) return { hook: "Journal unavailable", line: "Try again to see your latest entry.", inset: null };
+  if (journal.count === 0) return { hook: "A fresh page", line: `Your journal's quiet — a first line is plenty. Try: “${prompt}”`, inset: null };
   const jd = journal.lastDays;
-  const recency = jd === 0 ? "You wrote today — thank you." : jd === 1 ? "Last line yesterday." : `It's been ${jd} days since you wrote.`;
+  const recency = jd === null ? "The date of your latest entry is unavailable." : jd === 0 ? "You wrote today — thank you." : jd === 1 ? "Last line yesterday." : `It's been ${jd} days since you wrote.`;
   return { hook: `${journal.count} ${journal.count === 1 ? "entry" : "entries"} so far`, line: `${recency} A prompt for today: “${prompt}”`, inset: journal.lastText ? { eyebrow: "Your last line", quote: clip(journal.lastText, 80) } : null };
 }
 function buildScheduleInsight(planItems, planFocus) {
   if (!planItems) return { hook: "Schedule unavailable", line: "Try again to check today’s blocks.", inset: null, next: null };
-  const next = planItems.find((it) => it.is_completed !== true);
+  const next = planItems.find(it => it.is_completed !== true && it.completed !== true);
   if (!next && planItems.length) return { hook: "Today’s plan is complete", line: "Your completed items are in Planner.", inset: null, next: null };
   if (!next && !planFocus) return { hook: "Your day, open and unplanned", line: "Nothing scheduled yet — add today's first thing, or let it stay soft.", inset: null, next: null };
   if (next) {
@@ -384,6 +388,14 @@ function buildProgramsInsight(prog) {
   if (!prog) return { hook: "A kind rhythm", line: "No programme yet — start a short, gentle one that fits your phase, or do tonight's 10-minute body-scan.", inset: null };
   const title = prog.prog?.title || "Your programme"; const day = prog.up?.current_day || 1; const len = prog.prog?.duration_days;
   return { hook: clip(title, 38), line: (len ? `Day ${day} of ${len} · ` : `Day ${day} · `) + clip(prog.prog?.daily_activities_summary || prog.prog?.summary || "Tonight: a 10-minute body-scan to settle.", 64), inset: null };
+}
+
+function journalSnapshot(entries, day) {
+  if (!entries) return null;
+  const last = entries[0];
+  const date = last?.session_date || String(last?.created_date || "").slice(0, 10);
+  const age = date ? Math.round((new Date(day) - new Date(date)) / 86400000) : null;
+  return { count: entries.length, lastDays: Number.isFinite(age) && age >= 0 ? age : null, lastText: last?.text || "" };
 }
 
 async function readTodayNutrition(ownerId, day, read, owned) {
@@ -479,7 +491,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   const [sheet, setSheet] = useState(null);
   const sheetOpener = useRef(null);
   const pending = useRef(new Map());
-  const [expired, setExpired] = useState(false);
+  const expired = useLocalDay() !== day;
   const [calOpen, setCalOpen] = useState(false);
   const [loggedCount, setLoggedCount] = useState(0);
   const [paraSeed, setParaSeed] = useState(0);        // (2) refresh the day-paragraph
@@ -515,6 +527,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   const [attempt, setAttempt] = useState(0);
   const [needsVerification, setNeedsVerification] = useState(false);
   const refreshProfile = useRef(false);
+  const wasAway = useRef(false);
   const verifiedActive = routeActive && !needsVerification;
   const sessionActive = useRef(false);
   useLayoutEffect(() => {
@@ -527,31 +540,15 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     setSheet(name);
   };
   useEffect(() => {
-    if (!routeActive) return;
-    const check = () => setExpired(todayKey() !== day);
-    const midnight = new Date();
-    midnight.setHours(24, 0, 0, 0);
-    const timer = setTimeout(check, midnight.getTime() - Date.now() + 50);
-    check();
-    window.addEventListener("focus", check);
-    window.addEventListener("pageshow", check);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("focus", check);
-      window.removeEventListener("pageshow", check);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, [day, routeActive]);
-  useEffect(() => {
-    if (expired && !sheet && !draft && !pending.current.size) openToday();
-  }, [expired, draft, sheet, openToday]);
+    if (routeActive && expired && !sheet && !draft && !pending.current.size) openToday();
+  }, [expired, draft, sheet, openToday, routeActive]);
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
   const [growStage, setGrowStage] = useState(0);
 
   useLayoutEffect(() => {
     if (!routeActive) {
+      wasAway.current = true;
       setNeedsVerification(true);
       setJumpOpen(false);
       setCalOpen(false);
@@ -560,13 +557,14 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   }, [routeActive]);
 
   useEffect(() => {
-    const invalidate = () => {
+    const invalidate = event => {
+      if (event.detail?.ownerId && event.detail.ownerId !== ownerId) return;
       refreshProfile.current = true;
       setNeedsVerification(true);
     };
     window.addEventListener("femwell:profile-updated", invalidate);
     return () => window.removeEventListener("femwell:profile-updated", invalidate);
-  }, []);
+  }, [ownerId]);
 
   // Keep every card and its controls mounted. Only draw the decorative SVGs
   // when the slider is nearby, and just for the active card and its neighbours.
@@ -597,6 +595,22 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
     let alive = true;
     settingsAccount(ownerId).then(async () => {
       if (!alive) return;
+      if (wasAway.current && todayKey() === day) {
+        const { read, owned, failures } = todayReader(ownerId);
+        const [items, entries, plans, checklist] = await Promise.all([
+          read("schedule", () => readDaySchedule(ownerId, day, () => alive)),
+          read("journal", () => owned("JournalEntries", {}, "-created_date", 80)),
+          read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
+          read("checklist", () => readTodayHabits(ownerId, day)),
+        ]);
+        await settingsAccount(ownerId);
+        if (!alive) return;
+        setContent(previous => ({ ...previous, plan: plans?.[0], planItems: items }));
+        setJournal(journalSnapshot(entries, day));
+        setHabits(checklist);
+        if (failures.length) setLoadError("Some details couldn’t load.");
+        wasAway.current = false;
+      }
       if (refreshProfile.current) {
         const current = await readSettingsProfile(ownerId);
         if (!alive) return;
@@ -611,7 +625,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
       setUid(null);
     });
     return () => { alive = false; };
-  }, [ownerId, routeActive, uid, needsVerification]);
+  }, [ownerId, routeActive, uid, needsVerification, day]);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -687,10 +701,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
         mealRows.current = nutrition.meals || [];
         hydrationIds.current = new Set(nutrition.hydration?.water.map(row => row.id));
         setHabits(checklist);
-        const last = entries?.[0];
-        const lastDate = last?.session_date || String(last?.created_date || "").slice(0, 10);
-        const lastDays = lastDate ? Math.max(0, Math.round((new Date(day) - new Date(lastDate)) / 86400000)) : null;
-        setJournal(entries ? { count: entries.length, lastDays, lastText: last?.text || "" } : null);
+        setJournal(journalSnapshot(entries, day));
         setSymptoms(recent || []);
         setContent({
           plan: plans?.[0],
@@ -987,7 +998,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
       if (!active()) setTickStatus("");
     }
   };
-  const addCustom = () => { const v = draft.trim(); if (!v) return; setCustom((prev) => [...prev, { id: "c" + Date.now(), label: v, kind: "outapp" }]); setDraft(""); };
+  const addCustom = () => { const v = draft.trim(); if (!v || !active()) return; setCustom((prev) => [...prev, { id: "c" + Date.now(), label: v, kind: "outapp" }]); setDraft(""); };
 
   const ITEMS = [
     // the LIVE club pick — this file already fetches BookClubPick; it used to ignore it and ship a
@@ -1010,7 +1021,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
   const greeting = tod === "morning" ? "Good morning" : tod === "afternoon" ? "Good afternoon" : "Good evening";
   const paragraph = buildDayParagraph({
     name, tod, phase, day: hasCycle ? cycle.cycleDay : null, season, nut,
-    journalCount: journal?.count || 0, lastJournalDays: journal?.lastDays ?? null, first,
+    journalCount: journal?.count, lastJournalDays: journal?.lastDays ?? null, first,
   }, paraSeed);
 
   // ── real content derivations the per-section cards + the smart-suggestions rail read ──────────────
@@ -1221,7 +1232,7 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
 
   // Keep the board in layout for scroll restoration while a warm return checks the owner.
   return (
-    <TodaySession.Provider value={{ active, expired, openToday, pending: pending.current, record, hasMeals: !!nut?.hasData }}>
+    <TodaySession.Provider value={{ active, expired, day, openToday, pending: pending.current, record, hasMeals: !!nut?.hasData }}>
     {routeActive && needsVerification && <p role="status" style={{ position: "fixed", inset: "40% 0 auto", textAlign: "center", color: C.ink }}>Opening your day…</p>}
     <div className="fwc-anim" inert={verifiedActive ? undefined : ""} aria-hidden={!verifiedActive || undefined}
       style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden",
@@ -1369,8 +1380,8 @@ function TodayBoard({ ownerId, routeActive, day, openToday, firstProfileRequest 
             );
           })}
           <div style={{ display: "flex", gap: 9, marginTop: 13 }}>
-            <input value={verifiedActive ? draft : ""} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addCustom(); }} placeholder="Add your own…" style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
-            <button onClick={addCustom} style={{ flexShrink: 0, background: T.ink, color: T.paper, border: "none", borderRadius: 10, padding: "0 15px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 14, fontWeight: 700 }}><Plus size={15} /> Add</button>
+            <input readOnly={expired} value={verifiedActive ? draft : ""} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addCustom(); }} placeholder="Add your own…" style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
+            <button disabled={expired} onClick={addCustom} style={{ flexShrink: 0, background: T.ink, color: T.paper, border: "none", borderRadius: 10, padding: "0 15px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 14, fontWeight: 700 }}><Plus size={15} /> Add</button>
           </div>
           </div>
           </Clipboard>
@@ -1678,13 +1689,13 @@ function useTodayWrite(uid, onSaved, scope) {
     if (values) session.pending.set(scope, operation);
     else session.pending.delete(scope);
   };
-  return { save, status, draft: operation.draft, remember, busy: status === "saving",
+  return { save, status, draft: operation.draft, remember, busy: status === "saving", expired: session.expired,
     locked: session.expired || status === "saving" || operation.attempts.size > 0 };
 }
 
 function DayChanged() {
-  const { openToday } = useContext(TodaySession);
-  return <p role="alert">A new day has started. This draft belongs to the previous day.{" "}
+  const { openToday, day } = useContext(TodaySession);
+  return <p role="alert">A new day has started. Your draft belongs to {format(new Date(day + "T12:00:00"), "d MMMM yyyy")}.{" "}
     <button type="button" style={{ minHeight: 44 }} onClick={openToday}>Open today and discard this draft</button>
   </p>;
 }
@@ -2038,7 +2049,8 @@ function AudioAction({ action, accent }) {
 function WaterAction({ action, accent, uid }) {
   const [adjustment, setAdjustment] = useState(0);
   const glasses = Math.max(0, action.startGlasses + adjustment);
-  const { save, status, busy } = useTodayWrite(uid, null, "water");
+  const { save, status, busy: saving, expired } = useTodayWrite(uid, null, "water");
+  const busy = saving || expired;
   const add = async () => {
     if (glasses < action.targetGlasses) await save("water", {});
   };
@@ -2056,7 +2068,8 @@ function WaterAction({ action, accent, uid }) {
 }
 function CheckAction({ action, accent, uid, onTend }) {
   const A = action.Icon || Check;
-  const { save, status, busy } = useTodayWrite(uid, onTend, action.plannerItem?.id || action.note);
+  const { save, status, busy: saving, expired } = useTodayWrite(uid, onTend, action.plannerItem?.id || action.note);
+  const busy = saving || expired;
   if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Done."} />;
   return <>
     <button onClick={() => save("check", action)} disabled={busy} style={inlineBtn(accent, busy)}><A size={15} /> {action.label}</button>
@@ -2064,16 +2077,16 @@ function CheckAction({ action, accent, uid, onTend }) {
   </>;
 }
 function ComposeAction({ action, accent, uid, cycle, onTend }) {
-  const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onTend, "inline-line");
+  const { save, status, busy, locked, draft, remember, expired } = useTodayWrite(uid, onTend, "inline-line");
   const [text, setText] = useState(draft?.text || "");
   useLayoutEffect(() => { remember(text ? { text } : null); }, [text]);
   const A = action.Icon || Send;
-  const can = text.trim().length > 0 && !busy;
+  const can = text.trim().length > 0 && !busy && !expired;
   const post = () => { if (can) save(action.kind, { cycle, text, note: "Left a line from Today" }); };
   if (status === "saved") return <DoneRow accent={accent} label={action.doneLabel || "Kept."} />;
   return (
     <div>
-      <textarea disabled={locked} value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} placeholder={action.placeholder}
+      <textarea disabled={locked && !expired} readOnly={expired} value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={600} placeholder={action.placeholder}
         style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", resize: "none", fontFamily: SERIF, fontSize: 16, lineHeight: 1.5, color: T.ink, outline: "none", marginBottom: 10 }} />
       <SaveFeedback status={status} />
       <button onClick={post} disabled={!can} style={inlineBtn(accent, !can)}><A size={15} /> {action.label}</button>
@@ -2081,7 +2094,8 @@ function ComposeAction({ action, accent, uid, cycle, onTend }) {
   );
 }
 function ChipsAction({ action, accent, uid, onTend }) {
-  const { save, status, busy, locked, draft, remember } = useTodayWrite(uid, onTend, "inline-symptom");
+  const { save, status, busy: saving, expired, locked, draft, remember } = useTodayWrite(uid, onTend, "inline-symptom");
+  const busy = saving || expired;
   const [picked, setPicked] = useState(draft?.picked || []);
   useLayoutEffect(() => { remember(picked.length ? { picked } : null); }, [picked]);
   const toggle = (c) => setPicked((p) => p.includes(c) ? p.filter((x) => x !== c) : [...p, c]);
