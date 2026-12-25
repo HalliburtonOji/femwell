@@ -1,22 +1,22 @@
 // UnpackWithJess — Q1 "talk it out, still locked" surface (JOURNAL_BUILD_SPEC §1.8).
 //
-// Opens from any entry in the EntryReader. A quiet, reflective space where Jess
-// helps the writer unpack what she already wrote — OBSERVER, not companion. It
-// reuses the existing callJessAgent / InvokeLLM path (which already prepends the
-// locked Jess persona + crisis escalation). NOTHING here is saved: no entity
-// write, no journal mutation; the agent conversation is ephemeral and the thread
-// lives only in component state for this session. The entry stays locked to her.
-//
+// Opening the panel stays local. Only an explicit send shares entry text
+// with Jess, whose conversation history can retain the request and response.
 // Editorial styling, observer tone, UK voice, Lucide + no emoji.
 import { useEffect, useRef, useState } from "react";
 import { Sparkles, Lock, ArrowUp } from "lucide-react";
 import { T, UI, SERIF, HAND, Eyebrow, Rule } from "./Editorial";
 import { callJessAgent } from "@/services/jessAgentService";
+import { readJessPrivacy } from "@/services/jessMemoryService";
+import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import useSecondaryJess from "@/components/jess/useSecondaryJess";
 
 const SYSTEM =
   "You are Jess, a UK-based women's wellness companion, inside the user's PRIVATE journal. " +
   "She has chosen to UNPACK one of her own entries with you. This is a quiet reflective " +
-  "space — the entry stays locked to her and nothing said here is saved anywhere. " +
+  "space. " +
   "Your stance is to OBSERVE, never to companion, fix, reassure on a loop, or cheerlead: " +
   "(1) reflect back, gently and specifically, what you notice in her own words; " +
   "(2) offer at most ONE soft, open question that helps her go a layer deeper; " +
@@ -41,45 +41,58 @@ function buildUser({ entry, profile, phase, history }) {
   );
 }
 
-export default function UnpackWithJess({ entry, profile, phase }) {
-  const [history, setHistory] = useState([]);   // { role: "jess" | "you", text }
+export default function UnpackWithJess({ entry, phase }) {
+  const { user } = useAuth();
+  if (!user?.id || !entry?.id || user.id !== entry.user_id) return null;
+  return <Reflection key={JSON.stringify([user.id, entry.id, entry.updated_date])} entry={entry} phase={phase} />;
+}
+
+function Reflection({ entry, phase }) {
+  const { active, guard, permission } = useSecondaryJess(entry.user_id);
+  const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [input, setInput] = useState("");
-  const startedRef = useRef(false);
+  const [error, setError] = useState("");
+  const busy = useRef(false);
   const scrollRef = useRef(null);
-
-  // opening reflection — fires once
-  useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
-    void turn([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [history, loading]);
 
-  async function turn(priorHistory) {
+  async function send() {
+    if (busy.current || (history.length && !input.trim())) return;
+    busy.current = true;
     setLoading(true);
+    setError("");
+    const next = input.trim() ? [...history, { role: "you", text: input.trim() }] : history;
     try {
-      const { text } = await callJessAgent({ system: SYSTEM, user: buildUser({ entry, profile, phase, history: priorHistory }) });
-      const cleaned = String(text || "").trim().replace(/^["']|["']$/g, "").trim();
-      setHistory((h) => [...h, { role: "jess", text: cleaned || "I'm here, sitting with what you wrote. What feels most alive in it for you right now?" }]);
-    } catch {
-      setHistory((h) => [...h, { role: "jess", text: "I can't reach my words just now — but what you wrote is still here, still yours. Try again in a moment." }]);
+      const profile = await permission();
+      if (!readJessPrivacy(profile).read_journal) throw new Error("Journal permission unavailable");
+      const rows = await withTimeout(base44.entities.JournalEntries.filter({
+        id: entry.id, user_id: entry.user_id,
+      }, "-created_date", 2), 5000, "Journal");
+      const row = rows?.[0];
+      if (!Array.isArray(rows) || rows.length !== 1 || row?.id !== entry.id || row.user_id !== entry.user_id ||
+          row.text !== entry.text || row.content !== entry.content) throw new Error("Entry changed");
+      await guard();
+      const result = await callJessAgent({ system: SYSTEM, user: buildUser({ entry: row, profile, phase, history: next }), guard });
+      const text = result?.text?.trim().replace(/^["']|["']$/g, "").trim();
+      if (result?.error || !text) throw new Error("Reply unavailable");
+      const updated = await permission();
+      if (!readJessPrivacy(updated).read_journal) throw new Error("Journal permission unavailable");
+      setHistory([...next, { role: "jess", text }]);
+      setInput("");
+    } catch (failure) {
+      if (active()) {
+        if (failure?.message === "AI insights unavailable") setError("Enable AI insights in Settings to use Jess.");
+        else if (failure?.message === "Journal permission unavailable") setError("Allow Jess to read journal entries in Jess settings.");
+        else setError("We couldn’t confirm this reflection. Your words are still here. Please try again.");
+      }
     } finally {
-      setLoading(false);
+      busy.current = false;
+      if (active()) setLoading(false);
     }
-  }
-
-  function send() {
-    const t = input.trim();
-    if (!t || loading) return;
-    const next = [...history, { role: "you", text: t }];
-    setHistory(next);
-    setInput("");
-    void turn(next);
   }
 
   return (
@@ -89,7 +102,7 @@ export default function UnpackWithJess({ entry, profile, phase }) {
         <Eyebrow color={T.gold}>Unpack with Jess</Eyebrow>
       </div>
       <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 12, color: T.muted, fontStyle: "italic", marginBottom: 12 }}>
-        <Lock size={11} /> Talk it through — still locked to you, nothing here is saved.
+        <Lock size={11} /> Sending shares this entry with Jess. Your conversation may be saved.
       </div>
 
       <div ref={scrollRef} style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12, paddingRight: 2 }}>
@@ -107,8 +120,14 @@ export default function UnpackWithJess({ entry, profile, phase }) {
         )}
       </div>
 
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 8, marginTop: 14 }}>
+      {error && <p role="alert">{error}</p>}
+      {!history.length && <button type="button" onClick={send} disabled={loading}
+        style={{ padding: 12, borderRadius: 12, background: T.ink, color: T.paper, minHeight: 44 }}>
+        {loading ? "Waiting for Jess…" : "Send this entry to Jess"}
+      </button>}
+      {history.length > 0 && <div style={{ display: "flex", alignItems: "flex-end", gap: 8, marginTop: 14 }}>
         <textarea
+          disabled={loading}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
@@ -120,11 +139,11 @@ export default function UnpackWithJess({ entry, profile, phase }) {
           onClick={send}
           disabled={!input.trim() || loading}
           aria-label="Send to Jess"
-          style={{ width: 38, height: 38, flexShrink: 0, borderRadius: 999, border: "none", cursor: input.trim() && !loading ? "pointer" : "default", background: T.ink, color: T.paper, opacity: input.trim() && !loading ? 1 : 0.4, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+          style={{ width: 44, height: 44, flexShrink: 0, borderRadius: 999, border: "none", cursor: input.trim() && !loading ? "pointer" : "default", background: T.ink, color: T.paper, opacity: input.trim() && !loading ? 1 : 0.4, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
         >
           <ArrowUp size={16} />
         </button>
-      </div>
+      </div>}
       <Rule w={36} c={T.paperDeep} mt={16} />
       <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, fontStyle: "italic", textAlign: "center", marginTop: 8 }}>
         Jess observes — she is not a clinician. Not medical advice.

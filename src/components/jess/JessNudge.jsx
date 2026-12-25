@@ -8,24 +8,32 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { X } from "lucide-react";
 import { createPageUrl } from "@/utils";
+import { useAuth } from "@/lib/AuthContext";
 
 const GOLD = "#A6862B", INK = "#2E261B", MUTED = "#7B5E6B", CREAM = "#FBF6E6", RULE = "rgba(58,44,26,0.14)";
 const SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 const SERIF = '"Cormorant Garamond", Georgia, serif';
 
-const seen = (id) => { try { return localStorage.getItem("fw_jessnudge_" + id) === "1"; } catch { return false; } };
-const mark = (id) => { try { localStorage.setItem("fw_jessnudge_" + id, "1"); } catch { /* ignore */ } };
+const seen = key => { try { return localStorage.getItem(key) === "1"; } catch { return false; } };
+const mark = key => { try { localStorage.setItem(key, "1"); } catch { /* Keep the dismissal in this view. */ } };
 
 // props: id (dedup key), line (Jess's words), to (createPageUrl target) OR onAction, actionLabel
-export default function JessNudge({ id, line, to, onAction, actionLabel = "Yes" }) {
-  const [gone, setGone] = useState(() => seen(id));
+export default function JessNudge(props) {
+  const { user } = useAuth();
+  if (!user?.id || !props.id) return null;
+  const storageKey = `fw_jessnudge_v2:${user.id}:${props.id}`;
+  return <Nudge key={storageKey} storageKey={storageKey} {...props} />;
+}
+
+function Nudge({ storageKey, line, to, onAction, actionLabel = "Yes" }) {
+  const [gone, setGone] = useState(() => seen(storageKey));
   if (gone) return null;
 
-  const dismiss = () => { mark(id); setGone(true); };
-  const act = () => { mark(id); setGone(true); onAction && onAction(); };
+  const dismiss = () => { mark(storageKey); setGone(true); };
+  const act = () => { dismiss(); onAction?.(); };
 
   const ActionEl = to
-    ? <Link to={createPageUrl(to)} onClick={() => { mark(id); setGone(true); }} style={btn}>{actionLabel}</Link>
+    ? <Link to={createPageUrl(to)} onClick={dismiss} style={btn}>{actionLabel}</Link>
     : <button onClick={act} style={btn}>{actionLabel}</button>;
 
   return (

@@ -1,523 +1,177 @@
-// JessVoiceMode — Jess Sprint 5 (Voice Companion)
-//
-// Full-screen voice conversation with Jess. Replaces the previous
-// "Voice Logger" sheet for the mic button in JessDemoPanel.
-//
-// Flow:
-//   1. User taps mic on JessDemoPanel → this overlay opens.
-//   2. Web Speech API (`SpeechRecognition`) starts listening.
-//   3. On end-of-utterance the transcript is sent to the same
-//      base44 personal_assistant agent (with a [VOICE MODE] system
-//      prefix) wrapped in the Sprint 5 JSON action envelope.
-//   4. The agent reply is parsed (parseJessResponse) — actions
-//      execute, message renders, and on supported browsers the
-//      reply is spoken via window.speechSynthesis.
-//   5. Mic auto-resumes after each reply for a continuous
-//      conversation. "Done" closes the overlay and saves a
-//      JessConversation row tagged as a voice session.
-//
-// Browser support:
-//   • Web Speech (recognition) — Chrome / Edge / Safari 14+
-//   • Speech synthesis — basically everywhere
-//   If recognition isn't available we render a friendly fallback.
-//
-// Spec includes: dark espresso bg, central pulse circle, phase
-// header, mic + Done buttons, transcript bubbles.
-
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Mic, MicOff, X } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import {
-  callJessAgent,
-} from "@/services/jessAgentService";
-import {
-  parseJessResponse,
-  executeJessActions,
-  updateJessMemory,
-  loadJessMemory,
-  saveJessMemory,
-  buildMemoryContextLine,
-  chipLabelForAction,
-} from "@/services/jessActions";
+import { useEffect, useRef, useState } from "react";
+import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { callJessAgent } from "@/services/jessAgentService";
+import { parseJessResponse } from "@/services/jessActions";
+import { classifySensitiveTopic, getCrisisConfig, GROUNDING_5_4_3_2_1 } from "@/services/jessSensitiveTopics";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { useScrollLock } from "@/utils/useScrollLock";
+import { useJessVoice, useVoiceDialog } from "./useJessVoice";
+import { createJessHistory } from "./jessHistory";
 
-const C = {
-  espresso:    "#3A2C1A",
-  espressoDeep:"#2A1E0E",
-  cream:       "#F4EDDB",
-  paperHi:     "#EDE6D5",
-  muted:       "#9B8B7A",
-  gold:        "#D4AF37",
-  sage:        "#8FAF8F",
-  blush:       "#E8B4B8",
-  redDim:      "#7A2935",
-};
-
-const PHASE_LABEL = {
-  menstrual: "Menstrual",
-  follicular: "Follicular",
-  ovulatory: "Ovulatory",
-  luteal: "Luteal",
-};
-
-function getSpeechRecognition() {
-  if (typeof window === "undefined") return null;
-  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
-}
-
-// Pick the most natural-sounding female voice available. iOS Safari
-// returns voices async (the `voiceschanged` event fires later), so we
-// retry once on demand.
-function pickPreferredVoice() {
-  if (typeof window === "undefined" || !window.speechSynthesis) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
-  // Preferences (in order): UK English female, then any English female,
-  // then default.
-  const ukFemale = voices.find((v) =>
-    /en[-_]GB/i.test(v.lang) && /female|samantha|martha|kate/i.test(v.name)
-  );
-  if (ukFemale) return ukFemale;
-  const enFemale = voices.find((v) =>
-    /^en/i.test(v.lang) && /female|samantha|martha|kate|allison/i.test(v.name)
-  );
-  if (enFemale) return enFemale;
-  const ukAny = voices.find((v) => /en[-_]GB/i.test(v.lang));
-  if (ukAny) return ukAny;
-  return voices.find((v) => /^en/i.test(v.lang)) || null;
-}
-
-export default function JessVoiceMode({ open, onClose, user, profile, phase, cycleDay }) {
-  const [supported, setSupported] = useState(true);
-  const [status, setStatus]   = useState("idle"); // idle | listening | thinking | speaking | error
-  const [partial, setPartial] = useState("");     // live partial transcript
-  const [turns, setTurns]     = useState([]);     // { role, text }
-  const [jessMemory, setJessMemory] = useState([]);
-  const recognitionRef = useRef(null);
-  const stopRequestedRef = useRef(false);
-  const turnsRef = useRef([]);
-  const SpeechRecognition = useMemo(() => getSpeechRecognition(), []);
-
-  // Sync the ref so async callbacks always read the latest list.
-  useEffect(() => { turnsRef.current = turns; }, [turns]);
-
-  // Hydrate memory ring on open.
-  useEffect(() => {
-    if (!open) return;
-    try { setJessMemory(loadJessMemory(user?.id)); } catch {}
-  }, [open, user?.id]);
-
-  // Lock body scroll while overlay is open (shared, ref-counted hook —
-  // replaces the old ad-hoc document.body.style.overflow lock).
+export default function JessVoiceMode({ open, ...props }) {
   useScrollLock(open);
-
-  // ── Speak a string using window.speechSynthesis ──
-  // Returns a Promise that resolves when speech ends.
-  const speak = useCallback((text) => {
-    return new Promise((resolve) => {
-      if (typeof window === "undefined" || !window.speechSynthesis || !text) {
-        return resolve();
-      }
-      try {
-        const utter = new SpeechSynthesisUtterance(String(text));
-        utter.pitch = 1.1;
-        utter.rate  = 0.95;
-        utter.volume = 1.0;
-        const v = pickPreferredVoice();
-        if (v) utter.voice = v;
-        utter.onend = () => resolve();
-        utter.onerror = () => resolve();
-        // Cancel any in-flight speech first so we never overlap.
-        try { window.speechSynthesis.cancel(); } catch {}
-        window.speechSynthesis.speak(utter);
-      } catch { resolve(); }
-    });
-  }, []);
-
-  // ── Stop / cancel speech and recognition ──
-  const stopListening = useCallback(() => {
-    stopRequestedRef.current = true;
-    try { recognitionRef.current?.stop(); } catch {}
-  }, []);
-  const startListening = useCallback(() => {
-    if (!SpeechRecognition) { setSupported(false); return; }
-    stopRequestedRef.current = false;
-    try {
-      const rec = new SpeechRecognition();
-      rec.lang = "en-GB";
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.continuous = false;
-      recognitionRef.current = rec;
-
-      let acc = "";
-      rec.onresult = (e) => {
-        let finalChunk = "";
-        let interim = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const r = e.results[i];
-          if (r.isFinal) finalChunk += r[0].transcript;
-          else interim += r[0].transcript;
-        }
-        if (finalChunk) acc += finalChunk;
-        setPartial((acc + " " + interim).trim());
-      };
-      rec.onerror = () => {
-        // Common transient errors: 'no-speech', 'aborted'. Just stop.
-        setStatus("idle");
-      };
-      rec.onend = async () => {
-        const utterance = acc.trim();
-        recognitionRef.current = null;
-        if (!utterance) {
-          if (!stopRequestedRef.current) {
-            // Brief idle, then auto-resume if user didn't close.
-            setStatus("idle");
-            setTimeout(() => { if (!stopRequestedRef.current) startListening(); }, 250);
-          }
-          return;
-        }
-        // Push the user's bubble + clear partial.
-        setPartial("");
-        setTurns((prev) => [...prev, { role: "user", text: utterance }]);
-        // Hand off to the agent.
-        await respondTo(utterance);
-        if (!stopRequestedRef.current) {
-          setStatus("idle");
-          setTimeout(() => { if (!stopRequestedRef.current) startListening(); }, 200);
-        }
-      };
-      rec.onstart = () => setStatus("listening");
-      rec.start();
-    } catch {
-      setStatus("idle");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [SpeechRecognition]);
-
-  // ── Ask Jess; parse envelope; execute actions; speak the reply. ──
-  const respondTo = useCallback(async (userText) => {
-    if (!user?.id) return;
-    setStatus("thinking");
-    const memoryLine = (() => {
-      try { return buildMemoryContextLine(jessMemory) || ""; }
-      catch { return ""; }
-    })();
-    const system =
-      "[VOICE MODE] " +
-      "You are Jess, the FemWell women's health companion. The user is speaking out loud — keep replies " +
-      "warm, concise (1-2 sentences), conversational. Avoid lists, headings, or markdown — your reply " +
-      "will be spoken aloud. You MUST respond as the action JSON envelope: " +
-      "{ \"message\": \"…\", \"actions\": [{ type, confidence, data }] }. " +
-      "When the user mentions logging mood, energy, sleep, symptoms, meals, hydration, medication, " +
-      "supplements, habits, tasks, or journal entries, include the matching action. Confidence ≥ 0.75 " +
-      "for actions you're sure of; CLARIFICATION_NEEDED otherwise. " +
-      "After successfully logging, say something brief and natural like 'Got it.' or 'Done, I've " +
-      "noted that.' Don't read out every field.\n\n" +
-      `Cycle phase: ${phase || "follicular"}. Day ${cycleDay || 1}. ` +
-      `Life stage: ${profile?.life_stage || "reproductive"}.\n\n` +
-      `[MEMORY CONTEXT]\n${memoryLine || "(no prior turns)"}`;
-
-    let raw = "";
-    try {
-      const r = await callJessAgent({ system, user: userText });
-      raw = r?.text || "";
-    } catch (e) {
-      raw = "";
-    }
-
-    const parsed = parseJessResponse(raw);
-    const replyText = parsed.message || "Sorry, I didn't catch that. Could you say it again?";
-    // Push Jess's bubble.
-    setTurns((prev) => [...prev, { role: "jess", text: replyText }]);
-    // Execute actions.
-    let results = [];
-    try {
-      results = await executeJessActions(parsed.actions, user.id);
-    } catch (e) {
-      try { console.warn("[jess-voice] action execute threw:", String(e?.message || e)); } catch {}
-    }
-    // Update memory + persist.
-    setJessMemory((prev) => {
-      const next = updateJessMemory(prev, results, userText, replyText);
-      try { saveJessMemory(user.id, next); } catch {}
-      return next;
-    });
-    // Confirmation chips inline.
-    const successful = (results || []).filter((r) => r && r.success);
-    if (successful.length > 0) {
-      setTurns((prev) => [
-        ...prev,
-        ...successful.map((r) => ({
-          role: "chip",
-          text: chipLabelForAction(r.action?.type, r.action?.data) || "✓ Done",
-        })),
-      ]);
-    }
-    // Speak the reply.
-    setStatus("speaking");
-    await speak(replyText);
-  }, [user?.id, jessMemory, phase, cycleDay, profile?.life_stage, speak]);
-
-  // ── On open: kick off recognition + load voices ──
-  useEffect(() => {
-    if (!open) return;
-    if (!SpeechRecognition) { setSupported(false); return; }
-    // Warm up the voice list on browsers that need an event.
-    try { window.speechSynthesis?.getVoices?.(); } catch {}
-    if (window.speechSynthesis && "onvoiceschanged" in window.speechSynthesis) {
-      window.speechSynthesis.onvoiceschanged = () => { /* lazily refreshes pickPreferredVoice */ };
-    }
-    startListening();
-    return () => {
-      stopRequestedRef.current = true;
-      try { recognitionRef.current?.stop(); } catch {}
-      try { window.speechSynthesis?.cancel(); } catch {}
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, SpeechRecognition]);
-
-  // ── Done — save a voice session JessConversation row, close. ──
-  const handleDone = useCallback(async () => {
-    stopListening();
-    try { window.speechSynthesis?.cancel(); } catch {}
-    // Save the voice conversation if there's anything to remember.
-    if (user?.id && turnsRef.current.length > 0) {
-      try {
-        const transcript = turnsRef.current
-          .filter((t) => t.role === "user" || t.role === "jess")
-          .map((t) => `${t.role === "user" ? "User" : "Jess"}: ${t.text}`)
-          .join("\n\n");
-        await base44.entities.JessConversation.create({
-          user_id: user.id,
-          conversation_type: "voice_session",
-          name: `Voice session · ${new Date().toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit" })}`,
-          message_count: turnsRef.current.filter((t) => t.role === "user" || t.role === "jess").length,
-          preview_text: transcript.slice(0, 200),
-          // Some schemas use `transcript` / `last_message` — be tolerant.
-          transcript: transcript.slice(0, 4000),
-        });
-      } catch { /* swallow */ }
-    }
-    onClose?.();
-  }, [onClose, stopListening, user?.id]);
-
-  if (!open) return null;
-
-  // ── Unsupported-browser fallback ──
-  if (!supported) {
-    return (
-      <div role="dialog" aria-modal="true" aria-label="Jess voice mode"
-        style={shellStyle}>
-        <button type="button" onClick={onClose} aria-label="Close voice mode"
-          style={closeBtn}><X size={18} /></button>
-        <div style={{
-          maxWidth: 360, padding: 24, textAlign: "center",
-          color: C.cream, }}>
-          <p style={{
-            fontSize: 22, fontWeight: 500, margin: 0, lineHeight: 1.3,
-          }}>Voice isn't available on this browser.</p>
-          <p style={{ marginTop: 12, fontSize: 14, color: "rgba(244,237,219,0.7)", lineHeight: 1.55 }}>
-            Try updating Safari or use text chat — Jess works either way.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  const phaseLabel = PHASE_LABEL[phase] || PHASE_LABEL.follicular;
-  const statusCopy =
-    status === "listening" ? "Listening…" :
-    status === "thinking"  ? "Jess is thinking…" :
-    status === "speaking"  ? "Speaking…" :
-                             "Tap mic to speak";
-
-  return (
-    <div role="dialog" aria-modal="true" aria-label="Jess voice mode" style={shellStyle}>
-      {/* Header: phase line + Done */}
-      <div style={{
-        position: "absolute", top: "max(env(safe-area-inset-top), 14px)",
-        left: 0, right: 0, padding: "0 16px",
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        color: C.cream, }}>
-        <span style={{
-          fontSize: 11, fontWeight: 700, letterSpacing: "0.18em",
-          textTransform: "uppercase", color: "rgba(244,237,219,0.75)",
-        }}>
-          Jess · Day {cycleDay || 1} · {phaseLabel}
-        </span>
-        <button
-          type="button"
-          onClick={handleDone}
-          style={{
-            background: "rgba(244,237,219,0.10)", color: C.cream,
-            border: "1px solid rgba(244,237,219,0.25)",
-            borderRadius: 9999, padding: "6px 14px",
-            fontSize: 12.5, fontWeight: 700,
-            letterSpacing: "0.04em", cursor: "pointer",
-          }}
-        >Done</button>
-      </div>
-
-      {/* Transcript area (scrollable) */}
-      <div style={{
-        position: "absolute", left: 0, right: 0, bottom: 230, top: 60,
-        overflowY: "auto", padding: "12px 18px 20px",
-        overscrollBehavior: "contain",
-        WebkitOverflowScrolling: "touch",
-        display: "flex", flexDirection: "column", gap: 8,
-      }}>
-        {turns.map((t, i) => (
-          <VoiceBubble key={i} role={t.role} text={t.text} />
-        ))}
-        {partial && status === "listening" && (
-          <VoiceBubble role="user-partial" text={partial} />
-        )}
-      </div>
-
-      {/* Pulse circle centred above mic button */}
-      <PulseCircle status={status} />
-
-      {/* Status copy under pulse */}
-      <p style={{
-        position: "absolute", left: 0, right: 0, bottom: 150,
-        textAlign: "center", color: C.cream,
-        fontSize: 13, fontWeight: 600,
-        letterSpacing: "0.04em",
-      }}>{statusCopy}</p>
-
-      {/* Mic toggle button */}
-      <div style={{
-        position: "absolute", left: 0, right: 0,
-        bottom: "max(env(safe-area-inset-bottom), 30px)",
-        display: "flex", justifyContent: "center", alignItems: "center",
-        gap: 16,
-      }}>
-        <button
-          type="button"
-          aria-label={status === "listening" ? "Stop listening" : "Start listening"}
-          onClick={() => {
-            if (status === "listening") {
-              stopListening();
-              setStatus("idle");
-            } else {
-              startListening();
-            }
-          }}
-          style={{
-            width: 72, height: 72, borderRadius: 9999,
-            background: status === "listening" ? C.blush : C.gold,
-            color: C.espresso, border: "none", cursor: "pointer",
-            display: "inline-flex", alignItems: "center", justifyContent: "center",
-            boxShadow: status === "listening"
-              ? "0 0 0 6px rgba(232,180,184,0.30), 0 8px 24px rgba(232,180,184,0.35)"
-              : "0 0 0 6px rgba(212,175,55,0.18), 0 8px 24px rgba(212,175,55,0.28)",
-            transition: "all 240ms ease",
-          }}
-        >{status === "listening" ? <MicOff size={28} /> : <Mic size={28} />}</button>
-      </div>
-    </div>
-  );
+  return open ? <VoiceSession key={props.user?.id} {...props} /> : null;
 }
 
-// ── Sub: animated pulse circle ──
-function PulseCircle({ status }) {
-  const colour =
-    status === "listening" ? C.blush :
-    status === "thinking"  ? C.gold :
-    status === "speaking"  ? C.sage :
-                             "rgba(244,237,219,0.45)";
-  const speed =
-    status === "listening" ? "1.4s" :
-    status === "thinking"  ? "2.8s" :
-    status === "speaking"  ? "1.8s" :
-                             "3.2s";
-  return (
-    <>
-      <style>{`
-        @keyframes jess-voice-pulse {
-          0%   { transform: scale(0.92); opacity: 0.55; }
-          50%  { transform: scale(1.04); opacity: 1.0;  }
-          100% { transform: scale(0.92); opacity: 0.55; }
-        }
-        @keyframes jess-voice-pulse-outer {
-          0%   { transform: scale(0.85); opacity: 0.0;  }
-          50%  { transform: scale(1.20); opacity: 0.45; }
-          100% { transform: scale(1.40); opacity: 0.0;  }
-        }
-      `}</style>
-      <div style={{
-        position: "absolute", left: "50%", bottom: 250,
-        transform: "translateX(-50%)",
-        width: 160, height: 160,
-        display: "flex", alignItems: "center", justifyContent: "center",
-        pointerEvents: "none",
-      }} aria-hidden>
-        {/* Outer ring */}
-        <span style={{
-          position: "absolute", inset: 0, borderRadius: "50%",
-          background: `radial-gradient(circle, ${colour}33 0%, ${colour}00 70%)`,
-          animation: `jess-voice-pulse-outer ${speed} ease-in-out infinite`,
-        }} />
-        {/* Inner solid */}
-        <span style={{
-          width: 90, height: 90, borderRadius: "50%",
-          background: `radial-gradient(circle, ${colour} 0%, ${colour}88 100%)`,
-          boxShadow: `0 0 30px ${colour}88, 0 0 60px ${colour}44`,
-          animation: `jess-voice-pulse ${speed} ease-in-out infinite`,
-        }} />
-      </div>
-    </>
-  );
-}
-
-function VoiceBubble({ role, text }) {
-  if (role === "chip") {
-    return (
-      <span style={{
-        alignSelf: "flex-start",
-        display: "inline-flex", alignItems: "center", gap: 6,
-        padding: "5px 12px", borderRadius: 9999,
-        background: "rgba(143,175,143,0.25)",
-        color: "rgba(244,237,219,0.92)",
-        border: "1px solid rgba(143,175,143,0.50)",
-        fontSize: 12, fontWeight: 700,
-        letterSpacing: "0.02em",
-        maxWidth: "86%",
-      }}>{text}</span>
-    );
-  }
-  const isUser = role === "user" || role === "user-partial";
-  return (
-    <div style={{
-      alignSelf: isUser ? "flex-end" : "flex-start",
-      maxWidth: "86%",
-      padding: "10px 14px",
-      borderRadius: isUser ? "17px 17px 4px 17px" : "17px 17px 17px 4px",
-      background: isUser
-        ? "rgba(232,180,184,0.20)"
-        : "rgba(244,237,219,0.10)",
-      color: C.cream,
-      fontSize: 14, lineHeight: 1.5,
-      border: isUser
-        ? "1px solid rgba(232,180,184,0.35)"
-        : "1px solid rgba(244,237,219,0.18)",
-      opacity: role === "user-partial" ? 0.7 : 1,
-      fontStyle: role === "user-partial" ? "italic" : "normal",
-    }}>{text}</div>
-  );
-}
-
-// ── Styles ──
-const shellStyle = {
-  position: "fixed", inset: 0, zIndex: 300,
-  background: C.espressoDeep,
-  display: "flex", alignItems: "center", justifyContent: "center",
-  };
-const closeBtn = {
-  position: "absolute", top: 14, right: 14,
-  width: 36, height: 36, borderRadius: 9999,
-  background: "rgba(244,237,219,0.12)", border: "1px solid rgba(244,237,219,0.22)",
-  color: C.cream, cursor: "pointer",
-  display: "inline-flex", alignItems: "center", justifyContent: "center",
-  zIndex: 4,
+const button = {
+  minHeight: 44, minWidth: 44, borderRadius: 24, padding: "8px 16px", fontWeight: 600,
+  background: C.surface, color: C.ink, border: "1px solid " + C.hair,
 };
+const primary = { ...button, background: C.ink, color: C.surface };
+const row = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
+
+function VoiceSession({ onClose, user, phase, cycleDay }) {
+  const voice = useJessVoice(user?.id);
+  const { draft, setDraft, status, error, setError, listen, speak, stop, begin, blocked, canListen, canSpeak } = voice;
+  const [turns, setTurns] = useState([]);
+  const [saved, setSaved] = useState(false);
+  const [pending, setPending] = useState(false);
+  const receipt = useRef(null);
+  const pendingSave = useRef(null);
+  const thread = useRef(null);
+  const dialog = useVoiceDialog();
+  const speaking = status === "speaking";
+  const listening = status === "listening" || status === "starting";
+  const idle = status === "idle";
+  const transcript = turns.map(t => (t.role === "user" ? "User" : "Jess") + ": " + t.text).join("\n\n");
+  const full = transcript.length >= 4000;
+
+  useEffect(() => {
+    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
+  }, [turns]);
+
+  async function send() {
+    const text = draft.trim();
+    if (!idle || blocked || pending || saved || full || !text) return;
+    const { valid, guard, mayReferencePast } = begin("thinking");
+    try {
+      await guard();
+      const config = getCrisisConfig(classifySensitiveTopic(text));
+      const card = config?.referralCard;
+      const support = card ? [card.title, ...card.lines].join("\n") : "";
+      let reply = "";
+      if (!config?.suppressAI) {
+        const history = mayReferencePast()
+          ? turns.slice(-4).map(t => t.role + ": " + t.text).join("\n") : "";
+        const system = [
+          "[VOICE MODE] Keep replies warm, conversational and brief. Return JSON with a message and an empty actions array.",
+          "This is a conversation only. Never write health data or claim to have saved or changed anything.",
+          config?.modeDirective, config?.groundingFirst ? GROUNDING_5_4_3_2_1 : "",
+          history && "Earlier messages in this session:\n" + history,
+        ].filter(Boolean).join("\n");
+        const result = await callJessAgent({ system, user: text, guard });
+        if (!valid()) return;
+        await guard();
+        const parsed = parseJessResponse(result?.text);
+        if (parsed.actions.length) {
+          reply = "Please use the relevant tracker or journal to save an entry.";
+        } else {
+          reply = parsed.message?.trim();
+        }
+      }
+      if (!reply && !support) throw new Error("No reply");
+      const answer = [reply, support].filter(Boolean).join("\n\n");
+      setTurns(previous => [...previous, { role: "user", text }, { role: "jess", text: answer }]);
+      setDraft("");
+    } catch {
+      if (valid()) setError("We couldn’t get a reply. Your message is still here. Try sending it again.");
+    } finally {
+      if (valid()) stop();
+    }
+  }
+
+  async function save() {
+    if (!turns.length || !idle || saved || blocked || transcript.length > 4000) return;
+    const { valid } = begin("saving");
+    setPending(true);
+    if (!receipt.current) {
+      receipt.current = {
+        payload: {
+          user_id: user.id, conversation_type: "voice_session",
+          name: "Voice session · " + new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+          message_count: turns.length, preview_text: transcript.slice(0, 200), transcript,
+        },
+      };
+    }
+    try {
+      const { payload } = receipt.current;
+      await createJessHistory(user.id, payload, valid, pendingSave);
+      if (valid()) setSaved(true);
+    } catch {
+      if (valid()) setError("We couldn’t confirm the save. Check again before leaving.");
+    } finally {
+      if (valid()) stop();
+    }
+  }
+
+  const label = listening ? "Stop listening" : "Start listening";
+  const phaseLabel = phase && cycleDay > 0 ? " · Day " + cycleDay + " · " + phase : "";
+  return (
+    <dialog ref={dialog} role="dialog" aria-modal="true" aria-label="Jess voice mode" className="fw-clean"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.isComposing) {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+      style={{ ...CLEAN_BG, position: "fixed", inset: 0, zIndex: 300, overflowY: "auto", border: 0, margin: 0,
+        width: "100%", height: "100%", maxHeight: "none", maxWidth: "none", boxSizing: "border-box",
+        overscrollBehavior: "contain", color: C.ink, padding: "max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom))" }}>
+      <style>{CLEAN_CSS + ".fw-voice button:disabled{opacity:.55}.fw-voice button:focus-visible{outline:2px solid #BC2E27;outline-offset:2px}"}</style>
+      <div className="fw-voice" style={{ maxWidth: 520, margin: "0 auto", overflowWrap: "anywhere" }}>
+        <header style={{ ...row, justifyContent: "space-between" }}>
+          <h2 style={{ fontSize: 22, margin: 0 }}>Talk to Jess</h2>
+          <button type="button" style={button} onClick={onClose}>Done</button>
+        </header>
+        {blocked ? <p role="alert">We couldn’t verify this account. Close voice mode and sign in again.</p> : <>
+          {phaseLabel && <p style={{ color: C.slate, fontSize: 14 }}>Jess{phaseLabel}</p>}
+          <div ref={thread} role="log" aria-label="Voice conversation" style={{ overflowY: "auto", maxHeight: "38dvh", margin: "14px 0" }}>
+            {turns.map((turn, index) => (
+              <div key={index} style={{ margin: "8px 0", padding: 14, borderRadius: 16, whiteSpace: "pre-wrap",
+                background: turn.role === "user" ? C.sunk : C.surface, border: "1px solid " + C.hair }}>
+                <strong>{turn.role === "user" ? "You" : "Jess"}</strong>
+                <p style={{ margin: "4px 0 0" }}>{turn.text}</p>
+                {turn.role === "jess" && canSpeak && index === turns.length - 1 &&
+                  <button type="button" style={{ ...button, ...row, marginTop: 8 }} onClick={() => speaking ? stop() : speak(turn.text)}
+                    disabled={!idle && !speaking}>
+                    {speaking ? <VolumeX size={18} aria-hidden /> : <Volume2 size={18} aria-hidden />}
+                    {speaking ? "Stop playback" : "Read aloud"}
+                  </button>}
+              </div>
+            ))}
+          </div>
+          {error && <p role="alert" style={{ color: C.crimson }}>{error}</p>}
+          {saved ? <p role="status">Voice session saved to your conversations.</p> : <>
+            {!pending && !full && <>
+              <p style={{ fontSize: 15, lineHeight: 1.5 }}>
+                {canListen ? "Your browser may process speech online. Check the words before sending them to Jess."
+                  : "Your browser doesn’t support speech recognition. You can type your message here."}
+              </p>
+              <textarea aria-label="Your message" value={draft} onChange={e => { setError(""); setDraft(e.target.value); }}
+                disabled={!idle} maxLength={1500} rows={3} placeholder="Speak or type your message"
+                style={{ width: "100%", minHeight: 90, border: "1px solid " + C.hair, borderRadius: 16,
+                  padding: 12, background: C.surface, fontSize: 16, color: C.ink }} />
+              <div style={{ ...row, marginTop: 10 }}>
+                {canListen && <button type="button" style={{ ...button, ...row }} disabled={!idle && !listening}
+                  onClick={listening ? stop : listen}>
+                  {listening ? <MicOff size={19} aria-hidden /> : <Mic size={19} aria-hidden />}{label}
+                </button>}
+                <button type="button" style={primary} disabled={!idle || !draft.trim()} onClick={send}>Send to Jess</button>
+              </div>
+            </>}
+            <p role="status">{status === "thinking" ? "Waiting for Jess…" : listening ? "Listening…" :
+              status === "saving" ? "Checking your save…" : speaking ? "Reading aloud…" : ""}</p>
+            {turns.length > 0 && <div style={{ ...row, borderTop: "1px solid " + C.hair, paddingTop: 12 }}>
+              {transcript.length > 4000 ? <p role="alert">This session is too long to save in full.</p> :
+                <button type="button" style={button} disabled={!idle || !!draft.trim()} onClick={save}>
+                  {pending ? "Check save" : "Save conversation"}
+                </button>}
+              {!pending && <span style={{ color: C.slate, fontSize: 14 }}>Done closes without saving this transcript.</span>}
+            </div>}
+          </>}
+        </>}
+      </div>
+    </dialog>
+  );
+}

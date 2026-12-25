@@ -1,360 +1,229 @@
-// jessMemoryService — Feature 2 of the Jess major build sprint.
-//
-// Persistent memory layer between conversations. Three responsibilities:
-//
-//  1. extractMemoriesFromConversation(messages, userId, convId, jessName)
-//     — runs an ephemeral base44.agents extractor over the transcript
-//       after a thread closes. Parses a JSON array, persists rows with
-//       importance_score >= 5 to base44.entities.JessMemory.
-//
-//  2. loadTopMemories(userId, limit=5)
-//     — reads the top N most-important active memories. Used by
-//       buildJessContext() to inject into every new conversation.
-//
-//  3. deactivateMemory(memoryId)
-//     — soft-deletes via is_active=false. Used by the settings sheet's
-//       per-row ✕ button + the Clear-all action.
-//
-// Defensive guards: every base44.entities.JessMemory.* call is wrapped
-// in try/catch so the feature degrades cleanly if the entity isn't
-// provisioned in the schema yet.
-//
-// QA Fix 4 — extraction wasn't firing reliably. Two fixes:
-//   • Resolve the LLM wait early as soon as a *complete* JSON array is
-//     present in the streamed reply (otherwise the 8 s budget often
-//     truncated a still-streaming response and we hit `parse-error`).
-//   • Tag every return with a console.info so we can see, in production
-//     dev-tools, exactly where each attempt landed (no-input, too-short,
-//     no-entity, no-llm-reply, parse-error, extracted-N).
-
+// Manual memories are private, owner-scoped records. Opening or closing Jess
+// never sends a transcript to an extractor or pays for an extra agent turn.
 import { base44 } from "@/api/base44Client";
+import { hasAiConsent } from "@/utils/consent";
+import { withTimeout } from "@/utils/safeEntity";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
+import { settingsAccount, saveSettingsProfile } from "@/components/profile/profileData";
 
-// One-line dev breadcrumb so devs can grep `[jess-memory]` in the
-// console after a thread closes and see what happened. Uses
-// console.log (not info) so the line shows up regardless of dev-tools
-// console filter level — strict filters often hide info-level logs.
-function trace(stage, payload) {
-  try {
-    // eslint-disable-next-line no-console
-    console.log(`[jess-memory] ${stage}`, payload || "");
-  } catch { /* console may be unavailable in some envs */ }
+const pending = new Map();
+const uncertainCreates = new Map();
+const pendingProfiles = new Set();
+
+export function readJessPrivacy(profile) {
+  let privacy = profile?.jess_privacy;
+  if (typeof privacy === "string") {
+    try { privacy = JSON.parse(privacy); } catch { privacy = null; }
+  }
+  const valid = privacy && typeof privacy === "object" && !Array.isArray(privacy);
+  return {
+    read_journal: !!valid && privacy.read_journal === true,
+    reference_past: !!profile && (privacy === undefined ||
+      (!!valid && (privacy.reference_past === undefined || privacy.reference_past === true))),
+    share_anon: !!valid && privacy.share_anon === true,
+  };
 }
 
-// ─── Extraction ───────────────────────────────────────────────────────────
-// Build a transcript of the user ↔ Jess turns, feed it to a one-shot
-// base44.agents conversation, parse the JSON array reply, persist rows.
-export async function extractMemoriesFromConversation(messages, userId, convId, jessName = "Jess") {
-  if (!Array.isArray(messages) || !userId) {
-    const r = { extracted: 0, reason: "no-input" };
-    trace("skip", r);
-    return r;
-  }
-  // Filter to user + jess bubble messages only; skip dividers, opener
-  // chips, the hidden [JESS CONTEXT] block, etc.
-  const turns = messages
-    .filter((m) => m && (m.role === "user" || m.role === "jess") && (m.type === "bubble" || !m.type))
-    .map((m) => {
-      const speaker = m.role === "user" ? "User" : jessName;
-      const text = String(m.text || m.content || "").trim();
-      // Belt-and-braces — drop the hidden context block if it ever
-      // slipped into the local message list (it shouldn't, but).
-      if (text.startsWith("[JESS CONTEXT")) return "";
-      return text ? `${speaker}: ${text}` : "";
-    })
-    .filter(Boolean)
-    .join("\n");
-
-  // Too short → not worth a roundtrip.
-  if (turns.length < 50) {
-    const r = { extracted: 0, reason: "too-short", chars: turns.length };
-    trace("skip", r);
-    return r;
-  }
-
-  const Entity = base44?.entities?.JessMemory;
-  // If the entity doesn't exist yet, run the LLM call anyway so we can
-  // surface what *would* be remembered for debugging — but skip the
-  // writes.
-  const hasEntity = !!Entity;
-  trace("start", { userId, convId, hasEntity, transcriptChars: turns.length });
-
-  const systemLine =
-    `You are a memory extractor for a women's health AI companion called ${jessName}. ` +
-    `Extract memorable facts from this conversation that ${jessName} should remember for future conversations.\n\n` +
-    `Return ONLY a JSON array (no other text, no markdown fences). Each item must have keys: memory_type, content, importance_score, tags. ` +
-    `memory_type is one of: preference | health_pattern | emotional_context | explicit_statement | goal | follow_up. ` +
-    `content is a concise 1-sentence memory. importance_score is 1-10. tags is a comma-separated keyword list. ` +
-    `Only extract things genuinely worth remembering (importance >= 5). Return [] if nothing is memorable.`;
-
-  // QA round 4 — granular breadcrumbs for every step of the LLM round
-  // trip so we can see *exactly* where extraction stalls.
-  trace("step:create-convo:before");
-  let convo = null;
-  try {
-    convo = await base44.agents.createConversation({ agent_name: "personal_assistant" }).catch((e) => {
-      trace("step:create-convo:rejected", String(e?.message || e));
-      return null;
-    });
-  } catch (e) { trace("step:create-convo:throw", String(e?.message || e)); }
-  trace("step:create-convo:after", { convoId: convo?.id || null, hasMessages: Array.isArray(convo?.messages) });
-  if (!convo?.id) {
-    const r = { extracted: 0, reason: "no-agent-convo" };
-    trace("fail", r);
-    return r;
-  }
-
-  // QA round 5 — switched from subscribeToConversation to a poll loop.
-  // The streaming subscription doesn't reliably deliver events for
-  // ephemeral extraction conversations (we measured 0 events across
-  // multiple runs). But `getConversation` polled after the fact does
-  // contain the assistant reply with a valid JSON memory array. Poll
-  // every 2 s up to 10 times = 20 s ceiling.
-  let fullText = "";
-  try {
-    trace("step:get-convo:before", { convoId: convo.id });
-    const c = await base44.agents.getConversation(convo.id);
-    // Normalise message count — base44 returns messages as an array OR
-    // as { items: [...] } depending on endpoint version, so be
-    // defensive.
-    const initialMsgs = Array.isArray(c?.messages) ? c.messages : (Array.isArray(c?.messages?.items) ? c.messages.items : []);
-    trace("step:get-convo:after", { hasMessages: Array.isArray(c?.messages), msgCount: initialMsgs.length, keys: c ? Object.keys(c).join(",") : "" });
-    trace("step:add-message:before", { contentChars: turns.length + systemLine.length });
-    await base44.agents.addMessage(c, {
-      role: "user",
-      content: `[SYSTEM]\n${systemLine}\n\n[CONVERSATION]\n${turns}`,
-    });
-    trace("step:add-message:after");
-    trace("step:poll:start", { maxAttempts: 10, intervalMs: 2000 });
-    for (let attempt = 1; attempt <= 10; attempt++) {
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => window.setTimeout(r, 2000));
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        const updated = await base44.agents.getConversation(convo.id);
-        const messages = Array.isArray(updated?.messages)
-          ? updated.messages
-          : (Array.isArray(updated?.messages?.items) ? updated.messages.items : []);
-        // findLast equivalent — newer-first scan for a substantive
-        // assistant reply (>10 chars, post-trim).
-        let assistantMsg = null;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const m = messages[i];
-          if (m?.role !== "assistant") continue;
-          const txt = String(m?.content || "").trim();
-          if (txt.length > 10) { assistantMsg = m; break; }
-        }
-        const tick = {
-          attempt,
-          msgCount: messages.length,
-          assistantFound: !!assistantMsg,
-          assistantChars: assistantMsg ? String(assistantMsg.content).length : 0,
-        };
-        if (assistantMsg) {
-          fullText = String(assistantMsg.content);
-          trace("step:poll:hit", tick);
-          break;
-        }
-        trace("step:poll:tick", tick);
-      } catch (e) {
-        trace("step:poll:throw", { attempt, error: String(e?.message || e) });
-      }
-    }
-    if (!fullText) trace("step:poll:exhausted");
-  } catch (e) { trace("step:agent:throw", String(e?.message || e)); }
-
-  if (!fullText) {
-    // Post-mortem so QA can see the final conversation state if the
-    // poll loop never found an assistant turn.
-    let postMortem = null;
-    try {
-      const c = await base44.agents.getConversation(convo.id);
-      const msgs = Array.isArray(c?.messages)
-        ? c.messages
-        : (Array.isArray(c?.messages?.items) ? c.messages.items : []);
-      postMortem = {
-        msgCount: msgs.length,
-        roles: msgs.map((m) => m?.role).join(","),
-        lastContent: String(msgs.slice(-1)[0]?.content || "").slice(0, 200),
-      };
-    } catch (e) { postMortem = { error: String(e?.message || e) }; }
-    trace("step:post-mortem", { postMortem });
-  }
-
-  if (!fullText) {
-    const r = { extracted: 0, reason: "no-llm-reply" };
-    trace("fail", r);
-    return r;
-  }
-
-  // Parse — the model may wrap the array in prose, so extract the first
-  // [ ... ] block. Strip ```json fences if present.
-  let memories = [];
-  try {
-    const cleaned = fullText.replace(/```(?:json)?/gi, "").trim();
-    const m = cleaned.match(/\[[\s\S]*\]/);
-    if (!m) throw new Error("no JSON array");
-    memories = JSON.parse(m[0]);
-    if (!Array.isArray(memories)) throw new Error("not an array");
-  } catch (e) {
-    const r = { extracted: 0, reason: "parse-error", err: String(e), raw: fullText.slice(0, 200) };
-    trace("fail", r);
-    return r;
-  }
-
-  if (!memories.length) {
-    const r = { extracted: 0, reason: "empty-array" };
-    trace("done", r);
-    return r;
-  }
-  if (!hasEntity) {
-    const r = { extracted: 0, reason: "no-entity", queued: memories.length };
-    trace("fail", r);
-    return r;
-  }
-
-  let written = 0;
-  let skippedLow = 0;
-  let writeErrors = 0;
-  for (const m of memories) {
-    const score = Number(m?.importance_score);
-    if (!Number.isFinite(score) || score < 5) { skippedLow += 1; continue; }
-    const content = String(m?.content || "").trim();
-    if (!content) { skippedLow += 1; continue; }
-    try {
-      await Entity.create({
-        user_id: userId,
-        memory_type: String(m?.memory_type || "explicit_statement"),
-        content,
-        source_conv_id: convId || "",
-        importance_score: Math.max(1, Math.min(10, Math.round(score))),
-        is_active: true,
-        tags: String(m?.tags || ""),
-      });
-      written += 1;
-    } catch (e) {
-      writeErrors += 1;
-      trace("write-error", String(e?.message || e));
-    }
-  }
-  const r = { extracted: written, considered: memories.length, skippedLow, writeErrors };
-  trace("done", r);
-  return r;
+function canRemember(profile) {
+  return !!profile?.user_id && hasAiConsent(profile) && readJessPrivacy(profile).reference_past;
 }
 
-// Cheap heuristic: does the text contain at least one fully-balanced
-// JSON array (first unescaped `[` matches a later unescaped `]`)? We
-// don't JSON.parse — that's too expensive to do on every stream event.
-function hasBalancedJsonArray(text) {
-  if (typeof text !== "string") return false;
-  const start = text.indexOf("[");
-  if (start < 0) return false;
-  let depth = 0;
-  let inStr = false;
-  let strChar = "";
-  let escape = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (escape) { escape = false; continue; }
-    if (inStr) {
-      if (ch === "\\") { escape = true; continue; }
-      if (ch === strChar) inStr = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { inStr = true; strChar = ch; continue; }
-    if (ch === "[") depth++;
-    else if (ch === "]") {
-      depth--;
-      if (depth === 0) return true;
-    }
-  }
-  return false;
+export function allowsJessMemory(profile) {
+  return canRemember(profile) && !pending.has(profile.user_id);
 }
 
-// ─── Read ─────────────────────────────────────────────────────────────────
-// Top-N most-important active memories for a user. Used by the context
-// builder to inject into every new conversation, and by the settings
-// sheet to render the "Jess Remembers" list (with a higher limit).
+export async function readJessSettings(userId) {
+  if (!userId) throw new Error("Account unavailable");
+  await settingsAccount(userId);
+  const rows = await withTimeout(readProfileRows(userId), 6000, "Jess settings");
+  await settingsAccount(userId);
+  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== userId || row.error || row.success === false || row.ok === false) ||
+      new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Unverified profile");
+  const profile = pickProfile(rows);
+  // A stale duplicate profile must not turn a recorded opt-out back on.
+  if (rows.some(row => (row.consent_ai_processing !== undefined &&
+    row.consent_ai_processing !== profile.consent_ai_processing) ||
+    (row.jess_privacy !== undefined && JSON.stringify(readJessPrivacy(row)) !== JSON.stringify(readJessPrivacy(profile))))) {
+    throw new Error("Conflicting privacy settings");
+  }
+  return profile;
+}
+
+function notify(userId) {
+  window.dispatchEvent(new CustomEvent("jess-memory-change", { detail: { owner: userId } }));
+}
+
+function writeForOwner(userId, task) {
+  if (!userId || pending.has(userId)) throw new Error("Jess is still saving");
+  // A timed-out request can still finish. Keep the lock until it settles.
+  const request = Promise.resolve().then(task).finally(() => {
+    pending.delete(userId);
+    notify(userId);
+  });
+  pending.set(userId, request);
+  return withTimeout(request, 18000, "Jess save");
+}
+
+export async function saveJessPreferences(user, original, changes) {
+  return writeForOwner(user?.id, async () => {
+    const current = await readJessSettings(user.id);
+    if (current?.id !== original?.id || (original && original.user_id !== user.id)) {
+      throw new Error("Profile changed");
+    }
+    const patch = {
+      jess_name: changes.jess_name,
+      jess_character: changes.jess_character,
+      jess_proactivity: changes.jess_proactivity,
+      jess_privacy: changes.jess_privacy,
+    };
+    if (!current && pendingProfiles.has(user.id)) throw new Error("Previous preferences are unconfirmed");
+    if (!current) pendingProfiles.add(user.id);
+    const saved = await saveSettingsProfile(user, original, patch);
+    if (saved?.user_id !== user.id || !saved.id) throw new Error("Unconfirmed preferences");
+    pendingProfiles.delete(user.id);
+    return saved;
+  });
+}
+
+// Retain the old entry point for older callers. Memory creation is explicit.
+export async function extractMemoriesFromConversation() {
+  return { extracted: 0, reason: "manual-only" };
+}
+
+async function readMemories(userId, query, limit, offset = 0) {
+  const rows = await withTimeout(base44.entities.JessMemory.filter(
+    { user_id: userId, ...query }, "-importance_score", limit, offset,
+  ), 6000, "Jess memories");
+  await settingsAccount(userId);
+  if (!Array.isArray(rows) || rows.length > limit || rows.some(row =>
+    !row?.id || row.user_id !== userId || row.error || row.success === false || row.ok === false ||
+    typeof row.content !== "string" || !row.content.trim() ||
+    Object.entries(query).some(([key, value]) => row[key] !== value)) ||
+    new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Unverified memories");
+  return rows;
+}
+
+async function readActive(userId) {
+  const records = new Map();
+  for (;;) {
+    const rows = await readMemories(userId, { is_active: true }, 100, records.size);
+    for (const row of rows) {
+      if (records.has(row.id)) throw new Error("Incomplete memories");
+      records.set(row.id, row);
+    }
+    if (rows.length < 100) return [...records.values()];
+    if (records.size >= 5000) throw new Error("Too many memories to verify");
+  }
+}
+
 export async function loadTopMemories(userId, limit = 5) {
-  if (!userId) return [];
-  const Entity = base44?.entities?.JessMemory;
-  if (!Entity) return [];
+  if (!userId || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return [];
   try {
-    const rows = await Entity.filter(
-      { user_id: userId, is_active: true },
-      "-importance_score",
-      limit,
-    ).catch(() => []);
-    return Array.isArray(rows) ? rows : [];
+    if (!allowsJessMemory(await readJessSettings(userId))) return [];
+    const rows = await readMemories(userId, { is_active: true }, limit);
+    return allowsJessMemory(await readJessSettings(userId)) ? rows : [];
   } catch { return []; }
 }
 
-// ─── Soft-delete ──────────────────────────────────────────────────────────
-// Flips is_active=false on a single memory id. Returns true on success.
-export async function deactivateMemory(memoryId) {
-  if (!memoryId) return false;
-  const Entity = base44?.entities?.JessMemory;
-  if (!Entity) return false;
-  try {
-    await Entity.update(memoryId, { is_active: false });
-    return true;
-  } catch { return false; }
+export async function loadManagedMemories(userId) {
+  const profile = await readJessSettings(userId);
+  if (!allowsJessMemory(profile)) return { profile, rows: [] };
+  const rows = await readActive(userId).catch(() => null);
+  const latest = await readJessSettings(userId);
+  if (latest?.id !== profile.id || !allowsJessMemory(latest)) throw new Error("Privacy settings changed");
+  return { profile: latest, rows };
 }
 
-// ─── User-authored memory (Jess v2 J2-5) ──────────────────────────────────
-// Lets the user add their own memory rows from the settings sheet's
-// "What Jess knows" section. These are tagged source_conv_id="user-added"
-// so we can filter / surface them separately if we ever want to. Score
-// defaults high (8) so they outrank low-confidence LLM extractions in
-// loadTopMemories().
+async function checkPermission(userId) {
+  if (!canRemember(await readJessSettings(userId))) throw new Error("Memory is off");
+}
+
+function validContent(content) {
+  const text = typeof content === "string" ? content.trim() : "";
+  if (text.length < 4 || text.length > 240) throw new Error("Enter 4 to 240 characters");
+  return text;
+}
+
 export async function createUserMemory(userId, content) {
-  if (!userId) return null;
-  const text = String(content || "").trim();
-  if (text.length < 4) return null;
-  const Entity = base44?.entities?.JessMemory;
-  if (!Entity) return null;
-  try {
-    const row = await Entity.create({
-      user_id: userId,
-      memory_type: "explicit_statement",
-      content: text,
-      source_conv_id: "user-added",
-      importance_score: 8,
-      is_active: true,
-      tags: "user-added",
-    });
-    return row || null;
-  } catch { return null; }
-}
-
-// Update the text of an existing memory in place. Used when the user
-// taps "Edit" on a memory card and saves changes.
-export async function updateMemoryContent(memoryId, content) {
-  if (!memoryId) return false;
-  const text = String(content || "").trim();
-  if (text.length < 4) return false;
-  const Entity = base44?.entities?.JessMemory;
-  if (!Entity) return false;
-  try {
-    await Entity.update(memoryId, { content: text });
-    return true;
-  } catch { return false; }
-}
-
-// ─── Bulk soft-delete ─────────────────────────────────────────────────────
-// Used by the settings sheet's "Clear all memory" action.
-export async function deactivateAllMemories(userId) {
-  if (!userId) return 0;
-  const Entity = base44?.entities?.JessMemory;
-  if (!Entity) return 0;
-  try {
-    const rows = await Entity.filter({ user_id: userId, is_active: true }).catch(() => []);
-    let cleared = 0;
-    for (const r of rows || []) {
-      try { await Entity.update(r.id, { is_active: false }); cleared += 1; }
-      catch {}
+  const text = validContent(content);
+  return writeForOwner(userId, async () => {
+    await checkPermission(userId);
+    const fields = {
+      user_id: userId, memory_type: "explicit_statement", content: text,
+      source_conv_id: "user-added", importance_score: 8, is_active: true, tags: "user-added",
+    };
+    const matching = await readMemories(userId, { content: text, is_active: true, source_conv_id: "user-added" }, 2);
+    if (matching.length > 1) throw new Error("Ambiguous memory");
+    if (matching.length === 1) {
+      await checkPermission(userId);
+      if (uncertainCreates.get(userId) === text) uncertainCreates.delete(userId);
+      return matching[0];
     }
-    return cleared;
-  } catch { return 0; }
+    if (uncertainCreates.has(userId)) throw new Error("Earlier memory is unconfirmed");
+    await checkPermission(userId);
+    uncertainCreates.set(userId, text);
+    const created = await base44.entities.JessMemory.create(fields);
+    if (!created?.id || created.user_id !== userId || created.content !== text ||
+        created.is_active !== true || created.error || created.success === false || created.ok === false) throw new Error("Unconfirmed memory");
+    const [confirmed] = await readMemories(userId, { id: created.id, content: text, is_active: true }, 2);
+    if (!confirmed) throw new Error("Unconfirmed memory");
+    await checkPermission(userId);
+    uncertainCreates.delete(userId);
+    return confirmed;
+  });
+}
+
+async function writeMemory(userId, id, patch) {
+  const receipt = await base44.entities.JessMemory.update(id, patch);
+  if (receipt?.id !== id || receipt.user_id !== userId || receipt.error || receipt.success === false || receipt.ok === false ||
+      !Object.entries(patch).every(([field, value]) => receipt[field] === value)) throw new Error("Unconfirmed change");
+}
+
+async function updateOwned(userId, id, patch) {
+  if (!id) throw new Error("Memory unavailable");
+  const rows = await readMemories(userId, { id, is_active: true }, 2);
+  if (rows.length !== 1) throw new Error("Memory changed");
+  if (patch.content) await checkPermission(userId);
+  await writeMemory(userId, id, patch);
+  const confirmed = await readMemories(userId, { id, ...patch }, 2);
+  if (confirmed.length !== 1 || (patch.content && !confirmed[0].is_active)) throw new Error("Unconfirmed change");
+  if (patch.content) await checkPermission(userId);
+  return true;
+}
+
+export async function deactivateMemory(memoryId, userId) {
+  return writeForOwner(userId, async () => {
+    await settingsAccount(userId);
+    return updateOwned(userId, memoryId, { is_active: false });
+  });
+}
+
+export async function updateMemoryContent(memoryId, content, userId) {
+  const text = validContent(content);
+  return writeForOwner(userId, async () => {
+    await checkPermission(userId);
+    return updateOwned(userId, memoryId, { content: text });
+  });
+}
+
+export async function deactivateAllMemories(userId) {
+  return writeForOwner(userId, async () => {
+    await settingsAccount(userId);
+    const records = await readActive(userId);
+    // Verify the complete collection before touching any row. Each write
+    // requires an exact receipt. Read back the active collection once.
+    for (const row of records) {
+      await settingsAccount(userId);
+      await writeMemory(userId, row.id, { is_active: false });
+    }
+    if ((await readActive(userId)).length) throw new Error("Some memories remain");
+    await settingsAccount(userId);
+    const key = "jess_memory_" + userId;
+    window.localStorage.removeItem(key);
+    if (window.localStorage.getItem(key) !== null) throw new Error("Device memory remains");
+    uncertainCreates.delete(userId);
+    return records.length;
+  });
 }
 
 // ─── Render helper — memory_type → display label + colour token ───────────

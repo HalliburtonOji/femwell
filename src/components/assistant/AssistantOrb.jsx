@@ -1,85 +1,37 @@
-import { useEffect, useRef, useState } from "react";
-import { base44 } from "@/api/base44Client";
-import { Sparkles, X } from "lucide-react";
-import { safeNavigate, ROUTES } from "@/lib/routeRegistry";
+import { useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import useSecondaryJess from "@/components/jess/useSecondaryJess";
 
-// ── Cooldown helpers ────────────────────────────────────────────────────────
-const COOLDOWN_ANY_MS = 10 * 60 * 1000;   // 10 min between any suggestion
-const COOLDOWN_LOG_MS = 60 * 60 * 1000;    // 1 hr if user closed a "log" suggestion
-const COOLDOWN_HYDRATION_MS = 14400000;    // 4 hr if user closed a hydration suggestion
-const POLL_INTERVAL_MS = 12 * 60 * 1000;   // poll every 12 min
-
-function getCooldowns() {
-  try { return JSON.parse(localStorage.getItem("fw_sugg_cd") || "{}"); } catch { return {}; }
+export default function AssistantOrb() {
+  const { user } = useAuth();
+  return user?.id ? <Orb key={user.id} ownerId={user.id} /> : null;
 }
 
-function recordDismiss(category) {
-  const cd = getCooldowns();
-  const now = Date.now();
-  cd._any = now + COOLDOWN_ANY_MS;
-  if (category === "log") cd.log = now + COOLDOWN_LOG_MS;
-  else if (category === "hydration") {
-    cd.hydration = now + COOLDOWN_HYDRATION_MS;
-    localStorage.setItem("femwell_hydration_dismissed", String(now));
-  }
-  else if (category) cd[category] = now + COOLDOWN_ANY_MS;
-  localStorage.setItem("fw_sugg_cd", JSON.stringify(cd));
-}
-
-function isOnCooldown(category) {
-  const cd = getCooldowns();
-  const now = Date.now();
-  if (cd._any && now < cd._any) return true;
-  if (category && cd[category] && now < cd[category]) return true;
-  // Check hydration-specific localStorage key
-  if (category === "hydration") {
-    const dismissed = localStorage.getItem("femwell_hydration_dismissed");
-    if (dismissed && now - Number(dismissed) < COOLDOWN_HYDRATION_MS) return true;
-  }
-  return false;
-}
-
-function getStoredPosition() {
-  try {
-    const raw = localStorage.getItem("fw_orb_pos");
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-}
-
-export default function AssistantOrb({ currentPageName }) {
+function Orb({ ownerId }) {
+  const { guard } = useSecondaryJess(ownerId);
+  const positionKey = "fw_orb_pos:" + ownerId;
   const defaultPos = () => ({ x: window.innerWidth - 84, y: 100 });
-  const [position, setPosition] = useState(() => getStoredPosition() || defaultPos());
+  const [position, setPosition] = useState(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(positionKey));
+      if (Number.isFinite(stored?.x) && Number.isFinite(stored?.y)) {
+        return {
+          x: Math.min(window.innerWidth - 64, Math.max(8, stored.x)),
+          y: Math.min(window.innerHeight - 80, Math.max(8, stored.y)),
+        };
+      }
+    } catch { /* A device without storage can still open the assistant. */ }
+    return defaultPos();
+  });
   const [dragging, setDragging] = useState(false);
-  const [suggestion, setSuggestion] = useState(null);
   const dragRef = useRef({ offsetX: 0, offsetY: 0, moved: false });
-  const timerRef = useRef(null);
-  const authedRef = useRef(false);
-
-  useEffect(() => {
-    base44.auth.me().then(() => { authedRef.current = true; fetchSuggestion(); }).catch(() => {});
-    timerRef.current = setInterval(() => { if (authedRef.current) fetchSuggestion(); }, POLL_INTERVAL_MS);
-    return () => clearInterval(timerRef.current);
-  }, [currentPageName]);
-
-  const fetchSuggestion = async () => {
-    if (isOnCooldown(null)) return;
-    const res = await base44.functions.invoke("generateAssistantSuggestion", { currentPage: currentPageName }).catch(() => null);
-    if (!res?.data) return;
-    const cat = res.data.category || "general";
-    if (isOnCooldown(cat)) return;
-    setSuggestion({ ...res.data, category: cat });
-  };
-
-  const dismiss = () => {
-    if (suggestion) recordDismiss(suggestion.category || "general");
-    setSuggestion(null);
-  };
-
-  const tap = () => {
+  const tap = async () => {
     if (dragRef.current.moved) return;
-    const prompt = suggestion?.type === "question" ? suggestion.prompt : null;
-    if (suggestion) dismiss();
-    window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { prompt } }));
+    try {
+      await guard();
+      window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { ownerId } }));
+    } catch { /* An unverified account cannot open the assistant. */ }
   };
 
   const startDrag = (clientX, clientY) => {
@@ -97,53 +49,17 @@ export default function AssistantOrb({ currentPageName }) {
   const endDrag = () => {
     if (!dragging) return;
     setDragging(false);
-    localStorage.setItem("fw_orb_pos", JSON.stringify(position));
+    try { localStorage.setItem(positionKey, JSON.stringify(position)); } catch { /* Keep the current position. */ }
     if (!dragRef.current.moved) tap();
   };
-
-  const bubbleLeft = position.x > window.innerWidth / 2
-    ? Math.max(8, position.x - 226)
-    : position.x + 68;
 
   return (
     <>
       <style>{`@keyframes orb-pulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(1.4);opacity:.1}}`}</style>
 
-      {suggestion && (
-        <div style={{ position: "fixed", zIndex: 78, left: bubbleLeft, top: Math.max(8, position.y - 4), maxWidth: 218, pointerEvents: "auto" }}>
-          <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-md)", borderRadius: 16, padding: "10px 12px" }}>
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 7 }}>
-              <div style={{ flex: 1 }}>
-                <p style={{ fontSize: 9, fontWeight: 700, color: "var(--rose-dust)", textTransform: "uppercase", letterSpacing: ".08em", marginBottom: 3 }}>
-                  {suggestion.type === "question" ? "Guide" : "Suggestion"}
-                </p>
-                <button onClick={() => {
-                  if (suggestion.action_route && suggestion.type !== "question") {
-                    dismiss();
-                    const key = suggestion.action_route;
-                    if (ROUTES.hasOwnProperty(key)) { safeNavigate(key); }
-                    else if (key.startsWith("http")) window.open(key, "_blank");
-                    else window.location.href = key;
-                  } else {
-                    const p = suggestion.prompt;
-                    dismiss();
-                    window.dispatchEvent(new CustomEvent("fw_open_assistant", { detail: { prompt: p } }));
-                  }
-                }} style={{ border: "none", background: "none", padding: 0, textAlign: "left", cursor: "pointer" }}>
-                  <p style={{ fontSize: 12, color: "var(--plum)", lineHeight: 1.4, fontWeight: 500, margin: 0 }}>
-                    {suggestion.prompt}
-                  </p>
-                </button>
-              </div>
-              <button onClick={dismiss} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--mauve)", padding: 0, flexShrink: 0, marginTop: 1 }}>
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <button
+        type="button" aria-label="Open Jess"
+        onClick={event => { if (event.detail === 0) { dragRef.current.moved = false; tap(); } }}
         onMouseDown={(e) => startDrag(e.clientX, e.clientY)}
         onMouseMove={(e) => { if (dragging) moveDrag(e.clientX, e.clientY); }}
         onMouseUp={endDrag}

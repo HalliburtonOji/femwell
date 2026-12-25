@@ -1,28 +1,20 @@
-import { useMemo } from "react";
-import JessDemoPanel from "@/components/assistant/JessDemoPanel";
+import { lazy, Suspense } from "react";
+import { ArrowLeft } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { useJessLaunch } from "@/components/jess-elite/useJessLaunch";
+import { C } from "@/components/brand/cleanTokens";
 
-// The /Assistant route is Jess's full-page home. It used to be a hollow
-// stub that dispatched `fw_open_assistant` and relied on the global overlay
-// opening — but on a direct load / hard navigation the page's mount effect
-// fired BEFORE Layout attached its event listener (effects run child-first),
-// so the event was missed and the user was stranded on the dead stub. We now
-// render the real JessDemoPanel directly: Jess answers right on the page.
+const JessDemoPanel = lazy(() => import("@/components/assistant/JessDemoPanel"));
+
+// The full-page /AssistantClassic route works independently of the global overlay.
 export default function Assistant() {
-  // Pick up any pre-filled prompt an Ask-Jess surface stored before linking
-  // here (e.g. a saved ADVICE item). Read+clear once at mount; if absent,
-  // JessDemoPanel falls back to its phase-aware opener.
-  const initialPrompt = useMemo(() => {
-    let p = null;
-    try {
-      p = sessionStorage.getItem("jess_initial_prompt")
-        || sessionStorage.getItem("jess_chat_prompt");
-      sessionStorage.removeItem("jess_initial_prompt");
-      sessionStorage.removeItem("jess_chat_prompt");
-      sessionStorage.removeItem("jess_open_chat");
-    } catch (_) { /* sessionStorage may throw in private mode */ }
-    return p;
-  }, []);
+  const { user } = useAuth();
+  return <AssistantPage key={user?.id} ownerId={user?.id} />;
+}
 
+function AssistantPage({ ownerId }) {
+  const { launch, failed, open, back } = useJessLaunch(ownerId, { fullPage: true });
+  const loading = <p role="status">Opening Jess…</p>;
   return (
     // Fixed box above the bottom nav (~72px + safe area) gives the panel a
     // bounded height for its own internal scroll, and sidesteps the main
@@ -38,11 +30,17 @@ export default function Assistant() {
         zIndex: 1,
         display: "flex",
         flexDirection: "column",
-        backgroundColor: "var(--surface)",
+        backgroundColor: C.surface,
+        color: C.ink,
+        paddingTop: "env(safe-area-inset-top)",
       }}
     >
+      <button type="button" aria-label="Back" onClick={back} style={{ width: 44, height: 44, display: "grid", placeItems: "center" }}>
+        <ArrowLeft size={20} aria-hidden />
+      </button>
       <div style={{ flex: 1, minHeight: 0 }}>
-        <JessDemoPanel initialPrompt={initialPrompt} />
+        {failed ? <div role="alert">We couldn’t verify your account. <button onClick={() => open({})}>Try again</button></div> :
+          launch ? <Suspense fallback={loading}><JessDemoPanel {...launch} /></Suspense> : loading}
       </div>
     </div>
   );

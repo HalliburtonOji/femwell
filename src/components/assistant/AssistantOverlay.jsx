@@ -27,7 +27,7 @@ function focusable(node) {
     node.checkVisibility?.({ visibilityProperty: true }) !== false;
 }
 
-export default function AssistantOverlay({ open, onClose, initialPrompt, initialDraft }) {
+export default function AssistantOverlay({ open, onClose, expectedOwnerId, initialPrompt, initialDraft, initialView }) {
   useScrollLock(open);
   const dialogRef = useRef(null);
   const closeRef = useRef(null);
@@ -221,7 +221,8 @@ export default function AssistantOverlay({ open, onClose, initialPrompt, initial
             <Suspense fallback={
               <div role="status" style={{ padding: "24px 64px 24px 24px", color: C.ink }}>Opening Jess…</div>
             }>
-              <JessDemoPanel initialPrompt={initialPrompt} initialDraft={initialDraft} />
+              <JessDemoPanel key={expectedOwnerId} expectedOwnerId={expectedOwnerId} initialPrompt={initialPrompt}
+                initialDraft={initialDraft} initialView={initialView} />
             </Suspense>
           </JessErrorBoundary>
         </div>
