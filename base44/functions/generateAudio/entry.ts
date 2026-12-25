@@ -9,57 +9,88 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
-Deno.serve(async (req) => {
+const denied = () => Response.json({ error: 'Account or AI consent unavailable' }, { status: 403 });
+
+async function ownsRequest(client: any, userId: unknown) {
+  if (typeof userId !== 'string' || !userId.trim()) return false;
+  const actor = await withTimeout(client.auth.me(), 4000, 'account').catch(() => null);
+  return actor?.id === userId && !actor.error && !actor.failed && actor.ok !== false && actor.success !== false;
+}
+
+async function hasConsent(client: any, userId: string) {
+  if (!await ownsRequest(client, userId)) return false;
+  const rows = await withTimeout(client.asServiceRole.entities.UserProfile.filter(
+    { user_id: userId }, '-updated_date', 100,
+  ), 5000, 'consent').catch(() => null);
+  return rows && !rows.error && !rows.partial && !rows.failed && rows.ok !== false && rows.success !== false &&
+    Array.isArray(rows) && rows.length > 0 && rows.length < 100 &&
+    rows.every(row => typeof row?.id === 'string' && row.id.trim() && row.user_id === userId &&
+      row.consent_ai_processing === true && !row.error && !row.failed && row.ok !== false && row.success !== false) &&
+    new Set(rows.map(row => row.id)).size === rows.length && await ownsRequest(client, userId);
+}
+
+async function readItem(client: any, body: any) {
+  const { content_key, content_id, user_id } = body;
+  const query = content_id ? { id: content_id } : { content_key };
+  if (!Object.values(query).every(value => typeof value === 'string' && value.trim())) return null;
+  const rows = await withTimeout(client.entities.ContentItems.filter(query, '-created_date', 2), 5000, 'content');
+  const item = rows?.[0];
+  if (!Array.isArray(rows) || rows.length !== 1 || !item || !item.id || typeof item.id !== 'string' ||
+      (content_id && item.id !== content_id) || (content_key && item.content_key !== content_key) ||
+      item.error || item.ok === false || item.success === false) return null;
+  const tier = item.access_tier || 'free';
+  if (tier === 'free') return item;
+  const plans = await withTimeout(client.entities.Entitlements.filter({ user_id }, '-updated_date', 2), 5000, 'access');
+  if (!Array.isArray(plans) || plans.length !== 1 || plans[0].user_id !== user_id || !plans[0].id ||
+      plans[0].error || plans[0].ok === false || plans[0].success === false) return null;
+  const plan = plans[0].plan;
+  return (tier === 'plus' && plan === 'plus') || (['plus', 'pro'].includes(tier) && plan === 'pro') ? item : null;
+}
+
+function audioUrl(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer);
+  if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw new Error('Invalid audio');
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 16384) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
+  }
+  return 'data:audio/mpeg;base64,' + btoa(binary);
+}
+
+async function speak(text: string, speed: number, voice = 'nova') {
+  const key = Deno.env.get('OPENAI_API_KEY');
+  if (!key) throw new Error('Audio unavailable');
+  const result = await withTimeout(fetch('https://api.openai.com/v1/audio/speech', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'tts-1', input: text, voice, speed, response_format: 'mp3' }),
+    signal: AbortSignal.timeout(12000),
+  }), 12000, 'speech');
+  if (!result.ok || !result.headers.get('content-type')?.startsWith('audio/')) throw new Error('Audio unavailable');
+  return withTimeout(result.arrayBuffer(), 6000, 'audio');
+}
+
+Deno.serve(async (req: Request) => {
   try {
-    const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const { text, voice = 'nova', speed = 0.9, cacheKey } = await req.json();
-    if (!text) return Response.json({ error: 'text is required' }, { status: 400 });
-
-    const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY');
-    if (!OPENAI_API_KEY) return Response.json({ error: 'OPENAI_API_KEY not set' }, { status: 500 });
-
-    // Call OpenAI TTS
-    const ttsRes = await withTimeout(fetch('https://api.openai.com/v1/audio/speech', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${OPENAI_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'tts-1',
-        input: text,
-        voice,
-        speed,
-        response_format: 'mp3',
-      }),
-    }), 8000, 'fetch');
-
-    if (!ttsRes.ok) {
-      const err = await ttsRes.text();
-      return Response.json({ error: `OpenAI TTS error: ${err}` }, { status: 500 });
+    const client = createClientFromRequest(req);
+    const body = await req.json().catch(() => null);
+    const { user_id, text, speed = 0.9, voice = 'nova', cacheKey } = body || {};
+    if (!await ownsRequest(client, user_id)) return denied();
+    if (typeof text !== 'string' || !text.trim() || text.length > 4096 ||
+        !['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'].includes(voice) ||
+        !Number.isFinite(speed) || speed < 0.25 || speed > 4 ||
+        (cacheKey != null && (typeof cacheKey !== 'string' || cacheKey.length > 200))) {
+      return Response.json({ error: 'Invalid audio request' }, { status: 400 });
     }
-
-    const audioBuffer = await ttsRes.arrayBuffer();
-    const uint8 = new Uint8Array(audioBuffer);
-    const base64 = btoa(String.fromCharCode(...uint8));
-    const audioDataUrl = `data:audio/mpeg;base64,${base64}`;
-
-    // Upload to storage via base44 integrations
-    const blob = new Blob([audioBuffer], { type: 'audio/mpeg' });
-    let audio_url = null;
-    try {
-      const uploadResult = await withTimeout(base44.asServiceRole.integrations.Core.UploadFile({ file: blob }), 20000, 'gen');
-      audio_url = uploadResult.file_url;
-    } catch {
-      // fallback: return data URL
-      audio_url = audioDataUrl;
-    }
-
-    return Response.json({ audio_url, cache_key: cacheKey });
-  } catch (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+    if (!await readItem(client, body)) return denied();
+    if (!await hasConsent(client, user_id)) return denied();
+    const buffer = await speak(text, speed, voice);
+    if (!await hasConsent(client, user_id)) return denied();
+    // This is a private playback request. Only the editorial workflow publishes recordings.
+    return Response.json({ audio_url: audioUrl(buffer), cache_key: cacheKey ?? null }, {
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+  } catch {
+    return Response.json({ error: 'Audio unavailable.' }, { status: 502 });
   }
 });

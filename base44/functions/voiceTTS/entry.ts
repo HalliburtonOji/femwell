@@ -8,66 +8,139 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
-Deno.serve(async (req) => {
+const denied = () => Response.json({ error: 'Account or AI consent unavailable' }, { status: 403 });
+
+async function ownsRequest(client: any, userId: unknown) {
+  if (typeof userId !== 'string' || !userId.trim()) return false;
+  const actor = await withTimeout(client.auth.me(), 4000, 'account').catch(() => null);
+  return actor?.id === userId && !actor.error && !actor.failed && actor.ok !== false && actor.success !== false;
+}
+
+async function hasConsent(client: any, userId: string) {
+  if (!await ownsRequest(client, userId)) return false;
+  const rows = await withTimeout(client.asServiceRole.entities.UserProfile.filter(
+    { user_id: userId }, '-updated_date', 100,
+  ), 5000, 'consent').catch(() => null);
+  return rows && !rows.error && !rows.partial && !rows.failed && rows.ok !== false && rows.success !== false &&
+    Array.isArray(rows) && rows.length > 0 && rows.length < 100 &&
+    rows.every(row => typeof row?.id === 'string' && row.id.trim() && row.user_id === userId &&
+      row.consent_ai_processing === true && !row.error && !row.failed && row.ok !== false && row.success !== false) &&
+    new Set(rows.map(row => row.id)).size === rows.length && await ownsRequest(client, userId);
+}
+
+async function readItem(client: any, body: any) {
+  const { content_key, content_id, user_id } = body;
+  const query = content_id ? { id: content_id } : { content_key };
+  if (!Object.values(query).every(value => typeof value === 'string' && value.trim())) return null;
+  const rows = await withTimeout(client.entities.ContentItems.filter(query, '-created_date', 2), 5000, 'content');
+  const item = rows?.[0];
+  if (!Array.isArray(rows) || rows.length !== 1 || !item || !item.id || typeof item.id !== 'string' ||
+      (content_id && item.id !== content_id) || (content_key && item.content_key !== content_key) ||
+      item.error || item.ok === false || item.success === false) return null;
+  const tier = item.access_tier || 'free';
+  if (tier === 'free') return item;
+  const plans = await withTimeout(client.entities.Entitlements.filter({ user_id }, '-updated_date', 2), 5000, 'access');
+  if (!Array.isArray(plans) || plans.length !== 1 || plans[0].user_id !== user_id || !plans[0].id ||
+      plans[0].error || plans[0].ok === false || plans[0].success === false) return null;
+  const plan = plans[0].plan;
+  return (tier === 'plus' && plan === 'plus') || (['plus', 'pro'].includes(tier) && plan === 'pro') ? item : null;
+}
+
+function audioUrl(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer);
+  if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw new Error('Invalid audio');
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 16384) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
+  }
+  return 'data:audio/mpeg;base64,' + btoa(binary);
+}
+
+async function speak(text: string, speed: number, voice = 'nova') {
+  const key = Deno.env.get('OPENAI_API_KEY');
+  if (!key) throw new Error('Audio unavailable');
+  const result = await withTimeout(fetch('https://api.openai.com/v1/audio/speech', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'tts-1', input: text, voice, speed, response_format: 'mp3' }),
+    signal: AbortSignal.timeout(12000),
+  }), 12000, 'speech');
+  if (!result.ok || !result.headers.get('content-type')?.startsWith('audio/')) throw new Error('Audio unavailable');
+  return withTimeout(result.arrayBuffer(), 6000, 'audio');
+}
+
+function recording(value: unknown) {
+  if (typeof value !== 'string') return null;
+  if (/^data:audio\/(mpeg|mp3|wav|ogg|mp4);base64,[a-zA-Z0-9+/]+={0,2}$/.test(value)) return value;
   try {
-    const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
 
-    const { content_key, voice_script_key, voice_id, dynamic_text, voice_profile_key: dynamic_profile_key } = await req.json();
-    if (!voice_script_key && !dynamic_text) return Response.json({ error: 'voice_script_key or dynamic_text required' }, { status: 400 });
+Deno.serve(async (req: Request) => {
+  try {
+    const client = createClientFromRequest(req);
+    const body = await req.json().catch(() => null);
+    const { user_id, voice_script_key, dynamic_text, voice_profile_key } = body || {};
+    if (!await ownsRequest(client, user_id)) return denied();
+    const scriptRequest = typeof voice_script_key === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(voice_script_key);
+    const dynamicRequest = typeof dynamic_text === 'string' && !!dynamic_text.trim();
+    if (scriptRequest === dynamicRequest || (voice_script_key != null && !scriptRequest) ||
+        (dynamic_text != null && !dynamicRequest)) return Response.json({ error: 'Invalid audio request' }, { status: 400 });
 
-    // Map ElevenLabs voice IDs to OpenAI voices (fallback)
-    const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY');
-    const openaiVoice = 'nova'; // calm, warm female voice — closest to ElevenLabs Bella
-
-    let scriptText = dynamic_text || null;
-    let scriptProfileKey = dynamic_profile_key || null;
-
-    if (voice_script_key && !scriptText) {
-      const scripts = await withTimeout(base44.asServiceRole.entities.VoiceScripts.filter({ voice_script_key }), 2500, 'read').catch(() => []);
-      if (!scripts.length) return Response.json({ error: 'Script not found' }, { status: 404 });
-      const script = scripts[0];
-
-      if (script.audio_data) {
-        return Response.json({ audio_data_url: script.audio_data, cached: true });
+    const cue = ['cue_inhale', 'cue_hold', 'cue_exhale', 'cue_finish'].includes(voice_script_key);
+    const item = body.content_key || body.content_id ? await readItem(client, body) : null;
+    if (!item && !cue) return denied();
+    let text = dynamic_text;
+    let profileKey = voice_profile_key;
+    if (scriptRequest) {
+      if (!cue && item.voice_script_key !== voice_script_key && item.audio_file_url !== 'script://' + voice_script_key) {
+        return denied();
       }
-
-      scriptText = script.text;
-      scriptProfileKey = script.voice_profile_key || scriptProfileKey;
+      const scripts = await withTimeout(client.entities.VoiceScripts.filter(
+        { voice_script_key }, '-created_date', 2,
+      ), 5000, 'script');
+      const script = scripts?.[0];
+      if (!Array.isArray(scripts) || scripts.length !== 1 || !script?.id || script.voice_script_key !== voice_script_key ||
+          script.error || script.ok === false || script.success === false) {
+        return Response.json({ error: 'Script unavailable.' }, { status: 404 });
+      }
+      if (script.audio_data) {
+        const audio_data_url = recording(script.audio_data);
+        if (!audio_data_url) throw new Error('Invalid recording');
+        if (!await ownsRequest(client, user_id)) return denied();
+        return Response.json({ audio_data_url, cached: true, voice_script_key });
+      }
+      text = script.text;
+      profileKey = script.voice_profile_key || profileKey;
+    }
+    if (typeof text !== 'string' || !text.trim() || text.length > 4096) {
+      return Response.json({ error: 'Invalid audio text' }, { status: 400 });
     }
 
     let speed = 0.9;
-    if (scriptProfileKey) {
-      const profiles = await withTimeout(base44.asServiceRole.entities.VoiceProfiles.filter({ profile_key: scriptProfileKey }), 2500, 'read').catch(() => []);
-      if (profiles.length && profiles[0].speed) speed = Math.min(Math.max(profiles[0].speed, 0.25), 4.0);
+    if (profileKey) {
+      if (typeof profileKey !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(profileKey)) return denied();
+      const profiles = await withTimeout(client.entities.VoiceProfiles.filter(
+        { profile_key: profileKey }, '-created_date', 2,
+      ), 5000, 'voice profile');
+      if (!Array.isArray(profiles) || profiles.length > 1) throw new Error('Invalid voice profile');
+      if (profiles.length) {
+        const profile = profiles[0];
+        if (!profile?.id || profile.profile_key !== profileKey || profile.error || profile.ok === false ||
+            profile.success === false) throw new Error('Invalid voice profile');
+        if (Number.isFinite(profile.speed)) speed = Math.min(Math.max(profile.speed, 0.25), 4);
+      }
     }
 
-    const ttsRes = await withTimeout(fetch('https://api.openai.com/v1/audio/speech', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${OPENAI_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'tts-1',
-        input: scriptText,
-        voice: openaiVoice,
-        speed,
-      }),
-    }), 8000, 'fetch');
-
-    if (!ttsRes.ok) {
-      const err = await ttsRes.text();
-      return Response.json({ error: `OpenAI TTS error: ${err}` }, { status: 500 });
-    }
-
-    const audioBuffer = await ttsRes.arrayBuffer();
-    const base64 = btoa(String.fromCharCode(...new Uint8Array(audioBuffer)));
-    const audio_data_url = `data:audio/mpeg;base64,${base64}`;
-
-    return Response.json({ audio_data_url, cached: false });
-  } catch (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+    if (!await hasConsent(client, user_id)) return denied();
+    const buffer = await speak(text, speed);
+    if (!await hasConsent(client, user_id)) return denied();
+    return Response.json({ audio_data_url: audioUrl(buffer), cached: false, voice_script_key }, {
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+  } catch {
+    return Response.json({ error: 'Audio unavailable.' }, { status: 502 });
   }
 });
