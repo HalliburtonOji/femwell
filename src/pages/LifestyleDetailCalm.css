@@ -1,5 +1,19 @@
-/* Ideas reader: replace the old paper material at the routed owner. Default readers stay unchanged. */
+/* The article, audio and video routes share this reading surface. */
 .fw-calm-article{color:#191510}
+.fw-calm-article{overflow-wrap:anywhere;padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+.fw-calm-article button:disabled{opacity:.6}
+.fw-calm-article .fw-calm-article__account-status{flex-wrap:wrap}
+.fw-calm-article .fw-calm-article__account-status span{flex:1 1 140px}
+.fw-calm-article .fw-calm-article__watch{
+  display:flex;align-items:center;justify-content:center;gap:12px;
+  width:100%;aspect-ratio:16/9;min-height:120px;
+  border:1px solid #ddd9de;border-radius:14px;background:#f1edf2;
+  color:#51444e;font:600 16px/1.3 system-ui,sans-serif
+}
+.fw-calm-article .fw-reader-card .fw-calm-article__video-fallback{
+  min-height:160px;aspect-ratio:auto!important;padding:18px!important
+}
+@media(prefers-reduced-motion:reduce){.fw-calm-article *, .fw-calm-article *::before{scroll-behavior:auto!important}}
 .fw-calm-article>.max-w-2xl{padding-top:28px}
 .fw-calm-article>.max-w-2xl>div:first-child button{background:#fff!important;border:1px solid #e4e0d8!important;border-radius:999px!important;box-shadow:0 4px 14px rgba(58,46,57,.07)!important}
 .fw-calm-article .fw-calm-article__heading-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 0 20px}

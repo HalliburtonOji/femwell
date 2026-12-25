@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { readLifestyleFindAuthority as readFindAuthority } from "@/lib/savedCollections";
@@ -13,6 +13,7 @@ import useReadingPlace from "@/components/lifestyle-elite/useReadingPlace";
 import { isOwnLifestyleDetailUrl } from "@/lib/editorialRelease";
 import { mediaDirectoryParams, returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
+import { withTimeout } from "@/utils/safeEntity";
 import "./LifestyleDetailCalm.css";
 
 // Map a content category to the best-fit whole-life Community room (default: the Lounge).
@@ -29,6 +30,50 @@ function safeExternalUrl(value) {
     const url = new URL(value);
     return ["https:", "http:"].includes(url.protocol) ? url.href : null;
   } catch { return null; }
+}
+
+function youtubeId(item) {
+  if (/^[\w-]{11}$/.test(item.video_id || "")) return item.video_id;
+  for (const value of [item.embed_url, item.content_url]) {
+    const href = safeExternalUrl(value);
+    if (!href) continue;
+    const url = new URL(href);
+    if (!["youtube.com", "www.youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtu.be"].includes(url.hostname)) continue;
+    const id = url.hostname === "youtu.be" ? url.pathname.slice(1)
+      : url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts)\/([\w-]{11})$/)?.[1];
+    if (/^[\w-]{11}$/.test(id || "")) return id;
+  }
+  return null;
+}
+
+function ownerTags(item) {
+  return Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
+}
+
+async function freshAccount() {
+  return withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+}
+
+async function loadSource(id) {
+  const rows = await withTimeout(base44.entities.LifestyleItems.filter({ id }, "-created_date", 2), 6000, "Reading");
+  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => row?.id !== id ||
+      typeof row.title !== "string" || !row.title.trim())) {
+    throw new Error("Article lookup unavailable");
+  }
+  const item = rows[0];
+  if (!item || (item.status && item.status !== "PUBLISHED")) return null;
+  const tags = ownerTags(item);
+  if (!tags.length && item.provider !== "FEMWELL_FICTION_PERSONAL") return { item };
+  const owner = await freshAccount();
+  if (!owner?.id) return null;
+  if (tags.length) return tags.length === 1 && tags[0] === "user:" + owner.id ? { item, ownerId: owner.id } : null;
+  // Older personal novels link to an owned FictionWork instead of carrying a user tag.
+  const works = await withTimeout(base44.entities.FictionWork.filter({
+    user_id: owner.id, lifestyle_item_id: id, scope: "PERSONAL_USER",
+  }, "-created_date", 2));
+  if (!Array.isArray(works) || works.length !== 1 || works[0].user_id !== owner.id ||
+      works[0].lifestyle_item_id !== id || works[0].scope !== "PERSONAL_USER") return null;
+  return (await freshAccount())?.id === owner.id ? { item, ownerId: owner.id } : null;
 }
 
 const FEMWELL_GENERATED_PROVIDERS = new Set([
@@ -54,7 +99,7 @@ function stripHtml(str) {
 }
 
 function decodeHtmlEntities(str) {
-  if (!str) return "";
+  if (typeof str !== "string") return "";
   return str
     .replace(/&amp;/g, "&")
     .replace(/&#39;/g, "'")
@@ -158,9 +203,14 @@ export function renderBodyBlocks(body) {
 
 export default function LifestyleDetail() {
   const location = useLocation();
+  const ids = new URLSearchParams(location.search).getAll("id");
+  return <Detail key={location.key + location.search} id={ids.length === 1 ? ids[0]?.trim() : null} />;
+}
+
+function Detail({ id }) {
+  const location = useLocation();
   const navigate = useNavigate();
   const urlParams = new URLSearchParams(location.search);
-  const id = urlParams.get("id");
   // Every current Lifestyle article now opens in the same clean reading room.
   const calmReader = true;
   const fromLifestyleMain = urlParams.get("from") === "lifestyle-main";
@@ -180,6 +230,7 @@ export default function LifestyleDetail() {
     : fromToday ? "/Today" : fromLifestyleMain ? `/Lifestyle?section=${originSection}` : "/Lifestyle?section=read";
 
   const [item, setItem] = useState(null);
+  const [sourceOwner, setSourceOwner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fullBody, setFullBody] = useState("");
   const [bodyLoading, setBodyLoading] = useState(false);
@@ -200,24 +251,27 @@ export default function LifestyleDetail() {
   if(actionScope.current.id!==id || actionScope.current.owner!==viewer?.id) actionScope.current={id,owner:viewer?.id,mounted:true};
   useEffect(()=>{actionScope.current.mounted=true;return()=>{actionScope.current.mounted=false;};},[]);
   const [related, setRelated] = useState([]);
+  const [playingVideo, setPlayingVideo] = useState(false);
+  const videoFrame = useRef(null);
   const [videoFailed, setVideoFailed] = useState(false);
   const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [bodyError, setBodyError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const blocks = useMemo(() => renderBodyBlocks(fullBody), [fullBody]);
+  const ownerMatches = !sourceOwner || sourceOwner === viewer?.id;
   const saveReadingPlace = useReadingPlace({ itemId: id, content: item?.provider === 'FEMWELL_EDITORIAL' ? item?.lede : fullBody,
-    active: !!(id && item?.id === id && fullBody && !loading && !bodyLoading && item.status === 'PUBLISHED'),
+    active: !!(ownerMatches && viewer?.id && id && item?.id === id && fullBody && !loading && !bodyLoading && item.status === 'PUBLISHED'),
     ownable: item?.provider === 'FEMWELL_EDITORIAL' && !bodyError && fullBody === stripHtml(item.lede || ''), knownOwnerId: viewer?.id });
   const goBack = async () => {
     if (backLock.current) return;
     backLock.current = true;
     // Route exits can wait for a private, acknowledged place; native browser
     // exits still rely on the local fallback because unload cannot await fetch.
-    await Promise.race([saveReadingPlace(), new Promise(resolve => setTimeout(resolve, 3500))]);
-    if (ideasReturn || mediaReturn || savedTab || fromLifestyleMain) returnToLifestyleSource(navigate, location.state, backTo);
-    else if (fromToday) navigate(backTo);
-    else if (window.history.length > 1) window.history.back();
-    else window.location.assign(backTo);
+    await withTimeout(saveReadingPlace(), 3500, "Reading place").catch(() => false);
+    if (!actionScope.current.mounted) return;
+    returnToLifestyleSource(navigate, location.state, backTo);
   };
 
   // YouTube embed errors (153, 101, 150) don't fire iframe.onError — they're
@@ -225,7 +279,8 @@ export default function LifestyleDetail() {
   // flip videoFailed so the fallback gradient card renders instead.
   useEffect(() => {
     const onMsg = (e) => {
-      if (!e.origin || !/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
+      if (!videoFrame.current || e.source !== videoFrame.current.contentWindow ||
+          e.origin !== "https://www.youtube-nocookie.com") return;
       let data = e.data;
       if (typeof data === "string") {
         try { data = JSON.parse(data); } catch { return; }
@@ -235,76 +290,67 @@ export default function LifestyleDetail() {
         if ([101, 150, 153].includes(code)) setVideoFailed(true);
       }
     };
+    if (!playingVideo) return;
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, []);
+  }, [playingVideo]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const retaining = retry > 0 && item?.id === id;
-      setLoading(!retaining);
-      setLoadError("");setBodyError("");if (!retaining) {setFullBody("");setItem(null);setRelated([]);}
+      setLoading(true);
+      setLoadError("");
+      setItem(null);
+      setSourceOwner(null);
+      setFullBody("");
+      setRelated([]);
       setVideoFailed(false);
       setHeroImageFailed(false);
       try {
-        if (!id) return;
-        const items = await base44.entities.LifestyleItems.filter({ id });
-        if (cancelled) return;
-        if (!Array.isArray(items)) throw new Error("Article lookup unavailable");
-        const fetched = items.find(row => row?.id === id) || null;
-        setItem(fetched);
-
-        // For FemWell-generated content, the full body lives in `lede` or needs `expandContent`.
-        // For external articles, use the longest source text we actually hold.
-        if (fetched) {
-          const isFemwell = FEMWELL_GENERATED_PROVIDERS.has(fetched.provider);
-          const lede = fetched.lede || "";
-          const isMedia = Boolean(fetched.audio_url || fetched.video_id || fetched.embed_url || ["AUDIO", "PODCAST", "VIDEO"].includes(String(fetched.media_type || fetched.content_type || "").toUpperCase()));
-          if (isFemwell && !isMedia) {
-            if (lede.length >= 300) {
-              if (!cancelled) setFullBody(stripHtml(lede));
-            } else {
-              if (!cancelled) setBodyLoading(true);
-              try {
-                const res = await base44.functions.invoke("expandContent", {
-                  item_id: fetched.id,
-                  title: fetched.title,
-                  summary: fetched.summary || lede,
-                  content_type: fetched.content_type,
-                });
-                if (typeof res?.data?.body !== 'string' || !res.data.body.trim()) throw new Error('Full reading unavailable');
-                if (!cancelled) {
-                  setFullBody(stripHtml(res?.data?.body || fetched.summary || lede || ""));
-                }
-              } catch {
-                if (!cancelled) { setFullBody(stripHtml(fetched.summary || lede || ""));setBodyError("The rest didn’t load. Your opening is still here."); }
-              } finally {
-                if (!cancelled) setBodyLoading(false);
-              }
-            }
-          } else {
-            // `summary` can be a teaser even when the full licensed/source lede is present.
-            if (!cancelled) setFullBody(stripHtml(lede || fetched.summary || ""));
-          }
-
-        }
-      } catch (err) {
-        console.error("LifestyleDetail init failed:", err);
+        const fetched = id ? await loadSource(id) : null;
+        if (cancelled || !fetched) return;
+        setSourceOwner(fetched.ownerId || null);
+        setItem(fetched.item);
+        setFullBody(stripHtml(fetched.item.lede || fetched.item.summary || ""));
+      } catch {
         if (!cancelled) setLoadError(mediaReturn ? "This item didn’t load. Let’s try again." : "This read didn’t load. Let’s try again.");
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [id,retry,Boolean(mediaReturn)]);
+  }, [id, retry, Boolean(mediaReturn)]);
+
+  // Opening a short archived piece reads only stored text. Generation is a separate action.
+  const expandReading = async () => {
+    if (bodyLoading || !viewer?.id || !item) return;
+    const scope = actionScope.current;
+    const active = () => scope.mounted && scope === actionScope.current;
+    setBodyLoading(true);
+    setBodyError("");
+    try {
+      if ((await freshAccount())?.id !== viewer.id || !active()) throw new Error("Account changed");
+      const res = await withTimeout(base44.functions.invoke("expandContent", {
+        item_id: id, title: item.title, summary: item.summary || item.lede, content_type: item.content_type,
+      }), 20000, "Full reading");
+      const body = res?.data?.body;
+      if (typeof body !== "string" || !body.trim() || res.data.error) throw new Error("Full reading unavailable");
+      if ((await freshAccount())?.id !== viewer.id || !active()) throw new Error("Account changed");
+      setFullBody(stripHtml(body));
+      setExpanded(true);
+    } catch {
+      if (active()) setBodyError("The rest didn’t load. Your opening is still here.");
+    } finally {
+      if (active()) setBodyLoading(false);
+    }
+  };
 
   // Reader identity and neighbouring reads are secondary. Neither may hold the source hostage.
   useEffect(() => {
     let cancelled = false;
     setViewer(null);
     setIdentityState("checking");
-    if (id) base44.auth.me().then(user => {
+    if (id) freshAccount().then(user => {
       if (!cancelled) { setViewer(user?.id ? user : null); setIdentityState(user?.id ? "ready" : "guest"); }
     }).catch(() => { if (!cancelled) { setViewer(null); setIdentityState("error"); } });
     return () => { cancelled = true; };
@@ -314,8 +360,9 @@ export default function LifestyleDetail() {
     let cancelled = false;
     setRelated([]);
     if (!item?.id || !item.category) return () => { cancelled = true; };
-    base44.entities.LifestyleItems.filter({ category: item.category, status: "PUBLISHED" }, "-created_date", 7).then(rows => {
-      if (!cancelled && Array.isArray(rows)) setRelated(rows.filter(row => row?.id && row.id !== item.id && row.status === "PUBLISHED" && row.title).slice(0, 6));
+    withTimeout(base44.entities.LifestyleItems.filter({ category: item.category, status: "PUBLISHED" }, "-created_date", 7)).then(rows => {
+      if (!cancelled && Array.isArray(rows)) setRelated(rows.filter(row => row?.id && row.id !== item.id && row.status === "PUBLISHED" && row.category === item.category && row.title &&
+        row.provider !== "FEMWELL_FICTION_PERSONAL" && !ownerTags(row).length).slice(0, 6));
     }).catch(() => { if (!cancelled) setRelated([]); });
     return () => { cancelled = true; };
   }, [item?.id, item?.category]);
@@ -327,35 +374,35 @@ export default function LifestyleDetail() {
     const current=()=>!cancelled && actionScope.current===scope && scope.mounted;
     actionIntent.current=null;actionLock.current=false;acknowledgedRemovals.current=new Set();
     setActionReady(false);setActionPending(false);setActionError("");setLiked(false);setSaved(false);
-    if(!viewer?.id || !id)return()=>{cancelled=true;};
+    if(!viewer?.id || !item?.id || !ownerMatches)return()=>{cancelled=true;};
     const assertOwner=async()=>{
-      if(!current() || (await base44.auth.me())?.id!==viewer.id || !current())throw new Error("Owner changed");
+      if(!current() || (await freshAccount())?.id!==viewer.id || !current())throw new Error("Owner changed");
     };
-    readFindAuthority(viewer.id,id,assertOwner).then(({profile,physical})=>{
+    withTimeout(readFindAuthority(viewer.id,id,assertOwner), 12000, "Keeps and likes").then(({profile,physical})=>{
       if(!current())return;
       setLiked((profile?.liked_item_ids || []).includes(id));
       setSaved((profile?.saved_item_ids || []).includes(id) || physical.length>0);
       setActionReady(true);
     }).catch(()=>{if(current())setActionError("Your keeps and likes couldn’t load. The reading is still here.");});
     return()=>{cancelled=true;};
-  },[id,viewer?.id,actionRetry]);
+  },[id,item?.id,viewer?.id,actionRetry,ownerMatches]);
 
   const changeFind = async (field, target) => {
     if(actionLock.current || !actionReady || !viewer?.id)return;
     const scope=actionScope.current, ownerId=viewer.id, itemId=id;
     const current=()=>actionScope.current===scope && scope.mounted;
     const assertOwner=async()=>{
-      if(!current() || (await base44.auth.me())?.id!==ownerId || !current())throw new Error("Owner changed");
+      if(!current() || (await freshAccount())?.id!==ownerId || !current())throw new Error("Owner changed");
     };
     actionLock.current=true;actionIntent.current={field,target};setActionPending(true);setActionError("");
     try {
-      let {profile,physical}=await readFindAuthority(ownerId,itemId,assertOwner);
+      let {profile,physical}=await withTimeout(readFindAuthority(ownerId,itemId,assertOwner), 12000, "Keeps and likes");
       const removedSavedRecordIds=acknowledgedRemovals.current;
       let confirmedWriteId=null;
       if(field==="saved_item_ids" && !target){
-        for(const row of physical){await assertOwner();await base44.entities.SavedItems.delete(row.id);removedSavedRecordIds.add(row.id);}
+        for(const row of physical){await assertOwner();await withTimeout(base44.entities.SavedItems.delete(row.id));removedSavedRecordIds.add(row.id);}
         // Read back deletion and the latest canonical profile before updating its array.
-        ({profile,physical}=await readFindAuthority(ownerId,itemId,assertOwner));
+        ({profile,physical}=await withTimeout(readFindAuthority(ownerId,itemId,assertOwner), 12000, "Keeps and likes"));
         if(physical.length)throw new Error("Keep removal not confirmed");
       }
       const before=profile?.[field] || [];
@@ -363,13 +410,14 @@ export default function LifestyleDetail() {
       await assertOwner();
       if((!profile && target) || (profile && JSON.stringify(before)!==JSON.stringify(value))){
         const row=profile
-          ? await base44.entities.UserProfile.update(profile.id,{[field]:value})
-          : await base44.entities.UserProfile.create({user_id:ownerId,user_email:viewer.email,[field]:value});
+          ? await withTimeout(base44.entities.UserProfile.update(profile.id,{[field]:value}))
+          : await withTimeout(base44.entities.UserProfile.create({user_id:ownerId,user_email:viewer.email,[field]:value}));
         const matches=row=>row?.id && row.user_id===ownerId && (!profile || row.id===profile.id) && Array.isArray(row[field]) && JSON.stringify(row[field])===JSON.stringify(value);
+        if(row?.error || row?.success === false || row?.ok === false)throw new Error("Change not confirmed");
         if(!matches(row)){
           if(!row?.id || (profile && row.id!==profile.id) || (row.user_id && row.user_id!==ownerId))throw new Error("Wrong acknowledgement");
           await assertOwner();
-          const rows=await base44.entities.UserProfile.filter({user_id:ownerId,id:row.id});
+          const rows=await withTimeout(base44.entities.UserProfile.filter({user_id:ownerId,id:row.id}));
           const accepted=Array.isArray(rows) ? rows.find(entry=>entry.id===row.id && matches(entry)) : null;
           if(!accepted)throw new Error("Change not confirmed");
         }
@@ -383,20 +431,30 @@ export default function LifestyleDetail() {
       }}));
       if(field==="saved_item_ids")removedSavedRecordIds.clear();
       actionIntent.current=null;
-    }catch{if(current())setActionError("Couldn’t confirm this change. Retry the same action.");}
+    }catch{
+      if(current()) {
+        if ((await freshAccount().catch(() => null))?.id !== ownerId && current()) {
+          setViewer(null);
+          setIdentityState("changed");
+        } else if (current()) {
+          setActionError("Couldn’t confirm this change. Retry the same action.");
+        }
+      }
+    }
     finally{if(current()){actionLock.current=false;setActionPending(false);}}
   };
   const toggleLiked=()=>changeFind("liked_item_ids",!liked);
   const toggleSaved=()=>changeFind("saved_item_ids",!saved);
 
   // Loading state — never flash "Article not found" while fetching.
-  if (loading) {
+  if (loading || (sourceOwner && identityState === "checking")) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: calmReader ? "#f5f4f1" : "#ECE7DA" }}>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4" style={{ backgroundColor: "#f5f4f1" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Loader2 style={{ width: 20, height: 20, color: "#E8B4B8", animation: "spin 0.7s linear infinite" }} />
-          <span style={{ fontSize: 14, color: "#2E261B", }}>Loading…</span>
+          <span role="status" style={{ fontSize: 14, color: "#2E261B" }}>Loading…</span>
         </div>
+        <button type="button" onClick={goBack} style={{ minHeight: 44 }}>Go back</button>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     );
@@ -408,7 +466,7 @@ export default function LifestyleDetail() {
     <button type="button" onClick={goBack} style={{minHeight:44}}>Go back</button>
   </div>;
   // Genuine not-found, only after a successful array response.
-  if (!item) {
+  if (!item || !ownerMatches) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center" style={{ backgroundColor: calmReader ? "#f5f4f1" : "#ECE7DA", padding: 24 }}>
         <p style={{ fontSize: 18, color: "#0B0805", fontWeight: 500, marginBottom: 8 }}>
@@ -425,6 +483,7 @@ export default function LifestyleDetail() {
             border: "none",
             borderRadius: 12,
             padding: "10px 20px",
+            minHeight: 44,
             fontSize: 14,
             fontWeight: 600,
             cursor: "pointer",
@@ -437,23 +496,16 @@ export default function LifestyleDetail() {
   }
 
   const isFemwell = FEMWELL_GENERATED_PROVIDERS.has(item.provider);
-  const isYouTubeVideo = item.media_type === "VIDEO" && (item.provider === "YOUTUBE" || !!item.video_id || (item.embed_url || "").includes("youtube"));
-  // Append enablejsapi=1 so YouTube emits onError postMessages back to us when
-  // an embed is blocked (Error 153 / 101 / 150). Without this flag the iframe
-  // just renders YouTube's in-frame error UI and our fallback never triggers.
-  const youtubeEmbedUrl = isYouTubeVideo
-    ? (() => {
-        const base = item.embed_url || (item.video_id ? `https://www.youtube.com/embed/${item.video_id}` : null);
-        if (!base) return null;
-        const sep = base.includes("?") ? "&" : "?";
-        const origin = typeof window !== "undefined" ? encodeURIComponent(window.location.origin) : "";
-        return `${base}${sep}enablejsapi=1&origin=${origin}`;
-      })()
+  const mediaType = String(item.media_type || item.content_type || "").toUpperCase();
+  const isVideo = mediaType === "VIDEO";
+  const isAudio = !isVideo && Boolean(item.audio_url || ["AUDIO", "PODCAST"].includes(mediaType));
+  const videoId = isVideo ? youtubeId(item) : null;
+  const youtubeEmbedUrl = videoId
+    ? `https://www.youtube-nocookie.com/embed/${videoId}?enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}&playsinline=1`
     : null;
-  // Read button hidden for FemWell-generated content, and hidden when we've embedded the video in-app.
   const externalArticleUrl = safeExternalUrl(item.content_url);
-  const videoWatchUrl = externalArticleUrl || (/^[\w-]{11}$/.test(String(item.video_id || "")) ? `https://www.youtube.com/watch?v=${item.video_id}` : null);
-  const showReadFullButton = !isFemwell && !youtubeEmbedUrl && !!externalArticleUrl &&
+  const videoWatchUrl = videoId ? `https://www.youtube.com/watch?v=${videoId}` : externalArticleUrl;
+  const showReadFullButton = !isFemwell && !isVideo && !isAudio && !!externalArticleUrl &&
     !isOwnLifestyleDetailUrl(externalArticleUrl, item.id);
   const takeaways = Array.isArray(item.takeaways) ? item.takeaways : [];
 
@@ -463,10 +515,12 @@ export default function LifestyleDetail() {
   const decodedAuthor = decodeHtmlEntities(item.author_name || "");
   const decodedSource = decodeHtmlEntities(item.source_name || "");
   const episodeSource = [item.episode_url, item.source_url, item.content_url].map(safeExternalUrl).find(Boolean);
-  const isAudio = Boolean(item.audio_url || ["AUDIO", "PODCAST"].includes(String(item.media_type || item.content_type || "").toUpperCase()));
   // Provider identity is stronger evidence than a source_name set to "FemWell Editorial".
   // These published generated rows have not been through the new human issue gate.
-  const generatedArchive = isFemwell && !isAudio && !isYouTubeVideo && String(item.media_type || "").toUpperCase() !== "VIDEO";
+  const generatedArchive = isFemwell && !isAudio && !isVideo;
+  const canExpand = generatedArchive && !expanded && !sourceOwner &&
+    !item.tags?.includes?.("complete") &&
+    !item.chapters_json?.length && (item.lede || "").length < 300;
   const byline = generatedArchive ? "Generated archive · editorial check pending" : decodedAuthor || decodedSource;
   const eyebrowSource = (generatedArchive ? "Archive" : decodedSource || decodedAuthor || "").toUpperCase();
   const eyebrowDate = formatRelativeDate(item.published_at).toUpperCase();
@@ -474,15 +528,13 @@ export default function LifestyleDetail() {
   const eyebrowBits = [eyebrowSource, eyebrowDate, eyebrowCategory].filter(Boolean);
 
   // Build editorial body blocks.
-  const blocks = renderBodyBlocks(fullBody);
   // Pull quote injects after block index 2 (or midpoint if <6 blocks).
   const pullQuoteIndex = blocks.length >= 6 ? 2 : Math.max(0, Math.floor(blocks.length / 2) - 1);
   // Track whether the first paragraph block has rendered yet so the drop cap only attaches once.
   let firstParagraphSeen = false;
 
   // Decide hero treatment: YouTube embed replaces the hero entirely.
-  const useYouTubeHero = !!youtubeEmbedUrl;
-  const youTubeEmbeddable = item.is_embeddable !== false && !videoFailed;
+  const youTubeEmbeddable = youtubeEmbedUrl && item.is_embeddable !== false && !videoFailed;
 
   // Hero shape — image vs gradient — when not using YouTube.
   const hasImage = !!item.image_url;
@@ -611,12 +663,12 @@ export default function LifestyleDetail() {
           </button>
         </div>
         <div className="fw-calm-article__heading-row">
-          <h1 className="fw-display fw-calm-article__room" style={{ margin: "0 0 16px" }}>{isAudio ? "Listen" : isYouTubeVideo ? "Watch" : "Read"}</h1>
+          <h1 className="fw-display fw-calm-article__room" style={{ margin: "0 0 16px" }}>{isAudio ? "Listen" : isVideo ? "Watch" : "Read"}</h1>
           <div className="flex items-center gap-2">
-            <button onClick={toggleLiked} disabled={actionPending || !actionReady} aria-label={liked ? "Unlike this find" : "Like this find"} className="w-11 h-11 rounded-xl flex items-center justify-center shadow-sm" style={{ backgroundColor: "rgba(244,239,227,0.9)", border: "1px solid #D8CFBC" }}>
+            <button onClick={toggleLiked} disabled={actionPending || !actionReady} aria-pressed={liked} aria-label={liked ? "Unlike this find" : "Like this find"} className="w-11 h-11 rounded-xl flex items-center justify-center shadow-sm" style={{ backgroundColor: "rgba(244,239,227,0.9)", border: "1px solid #D8CFBC" }}>
               {liked ? <Heart className="w-4 h-4" style={{ color: "#E8B4B8", fill: "#E8B4B8" }} /> : <HeartOff className="w-4 h-4" style={{ color: "#2E261B" }} />}
             </button>
-            <button onClick={toggleSaved} disabled={actionPending || !actionReady} aria-busy={actionPending} aria-label={saved ? "Remove from keeps" : "Keep this find"} className="w-11 h-11 rounded-xl flex items-center justify-center shadow-sm" style={{ backgroundColor: "rgba(244,239,227,0.9)", border: "1px solid #D8CFBC" }}>
+            <button onClick={toggleSaved} disabled={actionPending || !actionReady} aria-busy={actionPending} aria-pressed={saved} aria-label={saved ? "Remove from keeps" : "Keep this find"} className="w-11 h-11 rounded-xl flex items-center justify-center shadow-sm" style={{ backgroundColor: "rgba(244,239,227,0.9)", border: "1px solid #D8CFBC" }}>
               {saved ? <BookmarkCheck className="w-4 h-4" style={{ color: "#A8893F" }} /> : <Bookmark className="w-4 h-4" style={{ color: "#2E261B" }} />}
             </button>
           </div>
@@ -624,7 +676,14 @@ export default function LifestyleDetail() {
 
         {actionError && <div role="alert" style={{color:"#7a1a12",fontSize:15,lineHeight:1.5}}><p>{actionError}</p><button type="button" disabled={actionPending} style={{minHeight:44}} onClick={()=>actionIntent.current ? changeFind(actionIntent.current.field,actionIntent.current.target) : setActionRetry(n=>n+1)}>Retry keeps and likes</button></div>}
         {!actionReady && !actionError && identityState === "checking" && <p role="status">Loading your keeps and likes…</p>}
-        {!actionReady && !actionError && identityState !== "checking" && identityState !== "ready" && <div role="status" className="fw-calm-article__account-status"><span>{identityState === "guest" ? "Sign in to keep or like this read." : "Your keeps aren’t available just now."}</span><button type="button" onClick={()=>setIdentityRetry(n=>n+1)}>Try account again</button></div>}
+        {!actionReady && !actionError && identityState !== "checking" && identityState !== "ready" && (
+          <div role={identityState === "changed" ? "alert" : "status"} className="fw-calm-article__account-status">
+            <span>{identityState === "guest" ? "Sign in to keep or like this read." :
+              identityState === "changed" ? "We couldn’t verify this account. Check it before trying again." :
+              "Your keeps aren’t available just now."}</span>
+            <button type="button" onClick={()=>setIdentityRetry(n=>n+1)}>Try account again</button>
+          </div>
+        )}
         {/* §6.7.8 — ONE padding owner. At 390px the max-width never binds: PADDING *IS* MEASURE.
             The page gutter (px-4) + a 24px card pad double-framed the text to ~310px. The card
             keeps a slim mobile gutter so the column can breathe (~334px ≈ 39 CPL at 17px —
@@ -639,7 +698,7 @@ export default function LifestyleDetail() {
             overflow: "hidden",
           }}
         >
-          {useYouTubeHero ? (
+          {isVideo ? (
             <div style={{ marginBottom: 24 }}>
               <p style={{
                 fontSize: calmReader ? 12 : 11,
@@ -653,7 +712,11 @@ export default function LifestyleDetail() {
                 Watch
               </p>
 
-              {youTubeEmbeddable ? (
+              {youTubeEmbeddable && !playingVideo ? (
+                <button type="button" className="fw-calm-article__watch" onClick={() => setPlayingVideo(true)}>
+                  <PlayCircle size={34} aria-hidden="true" /> Load video
+                </button>
+              ) : youTubeEmbeddable ? (
                 <div style={{
                   position: "relative",
                   width: "100%",
@@ -664,6 +727,7 @@ export default function LifestyleDetail() {
                   boxShadow: "var(--shadow-card)",
                 }}>
                   <iframe
+                    ref={videoFrame}
                     src={youtubeEmbedUrl}
                     title={decodedTitle || "Video"}
                     frameBorder="0"
@@ -675,6 +739,7 @@ export default function LifestyleDetail() {
                 </div>
               ) : (
                 <div
+                  className="fw-calm-article__video-fallback"
                   style={{
                     aspectRatio: "16/9",
                     borderRadius: 14,
@@ -691,9 +756,6 @@ export default function LifestyleDetail() {
                   }}
                 >
                   <PlayCircle size={56} color="#ECE7DA" strokeWidth={1.5} />
-                  <p style={{ font: "italic 400 18px/1.3 'Fraunces', serif", color: "#ECE7DA", margin: 0, textAlign: "center", maxWidth: 320 }}>
-                    {decodedTitle}
-                  </p>
                   {videoWatchUrl ? <a href={videoWatchUrl} target="_blank" rel="noopener noreferrer" className="fw-calm-article__video-exit">Watch at source</a>
                     : <p role="status" style={{ font: "600 13px/1.4 system-ui,sans-serif", color: "#fff", margin: 0, textAlign: "center" }}>Video unavailable here. The reading is still below.</p>}
                 </div>
@@ -717,11 +779,11 @@ export default function LifestyleDetail() {
                   color: "#2E261B",
                 }}>
                   {byline}
-                  {item.author_url ? (
+                  {safeExternalUrl(item.author_url) ? (
                     <>
                       {" · "}
                       <a
-                        href={item.author_url}
+                        href={safeExternalUrl(item.author_url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         style={{ color: "#BC2E27", textDecoration: "none", fontWeight: 600 }}
@@ -822,7 +884,7 @@ export default function LifestyleDetail() {
           {generatedArchive && <p className="fw-calm-article__provenance">{byline}</p>}
 
           {/* Phase tags — below hero, above body */}
-          {item.phase_tags?.length > 0 && (
+          {Array.isArray(item.phase_tags) && item.phase_tags.length > 0 && (
             <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
               {item.phase_tags.map((pt) => (
                 <span key={pt} style={{ fontSize: calmReader ? 12 : 10, fontWeight: 600, color: calmReader ? "#51444e" : "#2E261B", backgroundColor: calmReader ? "#f1edf2" : "#D8CFBC", borderRadius: 9999, padding: calmReader ? "6px 12px" : "3px 10px", textTransform: "capitalize", }}>
@@ -835,8 +897,8 @@ export default function LifestyleDetail() {
           {isAudio && (
             <section className="fw-calm-article__listen" aria-label={`Listen to ${decodedTitle}`}>
               <p className="fw-calm-article__listen-label">Listen</p>
-              {item.audio_url && !knownUnplayableAudio(item) ? (
-                <FloraAudio src={item.audio_url} label={decodedTitle} accent="#58765f"
+              {safeExternalUrl(item.audio_url) && !knownUnplayableAudio(item) ? (
+                <FloraAudio src={safeExternalUrl(item.audio_url)} label={decodedTitle} accent="#58765f"
                   initialDuration={Number(item.duration_seconds) || 0}
                   item={{id:item.id,title:decodedTitle,sourceName:decodedSource || item.channel_name || "FemWell",_raw:item}}
                   presentation={calmReader ? "focused" : undefined}/>
@@ -846,15 +908,22 @@ export default function LifestyleDetail() {
           )}
 
           {/* Body — editorial blocks */}
-          {(bodyError || loadError) && <div role="alert" style={{marginBottom:18,fontSize:15}}><p>{bodyError || loadError}</p><button type="button" style={{minHeight:44}} onClick={()=>setRetry(n=>n+1)}>Retry full reading</button></div>}
-          {bodyLoading ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "20px 0" }}>
+          {canExpand && (
+            <div className="fw-calm-article__account-status">
+              <span>{bodyError ? <span role="alert">{bodyError}</span> : "This archive holds a short opening."}</span>
+              <button type="button" disabled={!viewer?.id || bodyLoading} onClick={expandReading}>
+                {bodyLoading ? "Generating…" : bodyError ? "Retry full reading" : "Generate full reading"}
+              </button>
+            </div>
+          )}
+          {bodyLoading && (
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, padding: "20px 0" }}>
               <Loader2 style={{ width: 18, height: 18, color: "#E8B4B8", animation: "spin 0.7s linear infinite" }} />
               <span style={{ fontSize: 13, color: "#2E261B", }}>Loading the rest…</span>
             </div>
-          ) : (
-            <ReadingColumn variant="article" bleed>
-              {blocks.length === 0 && (
+          )}
+          <ReadingColumn variant="article" bleed>
+              {!blocks.length && item.summary && (
                 <p className="fw-body-p" style={{ fontSize: 16, lineHeight: 1.78, color: "#0B0805" }}>
                   {stripMarkdown(decodeHtmlEntities(item.summary || ""))}
                 </p>
@@ -947,8 +1016,7 @@ export default function LifestyleDetail() {
 
                 return rendered;
               })}
-            </ReadingColumn>
-          )}
+          </ReadingColumn>
 
           {item.provider === 'FEMWELL_EDITORIAL' && Array.isArray(item.source_links) && item.source_links.some(link => safeExternalUrl(link?.url)) &&
             <section className="fw-calm-article__sources" aria-label="Sources for this article">
@@ -1105,6 +1173,7 @@ export default function LifestyleDetail() {
                       {r.image_url ? (
                         <img
                           src={r.image_url}
+                          loading="lazy" decoding="async"
                           alt=""
                           style={{
                             width: "100%",

@@ -108,7 +108,11 @@ describe('owned keeps and likes authority',()=>{
     api.profiles.mockImplementation(async(_q,_order,_limit,skip)=>skip===100 ? [rich] : first);open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await waitFor(()=>expect(screen.getByRole('button',{name:'Remove from keeps'})).toBeEnabled());expect(api.update).toHaveBeenCalledWith('canonical',{saved_item_ids:['older','another-device','article']});expect(api.create).not.toHaveBeenCalled();
   });
   it('withholds success when the owner changes while the write acknowledgement is pending',async()=>{
-    const channel=savedEvents();api.profiles.mockResolvedValue([owned()]);const pending=deferred();api.update.mockReturnValue(pending.promise);open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await waitFor(()=>expect(api.update).toHaveBeenCalledTimes(1));api.me.mockResolvedValue({id:'other'});await act(async()=>pending.resolve(owned({saved_item_ids:['article']})));await screen.findByRole('alert');expect(screen.getByRole('button',{name:'Keep this find'})).toBeEnabled();expect(channel.events).toEqual([]);channel.stop();
+    const channel=savedEvents();api.profiles.mockResolvedValue([owned()]);const pending=deferred();api.update.mockReturnValue(pending.promise);open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await waitFor(()=>expect(api.update).toHaveBeenCalledTimes(1));api.me.mockResolvedValue({id:'other'});await act(async()=>pending.resolve(owned({saved_item_ids:['article']})));await screen.findByRole('alert');expect(screen.getByRole('button',{name:'Keep this find'})).toBeDisabled();expect(channel.events).toEqual([]);channel.stop();
+    api.profiles.mockResolvedValue([{...owned(),user_id:'other'}]);
+    fireEvent.click(screen.getByRole('button',{name:'Try account again'}));
+    await ready();
+    expect(api.update).toHaveBeenCalledTimes(1);
   });
   it('blocks profile write when owner changes after a physical deletion',async()=>{
     api.physical.mockResolvedValue([keep]);api.profiles.mockResolvedValue([owned({saved_item_ids:['article']})]);api.remove.mockImplementation(async()=>{api.me.mockResolvedValue({id:'other'});return {};});open();await ready('Remove from keeps');fireEvent.click(screen.getByRole('button',{name:'Remove from keeps'}));await screen.findByRole('alert');expect(api.update).not.toHaveBeenCalled();
@@ -122,6 +126,82 @@ describe('owned keeps and likes authority',()=>{
 });
 
 describe('complete article and last-place recovery',()=>{
+  it("keeps the stored short opening visible and generates only on a deliberate tap", async () => {
+    const opening = "An opening already saved.";
+    api.items.mockImplementation(async q => q.id ? [{ ...article, lede: opening }] : []);
+    api.expand.mockRejectedValueOnce(new Error("offline"));
+    open();
+    await ready();
+    expect(api.expand).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Generate full reading" }));
+    const retry = await screen.findByRole("button", { name: "Retry full reading" });
+    expect(document.querySelector(".fw-body-p")).toHaveTextContent(opening);
+    fireEvent.click(retry);
+    await screen.findByText("Third paragraph & its full ending.");
+    expect(api.expand).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Generate full reading" })).toBeNull();
+  });
+  it("loads only a trusted video after a tap and ignores unrelated error messages", async () => {
+    api.items.mockImplementation(async q => q.id ? [{
+      ...article, media_type: "VIDEO", provider: "YOUTUBE", video_id: "abcdefghijk",
+      embed_url: "https://untrusted.example/embed/abcdefghijk", author_url: "javascript:alert(1)",
+    }] : []);
+    const { container } = open();
+    const video = await screen.findByRole("button", { name: "Load video" });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Channel" })).toBeNull();
+    fireEvent.click(video);
+    const frame = container.querySelector("iframe");
+    expect(frame.src).toMatch(/^https:\/\/www.youtube-nocookie.com\/embed\/abcdefghijk\?/);
+    const data = { event: "onError", info: 153 };
+    const origin = "https://www.youtube-nocookie.com";
+    act(() => window.dispatchEvent(new MessageEvent("message", { data, origin })));
+    expect(frame).toBeInTheDocument();
+    act(() => window.dispatchEvent(new MessageEvent("message", { data, origin, source: frame.contentWindow })));
+    expect(screen.getByRole("link", { name: "Watch at source" })).toHaveAttribute("href", "https://www.youtube.com/watch?v=abcdefghijk");
+  });
+  it.each([
+    { status: "HIDDEN" },
+    { status: "NEEDS_REVIEW" },
+    { provider: "FEMWELL_FICTION_PERSONAL", tags: ["user:other"] },
+  ])("does not show restricted source data %j", async fields => {
+    api.items.mockResolvedValue([{ ...article, ...fields }]);
+    open();
+    await screen.findByText("That article isn't here.");
+    expect(screen.queryByRole("heading", { name: article.title })).toBeNull();
+    expect(api.profiles).not.toHaveBeenCalled();
+    expect(api.expand).not.toHaveBeenCalled();
+  });
+  it("rejects a mismatched item response and retries without writing any account data", async () => {
+    api.items.mockResolvedValueOnce([{ ...article, id: "different" }]);
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry article" }));
+    await ready();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+  it("keeps the reading visible while a delayed profile changes accounts and rejects stale keeps", async () => {
+    const pending = deferred();
+    api.profiles.mockReturnValue(pending.promise);
+    open();
+    await screen.findByRole("heading", { name: article.title });
+    await waitFor(() => expect(api.profiles).toHaveBeenCalled());
+    api.me.mockResolvedValue({ id: "other" });
+    await act(async () => pending.resolve([owned({ saved_item_ids: ["article"] })]));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "Keep this find" })).toBeDisabled();
+    expect(api.me).toHaveBeenCalledWith({ fresh: true });
+  });
+  it("offers a way out while the source is still pending", async () => {
+    const pending = deferred();
+    api.items.mockReturnValue(pending.promise);
+    function Path() {
+      const location = useLocation();
+      return <output data-testid="path">{location.pathname + location.search}</output>;
+    }
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=article&from=today"]}><Path/><LifestyleDetail/></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Today"));
+  });
   it('asks for published neighbours and drops non-published rows even if a response includes them',async()=>{
     api.items.mockImplementation(async q=>q.id ? [article] : [
       {...article,id:'review',title:'Unreviewed neighbour',status:'NEEDS_REVIEW'},
