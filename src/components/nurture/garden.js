@@ -100,11 +100,12 @@ function mergeByKey(...lists) {
 
 // ── cross-device load ──────────────────────────────────────────────────
 const rowIdByKey = {}; // `${userId}:${chapter_key}` -> entity row id
-export async function loadGardenChapters(userId) {
+export async function loadGardenChapters(userId, { strict = false } = {}) {
   if (!userId) return localChapters(userId);
   try {
-    const rows = await base44.entities.GardenChapter.filter({ user_id: userId }, "-chapter_key", 200).catch(() => []);
-    const norm = (Array.isArray(rows) ? rows : []).filter(Boolean).map((r) => {
+    const rows = await base44.entities.GardenChapter.filter({ user_id: userId }, "-chapter_key", 200);
+    if (!Array.isArray(rows)) throw new Error("Chapter lookup unavailable");
+    const norm = rows.filter(row => row?.user_id === userId && row.id && row.chapter_key).map((r) => {
       rowIdByKey[`${userId}:${r.chapter_key}`] = r.id;
       return {
         chapter_key: r.chapter_key, label: r.label, life_stage: r.life_stage, form_key: r.form_key,
@@ -115,7 +116,10 @@ export async function loadGardenChapters(userId) {
     const merged = mergeByKey(localChapters(userId), norm);
     cacheChapters(userId, merged);
     return merged;
-  } catch { return localChapters(userId); }
+  } catch (error) {
+    if (strict) throw error;
+    return localChapters(userId);
+  }
 }
 
 // ── archive a past chapter — local first, then guarded fire-and-forget upsert ────
