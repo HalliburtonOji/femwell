@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import UnifiedTabLogger from "./UnifiedTabLogger";
 import { closeLogger, getLoggerState, openLogger, subscribeLoggerState } from "./loggerState";
 import { openLogger as legacyOpen } from "./UniversalLogger";
+import { base44 } from "@/api/base44Client";
 import CheckinModal from "./today/CheckinModal";
 
 const api = vi.hoisted(() => ({
@@ -257,6 +258,18 @@ it("uses the selected day for meal totals, drinks and meal writes", async () => 
   await waitFor(() => expect(getLoggerState().open).toBe(false));
   expect(api.meal).toHaveBeenCalledWith(expect.objectContaining({ day_key: day, raw_text: "Toast" }));
   expect(getLoggerState().savedType).toBe("meal");
+});
+
+it("keeps Nourish manual logging available when analysis consent is absent", async () => {
+  act(() => openLogger());
+  fireEvent.click(await screen.findByRole("button", { name: "Nourish" }));
+  const text = await screen.findByPlaceholderText("What did you eat? Describe naturally…");
+  fireEvent.change(text, { target: { value: "A small sandwich" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Log meal" })).toBeEnabled());
+  click("Log meal");
+  await waitFor(() => expect(text).toHaveValue(""));
+  expect(api.meal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ raw_text: "A small sandwich", user_id: "owner" }));
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
 });
 
 it("retries only the remaining symptom on the chosen date", async () => {

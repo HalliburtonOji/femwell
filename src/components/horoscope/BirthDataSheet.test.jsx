@@ -1,5 +1,5 @@
 import React from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import BirthDataSheet from "./BirthDataSheet";
 
@@ -17,7 +17,21 @@ beforeEach(() => {
   api.invoke.mockResolvedValue({});
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("Sky chart write acknowledgement", () => {
+  it("only sends the entered place after an explicit OpenStreetMap search", async () => {
+    const lookup = vi.fn().mockResolvedValue({ok:true,json:async()=>[{display_name:"London, England, United Kingdom"}]});
+    vi.stubGlobal("fetch", lookup);
+    render(<BirthDataSheet open userId="owner" initial={initial} />);
+    fireEvent.change(screen.getByLabelText(/Birth place/), {target:{value:"London"}});
+    expect(screen.getByText(/OpenStreetMap/)).toBeVisible();
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"Search for a place"}));
+    fireEvent.click(await screen.findByRole("button", {name:"London, United Kingdom"}));
+    expect(screen.getByLabelText(/Birth place/)).toHaveValue("London, United Kingdom");
+    expect(lookup).toHaveBeenCalledOnce();
+  });
   it("retains the draft and skips generation when an update cannot be read back", async () => {
     api.update.mockResolvedValue(undefined);
     api.filter.mockResolvedValue([]);
@@ -33,7 +47,7 @@ describe("Sky chart write acknowledgement", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update chart" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
     expect(onClose).toHaveBeenCalledOnce();
-    expect(api.invoke).toHaveBeenCalledOnce();
+    expect(api.invoke).not.toHaveBeenCalled();
   });
 
   it("does not write for a different signed-in owner", async () => {
@@ -59,7 +73,7 @@ describe("Sky chart write acknowledgement", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ ...saved, id: "created-1" }));
     expect(api.create).toHaveBeenCalledOnce();
     expect(api.filter).toHaveBeenCalledWith({ id: "created-1", user_id: "owner" }, undefined, 1);
-    expect(api.invoke).toHaveBeenCalledOnce();
+    expect(api.invoke).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
   });
 

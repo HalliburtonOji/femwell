@@ -35,6 +35,7 @@ import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import SwipeMonths from "./SwipeMonths";
 import { commitEntries as commitReal, writePeriod, loadProfile, loadMonthEntries } from "./loggerWrites";
+import { requireAiConsent } from "@/utils/aiConsent";
 
 // Two quiet corner sprigs remain; the old bordered paper-card treatment is retired.
 function CornerVines({ color = T.gold }) {
@@ -83,6 +84,17 @@ function downscaleDataUrl(dataUrl, maxEdge = 1000) {
       img.src = dataUrl;
     } catch { resolve(dataUrl); }
   });
+}
+
+async function readPhoto(owner, url, payload, active) {
+  await requireAiConsent(owner, active);
+  const image_base64 = await withTimeout(downscaleDataUrl(url), VISION_TIMEOUT_MS);
+  await requireAiConsent(owner, active);
+  const response = await withTimeout(base44.functions.invoke("analyzeMealPhoto", {
+    ...payload, user_id: owner, image_base64,
+  }), VISION_TIMEOUT_MS);
+  await requireAiConsent(owner, active);
+  return response;
 }
 
 const OX = C.ink;
@@ -536,7 +548,7 @@ export default function CalendarOverlay({ launch = null }) {
               onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
               onClose={closeAll} onSave={commitPeriod} />}
 
-            {sheet.stage === "food" && <FoodLogSheet sheet={sheet}
+            {sheet.stage === "food" && <FoodLogSheet sheet={sheet} ownerId={owner}
               onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
               onClose={closeAll}
               onConfirm={async (p) => {
@@ -558,7 +570,7 @@ export default function CalendarOverlay({ launch = null }) {
               onSave={async (list) => { await commitAndReload(list, `${sheet.mode === "plan" ? "Planned" : "Logged"} your day — ${list.length} ${list.length === 1 ? "thing" : "things"}`); }}
               onSmartShot={() => setSheet({ stage: "smartshot", mode: sheet.mode, date: sheet.date })} />}
 
-            {sheet.stage === "smartshot" && <SmartShotSheet sheet={sheet}
+            {sheet.stage === "smartshot" && <SmartShotSheet sheet={sheet} ownerId={owner}
               onBack={() => setSheet({ stage: "day", mode: sheet.mode, date: sheet.date })}
               onClose={closeAll}
               onFood={({ date, meal, photoUrl, reviewedTitle, initialWords }) => setSheet({ stage: "food", mode: date > TODAY_STR ? "plan" : "log", date, initialMeal: meal, photoUrl, suggested: reviewedTitle && !/^(a meal|food)$/i.test(reviewedTitle) ? reviewedTitle : "", initialWords })}
@@ -991,7 +1003,7 @@ const FEELINGS = ["Light", "Satisfied", "Full", "Energised", "Sluggish", "Still 
 const PORTIONS = ["Small", "Medium", "Large"];
 const MEALS = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"], ["snack", "Snack"]];
 
-export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
+export function FoodLogSheet({ sheet, onBack, onClose, onConfirm, ownerId }) {
   const FOOD = {surface: "#fff", tint: "#f7f9f7", line: "#dfe6e1", ink: "#51444e", muted: "#665d63", plum: "#51444e"};
   const foodInset = {...inset, background: FOOD.tint, borderColor: FOOD.line, borderRadius: 16};
   const foodSolidBtn = {...solidBtn, borderRadius: 14, color: "#fff"};
@@ -1028,20 +1040,18 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
     if (generation !== foodPhotoGeneration.current) return;
     setPhotoUrl(url); setReading(true); setPhotoError("");
     try {
-      const small = await downscaleDataUrl(url);
-      if (generation !== foodPhotoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { image_base64: small, mode: "meal" }), VISION_TIMEOUT_MS);
+      const res = await readPhoto(ownerId, url, { mode: "meal" }, () => generation === foodPhotoGeneration.current);
       if (generation !== foodPhotoGeneration.current) return;
       const d = res?.data || res;
       const names = Array.isArray(d?.items) ? d.items.map((it) => it?.name).filter(Boolean) : [];
       if (names.length) setItems((p) => { const have = new Set(p.map((x) => x.name.toLowerCase())); return [...p, ...names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ name: n, portion: "Medium" }))]; });
-    } catch { if (generation === foodPhotoGeneration.current) setPhotoError("Couldn't read the foods. You can still add them below."); }
+    } catch { if (generation === foodPhotoGeneration.current) setPhotoError("Photo analysis is unavailable. Check AI insights in Settings or add foods below."); }
     finally { if (generation === foodPhotoGeneration.current) setReading(false); }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (sheet.photoUrl) readFoodPhoto(sheet.photoUrl, ++foodPhotoGeneration.current);
     return () => { foodPhotoGeneration.current++; };
-  }, [sheet.photoUrl]);
+  }, [sheet.photoUrl, ownerId]);
   const onFile = (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     e.target.value = "";
@@ -1092,7 +1102,7 @@ export function FoodLogSheet({ sheet, onBack, onClose, onConfirm }) {
       {photoUrl ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10, ...foodInset, padding: 8, marginBottom: 12 }}>
           <img src={photoUrl} alt="" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 10, border: `1px solid ${FOOD.line}` }} />
-          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Reading your plate…</span> : "Photo used to suggest foods; it won't be saved."}</div>
+          <div role={reading ? "status" : undefined} style={{ flex: 1, fontFamily: UI, fontSize: 12, color: FOOD.muted }}>{reading ? <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Loader2 size={13} className="animate-spin" /> Checking your photo…</span> : photoError ? "Photo preview" : "Photo used to suggest foods; it won't be saved."}</div>
           <button onClick={removePhoto} aria-label="Remove food photo" style={{ ...iconBtn, width: 44, height: 44 }}><X size={17} /></button>
         </div>
       ) : (
@@ -1484,7 +1494,7 @@ function fallbackRotaEntries() {
 // Always a review/confirm step before saving. (Component keeps the SmartShotSheet name so
 // the render branch is unchanged.)
 // ════════════════════════════════════════════════════════════════════════════════
-function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
+function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood, ownerId }) {
   const PHOTO = {paper: "#fff", paperHi: "#f7f9f7", paperDeep: "#dfe6e1", muted: "#51444e", ink: "#51444e"};
   const photoInset = {...inset, background: PHOTO.paperHi, borderColor: PHOTO.paperDeep, borderRadius: 16};
   const photoSolidBtn = {...solidBtn, borderRadius: 14, color: "#fff"};
@@ -1514,7 +1524,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
   const [fileError, setFileError] = useState("");
   const fileRef = useRef(null);
   const photoGeneration = useRef(0);
-  useEffect(() => () => { photoGeneration.current++; }, []);
+  useLayoutEffect(() => () => { photoGeneration.current++; }, [ownerId]);
   const leavePhoto = () => { photoGeneration.current++; if (stage === "pick") onBack(); else setStage("pick"); };
   const closePhoto = () => { photoGeneration.current++; onClose(); };
 
@@ -1550,13 +1560,10 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
     }
     let c = null, ok = false;
     try {
-      const small = await downscaleDataUrl(imageUrl);
-      if (generation !== photoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", {
+      const res = await readPhoto(ownerId, imageUrl, {
         mode: "intent", reference_date: TODAY_STR, intent_text: intentText,
         time_of_day: new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening",
-        image_base64: small,
-      }), VISION_TIMEOUT_MS);
+      }, () => generation === photoGeneration.current);
       if (generation !== photoGeneration.current) return;
       const d = res?.data || res;
       if (d && d.kind === "intent" && !d.analysis_unavailable && d.detected) { c = d; ok = true; }
@@ -1612,9 +1619,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
     let entries = null, loc = null;
     if (sampleKind === "rota") { entries = fallbackRotaEntries(); loc = ROTA_LOCATION; }
     else try {
-      const small = await downscaleDataUrl(imageUrl);
-      if (generation !== photoGeneration.current) return;
-      const res = await withTimeout(base44.functions.invoke("analyzeMealPhoto", { mode: "schedule", reference_date: TODAY_STR, image_base64: small }), VISION_TIMEOUT_MS);
+      const res = await readPhoto(ownerId, imageUrl, { mode: "schedule", reference_date: TODAY_STR },
+        () => generation === photoGeneration.current);
       if (generation !== photoGeneration.current) return;
       const d = res?.data || res;
       if (Array.isArray(d?.entries) && d.entries.length && !d.analysis_unavailable) {
@@ -1694,7 +1700,7 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "pick" && (
         <>
           <p style={{ fontFamily: SERIF, fontSize: 15, color: PHOTO.muted, lineHeight: 1.5, marginTop: 0 }}>
-            A meal, a rota or a moment? Choose a photo, then tell us what matters.
+            A meal, a rota or a moment? Choose a photo, then tell us what matters. Photo analysis needs AI insights in Settings.
           </p>
           <button onClick={() => fileRef.current?.click()} style={{ ...photoSolidBtn, marginBottom: 8 }}>
             <ImageIcon size={15} style={{ marginRight: 7, verticalAlign: -2 }} />Choose a photo from library
@@ -1898,7 +1904,8 @@ function SmartShotSheet({ sheet, onBack, onClose, onConfirm, onFood }) {
       {stage === "error" && (
         <div style={{ ...photoInset, padding: 18, textAlign: "center" }}>
           <div style={{ fontFamily: SERIF, fontSize: 15, color: PHOTO.ink, marginBottom: 4 }}>Couldn't read that one</div>
-          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: PHOTO.muted, marginBottom: 6 }}>Try a clearer, upright photo — or tell it what this is and we'll go from your words.</div>
+          <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13, color: PHOTO.muted, marginBottom: 6 }}>Check AI insights in Settings or add your plans by hand.</div>
+          <button onClick={onBack} style={photoGhostBtn}>Add plans by hand</button>
           <button onClick={() => setStage("pick")} style={{ ...photoSolidBtn, marginTop: 6 }}>Try another photo</button>
         </div>
       )}

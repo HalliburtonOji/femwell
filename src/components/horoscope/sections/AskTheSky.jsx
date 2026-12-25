@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
+import { askSky, readSkyHistory } from "../askSky";
+import { useEffect, useRef, useState } from "react";
+
 import SectionWrap from "../SectionWrap";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -26,69 +27,57 @@ export default function AskTheSky({ userId }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState([]);
+  const [answerStatus, setAnswerStatus] = useState("");
+  const owner = useRef(userId);
+  useEffect(() => {
+    owner.current = userId;
+    setAnswer(""); setQuestion(""); setHistory([]); setError(""); setAnswerStatus(""); setAsking(false);
+    return () => { owner.current = null; };
+  }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const threads = await base44.entities.AdviceThreads.filter(
-          { user_id: userId, topic: "horoscope" },
-          "-created_date",
-          5,
-        ).catch(() => []);
-        if (cancelled || !Array.isArray(threads) || threads.length === 0) return;
-        const enriched = await Promise.all(
-          threads.map(async (t) => {
-            const msgs = await base44.entities.AdviceMessages.filter(
-              { thread_id: t.id }, "created_date", 4,
-            ).catch(() => []);
-            const ans = (msgs || []).find((m) => m.role === "assistant");
-            const q = (msgs || []).find((m) => m.role === "user");
-            return {
-              id: t.id,
-              question: q?.content || t.title || "",
-              answer: ans?.content || "",
-            };
-          })
-        );
-        if (cancelled) return;
-        setHistory(enriched.filter((x) => x.answer));
-      } catch { /* silent */ }
-    })();
+    readSkyHistory(userId, () => !cancelled).then(result => {
+      if (!result || cancelled) return;
+      setHistory(previous => {
+        const fresh = result.history;
+        const retained = previous.filter(item => (result.partial || item._fromVisit) &&
+          !fresh.some(entry => entry.id === item.id));
+        return [...retained, ...fresh].slice(0, 5);
+      });
+    }).catch(() => {
+      if (!cancelled) setError("Your earlier answers didn’t load.");
+    });
     return () => { cancelled = true; };
   }, [userId]);
 
   const submit = async (q) => {
     const text = (q || question).trim();
-    if (!text) return;
+    if (!text || asking) return;
     if (!userId) { setError("Sign in to ask."); return; }
     setError("");
     setAsking(true);
     setAnswer("");
     try {
-      const res = await base44.functions.invoke("askStars", {
-        user_id: userId,
-        question: text,
-      });
-      const ans = res?.data?.answer || res?.answer || "";
-      if (!ans) {
-        setError(res?.data?.error || res?.error || "No answer came through.");
-      } else {
-        setAnswer(ans);
-        setQuestion(text);
-        setHistory((prev) => [{ id: res?.data?.thread_id || `temp-${Date.now()}`, question: text, answer: ans }, ...prev].slice(0, 5));
-      }
-    } catch (e) {
-      setError(e?.message || "Couldn't reach the sky.");
+      const active = () => owner.current === userId;
+      const result = await askSky(userId, text, active);
+      if (!result || !active()) return;
+      setAnswer(result.answer);
+      setQuestion(text);
+      setAnswerStatus(result.id ? "" : "Your answer is here, but it couldn’t be kept in earlier answers.");
+      if (result.id) setHistory(prev => [{ ...result, question: text }, ...prev].slice(0, 5));
+    } catch (failure) {
+      if (owner.current === userId) setError(failure.message || "Couldn't reach the sky.");
     } finally {
-      setAsking(false);
+      if (owner.current === userId) setAsking(false);
     }
   };
 
   const openHistory = (h) => {
     setQuestion(h.question);
     setAnswer(h.answer);
+    setAnswerStatus("");
     setError("");
   };
 
@@ -107,6 +96,7 @@ export default function AskTheSky({ userId }) {
           type="text"
           placeholder="Why does this week feel so unsettled, even though nothing's wrong?"
           value={question}
+          maxLength={2000}
           onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
           style={askInputStyle}
@@ -127,7 +117,7 @@ export default function AskTheSky({ userId }) {
           <button
             key={q}
             type="button"
-            onClick={() => { setQuestion(q); submit(q); }}
+            onClick={() => setQuestion(q)}
             style={askChipStyle}
             disabled={asking}
           >
@@ -142,6 +132,7 @@ export default function AskTheSky({ userId }) {
         <div style={askAnswerStyle}>
           <p style={askAnswerLabelStyle}>The sky says</p>
           <p style={askAnswerBodyStyle}>{answer}</p>
+          {answerStatus && <p role="status">{answerStatus}</p>}
         </div>
       )}
 

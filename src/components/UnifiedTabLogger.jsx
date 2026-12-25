@@ -24,6 +24,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { computeStreaks } from "@/utils/habitStreaks";
 import { addToPending, genQueueId } from "@/utils/pendingQueue";
@@ -861,6 +862,8 @@ function deriveCyclePhase(profile) {
 }
 
 function NourishCard({ showToast, ownerId }) {
+  const analysisRequest = useRef(0);
+  useLayoutEffect(() => () => { analysisRequest.current++; }, [ownerId]);
   // ── Loaded data ───────────────────────────────────────────────────────────
   const [userId, setUserId]             = useState(null);
   const [profile, setProfile]           = useState(null);
@@ -907,12 +910,12 @@ function NourishCard({ showToast, ownerId }) {
         await checkOwner(ownerId);
         if (cancelled) return;
         setUserId(me.id);
-        setProfile(profiles[0] || null);
-        setNutProfile(nutProfiles[0] || null);
+        setProfile(profiles.find(row => row.user_id === ownerId) || null);
+        setNutProfile(nutProfiles.find(row => row.user_id === ownerId) || null);
         setCheckin(checkins.find(row => row.user_id === ownerId && row.date === date) || null);
-        setMeals((mealLogs || []).filter(Boolean));
-        setDrinkLogs((drinks || []).filter(Boolean));
-        setHydrationLogs((hydration || []).filter(Boolean));
+        setMeals((mealLogs || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setDrinkLogs((drinks || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setHydrationLogs((hydration || []).filter(row => row?.user_id === ownerId && row.day_key === date));
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
@@ -956,6 +959,9 @@ function NourishCard({ showToast, ownerId }) {
     const trimmed = mealText.trim();
     if (!trimmed || !userId || logging) return;
     setLogging(true);
+    setQuickCheck(null);
+    const request = ++analysisRequest.current;
+    const active = () => request === analysisRequest.current && userId === ownerId;
 
     const resolvedType = userToggledType ? mealType : inferMealTypeFromTime();
     const cyclePhase = deriveCyclePhase(profile);
@@ -964,6 +970,8 @@ function NourishCard({ showToast, ownerId }) {
 
     let log;
     try {
+      await checkOwner(ownerId);
+      if (!active()) return;
       log = await base44.entities.MealLog.create({
         user_id: userId, day_key: date, logged_at: nowISO(),
         meal_type: resolvedType, method: "text", raw_text: trimmed,
@@ -971,21 +979,28 @@ function NourishCard({ showToast, ownerId }) {
         portion_size: portionSize,
         cycle_phase_at_log: cyclePhase,
       });
+      await checkOwner(ownerId);
+      if (!active()) return;
+      if (!log?.id || log.user_id !== ownerId || log.day_key !== date || log.raw_text !== trimmed ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
       setMeals(prev => [...prev, log]);
       setMealText("");
       showToast("Meal logged");
     } catch {
-      setLogging(false);
+      if (active()) showToast("We couldn’t confirm your meal. Try again.", false);
       return;
+    } finally {
+      if (active()) setLogging(false);
     }
 
     // Background analyzeMeal — never blocks the user.
     try {
+      await requireAiConsent(userId, active);
       // Dedupe smart-swaps against recent 7 meals.
       let excluded = [];
       try {
         const recent = await base44.entities.MealLog.filter({ user_id: userId }, "-created_date", 7);
-        excluded = (recent || [])
+        excluded = (recent || []).filter(row => row?.user_id === userId)
           .flatMap(m => {
             const a = readAiAnalysis(m);
             const list = [...(a?.smart_swaps || [])];
@@ -996,7 +1011,9 @@ function NourishCard({ showToast, ownerId }) {
       } catch { /* ignore */ }
 
       const phasePromptAppend = cyclePhase ? ` The user is currently in their ${cyclePhase} phase.` : "";
+      await requireAiConsent(userId, active);
       const response = await base44.functions.invoke("analyzeMeal", {
+        user_id: userId,
         raw_text: trimmed,
         energy_level: checkin?.energy,
         digestion_score: checkin?.digestion,
@@ -1008,8 +1025,9 @@ function NourishCard({ showToast, ownerId }) {
         excluded_swaps: excluded,
       });
       const res = response?.data || response;
-      if (!res || typeof res !== "object") { setLogging(false); return; }
-      if (!(res.summary || res.nutritional_summary || res.items)) { setLogging(false); return; }
+      if (!res || typeof res !== "object") return;
+      if (!(res.summary || res.nutritional_summary || res.items)) return;
+      const permitted = await requireAiConsent(userId, active);
 
       const structured = { ...res, summary: res.summary || res.nutritional_summary };
       delete structured.nutritional_summary;
@@ -1062,7 +1080,7 @@ function NourishCard({ showToast, ownerId }) {
       }
 
       // Disclaimer throttle (7-day window per user).
-      const lastShown = profile?.last_disclaimer_shown_at ? new Date(profile.last_disclaimer_shown_at).getTime() : 0;
+      const lastShown = permitted.last_disclaimer_shown_at ? new Date(permitted.last_disclaimer_shown_at).getTime() : 0;
       const withinWindow = lastShown && (Date.now() - lastShown) < DISCLAIMER_WINDOW_MS;
       if (withinWindow) {
         if (structured.tone_safety_note) structured.tone_safety_note = null;
@@ -1070,9 +1088,9 @@ function NourishCard({ showToast, ownerId }) {
           structured.insight = { ...structured.insight, tone_safety_note: null };
         }
       } else if (structured.tone_safety_note || structured.insight?.tone_safety_note) {
-        if (profile?.id) {
+        if (permitted.id) {
           base44.entities.UserProfile
-            .update(profile.id, { last_disclaimer_shown_at: new Date().toISOString() })
+            .update(permitted.id, { last_disclaimer_shown_at: new Date().toISOString() })
             .catch(() => {});
         }
       }
@@ -1081,6 +1099,7 @@ function NourishCard({ showToast, ownerId }) {
       const updatePayload = { ai_analysis: structured };
       if (overall != null) updatePayload.meal_score = overall;
       await base44.entities.MealLog.update(log.id, updatePayload);
+      await requireAiConsent(userId, active);
       setMeals(prev => prev.map(m => m.id === log.id ? { ...m, ...updatePayload } : m));
 
       // Inline Quick Check result.
@@ -1102,7 +1121,6 @@ function NourishCard({ showToast, ownerId }) {
         }).catch(() => {});
       }
     } catch { /* silent */ }
-    setLogging(false);
   };
 
   const deleteMeal = async (id) => {
@@ -1286,7 +1304,7 @@ function NourishCard({ showToast, ownerId }) {
         minHeight: 40, marginBottom: 10,
         display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
       }}>
-        {logging ? "Analysing…" : "Log meal"}
+        {logging ? "Saving…" : "Log meal"}
       </button>
 
       {/* ── Quick Check result ───────────────────────────────────────────── */}

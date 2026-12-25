@@ -7,6 +7,7 @@
 // missing; swallowing a rejection would turn an unsaved health entry into a false success.
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
+import { requireAiConsent } from "@/utils/aiConsent";
 
 const nowISO = () => new Date().toISOString();
 const todayISO = () => {
@@ -39,7 +40,11 @@ export async function writeMealLog(user_id, date, { raw_text, meal_type = "snack
   // nutrition estimate. Keep the row without spending an analysis invocation.
   const words = String(raw_text || "").trim();
   const hasFoodDetails = words && !["meal", "breakfast", "lunch", "dinner", "snack"].includes(words.toLowerCase());
-  if (hasFoodDetails && sameOwner()) try { base44.functions.invoke("analyzeMeal", { raw_text: words, meal_log_id: log?.id }).catch(() => {}); } catch { /* ignore */ }
+  if (hasFoodDetails && sameOwner()) {
+    requireAiConsent(user_id, sameOwner).then(() => {
+      if (sameOwner()) return base44.functions.invoke("analyzeMeal", { user_id, raw_text: words, meal_log_id: log.id });
+    }).catch(() => {});
+  }
   return log;
 }
 
