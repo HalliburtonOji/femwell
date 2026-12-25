@@ -82,7 +82,8 @@ function migrateConditions(profile) {
   return Array.from(new Set(mapped));
 }
 
-export default function ConditionHealthProfile({ profile, onProfileUpdate }) {
+export default function ConditionHealthProfile({ profile, onProfileUpdate, onApply }) {
+  const [error, setError] = useState("");
   const [editStage, setEditStage] = useState(false);
   const [editConditions, setEditConditions] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -96,9 +97,18 @@ export default function ConditionHealthProfile({ profile, onProfileUpdate }) {
   }, [profile?.id, profile?.life_stage, profile?.conditions, profile?.condition_flags]);
 
   const persist = async (patch) => {
-    if (!profile) return;
+    if (!profile || saving) return;
+    setError("");
     setSaving(true);
     try {
+      if (onApply) {
+        if (!await onApply(patch)) {
+          setConditions(migrateConditions(profile));
+          setStage(profile.life_stage || "none");
+          setError("Your change couldn’t be confirmed. Please try again.");
+        }
+        return;
+      }
       // Try the full patch first. If base44 rejects an unknown field
       // (the conditions enum hasn't shipped on the live schema yet, etc),
       // retry with the schema-pre-migration subset so the user still gets
@@ -166,7 +176,9 @@ export default function ConditionHealthProfile({ profile, onProfileUpdate }) {
   const activeConditions = CONDITIONS.filter((c) => conditions.includes(c.key));
 
   return (
-    <div style={{ ...card, padding: "16px", marginBottom: "16px" }}>
+    <div className="fw-profile-conditions" style={{ ...card, padding: "16px", marginBottom: "16px" }}>
+      {error && <p role="alert">{error}</p>}
+      {saving && <p role="status">Saving…</p>}
       <p style={{ ...sLabel, marginBottom: "12px" }}>My Stage</p>
 
       {/* Life stage picker */}
@@ -191,6 +203,7 @@ export default function ConditionHealthProfile({ profile, onProfileUpdate }) {
               return (
                 <button
                   key={s.key}
+                  aria-pressed={isActive}
                   onClick={() => setLifeStage(s.key)}
                   disabled={saving}
                   style={{
@@ -250,6 +263,7 @@ export default function ConditionHealthProfile({ profile, onProfileUpdate }) {
             return (
               <button
                 key={c.key}
+                aria-pressed={isActive}
                 onClick={() => toggleCondition(c.key)}
                 disabled={saving}
                 style={{

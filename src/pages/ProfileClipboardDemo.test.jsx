@@ -1,0 +1,93 @@
+import React from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { format } from "date-fns";
+import ProfileClipboardDemo from "./ProfileClipboardDemo";
+
+const api = vi.hoisted(() => ({
+  auth: { me: vi.fn() },
+  entities: {
+    UserProfile: { filter: vi.fn(), update: vi.fn() },
+    UserPreferences: { filter: vi.fn(), update: vi.fn() },
+    DailyCheckins: { filter: vi.fn() },
+  },
+}));
+vi.mock("@/api/base44Client", () => ({ base44: api }));
+vi.mock("@/components/nurture/BloomprintCard", () => ({ default: () => null }));
+vi.mock("@/components/brand/flora", async original => ({
+  ...await original(), CardFrame: () => null, CardCorner: () => null,
+  FlowerGlyph: () => null, Butterfly: () => null, RichBloomV2: () => null,
+}));
+vi.mock("@/components/brand/floraLibrary", () => ({ SpeciesBloom: () => null }));
+
+let profile;
+let prefs;
+const today = format(new Date(), "yyyy-MM-dd");
+const show = () => render(<MemoryRouter><ProfileClipboardDemo /></MemoryRouter>);
+const button = name => screen.getByRole("button", { name });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  profile = { id: "primary", user_id: "owner", display_name: "Flo", life_stage: "reproductive", location_city: "Bath" };
+  prefs = { id: "prefs", user_id: "owner", coach_tone: "gentle" };
+  api.auth.me.mockResolvedValue({ id: "owner" });
+  api.entities.UserProfile.filter.mockImplementation(async () => [
+    { id: "other", user_id: "wrong", display_name: "Someone else", last_period_start_date: today },
+    { id: "unused", user_id: "owner" }, profile,
+  ]);
+  api.entities.UserPreferences.filter.mockImplementation(async () => [prefs]);
+  api.entities.DailyCheckins.filter.mockResolvedValue([{ id: "check", user_id: "owner", date: today, mood: 4 }]);
+  api.entities.UserProfile.update.mockImplementation(async (_, patch) => { profile = { ...profile, ...patch }; });
+  api.entities.UserPreferences.update.mockImplementation(async (_, patch) => { prefs = { ...prefs, ...patch }; });
+});
+
+describe("Profile owned edits and returns", () => {
+  it("retries only a failed summary and keeps the profile available", async () => {
+    api.entities.DailyCheckins.filter.mockRejectedValueOnce(new Error("Offline"));
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("check-ins");
+    expect(screen.queryByText("A clear page. Check in when you want to.")).toBeNull();
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByText("4/5")).toBeVisible();
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+    expect(api.entities.DailyCheckins.filter).toHaveBeenLastCalledWith(
+      { user_id: "owner", date: { $gte: expect.any(String), $lte: today } }, "-date", 100, 0);
+  });
+
+  it("keeps a draft after an unconfirmed save and returns to the same city control after retry", async () => {
+    api.entities.UserProfile.update.mockResolvedValueOnce({ id: "primary" });
+    show();
+    const city = await screen.findByRole("button", { name: /City.*Bath/i });
+    city.focus();
+    fireEvent.click(city);
+    const dialog = screen.getByRole("dialog", { name: "Your city" });
+    const input = within(dialog).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "York" } });
+    fireEvent.click(button("Save"));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("still here");
+    expect(input).toHaveValue("York");
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(city).toHaveFocus());
+    expect(city).toHaveTextContent("York");
+    expect(api.entities.UserProfile.update).toHaveBeenCalledWith("primary", { location_city: "York" });
+  });
+
+  it("mirrors only supported coach tones and never writes a development stage override", async () => {
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Tone/i }));
+    fireEvent.click(button(/Clinical/i));
+    await waitFor(() => expect(button(/^Tone/i)).toHaveTextContent("Clinical"));
+    expect(api.entities.UserPreferences.update).not.toHaveBeenCalled();
+    fireEvent.click(button(/^Tone/i));
+    fireEvent.click(button(/Straight talk/i));
+    await waitFor(() => expect(prefs.coach_tone).toBe("straight"));
+    expect(profile.tone_preference).toBe("straight");
+    fireEvent.click(button(/Your Femwell stage/i));
+    fireEvent.click(button(/Postpartum/i));
+    fireEvent.click(button("Save change"));
+    await waitFor(() => expect(profile.life_stage).toBe("postpartum"));
+    expect(localStorage.getItem("femwell_dev_life_stage")).toBeNull();
+  });
+});

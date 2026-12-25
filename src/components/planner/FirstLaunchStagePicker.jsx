@@ -47,7 +47,7 @@ export function shouldShowFirstLaunch(profile) {
   return !ls || ls === "none" || ls === "";
 }
 
-export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editMode = false }) {
+export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editMode = false, onApply, onSaving }) {
   const [selected, setSelected] = useState(editMode ? (profile?.life_stage || null) : null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -62,35 +62,36 @@ export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editM
   const save = async () => {
     if (!selected || saving) return;
     setSaving(true);
+    onSaving?.(true);
     setError(null);
     try {
       const ent = base44?.entities?.UserProfile;
       if (!ent || !profile?.id || typeof ent.update !== "function") {
         throw new Error("UserProfile entity unavailable");
       }
-      await ent.update(profile.id, { life_stage: selected });
+      if (onApply) {
+        if (!await onApply(selected)) throw new Error("Your choice is still here. Try again.");
+      } else {
+        await ent.update(profile.id, { life_stage: selected });
+      }
       if (onSaved) onSaved(selected);
     } catch (err) {
       setError(String(err?.message || err || "Couldn't save — try again."));
     } finally {
       setSaving(false);
+      onSaving?.(false);
     }
   };
 
   const skip = () => {
-    try { window.localStorage.setItem(SKIP_KEY, "1"); } catch { /* silent */ }
-    if (onSkip) onSkip();
+    if (saving) return;
+    if (!editMode) try { window.localStorage.setItem(SKIP_KEY, "1"); } catch { /* silent */ }
+    onSkip?.();
   };
 
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Choose your Femwell stage"
-      style={overlay}
-    >
-      <div className="fw-dialog-cap" style={panel}>
-        <header style={head}>
+  const content = (
+    <>
+        {!onApply && <header style={head}>
           <div>
             <p style={eyebrow}>{eyebrowCopy}</p>
             <h2 style={title}>{titleCopy}</h2>
@@ -102,7 +103,8 @@ export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editM
           <button type="button" onClick={skip} aria-label="Skip for now" style={skipBtn}>
             <X size={14} strokeWidth={2.2} />
           </button>
-        </header>
+        </header>}
+        {onApply && <p>Your stage shapes your Planner, Jess and your cards. You can change it here any time.</p>}
 
         <div style={list}>
           {STAGES.map((s) => {
@@ -112,6 +114,8 @@ export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editM
                 key={s.id}
                 type="button"
                 onClick={() => setSelected(s.id)}
+                aria-pressed={isActive}
+                disabled={saving}
                 style={{
                   ...row,
                   background: isActive ? "#3A2C1A" : "transparent",
@@ -128,10 +132,10 @@ export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editM
           })}
         </div>
 
-        {error && <p style={errorLine}>{error}</p>}
+        {error && <p role="alert" style={errorLine}>{error}</p>}
 
         <footer style={foot}>
-          <button type="button" onClick={skip} style={ghostBtn}>{cancelCopy}</button>
+          <button type="button" onClick={skip} disabled={saving} style={ghostBtn}>{cancelCopy}</button>
           <button
             type="button"
             onClick={save}
@@ -141,7 +145,12 @@ export default function FirstLaunchStagePicker({ profile, onSaved, onSkip, editM
             {saving ? "Saving…" : ctaCopy}
           </button>
         </footer>
-      </div>
+    </>
+  );
+  if (onApply) return content;
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Choose your Femwell stage" style={overlay}>
+      <div className="fw-dialog-cap" style={panel}>{content}</div>
     </div>
   );
 }
