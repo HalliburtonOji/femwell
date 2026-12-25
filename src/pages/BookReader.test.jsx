@@ -149,6 +149,24 @@ describe("Ideas-only reader margin preview", () => {
     expect(await screen.findByText(destination)).toBeVisible();
     expect(api.me).toHaveBeenCalledWith({fresh:true});
   });
+  it.each([["reader", "Planner day"], ["other", "Books shelf"]])(
+    "verifies the active owner %s before returning a planned book", async (owner, destination) => {
+      const search = "?gutenberg_id=105&appearance=calm&from=lifestyle-main";
+      const plannerReturn = { ownerId: "reader", source: "books", ref: "gutenberg:105", date: "2027-01-10", item: "book" };
+      render(<MemoryRouter initialEntries={["/Planner", { pathname: "/BookReader", search, state: { plannerReturn } }]}>
+        <Routes>
+          <Route path="/BookReader" element={<BookReader />} />
+          <Route path="/Planner" element={<p>Planner day</p>} />
+          <Route path="/Lifestyle" element={<p>Books shelf</p>} />
+        </Routes>
+      </MemoryRouter>);
+      await screen.findByRole("article");
+      api.me.mockResolvedValue({ id: owner });
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(await screen.findByText(destination)).toBeVisible();
+      expect(api.me).toHaveBeenCalledWith({ fresh: true });
+    },
+  );
   it("opens an archived club edition in the clean reader and returns to its exact discussion", async () => {
     api.picks.mockImplementation(async (query) => query.pick_key === "archived-a"
       ? [{ ...active, pick_key: "archived-a", active: false }]

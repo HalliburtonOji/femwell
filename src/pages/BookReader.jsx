@@ -6,6 +6,7 @@ import { createPageUrl } from "@/utils";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { loadBookClubPick } from "@/components/community/bookClubConfig";
 import { checkCommunityOwner } from "@/components/community/communityRooms";
+import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
@@ -219,7 +220,22 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
       state: booksReturn ? { lifestyleSource: "/Lifestyle", lifestyleSteps: state.lifestyleSteps } : null,
     });
   };
-  const returnToLifestyle = () => {
+  const returnToLifestyle = async () => {
+    const origin = state?.plannerReturn;
+    if (!clubOrigin && !libraryOrigin && !route.has("via") && origin?.source === "books" &&
+        origin.ref === 'gutenberg:' + route.get("gutenberg_id") && origin.ownerId === ownerId &&
+        ownerId && typeof origin.item === "string" && origin.item.trim() &&
+        /^\d{4}-\d{2}-\d{2}$/.test(origin.date)) {
+      if (returning.current) return;
+      returning.current = true;
+      try {
+        await checkPlannerOwner(ownerId);
+        if (returning.current) navigate(-1);
+      } catch {
+        if (returning.current) navigate("/Lifestyle?section=books", { replace: true });
+      }
+      return;
+    }
     if (clubOrigin || libraryOrigin) returnToCommunity();
     else if (route.get("via") === "saved") {
       const tab = ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(route.get("saved_tab")) ? route.get("saved_tab") : "LIFESTYLE";
