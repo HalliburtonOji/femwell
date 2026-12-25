@@ -172,12 +172,12 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC56 Streaks | Habit and daily action paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
 | Codex | LC56 Continuity | Direct navigation and failure recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
 | Codex | LC56 Review | Independent pixel, account and data checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
-| Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
-| Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
-| Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
-| Codex | LC55 Letters | Delivery and cross-account recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
-| Codex | LC55 Neighbourhood | Verified recommendations and visibility | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
-| Codex | LC55 Review | Recheck shared guidance and approved scope | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
+| Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
+| Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
+| Codex | LC55 Letters | Delivery and cross-account recovery | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
+| Codex | LC55 Neighbourhood | Verified recommendations and visibility | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
+| Codex | LC55 Review | Recheck shared guidance and approved scope | 2026-12-25 | RELEASED. codex/lifestyle-lc55 integrated in ffba748. Live on both origins. |
 | Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
 | Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
 | Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |

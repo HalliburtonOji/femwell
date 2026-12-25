@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC55
+
+[Community reporting, private messages and returns](lifestyle-lc55-2026-12-25.md) records the latest changes. Reports, requests and direct messages now confirm actual records. Membership, moderation and owner checks cover private exchanges. The existing jessSupport and createCommunityPost functions were redeployed. Unify check-in, calendar and offline saves, preserve daily edits and confirm shared tools and mobile loading.
+
 ## 25 December · LC54
 
 [Planner day sheets and care summaries](lifestyle-lc54-2026-12-25.md) records the latest changes. Date-specific tasks verify the owner, fields and selected day. Planner and Nutrition restore the exact launcher after closing a calendar. Care summaries require consent, and the existing menopause summary function was redeployed. Verify private Community requests and reports, then integrate the daily log, offline and mobile improvements.
