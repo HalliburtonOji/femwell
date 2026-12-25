@@ -93,9 +93,7 @@ async function confirmReport(entity: any, id: string, patch: Record<string, unkn
 // ── DM moderation (1:1 / Community, 2026-07-13) — the OpenAI moderation layer used BY dm.send,
 // INLINE and BEFORE a message is ever delivered (unlike screenContent which runs post-publish for
 // rooms). Same omni-moderation model + the health allowlist so legitimate reproductive-health talk
-// between two women isn't held. If the key is missing / API errors, available:false and dm.send
-// falls back to the local crisis+keyword floor (which has ALREADY run) — it never delivers on the
-// strength of a failed AI call, it simply relies on the floor that already passed.
+// between two women isn't held. Private messages require a completed moderation check.
 const DM_REMOVE_CATEGORIES = [
   'harassment', 'harassment/threatening', 'hate', 'hate/threatening',
   'violence', 'violence/graphic', 'sexual/minors', 'self-harm', 'self-harm/intent', 'self-harm/instructions',
@@ -126,8 +124,10 @@ async function dmOpenaiModerate(text: string): Promise<{ available: boolean; fla
     }).finally(() => clearTimeout(timer));
     if (!r.ok) return { available: false, flagged: false, categories: {} };
     const j = await r.json();
-    const res = j?.results?.[0] || {};
-    return { available: true, flagged: !!res.flagged, categories: res.categories || {} };
+    const res = j?.results?.[0];
+    if (typeof res?.flagged !== 'boolean' || !res.categories || typeof res.categories !== 'object' ||
+        Array.isArray(res.categories)) return { available: false, flagged: false, categories: {} };
+    return { available: true, flagged: res.flagged, categories: res.categories };
   } catch { return { available: false, flagged: false, categories: {} }; }
 }
 
@@ -280,7 +280,7 @@ async function sendPushToHash(base44: any, authorHash: string, payload: { title:
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
   const me = await base44.auth.me().catch(() => null);
-  if (!me?.id) return Response.json({ error: 'Sign in required' }, { status: 401 });
+  if (!me?.id || me?.error || me?.failed || me?.partial || me?.ok === false || me?.success === false) return Response.json({ error: 'Sign in required' }, { status: 401 });
 
   let p: any;
   try { p = await req.json(); } catch { return Response.json({ error: 'Bad JSON' }, { status: 400 }); }
@@ -297,7 +297,8 @@ Deno.serve(async (req) => {
   // The body can no longer just ASSERT who you are: a forged/harvested hash is rejected here,
   // before any thread is read or any move is made. Non-identity public actions (post/comment/…)
   // are unaffected. Admins bypass (moderation tooling).
-  if ((action.startsWith('dm.') || action.startsWith('game.') || action.startsWith('mentor.') || action === 'push.subscribe') && me.role !== 'admin') {
+  if (action.startsWith('dm.') && user_id !== me.id) return Response.json({ error: 'Account mismatch' }, { status: 403 });
+  if (action.startsWith('dm.') || ((action.startsWith('game.') || action.startsWith('mentor.') || action === 'push.subscribe') && me.role !== 'admin')) {
     const proven = await verifyIdentity(me.id, String(author_hash || ''), String(p.device_secret || ''));
     if (!proven) return Response.json({ error: 'identity', message: 'We couldn\'t verify your identity for this action. Please reload and try again.' }, { status: 403 });
   }
@@ -321,7 +322,57 @@ Deno.serve(async (req) => {
     const Conv = sbd.entities.Conversation;
     const Msg = sbd.entities.Message;
     const nowISO = new Date().toISOString();
-    const isParticipant = (c: any) => !!c && (c.a_hash === ah || c.b_hash === ah);
+    const valid = (row: any) => !!row && !row.error && !row.failed && !row.partial && !row.truncated &&
+      row.ok !== false && row.success !== false;
+    const isParticipant = (c: any) => valid(c) && (c.a_hash === ah || c.b_hash === ah);
+    const verified = (c: any) => isParticipant(c) && !!c.id && !!c.a_hash && !!c.b_hash && c.a_hash !== c.b_hash &&
+      ['active', 'pending', 'blocked', 'left', 'declined'].includes(c.status);
+    const otherHash = (c: any) => c.a_hash === ah ? c.b_hash : c.a_hash;
+    const unavailable = () => Response.json({ ok: false, error: 'Conversation unavailable' }, { status: 503 });
+    const denied = () => Response.json({ ok: false, error: 'Messaging unavailable' }, { status: 403 });
+    const actor = async () => {
+      const fresh = await withTimeout(base44.auth.me(), 4000, 'dm-owner').catch(() => null);
+      return valid(fresh) && fresh.id === me.id;
+    };
+    // Conversation participants stay anonymous. Only the signed-in member's
+    // own settings can be resolved to a verified account without a new identity map.
+    async function access() {
+      const rows = await withTimeout(sbd.entities.ConnectionPref.filter(
+        { user_id: me.id }, '-created_date', 2), 4000, 'dm-preferences').catch(() => null);
+      if (!Array.isArray(rows) || !valid(rows) || rows.length > 1 || !await actor()) return null;
+      const row = rows[0];
+      if (row && (!valid(row) || !row.id || row.user_id !== me.id ||
+          (row.mode != null && !['open', 'letters', 'paused'].includes(row.mode)) ||
+          (row.blocked_hashes != null && (!Array.isArray(row.blocked_hashes) ||
+            row.blocked_hashes.some((hash: any) => typeof hash !== 'string' || !hash.trim()))))) return null;
+      return { open: !row?.mode || row.mode === 'open', blocked: new Set(row?.blocked_hashes || []) };
+    }
+    async function canMessage(hash: string) {
+      const prefs = await access();
+      return !!prefs?.open && !prefs.blocked.has(hash);
+    }
+    async function getConversation(id: string) {
+      const row = await withTimeout(Conv.get(id), 3000, 'dm-get').catch(() => null);
+      return verified(row) && row.id === id && await actor() ? row : null;
+    }
+    async function confirmChange(c: any, patch: any) {
+      if (!await actor()) return false;
+      const saved = await withTimeout(Conv.update(c.id, patch), 6000, 'dm-change').catch(() => null);
+      if (!valid(saved) || saved.id !== c.id) return false;
+      const after = await getConversation(c.id);
+      return !!after && after.a_hash === c.a_hash && after.b_hash === c.b_hash &&
+        Object.keys(patch).every(key => after[key] === patch[key]);
+    }
+    async function listConversations() {
+      const rows = new Map();
+      for (const key of ['a_hash', 'b_hash']) {
+        const page = await withTimeout(Conv.filter({ [key]: ah }, '-created_date', 400), 4000, 'dm-list').catch(() => null);
+        if (!Array.isArray(page) || !valid(page) || page.length >= 400 ||
+            page.some((row: any) => !verified(row) || row[key] !== ah || rows.has(row.id))) return null;
+        for (const row of page) rows.set(row.id, row);
+      }
+      return await actor() ? [...rows.values()] : null;
+    }
     const pubConv = (c: any) => {
       const other = c.a_hash === ah ? { hash: c.b_hash, alias: c.b_alias } : { hash: c.a_hash, alias: c.a_alias };
       const myRead = c.a_hash === ah ? c.a_last_read : c.b_last_read;
@@ -344,20 +395,25 @@ Deno.serve(async (req) => {
     // — dm.request: request-to-chat (no cold DMs). Creates a PENDING conversation; B must accept. —
     if (action === 'dm.request') {
       const context = String(p.context || '').slice(0, 200).trim();
-      // Resolve the target SERVER-SIDE from a post/comment id so the client never harvests/sends a
-      // raw author_hash to address a chat. (target_hash is still accepted as a transitional fallback.)
-      let target_hash = '';
       const target_post_id = String(p.target_post_id || '');
       const target_comment_id = String(p.target_comment_id || '');
-      if (target_post_id) {
-        const tp = await withTimeout(sbd.entities.CommunityPost.get(target_post_id), 3000, 'dm-tp').catch(() => null);
-        if (tp?.author_hash) target_hash = String(tp.author_hash);
-      } else if (target_comment_id) {
-        const tc = await withTimeout(sbd.entities.Comment.get(target_comment_id), 3000, 'dm-tc').catch(() => null);
-        if (tc?.author_hash) target_hash = String(tc.author_hash);
-      } else if (p.target_hash) {
-        target_hash = String(p.target_hash || '');
+      if (!!target_post_id === !!target_comment_id || p.target_hash) {
+        return Response.json({ error: 'Select a visible post or comment' }, { status: 400 });
       }
+      const source = target_post_id ? sbd.entities.CommunityPost : sbd.entities.Comment;
+      const targetId = target_post_id || target_comment_id;
+      const target = await withTimeout(source.get(targetId), 3000, 'dm-target').catch(() => null);
+      if (!valid(target) || target.id !== targetId || target.hidden || target.removed ||
+          (target.status && target.status !== 'visible') || (target_comment_id && !target.post_id)) {
+        return Response.json({ error: 'Target unavailable' }, { status: 404 });
+      }
+      if (target_comment_id) {
+        const parent = await withTimeout(sbd.entities.CommunityPost.get(target.post_id), 3000, 'dm-parent').catch(() => null);
+        if (!valid(parent) || parent.id !== target.post_id || parent.hidden || parent.removed ||
+            (parent.status && parent.status !== 'visible')) return denied();
+      }
+      const target_hash = typeof target.author_hash === 'string' ? target.author_hash.trim() : '';
+      if (!target_hash || target_hash === ah || !await canMessage(target_hash)) return denied();
       // Aliases are derived server-side from the (verified) hashes, matching every other surface.
       const a_alias = botanicalAlias(ah);
       const b_alias = botanicalAlias(target_hash);
@@ -368,7 +424,9 @@ Deno.serve(async (req) => {
         if (ls.crisis) return Response.json({ ok: false, intercept: true }, { status: 200 });
         if (ls.remove) return Response.json({ ok: false, held: true, reason: 'unkind' }, { status: 200 });
       }
-      const existing = await withTimeout(Conv.filter({}, '-created_date', 300), 4000, 'dm-dedup').catch(() => []);
+      const existing = await listConversations();
+      if (!existing) return unavailable();
+      if (existing.some((c: any) => otherHash(c) === target_hash && c.status === 'blocked')) return denied();
       // already an open thread between these two? → return it (idempotent, no duplicate requests)
       const found = (existing || []).find((c: any) =>
         ((c.a_hash === ah && c.b_hash === target_hash) || (c.a_hash === target_hash && c.b_hash === ah))
@@ -377,21 +435,26 @@ Deno.serve(async (req) => {
       // rate limit: max 10 requests initiated per day
       const mineToday = (existing || []).filter((c: any) => c.initiator_hash === ah && (c.created_date || '') >= startOfTodayISO());
       if (mineToday.length >= 10) return Response.json({ error: 'rate', message: 'You have sent a lot of chat requests today — take a breath and try again tomorrow.' }, { status: 200 });
+      if (!await canMessage(target_hash)) return denied();
       const conv = await withTimeout(Conv.create({
         a_hash: ah, b_hash: target_hash, a_alias, b_alias,
         initiator_hash: ah, context, status: 'pending',
       }), 6000, 'dm-create').catch((e: any) => { console.error('dm.request failed:', e?.message || e); return null; });
-      if (!conv) return Response.json({ error: 'request failed' }, { status: 500 });
-      return Response.json({ ok: true, conversation: pubConv(conv) }, { status: 200 });
+      if (!verified(conv)) return unavailable();
+      const saved = await getConversation(conv.id);
+      if (!saved || saved.a_hash !== ah || saved.b_hash !== target_hash || saved.status !== 'pending' ||
+          saved.context !== context || saved.initiator_hash !== ah) return unavailable();
+      return Response.json({ ok: true, conversation: pubConv(saved) }, { status: 200 });
     }
 
     // — dm.respond: B accepts or declines the request. Only the recipient can respond. —
     if (action === 'dm.respond') {
       const conversation_id = String(p.conversation_id || '');
       const accept = p.accept === true;
-      const c = await withTimeout(Conv.get(conversation_id), 3000, 'dm-get').catch(() => null);
+      const c = await getConversation(conversation_id);
       if (!c || c.b_hash !== ah || c.status !== 'pending') return Response.json({ error: 'not found' }, { status: 404 });
-      await withTimeout(Conv.update(conversation_id, { status: accept ? 'active' : 'declined' }), 6000, 'dm-respond').catch(() => {});
+      if (accept && (!await canMessage(c.a_hash) || !await mentorConversationAllowed(c))) return denied();
+      if (!await confirmChange(c, { status: accept ? 'active' : 'declined' })) return unavailable();
       return Response.json({ ok: true, status: accept ? 'active' : 'declined' }, { status: 200 });
     }
 
@@ -402,7 +465,7 @@ Deno.serve(async (req) => {
       const body = String(p.body || '').trim();
       if (!body) return Response.json({ error: 'empty' }, { status: 400 });
       if (body.length > 2000) return Response.json({ error: 'too long', message: 'That message is a little long — try trimming it.' }, { status: 200 });
-      const c = await withTimeout(Conv.get(conversation_id), 3000, 'dm-get').catch(() => null);
+      const c = await getConversation(conversation_id);
       if (!c || !isParticipant(c)) return Response.json({ error: 'not found' }, { status: 404 });
       if (c.status !== 'active') {
         const why = c.status === 'pending' ? 'This chat is still waiting to be accepted.'
@@ -411,8 +474,11 @@ Deno.serve(async (req) => {
           : 'This chat isn\'t open.';
         return Response.json({ ok: false, held: true, reason: 'closed', message: why }, { status: 200 });
       }
+      if (!await canMessage(otherHash(c)) || !await mentorConversationAllowed(c)) return denied();
       // rate limit: max 15 sends / 60s by me in this thread
-      const recent = await withTimeout(Msg.filter({ conversation_id }, '-created_date', 30), 3000, 'dm-rate').catch(() => []);
+      const recent = await withTimeout(Msg.filter({ conversation_id, sender_hash: ah }, '-created_date', 30), 3000, 'dm-rate').catch(() => null);
+      if (!Array.isArray(recent) || !valid(recent) || recent.some((m: any) => !valid(m) ||
+          m.sender_hash !== ah || m.conversation_id !== conversation_id)) return unavailable();
       const mineRecent = (recent || []).filter((m: any) => m.sender_hash === ah && (Date.now() - new Date(m.created_date || 0).getTime()) < 60000);
       if (mineRecent.length >= 15) return Response.json({ ok: false, held: true, reason: 'rate', message: 'Slow down a moment — you\'re sending very fast.' }, { status: 200 });
 
@@ -430,7 +496,8 @@ Deno.serve(async (req) => {
       }
       // 3) OpenAI moderation → held if flagged (sexual-only in clear health context is allowed).
       const ai = await dmOpenaiModerate(body);
-      if (ai.available && ai.flagged) {
+      if (!ai.available) return Response.json({ ok: false, held: true, message: 'We couldn’t check this message. Try again shortly.' });
+      if (ai.flagged) {
         const hit = DM_REMOVE_CATEGORIES.filter((cat) => ai.categories[cat]);
         const onlySexual = hit.length > 0 && hit.every((cat) => cat.startsWith('sexual')) && !hit.includes('sexual/minors');
         const shouldHold = hit.length > 0 && !(onlySexual && dmIsHealthContext(body));
@@ -440,23 +507,40 @@ Deno.serve(async (req) => {
         }
       }
       // ── CLEAN → DELIVER ──
+      const latest = await getConversation(conversation_id);
+      if (!latest || latest.status !== 'active' || otherHash(latest) !== otherHash(c) ||
+          !await canMessage(otherHash(latest)) || !await mentorConversationAllowed(latest)) return denied();
       const msg = await withTimeout(Msg.create({ conversation_id, sender_hash: ah, body, status: 'delivered' }), 6000, 'dm-msg').catch((e: any) => { console.error('dm.send create failed:', e?.message || e); return null; });
-      if (!msg) return Response.json({ error: 'send failed' }, { status: 500 });
+      if (!valid(msg) || !msg.id) return unavailable();
+      const saved = await withTimeout(Msg.get(msg.id), 3000, 'dm-confirm').catch(() => null);
+      if (!valid(saved) || saved.id !== msg.id || saved.conversation_id !== conversation_id ||
+          saved.sender_hash !== ah || saved.body !== body || saved.status !== 'delivered' || !await actor()) return unavailable();
       const patch: any = { last_message_at: nowISO, last_message_snippet: body.slice(0, 80) };
       if (c.a_hash === ah) patch.a_last_read = nowISO; else patch.b_last_read = nowISO;
       await Conv.update(conversation_id, patch).catch(() => {});
       // notify the RECIPIENT (their anon hash) — never the content, just that a message arrived.
       const recipientHash = c.a_hash === ah ? c.b_hash : c.a_hash;
       await sendPushToHash(base44, recipientHash, { title: 'A quiet new message', body: 'Someone replied in your conversation.', route: '/Community?view=dm', type: 'community_message' });
-      return Response.json({ ok: true, delivered: true, message: pubMsg(msg) }, { status: 200 });
+      return Response.json({ ok: true, delivered: true, message: pubMsg(saved) }, { status: 200 });
     }
 
     // — dm.messages: delivered messages of MY conversation (participant-checked); marks me read. —
     if (action === 'dm.messages') {
       const conversation_id = String(p.conversation_id || '');
-      const c = await withTimeout(Conv.get(conversation_id), 3000, 'dm-get').catch(() => null);
+      const c = await getConversation(conversation_id);
       if (!c || !isParticipant(c)) return Response.json({ error: 'not found' }, { status: 404 });
-      const rows = await withTimeout(Msg.filter({ conversation_id, status: 'delivered' }, 'created_date', 300), 4000, 'dm-msgs').catch(() => []);
+      const prefs = await access();
+      if (!prefs || prefs.blocked.has(otherHash(c)) || c.status === 'blocked' || c.status === 'left' ||
+          !await mentorConversationAllowed(c)) return denied();
+      const rows = await withTimeout(Msg.filter({ conversation_id, status: 'delivered' }, 'created_date', 300), 4000, 'dm-msgs').catch(() => null);
+      if (!Array.isArray(rows) || !valid(rows) || rows.length >= 300 ||
+          rows.some((row: any) => !valid(row) || !row.id || row.conversation_id !== conversation_id ||
+            row.status !== 'delivered' || ![c.a_hash, c.b_hash].includes(row.sender_hash) ||
+            typeof row.body !== 'string') || new Set(rows.map(row => row.id)).size !== rows.length) return unavailable();
+      const latest = await getConversation(conversation_id);
+      if (!latest || latest.status !== c.status || otherHash(latest) !== otherHash(c)) return denied();
+      const currentPrefs = await access();
+      if (!currentPrefs || currentPrefs.blocked.has(otherHash(latest)) || !await mentorConversationAllowed(latest)) return denied();
       const patch: any = c.a_hash === ah ? { a_last_read: nowISO } : { b_last_read: nowISO };
       await Conv.update(conversation_id, patch).catch(() => {});
       return Response.json({ ok: true, conversation: pubConv(c), messages: (rows || []).map(pubMsg) }, { status: 200 });
@@ -464,24 +548,26 @@ Deno.serve(async (req) => {
 
     // — dm.conversations: my list (active + pending). Excludes threads I left / that were declined. —
     if (action === 'dm.conversations') {
-      const all = await withTimeout(Conv.filter({}, '-last_message_at', 400), 5000, 'dm-list').catch(() => []);
-      const mine = (all || []).filter((c: any) =>
-        isParticipant(c) && c.status !== 'declined'
-        && !(c.status === 'left' && c.left_by === ah)
-        && !(c.status === 'blocked' && c.blocked_by !== ah && c.blocked_by)); // if THEY blocked me, hide it
+      const all = await listConversations();
+      const prefs = await access();
+      if (!all || !prefs) return unavailable();
+      const mine = all.filter((c: any) => !prefs.blocked.has(otherHash(c)) &&
+        ['pending', 'active'].includes(c.status)).sort((a, b) =>
+          String(b.last_message_at || b.created_date || '').localeCompare(String(a.last_message_at || a.created_date || '')));
       return Response.json({ ok: true, conversations: mine.map(pubConv) }, { status: 200 });
     }
 
     // — dm.block / dm.leave: end the thread from my side. Either participant, any active/pending state. —
     if (action === 'dm.block' || action === 'dm.leave') {
       const conversation_id = String(p.conversation_id || '');
-      const c = await withTimeout(Conv.get(conversation_id), 3000, 'dm-get').catch(() => null);
+      const c = await getConversation(conversation_id);
       if (!c || !isParticipant(c)) return Response.json({ error: 'not found' }, { status: 404 });
       const patch = action === 'dm.block'
         ? { status: 'blocked', blocked_by: ah }
         : { status: 'left', left_by: ah };
-      await withTimeout(Conv.update(conversation_id, patch), 6000, 'dm-end').catch(() => {});
-      return Response.json({ ok: true }, { status: 200 });
+      if (!['active', 'pending'].includes(c.status)) return denied();
+      if (!await confirmChange(c, patch)) return unavailable();
+      return Response.json({ ok: true, status: patch.status, conversation: pubConv({ ...c, ...patch }) }, { status: 200 });
     }
 
     // — dm.report: flag the thread (and optionally a message) for human review; not auto-deleted. —
@@ -504,98 +590,229 @@ Deno.serve(async (req) => {
   // 'seeking') and the active pair. The *_user_id fields are SERVER-ONLY accountability — pubPair
   // NEVER returns them. No free-text opt-in field (nothing unscreened); all text flows via dm.send.
   // ════════════════════════════════════════════════════════════════════════════════════════════
-  if (action.startsWith('mentor.')) {
+  function mentorAccess() {
     const ah = String(author_hash || '');
-    if (!ah) return Response.json({ error: 'author_hash required' }, { status: 400 });
-    const sbm = base44.asServiceRole;
-    const MP = sbm.entities.MentorPair;
-    const Conv = sbm.entities.Conversation;
-    const nowISO = new Date().toISOString();
-    // what the client may see — NEVER the *_user_id accountability fields.
-    const pubPair = (m: any) => m && ({
-      id: m.id, status: m.status,
-      mentor_alias: m.mentor_alias || botanicalAlias(m.mentor_hash),
-      mentee_alias: m.mentee_alias || botanicalAlias(m.mentee_hash),
-      season: m.season || '', circle_key: m.circle_key || '',
-      conversation_id: m.conversation_id || '',
-      my_role: m.mentor_hash === ah ? 'mentor' : (m.mentee_hash === ah ? 'mentee' : ''),
-      created_date: m.created_date,
-    });
-    const myPairs = async () => {
-      const rows = await withTimeout(MP.filter({}, '-created_date', 400), 5000, 'mp-list').catch(() => []);
-      return (rows || []).filter((m: any) => m.mentor_hash === ah || m.mentee_hash === ah);
+    const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+    const validHash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    const good = (value: any) => value && !value.error && !value.failed && !value.partial && !value.truncated &&
+      value.ok !== false && value.success !== false;
+    const currentOwner = async () => {
+      const actor = await withTimeout(base44.auth.me(), 4000, 'mentor-account').catch(() => null);
+      return good(actor) && actor.id === me.id;
     };
-
-    // — mentor.mine: my current active-or-seeking pairing (if any) —
-    if (action === 'mentor.mine') {
-      const mine = await myPairs();
-      const active = mine.find((m: any) => m.status === 'active');
-      const seeking = mine.find((m: any) => m.status === 'seeking');
-      return Response.json({ ok: true, pair: pubPair(active || seeking) || null }, { status: 200 });
-    }
-
-    // — mentor.optin: opt in as mentor OR mentee; try to MATCH a complementary seeker (opposite role,
-    //   same season if both set, not me). Matched → active Conversation + active pair. Else → a seeking
-    //   half-record. Idempotent: an existing active/seeking pair is returned rather than duplicated. —
-    if (action === 'mentor.optin') {
-      const role = p.role === 'mentor' ? 'mentor' : 'mentee';
-      const season = String(p.season || '').slice(0, 40).trim();
-      const circle_key = String(p.circle_key || '').slice(0, 40).trim();
-      const myAlias = botanicalAlias(ah);
-      const mine = await myPairs();
-      const existing = mine.find((m: any) => m.status === 'active' || m.status === 'seeking');
-      if (existing) return Response.json({ ok: true, pair: pubPair(existing), existed: true }, { status: 200 });
-      const pool = await withTimeout(MP.filter({ status: 'seeking' }, '-created_date', 400), 5000, 'mp-pool').catch(() => []);
-      const wantRole = role === 'mentor' ? 'mentee' : 'mentor';
-      const match = (pool || []).find((m: any) =>
-        m.seeking_role === wantRole && m.mentor_hash !== ah && m.mentee_hash !== ah
-        && (!season || !m.season || m.season === season));
-      if (match) {
-        const mentor_hash = role === 'mentor' ? ah : match.mentor_hash;
-        const mentor_alias = role === 'mentor' ? myAlias : match.mentor_alias;
-        const mentor_user_id = role === 'mentor' ? me.id : match.mentor_user_id;
-        const mentee_hash = role === 'mentee' ? ah : match.mentee_hash;
-        const mentee_alias = role === 'mentee' ? myAlias : match.mentee_alias;
-        const mentee_user_id = role === 'mentee' ? me.id : match.mentee_user_id;
-        const conv = await withTimeout(Conv.create({
-          a_hash: mentor_hash, b_hash: mentee_hash, a_alias: mentor_alias, b_alias: mentee_alias,
-          initiator_hash: ah, context: 'Mentorship — quietly accompanying each other', status: 'active',
-        }), 6000, 'mp-conv').catch(() => null);
-        await withTimeout(MP.update(match.id, {
-          mentor_hash, mentor_alias, mentor_user_id, mentee_hash, mentee_alias, mentee_user_id,
-          season: season || match.season || '', circle_key: circle_key || match.circle_key || '',
-          status: 'active', conversation_id: conv?.id || '', last_activity_at: nowISO, seeking_role: '',
-        }), 6000, 'mp-activate').catch(() => {});
-        const fresh = await MP.get(match.id).catch(() => ({ ...match, status: 'active', conversation_id: conv?.id }));
-        return Response.json({ ok: true, pair: pubPair(fresh), matched: true }, { status: 200 });
+    const { MentorPair: MP, Conversation: Conv, ConnectionPref, UserProfile } = base44.asServiceRole.entities;
+    const myRole = (m: any) => m.mentor_hash === ah ? 'mentor' : m.mentee_hash === ah ? 'mentee' : '';
+    const participant = (m: any) => {
+      if (!good(m) || !validId(m.id) || (m.mentor_hash === ah && m.mentee_hash === ah)) return false;
+      const role = myRole(m);
+      const account = m[role + '_user_id'];
+      return !!role && (account == null || account === me.id);
+    };
+    const readRows = async (entity: any, query: Record<string, unknown>, limit: number) => {
+      const rows = await withTimeout(entity.filter(query, '-created_date', limit), 5000, 'mentor-lookup');
+      if (!Array.isArray(rows) || !good(rows) || rows.length >= limit ||
+          rows.some(row => !good(row) || !validId(row.id) || Object.entries(query).some(([k, v]) => row[k] !== v)) ||
+          new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Unverified records');
+      return rows;
+    };
+    const get = async (entity: any, id: string) => {
+      const row = await withTimeout(entity.get(id), 4000, 'mentor-record');
+      if (!good(row) || row.id !== id) throw new Error('Unverified record');
+      return row;
+    };
+    const prefsFor = async (owner: string, other: string) => {
+      const [prefRows, profiles] = await Promise.all([
+        readRows(ConnectionPref, { user_id: owner }, 2),
+        readRows(UserProfile, { user_id: owner }, 100),
+      ]);
+      const pref = prefRows[0] || {};
+      const blocked = pref.blocked_hashes ?? [];
+      if ((pref.mode ?? 'open') !== 'open' || !['any', 'season', 'stage'].includes(pref.reach ?? 'season') ||
+          !Array.isArray(blocked) || blocked.some(value => typeof value !== 'string' || !value.trim()) ||
+          blocked.includes(other)) return null;
+      const stages = new Set(profiles.map(row => row.life_stage).filter(Boolean));
+      if (stages.size !== 1) return null;
+      const stage = [...stages][0];
+      if (!['pregnancy', 'menopause', 'ttc', 'postpartum', 'perimenopause', 'reproductive',
+        'pre-ttc', 'pregnant', 'pregnant-t1', 'pregnant-t2', 'pregnant-t3', 'post-menopause'].includes(stage)) return null;
+      const seasons = new Set(profiles.map(row => row.life_season).filter(Boolean));
+      const season = seasons.size === 1 ? [...seasons][0] : null;
+      if ((pref.reach ?? 'season') === 'season' && !['steady', 'newbaby', 'perimenopause', 'caregiving'].includes(season)) return null;
+      return { stage, season, reach: pref.reach ?? 'season' };
+    };
+    const eligible = async (otherOwner: string, otherHash: string, stage: string) => {
+      if (!validId(otherOwner) || otherOwner === me.id || !validHash(otherHash) || otherHash === ah) return false;
+      const [self, other] = await Promise.all([prefsFor(me.id, otherHash), prefsFor(otherOwner, ah)]);
+      if (!self || !other || self.stage !== stage || other.stage !== stage) return false;
+      if (self.reach === 'season' || other.reach === 'season') {
+        return !!self.season && self.season === other.season;
       }
-      const half: any = { status: 'seeking', seeking_role: role, season, circle_key, last_activity_at: nowISO };
-      if (role === 'mentor') { half.mentor_hash = ah; half.mentor_alias = myAlias; half.mentor_user_id = me.id; }
-      else { half.mentee_hash = ah; half.mentee_alias = myAlias; half.mentee_user_id = me.id; }
-      const created = await withTimeout(MP.create(half), 6000, 'mp-seek').catch((e: any) => { console.error('mentor.optin failed:', e?.message || e); return null; });
-      if (!created) return Response.json({ error: 'optin failed' }, { status: 500 });
-      return Response.json({ ok: true, pair: pubPair(created), seeking: true }, { status: 200 });
-    }
+      return true;
+    };
+    const exactConversation = (c: any, m: any) => good(c) && validId(c.id) && c.a_hash === m.mentor_hash &&
+      c.b_hash === m.mentee_hash && [c.a_hash, c.b_hash].includes(c.initiator_hash);
+    const canMessage = async (m: any) => {
+      if (m?.status !== 'active' || !validId(m.conversation_id) || m[myRole(m) + '_user_id'] !== me.id) return false;
+      const other = myRole(m) === 'mentor' ? 'mentee' : 'mentor';
+      const c = await get(Conv, m.conversation_id);
+      return exactConversation(c, m) && c.status === 'active' && !c.blocked_by && !c.left_by &&
+        await eligible(m[other + '_user_id'], m[other + '_hash'], m.season);
+    };
+    return { ah, MP, Conv, good, validId, validHash, currentOwner, myRole, participant, readRows, get,
+      prefsFor, eligible, exactConversation, canMessage };
+  }
 
-    // — mentor.end: end my pairing (either side); closes the linked Conversation too. —
-    if (action === 'mentor.end') {
-      const id = String(p.pair_id || '');
-      const m = await withTimeout(MP.get(id), 3000, 'mp-get').catch(() => null);
-      if (!m || (m.mentor_hash !== ah && m.mentee_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
-      await withTimeout(MP.update(id, { status: 'ended', ended_by: ah, ended_reason: String(p.reason || 'left').slice(0, 80), last_activity_at: nowISO }), 6000, 'mp-end').catch(() => {});
-      if (m.conversation_id) await Conv.update(m.conversation_id, { status: 'left', left_by: ah }).catch(() => {});
-      return Response.json({ ok: true, ended: true }, { status: 200 });
+  // A mentorship conversation requires both participants' current permission.
+  // Anonymous direct chats retain their own existing consent path.
+  async function mentorConversationAllowed(c: any): Promise<boolean> {
+    const { MP, validId, good, readRows, participant, canMessage } = mentorAccess();
+    if (!good(c) || !validId(c.id)) return false;
+    try {
+      const rows = await readRows(MP, { conversation_id: c.id }, 2);
+      if (!rows.length) return c.context !== 'Mentorship — quietly accompanying each other';
+      const pair = rows[0];
+      return participant(pair) && pair.status === 'active' &&
+        pair.mentor_hash === c.a_hash && pair.mentee_hash === c.b_hash && await canMessage(pair);
+    } catch {
+      return false;
     }
+  }
 
-    // — mentor.report: flag a pairing for human review (never auto-deleted). —
-    if (action === 'mentor.report') {
-      const id = String(p.pair_id || '');
-      const m = await withTimeout(MP.get(id), 3000, 'mp-getr').catch(() => null);
-      if (!m || m.id !== id || (m.mentor_hash !== ah && m.mentee_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
-      return confirmReport(MP, id, { reported: true });
+  if (action.startsWith('mentor.')) {
+    const { ah, MP, Conv, good, validId, validHash, currentOwner, myRole, participant, readRows, get,
+      prefsFor, eligible, exactConversation, canMessage } = mentorAccess();
+    const denied = () => Response.json({ ok: false, error: 'Pairing unavailable' }, { status: 403 });
+    const failed = () => Response.json({ ok: false, error: 'Pairing unconfirmed' }, { status: 503 });
+    if (!good(me) || user_id !== me.id || !validId(me.id) || !validHash(ah) ||
+        (me.role === 'admin' && !await verifyIdentity(me.id, ah, String(p.device_secret || '')))) return denied();
+    const nowISO = new Date().toISOString();
+    const pubPair = (m: any, canMessage = false) => m && ({
+      id: m.id, status: m.status,
+      mentor_alias: canMessage || m.mentor_hash === ah ? botanicalAlias(m.mentor_hash) : '',
+      mentee_alias: canMessage || m.mentee_hash === ah ? botanicalAlias(m.mentee_hash) : '',
+      season: m.season || '', circle_key: m.circle_key || '',
+      conversation_id: canMessage ? m.conversation_id : '',
+      my_role: myRole(m), created_date: m.created_date,
+    });
+    const mine = async () => {
+      const [mentor, mentee] = await Promise.all([
+        readRows(MP, { mentor_hash: ah }, 50),
+        readRows(MP, { mentee_hash: ah }, 50),
+      ]);
+      const rows = [...mentor, ...mentee].filter(row => ['seeking', 'active'].includes(row.status));
+      if (rows.length > 1 || rows.some(row => !participant(row))) throw new Error('Ambiguous pairing');
+      return rows[0] || null;
+    };
+    const exactFields = (row: any, values: Record<string, unknown>) =>
+      good(row) && validId(row.id) && Object.entries(values).every(([key, value]) => row[key] === value);
+
+    try {
+      if (action === 'mentor.report' || action === 'mentor.end') {
+        if (!validId(p.pair_id)) return denied();
+        const pair = await get(MP, p.pair_id);
+        if (!participant(pair)) return Response.json({ error: 'not found' }, { status: 404 });
+        if (!await currentOwner()) return denied();
+        if (action === 'mentor.report') return confirmReport(MP, pair.id, { reported: true });
+        if (pair.status === 'ended') return Response.json({ ok: true, ended: true });
+        if (!['active', 'seeking'].includes(pair.status)) return denied();
+        if (pair.conversation_id) {
+          if (!validId(pair.conversation_id)) return failed();
+          const thread = await get(Conv, pair.conversation_id);
+          if (!exactConversation(thread, pair) || !['active', 'left', 'blocked'].includes(thread.status)) return failed();
+          if (thread.status === 'active') {
+            if (!await currentOwner()) return denied();
+            const closed = await withTimeout(Conv.update(thread.id, { status: 'left', left_by: ah }), 6000, 'mentor-close');
+            if (!good(closed) || closed.id !== thread.id) return failed();
+            const verified = await get(Conv, thread.id);
+            if (!exactConversation(verified, pair) || verified.status !== 'left' || verified.left_by !== ah) return failed();
+          }
+        }
+        if (!await currentOwner()) return denied();
+        const updated = await withTimeout(MP.update(pair.id, {
+          status: 'ended', ended_by: ah, ended_reason: 'left', last_activity_at: nowISO,
+        }), 6000, 'mentor-end');
+        if (!good(updated) || updated.id !== pair.id) return failed();
+        const ended = await get(MP, pair.id);
+        if (!participant(ended) || ended.status !== 'ended' || ended.ended_by !== ah) return failed();
+        return Response.json({ ok: true, ended: true });
+      }
+
+      if (action !== 'mentor.mine' && action !== 'mentor.optin') return denied();
+      const existing = await mine();
+      if (action === 'mentor.mine' || existing) {
+        const available = await canMessage(existing).catch(() => false);
+        if (!await currentOwner()) return denied();
+        return Response.json({ ok: true, pair: pubPair(existing, available),
+          ...(action === 'mentor.optin' ? { existed: true } : {}) });
+      }
+
+      const role = p.role;
+      if (!['mentor', 'mentee'].includes(role) || !validId(p.season) ||
+          (p.circle_key && !validId(p.circle_key))) return denied();
+      const self = await prefsFor(me.id, '');
+      if (!self || self.stage !== p.season || !await currentOwner()) return denied();
+      const other = role === 'mentor' ? 'mentee' : 'mentor';
+      const pool = await readRows(MP, { status: 'seeking', seeking_role: other, season: self.stage }, 30);
+      const myFields = {
+        [role + '_hash']: ah, [role + '_alias']: botanicalAlias(ah), [role + '_user_id']: me.id,
+      };
+      // An unverified candidate is never activated. Avoid an unbounded series of profile reads.
+      for (const candidate of pool.slice(0, 5)) {
+        const otherOwner = candidate[other + '_user_id'];
+        const otherHash = candidate[other + '_hash'];
+        if (candidate[role + '_hash'] || candidate[role + '_user_id'] || candidate.conversation_id ||
+            (p.circle_key || '') !== (candidate.circle_key || '') ||
+            !await eligible(otherOwner, otherHash, self.stage)) continue;
+        const match = await get(MP, candidate.id);
+        if (!exactFields(match, { status: 'seeking', seeking_role: other, season: self.stage,
+          [other + '_hash']: otherHash, [other + '_user_id']: otherOwner }) ||
+            match[role + '_hash'] || match[role + '_user_id'] || match.conversation_id ||
+            (p.circle_key || '') !== (match.circle_key || '')) continue;
+        const mentor_hash = role === 'mentor' ? ah : otherHash;
+        const mentee_hash = role === 'mentee' ? ah : otherHash;
+        const threads = await Promise.all([
+          readRows(Conv, { a_hash: mentor_hash, b_hash: mentee_hash }, 10),
+          readRows(Conv, { a_hash: mentee_hash, b_hash: mentor_hash }, 10),
+        ]);
+        // A prior decline, block, departure or pending invitation cannot be bypassed by pairing.
+        if (threads.some(rows => rows.length)) continue;
+        if (!await eligible(otherOwner, otherHash, self.stage) || !await currentOwner()) return denied();
+        const conversation = {
+          a_hash: mentor_hash, b_hash: mentee_hash,
+          a_alias: botanicalAlias(mentor_hash), b_alias: botanicalAlias(mentee_hash),
+          initiator_hash: ah, context: 'Mentorship — quietly accompanying each other', status: 'active',
+        };
+        const created = await withTimeout(Conv.create(conversation), 6000, 'mentor-conversation');
+        if (!exactFields(created, conversation)) return failed();
+        const confirmed = await get(Conv, created.id);
+        if (!exactFields(confirmed, conversation)) return failed();
+        const before = await get(MP, match.id);
+        if (!exactFields(before, { status: 'seeking', seeking_role: other, season: self.stage,
+          [other + '_hash']: otherHash, [other + '_user_id']: otherOwner }) ||
+            before[role + '_hash'] || before[role + '_user_id'] || before.conversation_id ||
+            !await eligible(otherOwner, otherHash, self.stage) || !await currentOwner()) return failed();
+        const patch = {
+          ...myFields, status: 'active', conversation_id: created.id, last_activity_at: nowISO, seeking_role: '',
+        };
+        const updated = await withTimeout(MP.update(match.id, patch), 6000, 'mentor-pair');
+        if (!good(updated) || updated.id !== match.id) return failed();
+        const pair = await get(MP, match.id);
+        if (!exactFields(pair, patch) || !participant(pair) || !await canMessage(pair) || !await currentOwner()) return failed();
+        return Response.json({ ok: true, pair: pubPair(pair, true), matched: true });
+      }
+
+      const latest = await prefsFor(me.id, '');
+      if (!latest || latest.stage !== self.stage || await mine() || !await currentOwner()) return failed();
+      const half = { ...myFields, status: 'seeking', seeking_role: role, season: self.stage,
+        circle_key: p.circle_key || '', last_activity_at: nowISO };
+      const created = await withTimeout(MP.create(half), 6000, 'mentor-seek');
+      if (!exactFields(created, half)) return failed();
+      const confirmed = await get(MP, created.id);
+      if (!exactFields(confirmed, half) || !participant(confirmed) || !await currentOwner()) return failed();
+      return Response.json({ ok: true, pair: pubPair(confirmed), seeking: true });
+    } catch {
+      return failed();
     }
-
-    return Response.json({ error: 'unknown mentor action' }, { status: 400 });
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════════════
@@ -914,31 +1131,46 @@ Deno.serve(async (req) => {
       return confirmReport(GM, id, { reported: true });
     }
 
-    // game.chat — the in-game chat routes through the DM pipeline (NOT a separate game chat). A
-    // shared ACTIVE match is a fair basis for a direct thread, so we find-or-create a DM Conversation
-    // between the two players set to 'active'; from here the client uses the normal dm.messages /
-    // dm.send (screen-BEFORE-deliver) / dm.block / dm.report / dm.leave. A prior BLOCK is respected
-    // (chat refused). Every DM rail still applies: 18+, no location, every message screened, block/report.
+    // A game contains anonymous hashes only. It can open an existing accepted thread;
+    // playing together never grants consent to create, activate or reopen a conversation.
     if (action === 'game.chat') {
-      const m = await withTimeout(GM.get(String(p.match_id || '')), 3000, 'gm-get').catch(() => null);
-      if (!m || (m.a_hash !== ah && m.b_hash !== ah)) return Response.json({ error: 'not found' }, { status: 404 });
-      if (!m.b_hash || (m.status !== 'active' && m.status !== 'finished')) return Response.json({ ok: false, message: 'No opponent to chat with yet.' }, { status: 200 });
-      const Conv = sbg.entities.Conversation;
-      const all: any[] = await withTimeout(Conv.filter({}, '-created_date', 300), 4000, 'gc-dedup').catch(() => []);
-      const pair = (Array.isArray(all) ? all : []).find((c) =>
-        (c.a_hash === m.a_hash && c.b_hash === m.b_hash) || (c.a_hash === m.b_hash && c.b_hash === m.a_hash));
-      if (pair) {
-        if (pair.status === 'blocked') return Response.json({ ok: false, blocked: true, message: 'Chat isn’t available for this match.' }, { status: 200 });
-        if (pair.status === 'pending' || pair.status === 'left') await withTimeout(Conv.update(pair.id, { status: 'active' }), 6000, 'gc-reopen').catch(() => {});
-        return Response.json({ ok: true, conversation_id: pair.id, other_alias: pair.a_hash === ah ? (pair.b_alias || '') : (pair.a_alias || '') }, { status: 200 });
+      const unavailable = () => Response.json({ ok: false, blocked: true, message: 'Chat isn’t available for this match.' });
+      const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+      const validHash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+      const good = (value: any) => value && !value.error && !value.failed && !value.partial &&
+        value.ok !== false && value.success !== false;
+      if (!good(me) || me.id !== user_id || !validId(me.id) || !validHash(ah) || !validId(p.match_id) ||
+          (me.role === 'admin' && !await verifyIdentity(me.id, ah, String(p.device_secret || '')))) return unavailable();
+      try {
+        const match = await withTimeout(GM.get(p.match_id), 4000, 'gc-match');
+        if (!good(match) || match.id !== p.match_id || !['active', 'finished'].includes(match.status) ||
+            !validHash(match.a_hash) || !validHash(match.b_hash) || match.a_hash === match.b_hash ||
+            ![match.a_hash, match.b_hash].includes(ah)) return unavailable();
+        const other = match.a_hash === ah ? match.b_hash : match.a_hash;
+        const { Conversation, ConnectionPref } = sbg.entities;
+        const [prefs, forward, reverse] = await Promise.all([
+          withTimeout(ConnectionPref.filter({ user_id: me.id }, '-created_date', 2), 5000, 'gc-prefs'),
+          withTimeout(Conversation.filter({ a_hash: ah, b_hash: other }, '-created_date', 2), 5000, 'gc-forward'),
+          withTimeout(Conversation.filter({ a_hash: other, b_hash: ah }, '-created_date', 2), 5000, 'gc-reverse'),
+        ]);
+        if (![prefs, forward, reverse].every(rows => Array.isArray(rows) && good(rows) && rows.length <= 1) ||
+            forward.length + reverse.length !== 1) return unavailable();
+        const pref = prefs[0];
+        const blocked = pref?.blocked_hashes ?? [];
+        if ((prefs.length && (!good(pref) || pref.user_id !== me.id || !validId(pref.id))) ||
+            (pref?.mode ?? 'open') !== 'open' || !['any', 'season', 'stage'].includes(pref?.reach ?? 'season') ||
+            !Array.isArray(blocked) || blocked.some(hash => typeof hash !== 'string' || !hash.trim()) ||
+            blocked.includes(other)) return unavailable();
+        const thread = forward[0] || reverse[0];
+        const actor = await withTimeout(base44.auth.me(), 4000, 'gc-account');
+        if (!good(actor) || actor.id !== me.id || !good(thread) || !validId(thread.id) ||
+            thread.status !== 'active' || thread.left_by || thread.blocked_by ||
+            thread.a_hash !== (forward.length ? ah : other) || thread.b_hash !== (forward.length ? other : ah) ||
+            ![ah, other].includes(thread.initiator_hash) || !await mentorConversationAllowed(thread)) return unavailable();
+        return Response.json({ ok: true, conversation_id: thread.id, other_hash: other, other_alias: botanicalAlias(other) });
+      } catch {
+        return unavailable();
       }
-      const gname = m.game === 'tictactoe' ? 'Tic-tac-toe' : 'Connect 4';
-      const conv = await withTimeout(Conv.create({
-        a_hash: m.a_hash, b_hash: m.b_hash, a_alias: m.a_alias || '', b_alias: m.b_alias || '',
-        initiator_hash: m.a_hash, context: `Playing ${gname} together`, status: 'active',
-      }), 6000, 'gc-create').catch(() => null);
-      if (!conv) return Response.json({ error: 'chat unavailable' }, { status: 500 });
-      return Response.json({ ok: true, conversation_id: conv.id, other_alias: m.a_hash === ah ? (m.b_alias || '') : (m.a_alias || '') }, { status: 200 });
     }
 
     return Response.json({ error: 'unknown game action' }, { status: 400 });

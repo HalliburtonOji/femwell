@@ -15,6 +15,20 @@ beforeEach(()=>{vi.clearAllMocks();vi.useFakeTimers({toFake:["Date"]});vi.setSys
 afterEach(()=>vi.useRealTimers());
 
 describe("reading recovery while the sky changes",()=>{
+  it("retains the verified profile and reading on a failed refresh and rejects a partial live edition", async () => {
+    const profile = { id: "profile", user_id: "owner", display_name: "A verified name" };
+    mock.profiles.mockResolvedValue([profile]);
+    const { result } = renderHook(() => useSelectedSkyChart());
+    await waitFor(() => expect(result.current.userProfile).toEqual(profile));
+    mock.profiles.mockResolvedValue([{ ...profile, ok: false, display_name: "Invalid" }]);
+    mock.readings.mockResolvedValue([{ ...row("invalid"), failed: true }]);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.error).toContain("didn't load"));
+    const subscription = mock.subscribe.mock.calls.at(-1)[0];
+    act(() => subscription({ type: "create", data: { ...row("invalid-live"), partial: true } }));
+    expect(result.current.userProfile).toEqual(profile);
+    expect(result.current.reading.id).toBe("initial");
+  });
   it('keeps the newest of two batched subscriptions when a stale refresh snapshot settles',async()=>{
     mock.readings.mockResolvedValue([{...row('initial'),created_date:'2026-10-07T10:00:00Z'}]);
     const {result}=renderHook(()=>useSelectedSkyChart());await waitFor(()=>expect(result.current.reading?.id).toBe('initial'));

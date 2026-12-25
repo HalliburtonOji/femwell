@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { addDays, format } from "date-fns";
 import { ArrowLeft, Lock, MailOpen, Plus, X } from "lucide-react";
+import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
@@ -65,8 +66,8 @@ function Compose({ ownerId, onClose, onSealed }) {
       if (receipt?.user_id != null && receipt.user_id !== ownerId) throw new Error("Letter unconfirmed");
       const [saved] = await readLetters(ownerId, receipt?.id ? { id: receipt.id } : { created_at: payload.created_at });
       if (!active.current) return;
-      if (!saved && (!receipt || receipt.error || receipt.success === false)) pending.current = null;
-      if (receipt?.error || receipt?.success === false) throw new Error("Letter unconfirmed");
+      if (!saved && (!receipt || receipt.error || receipt.success === false || receipt.ok === false)) pending.current = null;
+      if (receipt?.error || receipt?.success === false || receipt?.ok === false) throw new Error("Letter unconfirmed");
       if (!saved || saved.unsealed_at || !matchesPayload(saved, payload)) throw new Error("Letter unconfirmed");
       onSealed(summary(saved));
     } catch {
@@ -158,13 +159,15 @@ function Vault({ ownerId }) {
       if (!active()) return;
       setReader({ ...summary(current), text });
       if (!current.unseal_seen_at) await markSeen(current, active);
-    } catch {
+    } catch (reason) {
       if (!active()) return;
       try {
         await settingsAccount(ownerId);
         if (active()) {
           setFailedLetter(letter);
-          setError("Try the browser you used to seal this letter. You’ll need its original key to read it.");
+          setError(reason?.message === "Missing key"
+            ? "Try the browser you used to seal this letter. You’ll need its original key to read it."
+            : "We couldn’t open this letter. Check your connection and try again.");
         }
       } catch {
         if (active()) {
@@ -212,11 +215,13 @@ function Vault({ ownerId }) {
     setFailedLetter(null);
     setCompose(false);
     setOpening(false);
+    setSaved(false);
+    setSeenError(false);
     busyReading.current = false;
     async function load() {
       try {
         const rows = targets.length
-          ? (targets.length === 1 && targets[0] ? await readLetters(ownerId, { id: targets[0] }) : [])
+          ? (targets.length === 1 && targets[0]?.trim() ? await readLetters(ownerId, { id: targets[0] }) : [])
           : await readLetters(ownerId);
         if (!active()) return;
         const resolved = [];
@@ -259,19 +264,32 @@ function Vault({ ownerId }) {
   }, [reader]);
 
   const dismiss = () => {
+    generation.current++;
+    setOpening(false);
+    busyReading.current = false;
     setCompose(false);
     setReader(null);
     setError("");
     setFailedLetter(null);
     setSeenError(false);
     const params = new URLSearchParams(location.search);
+    if (params.get("compose") === "1" && location.state?.fromCommunityElite && !direct.current) {
+      navigate(-1);
+      return;
+    }
     if (params.has("open") || params.has("compose")) {
       params.delete("open");
       params.delete("compose");
-      navigate({ pathname: location.pathname, search: params.toString() }, { replace: true, state: location.state });
+      navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+        { replace: true, state: location.state });
     }
     const target = returnFocus.current;
-    requestAnimationFrame(() => (target?.isConnected ? target : heading.current)?.focus({ preventScroll: true }));
+    returnFocus.current = null;
+    requestAnimationFrame(() => {
+      const id = target?.dataset.letterId;
+      const restored = id && [...document.querySelectorAll("[data-letter-id]")].find(button => button.dataset.letterId === id);
+      (target?.isConnected ? target : restored || heading.current)?.focus({ preventScroll: true });
+    });
   };
   const read = (event, letter) => {
     returnFocus.current = event.currentTarget;
@@ -318,16 +336,16 @@ function Vault({ ownerId }) {
           </div>}
         </article>}
         {!loading && !error && !letters.length && <SealedLettersEmptyState onCompose={write} />}
-        {ready.length > 0 && <section className="space-y-2">
+        {!reader && ready.length > 0 && <section className="space-y-2">
           <h2>Ready to read</h2>
-          {ready.map(row => <button key={row.id} disabled={loading || opening} onClick={event => read(event, row)}
+          {ready.map(row => <button key={row.id} data-letter-id={row.id} disabled={loading || opening} onClick={event => read(event, row)}
             className="flex items-center gap-3 p-4 rounded-xl bg-white text-left w-full">
             <MailOpen size={17} className="shrink-0" />
             <span className="flex-1">{row.title || "A letter from you"} · {formatLetterDate(row.seal_date)}</span>
             {!row.unseal_seen_at && <span className="text-sm">Unread</span>}
           </button>)}
         </section>}
-        {held.length > 0 && <section className="space-y-2">
+        {!reader && held.length > 0 && <section className="space-y-2">
           <h2>Still held</h2>
           {held.map(row => <div key={row.id} className="flex items-center gap-3 p-4 rounded-xl bg-white">
             <Lock size={17} className="shrink-0" />
@@ -335,7 +353,7 @@ function Vault({ ownerId }) {
             <span>{openingLabel(row.seal_date)}</span>
           </div>)}
         </section>}
-        {!loading && letters.length > 0 && <button disabled={opening} onClick={write} className="flex gap-2 items-center rounded-full px-5"
+        {!reader && !loading && letters.length > 0 && <button disabled={opening} onClick={write} className="flex gap-2 items-center rounded-full px-5"
           style={{ backgroundColor: C.ink, color: C.surface }}>
           <Plus size={16} /> Write a new letter
         </button>}
@@ -344,7 +362,8 @@ function Vault({ ownerId }) {
         onSealed={letter => {
           setLetters(previous => [letter, ...previous.filter(row => row.id !== letter.id)]);
           dismiss();
-          setSaved(true);
+          if (location.state?.fromCommunityElite) toast.success("Letter sealed. We’ll keep it for you.");
+          else setSaved(true);
         }} />}
     </main>
   );

@@ -8,6 +8,7 @@ import MentorshipView from "./MentorshipView";
 import MultiplayerArcade from "./MultiplayerArcade";
 import LibraryTogether from "./LibraryTogether";
 import { CommunitySafetyContext } from "./CommunitySafetyContext";
+import { confirmAdult } from "@/components/safety/ageAssurance";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), invoke: vi.fn(), events: vi.fn(), pod: vi.fn(), buddies: vi.fn(), shelf: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("@/api/base44Client", () => ({
     entities: {
       EventRSVP: { filter: async () => [] },
       SavedItems: { filter: async () => [] },
+      ConnectionPref: { filter: async () => [] },
       EventsItems: { list: api.events },
       EventPod: { filter: api.pod },
       BuddyRead: { filter: api.buddies },
@@ -58,8 +60,8 @@ beforeEach(() => {
       "mentor.mine": { ok: true, pair: { id: "target", my_role: "mentor", status: "active" } },
       "game.mine": { ok: true, matches: [match] },
       "game.state": { ok: true, match },
-      "game.chat": { ok: true, conversation_id: "target" },
-      "dm.messages": { ok: true, messages: [] },
+      "game.chat": { ok: true, conversation_id: "target", other_hash: "friend" },
+      "dm.messages": { ok: true, conversation: { id: "target", status: "active", other_hash: "friend" }, messages: [] },
       "game.forfeit": { ok: true },
     };
     return { data: responses[action] ?? { ...receipt, confirmed: false } };
@@ -170,9 +172,12 @@ it("retries only leaving the match if its report was already confirmed", async (
 });
 
 it("retains the game chat on rejection and sends only one report while pending", async () => {
-  render(<MultiplayerArcade user={user} />);
+  confirmAdult(user.id);
+  render(<CommunitySafetyContext.Provider value={{ ownerId: user.id, ready: true, blocked: new Set() }}>
+    <MultiplayerArcade user={user} />
+  </CommunitySafetyContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: /your turn/i }));
-  fireEvent.click(await screen.findByRole("button", { name: "Message her" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open existing chat" }));
   fireEvent.click(await screen.findByRole("button", { name: "Chat options" }));
   click("Report");
   expect(await screen.findByRole("status")).toHaveTextContent(/confirm your report/);
@@ -187,9 +192,44 @@ it("retains the game chat on rejection and sends only one report while pending",
   expect(api.invoke.mock.calls.filter(([, payload]) => payload.action === "dm.report")).toHaveLength(2);
 });
 
+it("does not show a different opponent’s messages after a mismatched chat receipt", async () => {
+  confirmAdult(user.id);
+  render(<CommunitySafetyContext.Provider value={{ ownerId: user.id, ready: true, blocked: new Set() }}>
+    <MultiplayerArcade user={user} />
+  </CommunitySafetyContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: /your turn/i }));
+  await screen.findByRole("button", { name: "Open existing chat" });
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, conversation_id: "target", other_hash: "friend" } })
+    .mockResolvedValueOnce({ data: { ok: true, conversation: { id: "target", status: "active", other_hash: "other" },
+      messages: [{ id: "private", sender_hash: "other", body: "A separate chat" }] } });
+  click("Open existing chat");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/confirm access/);
+  expect(screen.queryByText("A separate chat")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("leaves preset emotes active when an unaccepted game chat cannot open", async () => {
+  confirmAdult(user.id);
+  render(<CommunitySafetyContext.Provider value={{ ownerId: user.id, ready: true, blocked: new Set() }}>
+    <MultiplayerArcade user={user} />
+  </CommunitySafetyContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: /your turn/i }));
+  await screen.findByRole("button", { name: "Open existing chat" });
+  api.invoke.mockResolvedValueOnce({ data: { ok: false, blocked: true } });
+  click("Open existing chat");
+  expect(await screen.findByRole("status")).toHaveTextContent(/accepted conversations/);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click("Close");
+  expect(await screen.findByRole("button", { name: "Good move" })).toBeEnabled();
+});
+
 it.each(["pod", "buddy"])("retains the original %s note and reports only after confirmation", async kind => {
   if (kind === "pod") {
-    render(<EventsTogether user={user} />);
+    render(
+      <CommunitySafetyContext.Provider value={{ ownerId: user.id, ready: true, blocked: new Set() }}>
+        <EventsTogether user={user} />
+      </CommunitySafetyContext.Provider>,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Go together" }));
   } else {
     render(

@@ -3,12 +3,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { format } from "date-fns";
 
-const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), profiles: vi.fn(), read: vi.fn() }));
+const api = vi.hoisted(() => ({ invoke: vi.fn(), me: vi.fn(), profiles: vi.fn(), read: vi.fn(), create: vi.fn(), get: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: {
-  auth: { me: api.me }, entities: { UserProfile: { filter: api.profiles } }, functions: { invoke: api.invoke },
+  auth: { me: api.me }, entities: { UserProfile: { filter: api.profiles }, HydrationLog: { create: api.create, get: api.get } }, functions: { invoke: api.invoke },
 } }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
-vi.mock("./loggerWrites", () => ({ loadMonthEntries: api.read, loadProfile: async () => null }));
+vi.mock("./loggerWrites", async importOriginal => ({
+  ...await importOriginal(), loadMonthEntries: api.read, loadProfile: async () => null,
+}));
 import CalendarOverlay, { FoodLogSheet, cycleDayFor, cyclePhase, setLiveProfile } from "./CalendarOverlay";
 
 const deferred = () => {
@@ -32,6 +34,26 @@ it("releases the calendar and ignores a late month read when browser Back leaves
   expect(document.body.style.position).not.toBe("fixed");
   await act(async () => read.resolve({}));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps a DayRun selection after a stale acknowledgement and checks it once on retry", async () => {
+  api.me.mockResolvedValue({ id: "owner" });
+  api.read.mockResolvedValue({});
+  api.create.mockImplementationOnce(async body => ({ id: "glass", ...body, amount_ml: 100 }));
+  render(<CalendarOverlay launch={{ logToday: true }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Log the day" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add a glass of water" }));
+  const save = screen.getByRole("button", { name: /Save the day/ });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/confirmed/);
+  expect(screen.getByText("1 glass")).toBeTruthy();
+  expect(api.create).toHaveBeenCalledOnce();
+  api.get.mockResolvedValueOnce({ id: "glass", ...api.create.mock.calls[0][0] });
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.get).toHaveBeenCalledWith("glass");
+  expect(api.create).toHaveBeenCalledOnce();
 });
 
 it("returns to the original calendar action and keeps a typed note after Back", async () => {

@@ -14,11 +14,10 @@ export default function StreakMilestoneToast({ streak, habitName, onDismiss }) {
   const firedRef = useRef(false);
 
   useEffect(() => {
-    if (!milestone || firedRef.current) return;
-    firedRef.current = true;
+    if (!milestone) return;
 
     // Restrained single confetti burst
-    confetti({
+    if (!firedRef.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) confetti({
       particleCount: 40,
       spread: 60,
       origin: { y: 0.3 },
@@ -27,6 +26,7 @@ export default function StreakMilestoneToast({ streak, habitName, onDismiss }) {
       gravity: 0.9,
     });
 
+    firedRef.current = true;
     const t = setTimeout(onDismiss, 5000);
     return () => clearTimeout(t);
   }, [streak]);
@@ -34,7 +34,7 @@ export default function StreakMilestoneToast({ streak, habitName, onDismiss }) {
   if (!milestone) return null;
 
   return (
-    <div className="fixed top-6 left-1/2 -translate-x-1/2 z-50 w-[88vw] max-w-sm"
+    <div role="status" className="fixed top-6 left-1/2 -translate-x-1/2 z-50 w-[88vw] max-w-sm"
       style={{ animation: "fade-up 0.3s ease-out" }}>
       <div className="rounded-[20px] p-4 flex items-center gap-4"
         style={{
@@ -56,7 +56,7 @@ export default function StreakMilestoneToast({ streak, habitName, onDismiss }) {
             {milestone.message}
           </p>
         </div>
-        <button onClick={onDismiss}
+        <button onClick={onDismiss} aria-label="Dismiss milestone"
           className="text-xs flex-shrink-0"
           style={{ color: "var(--mauve)", }}>
           ✕

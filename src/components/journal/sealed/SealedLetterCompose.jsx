@@ -42,7 +42,7 @@ export default function SealedLetterCompose(props) {
 }
 
 function Composer({
-  profile, user, onClose, onSealed, seedBody = "",
+  profile, user, onClose, onSealed, seedBody = "", restoreFocus,
   thread = null, seedTriggerType = null, replyToLabel = "",   // v2: writing back into a thread
 }) {
   const pending = useRef(null);
@@ -101,8 +101,8 @@ function Composer({
       if (receipt?.user_id != null && receipt.user_id !== owner) throw new Error("Account changed");
       const [saved] = await readLetters(owner, receipt?.id ? { id: receipt.id } : { created_at: payload.created_at });
       if (!active.current) return;
-      if (!saved && (!receipt || receipt.error || receipt.success === false)) pending.current = null;
-      if (!saved || receipt?.error || receipt?.success === false || saved.unsealed_at ||
+      if (!saved && (!receipt || receipt.error || receipt.success === false || receipt.ok === false)) pending.current = null;
+      if (!saved || receipt?.error || receipt?.success === false || receipt?.ok === false || saved.unsealed_at ||
           !["user_id", "body", "seal_date", "title"].every(key => saved[key] === payload[key])) {
         throw new Error("Letter not confirmed");
       }
@@ -118,7 +118,8 @@ function Composer({
   };
 
   return (
-    <JournalDialog full title="Write a sealed letter" onClose={onClose} busy={sealing}>
+    <JournalDialog full title="Write a sealed letter" onClose={onClose} busy={sealing}
+      restoreFocus={restoreFocus} focusSelector="textarea:not(:disabled)">
       <fieldset disabled={sealing} style={{ margin: "0 auto", border: 0, padding: 0, maxWidth: 620, minWidth: 0 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
           <Eyebrow>A sealed letter</Eyebrow>

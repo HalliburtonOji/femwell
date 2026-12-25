@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { T } from "@/components/journal/Editorial";
-import { OXBLOOD } from "@/components/brand/SliderKit";
+import { OXBLOOD } from "./sliderTokens";
 
 // ── §2 THE FLORA VISUALISER — our living-ecosystem answer to a bar meter. A row of
 // stems topped with blooms that SWAY + PULSE while audio plays, each on its own seeded

@@ -6,12 +6,16 @@ import QuickMealLog from "../today/QuickMealLog";
 import CheckinModal from "../today/CheckinModal";
 import NutritionTodayTab from "./NutritionTodayTab";
 
-const api = vi.hoisted(() => ({ me: vi.fn(), profiles: vi.fn(), invoke: vi.fn(), meal: vi.fn(), update: vi.fn(), read: vi.fn() }));
+const api = vi.hoisted(() => ({ me: vi.fn(), profiles: vi.fn(), invoke: vi.fn(), meal: vi.fn(), update: vi.fn(), read: vi.fn(),
+  water: vi.fn(), waterRead: vi.fn(), drink: vi.fn(), checkin: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: {
   auth: { me: api.me },
   entities: new Proxy({
     UserProfile: { filter: api.profiles },
     MealLog: { create: api.meal, update: api.update, filter: api.read },
+    HydrationLog: { create: api.water, filter: api.waterRead },
+    DrinkLog: { create: api.drink, filter: async () => [] },
+    DailyCheckins: { update: api.checkin, filter: async () => [] },
   }, { get: (target, key) => target[key] || { filter: async () => [] } }),
   functions: { invoke: api.invoke },
 } }));
@@ -31,6 +35,42 @@ beforeEach(() => {
   api.profiles.mockResolvedValue([{ ...permitted, consent_ai_processing: false }]);
   api.meal.mockImplementation(async payload => ({ ...payload, id: "meal" }));
   api.read.mockImplementation(async ({ id }) => id ? [await api.meal.mock.results[0].value] : []);
+  api.waterRead.mockResolvedValue([]);
+});
+
+it("reconciles a meal with a lost readback without creating it twice", async () => {
+  const dayKey = "2026-01-21";
+  let rejected = false;
+  api.read.mockImplementation(async ({ id }) => {
+    if (!id) return [];
+    if (!rejected) { rejected = true; throw new Error("Offline"); }
+    return [await api.meal.mock.results[0].value];
+  });
+  render(<NutritionTodayTab user={user} dayKey={dayKey} />);
+  const draft = await screen.findByPlaceholderText(/What did you eat/);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Water" })).toBeEnabled());
+  text(draft, "Toast");
+  click("Log Meal");
+  await screen.findByText(/couldn’t confirm this meal/);
+  expect(draft).toHaveValue("Toast");
+  click("Log Meal");
+  await waitFor(() => expect(draft).toHaveValue(""));
+  expect(api.meal).toHaveBeenCalledTimes(1);
+});
+
+it("writes a historical water entry only to hydration and never updates another day’s check-in", async () => {
+  const dayKey = "2026-01-22";
+  api.water.mockImplementation(async payload => ({ ...payload, id: "water" }));
+  api.waterRead.mockImplementation(async ({ id }) => id ? [await api.water.mock.results[0].value] : []);
+  render(<NutritionTodayTab user={user} dayKey={dayKey} checkin={{ id: "current", user_id: user.id, date: "2026-01-23" }} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Water" })).toBeEnabled());
+  click("Water");
+  click(/Large 400ml/);
+  click("Log drink");
+  await screen.findByText(/Water · 400 ml/);
+  expect(api.water).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ user_id: user.id, day_key: dayKey, source: "manual", amount_ml: 400 }));
+  expect(api.drink).not.toHaveBeenCalled();
+  expect(api.checkin).not.toHaveBeenCalled();
 });
 
 it("keeps a blank editable draft and saves the manual meal when consent is off", async () => {

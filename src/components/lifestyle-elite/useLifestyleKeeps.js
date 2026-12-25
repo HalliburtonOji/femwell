@@ -83,7 +83,7 @@ export function useLifestyleKeeps({ ownerId, enabled, profile, savedIds, items, 
         const acknowledgement = readKeepAcknowledgement(event.detail, ownerId);
         if (!acknowledgement) return;
         const removed = new Set(acknowledgement.removedSavedRecordIds);
-        if (removed.size) removeConfirmed(ownerId, row => removed.has(row.id));
+        if (removed.size) removeConfirmed(ownerId, row => row.item_id === event.detail.itemId && removed.has(row.id));
         // Confirmed profile changes arrive through the shell bridge; confirmed
         // physical removals already update this snapshot and pending flights.
         return;

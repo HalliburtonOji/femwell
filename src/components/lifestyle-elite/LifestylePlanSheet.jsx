@@ -21,8 +21,15 @@ export function plannedRows(request, date, time, minutes, spacing) {
   });
 }
 
+function failedPlan(value) {
+  return value?.error || value?.failed || value?.partial || value?.ok === false || value?.success === false;
+}
+
 export function acknowledgesPlan(saved, row, ownerId) {
-  return !!saved?.id && saved.user_id===ownerId && ['title','source','ref','date','time','notes'].every(key=>saved[key]===row[key]);
+  return typeof saved?.id === 'string' && !!saved.id.trim() && saved.id.trim() === saved.id &&
+    !failedPlan(saved) && saved.user_id === ownerId &&
+    ['title', 'source', 'ref', 'date', 'time', 'notes', 'category', 'repeat', 'is_completed']
+      .every(key => saved[key] === row[key]);
 }
 
 export default function LifestylePlanSheet({ active = true, ownerId, request, onFinish }) {
@@ -92,7 +99,8 @@ function PlanDialog({ active, ownerId, request, onFinish }) {
           const result = await withTimeout(base44.entities.PlannerItems.filter(query, undefined, 2), 5000, 'Planner');
           await settingsAccount(ownerId);
           checkSession();
-          if (result?.length !== 1 || (id && result[0]?.id !== id)) throw new Error('Plan unavailable');
+          if (!Array.isArray(result) || failedPlan(result) || result.length !== 1 ||
+              (id && result[0]?.id !== id)) throw new Error('Plan unavailable');
           return result;
         }, saved => acknowledgesPlan(saved, row, ownerId));
         accepted.current.set(index, actual.id);

@@ -107,8 +107,9 @@ export default function MobileBottomNav({ currentPageName }) {
   const { key: routeKey } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
-  const [compact, setCompact] = useState(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const capsuleRef = useRef(null);
+  const [reduceMotion, setReduceMotion] = useState(() =>
+    typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const menuButtonRef = useRef(null);
 
   // A fixed backdrop must be repainted as the page moves. Use the solid
@@ -194,6 +195,14 @@ export default function MobileBottomNav({ currentPageName }) {
   // at the very top. Skipped entirely under reduced motion.
   const overlayOpen = menuOpen || assistantOpen;
   useLayoutEffect(() => {
+    const capsule = capsuleRef.current;
+    if (!capsule) return;
+    // The capsule is the only element that changes while scrolling. Keep the
+    // navigation buttons and the menu out of the scroll render path.
+    const setCompact = compact => {
+      const next = compact ? `scale(${COMPACT_SCALE})` : "scale(1)";
+      if (capsule.style.transform !== next) capsule.style.transform = next;
+    };
     setCompact(false);
     if (reduceMotion || overlayOpen) return;
 
@@ -235,8 +244,6 @@ export default function MobileBottomNav({ currentPageName }) {
     };
   }, [reduceMotion, overlayOpen, routeKey]);
 
-  const isCompact = compact && !reduceMotion;
-
   return (
     <>
       {SHOW_TUNER && <NavTuner />}
@@ -273,6 +280,7 @@ export default function MobileBottomNav({ currentPageName }) {
         }}
       >
         <div
+          ref={capsuleRef}
           className="fw-nav-capsule"
           style={{
             position: "relative",
@@ -303,7 +311,6 @@ export default function MobileBottomNav({ currentPageName }) {
             //    (the 3D glass bevel) over a soft outer drop shadow.
             boxShadow:
               "inset 0 1px 0 rgba(255,255,255,0.65), inset 0 -1px 2px rgba(168,137,63,0.12), inset 0 8px 18px -12px rgba(255,255,255,0.55), 0 12px 32px -10px rgba(74,42,58,0.34), 0 3px 10px rgba(11,8,5,0.12)",
-            transform: isCompact ? `scale(${COMPACT_SCALE})` : "scale(1)",
             transformOrigin: "bottom center",
             transition: reduceMotion
               ? "none"
@@ -339,7 +346,6 @@ export default function MobileBottomNav({ currentPageName }) {
               borderRadius: 9999,                   // wide stadium pill, like the reference
               transform: `translateX(calc(${pillIndex * 100}% + ${pillIndex * PILL_INSET * 2}px))`,
               opacity: hasActive ? 1 : 0,
-              willChange: "transform, opacity",
               zIndex: 0,
               // Soft, LIGHT active pill like the reference — a pale cream/gold
               // wash (not a dark slab). It reads against the translucent glass

@@ -1,12 +1,14 @@
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ListenFocus from "./ListenFocus";
 
 const player = vi.hoisted(() => ({ currentEpisode: null, isPlaying: false }));
 vi.mock("@/hooks/usePodcastPlayer", () => ({ usePodcastPlayer: () => player }));
 vi.mock("@/components/brand/expandCards", () => ({
-  CoverCard: ({ item, mediaPresentation }) => <div data-media-presentation={mediaPresentation}>{item.title}</div>,
+  CoverCard: ({ item, mediaPresentation }) => <div data-media-presentation={mediaPresentation}>
+    {item.title}{item.activeVideo && <iframe title={item.title} />}
+  </div>,
   FloraAudio: () => <div>Playable audio</div>,
   FloraYouTube: () => <div>Playable video</div>,
   resolveCard: item => item,
@@ -14,6 +16,28 @@ vi.mock("@/components/brand/expandCards", () => ({
 vi.mock("./SelectedLifestyleHeader", () => ({ SelectedRoomDetail: () => null }));
 
 describe("Listen source action", () => {
+  it("releases idle Browse controls on close without replacing an active video", async () => {
+    const audio = [0, 1, 2].map(i => ({
+      id: "audio-" + i, title: "Episode " + i, type: "audio", audioSrc: "https://example.test/" + i + ".mp3", duration: 1200,
+    }));
+    const videos = [
+      { id: "first", type: "video", title: "First watch", youtubeId: "fixture0001" },
+      { id: "second", type: "video", title: "Second watch", activeVideo: true },
+    ];
+    render(<ListenFocus calmLayout directPlayer presentation="folio" audioCards={audio} videoCards={videos} />);
+    const summary = screen.getByText("Browse all listens & watches · 3");
+    fireEvent.click(summary);
+    const frame = screen.getByTitle("Second watch");
+    expect(screen.getAllByText("Playable audio")).toHaveLength(3);
+    fireEvent.click(summary);
+    await waitFor(() => expect(screen.getAllByText("Playable audio")).toHaveLength(1));
+    expect(screen.getByTitle("Second watch")).toBe(frame);
+    expect(screen.getByText("Episode 2")).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByTitle("Second watch")).toBe(frame);
+    expect(screen.getByText("Episode 2")).toBeVisible();
+  });
+
   it("keeps an untimed-only source in Browse without promoting it as the first listen", () => {
     const untimed = { id:"untimed", type:"audio", title:"Old recording", audioSrc:"https://example.test/old.mp3", duration:0 };
     render(<ListenFocus calmLayout directPlayer presentation="folio" audioCards={[untimed]} />);

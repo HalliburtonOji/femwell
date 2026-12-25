@@ -19,7 +19,9 @@
 //
 // Brand: Editorial cream/plum (Ephesis + Cormorant), Lucide/SVG, NO EMOJI, gentle
 // glances not scoreboards, Jess present, phone-first.
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import { checkOwner, loggerReceipt, readManualDay, readWater, saveManualLog, syncWater } from "@/components/manualLogger";
+import { WaterNotice } from "@/components/WaterNotice";
 import { base44 } from "@/api/base44Client";
 import { format, startOfWeek } from "date-fns";
 import { toast } from "sonner";
@@ -42,7 +44,7 @@ import { withTimeout } from "@/utils/safeEntity";
 import { useAuth } from "@/lib/AuthContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import { readSettingsProfile, settingsAccount, ownedRows } from "@/components/profile/profileData";
-import { changeKitchenRow, createKitchenRow, readKitchenRows, removeKitchenRow } from "@/components/nutrition-elite/nutritionWrites";
+import { changeKitchenRow, readKitchenRows, removeKitchenRow } from "@/components/nutrition-elite/nutritionWrites";
 import { HubSheet, SoftBar, SurfaceCard, Ring } from "@/components/nutrition/hub/HubShell";
 import NutritionHubSheet from "@/components/nutrition/NutritionHubSheet";
 import JumpToButton from "@/components/layout/JumpToButton";
@@ -250,6 +252,8 @@ function Hub({ owner }) {
   const [refresh, setRefresh] = useState(0);
   const summaryRequest = useRef(0);
   const pending = useRef(new Set());
+  const activeDate = useRef(null);
+  const [logError, setLogError] = useState("");
   const homeAction = useRef(null);
 
   const [user, setUser] = useState(null);
@@ -284,6 +288,10 @@ function Hub({ owner }) {
 
   const dayKey = format(selectedDate, "yyyy-MM-dd");
   const isToday = dayKey === format(new Date(), "yyyy-MM-dd");
+  useLayoutEffect(() => {
+    activeDate.current = dayKey;
+    return () => { activeDate.current = null; };
+  }, [dayKey]);
   const trackRef = useRef(null);
   const last = SURFACES.length - 1;
 
@@ -310,10 +318,13 @@ function Hub({ owner }) {
     setSummaryError(false);
     let safeMeals, hydration;
     try {
+      await checkOwner(u.id);
+      if (request !== summaryRequest.current) return;
       [safeMeals, hydration] = await Promise.all([
-        readKitchenRows(base44.entities.MealLog, u.id, { day_key: key }),
-        readKitchenRows(base44.entities.HydrationLog, u.id, { day_key: key }),
+        readManualDay(u.id, key, "MealLog"),
+        readWater(u.id, key),
       ]);
+      await checkOwner(u.id);
     } catch {
       if (request === summaryRequest.current) setSummaryError(true);
       return;
@@ -323,7 +334,7 @@ function Hub({ owner }) {
     // ENERGY via the spine WITH the CoFID floor, so the ring moves the moment you log —
     // a recents/text meal with no macros still gets a sensible estimated kcal.
     const kcal = dayNutrition(safeMeals, { floor: true }).kcal;
-    const hydrationMl = (hydration || []).filter(Boolean).reduce((s, l) => s + (l.amount_ml || 0), 0);
+    const hydrationMl = hydration.total;
     const ordered = [...safeMeals].sort((a, b) => (a.logged_at || "").localeCompare(b.logged_at || ""));
     const lastMeal = [...ordered].reverse().find((m) => m.raw_text)?.raw_text || null;
     setSummary({ kcal: Math.round(kcal), meals: safeMeals.length, hydrationMl, lastMeal });
@@ -346,9 +357,8 @@ function Hub({ owner }) {
   // recent distinct meals (real) — deduped by raw_text, newest first, ~6 for chips
   const loadRecents = useCallback(async (u) => {
     if (!u) return;
-    const rows = await base44.entities.MealLog
-      .filter({ user_id: u.id }, "-created_date", 12)
-      .catch(() => []);
+    const rows = await withTimeout(base44.entities.MealLog.filter({ user_id: u.id }, "-created_date", 12)).catch(() => null);
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !loggerReceipt(row) || !row.id || row.user_id !== u.id)) return;
     const seen = new Set();
     const distinct = [];
     for (const m of (rows || []).filter(row => row?.user_id === u.id)) {
@@ -366,7 +376,8 @@ function Hub({ owner }) {
   // shows a week of rhythm, not just today. Uses the same energy spine (CoFID floor).
   const loadWeek = useCallback(async (u) => {
     if (!u) return;
-    const rows = await base44.entities.MealLog.filter({ user_id: u.id }, "-day_key", 250).catch(() => []);
+    const rows = await withTimeout(base44.entities.MealLog.filter({ user_id: u.id }, "-day_key", 250)).catch(() => null);
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.some(row => !loggerReceipt(row) || !row.id || row.user_id !== u.id)) return;
     const safe = (rows || []).filter(row => row?.user_id === u.id);
     const out = [];
     for (let i = 6; i >= 0; i--) {
@@ -396,50 +407,61 @@ function Hub({ owner }) {
     } : undefined;
     if (pending.current.has("meal")) return;
     pending.current.add("meal");
+    setLogError("");
+    const active = () => activeDate.current === dayKey && format(new Date(), "yyyy-MM-dd") === todayKey;
     try {
-      await createKitchenRow(base44.entities.MealLog, user.id, {
-        day_key: todayKey, logged_at: new Date().toISOString(),
+      await saveManualLog(user.id, "MealLog", {
+        day_key: todayKey,
         meal_type: mealType || inferMealTypeFromTime(), method: "text", raw_text: text, ai_analysis,
-      }, row => row.day_key === todayKey && row.raw_text === text);
+      }, active, { readback: true });
+      if (!active()) return;
       toast.success(est ? `Added — about ${est.kcal} kcal` : "Added to today");
-    } catch {
-      toast.error("Couldn’t confirm this meal. Check today’s log before retrying.");
-    } finally {
-      pending.current.delete("meal");
       setRefresh(value => value + 1);
       loadRecents(user);
+    } catch {
+      if (active()) setLogError("We couldn’t confirm this meal. Tap the same meal again to check it.");
+    } finally {
+      pending.current.delete("meal");
     }
-  }, [user, loadRecents]);
+  }, [user, dayKey, loadRecents]);
 
   const addWater = useCallback(async ml => {
-    if (!user || !ml || pending.current.has("water")) return;
+    if (!user || !Number.isFinite(ml) || ml <= 0 || pending.current.has("water")) return;
     pending.current.add("water");
-    const todayKey = format(new Date(), "yyyy-MM-dd");
+    setLogError("");
+    const active = () => activeDate.current === dayKey && format(new Date(), "yyyy-MM-dd") === dayKey;
     try {
-      await createKitchenRow(base44.entities.HydrationLog, user.id, {
-        day_key: todayKey, amount_ml: ml, logged_at: new Date().toISOString(), source: "quick",
-      }, row => row.day_key === todayKey && row.amount_ml === ml);
+      const row = await saveManualLog(user.id, "HydrationLog", {
+        day_key: dayKey, amount_ml: ml, source: "manual",
+      }, active, { readback: true });
+      if (!active()) return;
+      if (checkin?.id && checkin.user_id === user.id && checkin.date === dayKey) syncWater(user.id, dayKey, row);
       toast.success(`+${ml} ml water`);
+      setRefresh(value => value + 1);
     } catch {
-      toast.error("Couldn’t confirm the water. Check today’s log before retrying.");
+      if (active()) setLogError("We couldn’t confirm the water. Tap the same amount again to check it.");
     } finally {
       pending.current.delete("water");
-      setRefresh(value => value + 1);
     }
-  }, [user]);
+  }, [user, dayKey, checkin]);
 
   const removeMeal = useCallback(async meal => {
     if (!user || !meal?.id || pending.current.has(meal.id)) return;
     pending.current.add(meal.id);
     try {
+      await checkOwner(user.id);
+      if (activeDate.current !== dayKey) return;
       await removeKitchenRow(base44.entities.MealLog, user.id, { id: meal.id, day_key: dayKey });
+      if (activeDate.current !== dayKey) return;
       toast.success("Meal removed");
     } catch {
-      toast.error("Couldn’t confirm the removal. Check your log before retrying.");
+      if (activeDate.current === dayKey) toast.error("Couldn’t confirm the removal. Check your log before retrying.");
     } finally {
       pending.current.delete(meal.id);
-      setRefresh(value => value + 1);
-      loadRecents(user);
+      if (activeDate.current === dayKey) {
+        setRefresh(value => value + 1);
+        loadRecents(user);
+      }
     }
   }, [user, dayKey, loadRecents]);
 
@@ -598,7 +620,8 @@ function Hub({ owner }) {
   const renderSurface = (id) => {
     if (!user) return null;
     switch (id) {
-      case "today":    return <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin} />;
+      case "today":    return <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin}
+        onChanged={() => { setRefresh(value => value + 1); loadRecents(user); }} />;
       case "plan":     return <NutritionPlanTab user={user} nutritionProfile={nutritionProfile} />;
       case "recipes":  return <UnifiedRecipesTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} />;
       case "mealgen":  return <UnifiedMealPlanTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
@@ -701,6 +724,8 @@ function Hub({ owner }) {
             <FlowerGlyph variant="sunflower" size={24} color={cwOf("sage").petal} color2={cwOf("sage").tip} idx="nh-hdr" />
           </div>
 
+          {logError && <p role="alert">{logError}</p>}
+          <WaterNotice ownerId={user.id} day={dayKey} />
           {summaryDay !== dayKey ? (
             <div role={summaryError ? "alert" : "status"} style={{ marginTop: 20, fontFamily: UI }}>
               {summaryError ? "Couldn’t refresh this day." : "Checking this day…"}
@@ -1028,10 +1053,10 @@ function LogCard({ surface, recents, onLog, onReLog }) {
 function TodayCard({ summary, dayMeals, recents, calorieTarget, hydrationTarget, kcalLeft, onReLog, onWater, onRemove, isToday }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
-      <Script size={26} style={{ marginBottom: 2 }}>Today’s plate</Script>
+      <Script size={26} style={{ marginBottom: 2 }}>{isToday ? "Today’s plate" : "Your plate"}</Script>
       <Hand size={14} color={T.muted} style={{ marginBottom: 12 }}>
         {summary.meals === 0
-          ? "Nothing logged yet — whenever you’re ready."
+          ? "No meals logged for this day."
           : `${summary.meals} logged · ${kcalLeft} kcal of gentle room left.`}
       </Hand>
 
@@ -1055,11 +1080,11 @@ function TodayCard({ summary, dayMeals, recents, calorieTarget, hydrationTarget,
         </div>
       )}
 
-      <Eyebrow mb={8}>Logged today</Eyebrow>
+      <Eyebrow mb={8}>{isToday ? "Logged today" : "Logged that day"}</Eyebrow>
       <div style={{ display: "grid", gap: 7, marginBottom: 14 }}>
         {dayMeals.length === 0 ? (
           <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, fontStyle: "italic" }}>
-            A fresh plate — nothing logged yet.
+            No meals logged.
           </div>
         ) : (
           dayMeals.slice(0, 4).map((m) => (
@@ -1089,7 +1114,7 @@ function TodayCard({ summary, dayMeals, recents, calorieTarget, hydrationTarget,
       <div style={{ marginTop: "auto" }}>
         {recents.length > 0 ? (
           <>
-            <Eyebrow mb={8}>Recents — one tap logs it</Eyebrow>
+            <Eyebrow mb={8}>Recents — one tap logs it today</Eyebrow>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
               {recents.slice(0, 5).map((r) => (
                 <button key={r.id} onClick={() => onReLog(r.name)} style={chipBtn}>

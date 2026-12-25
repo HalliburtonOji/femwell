@@ -56,6 +56,24 @@ describe('opened Listen directory', () => {
     expect(await screen.findByText(row.title)).toBeVisible();
     expect(calls.filter).toHaveBeenCalledWith({ id: row.id, status: "PUBLISHED" }, "-created_date", 2);
   });
+  it("resolves a changed deep link without another catalogue load or a stale edition", async () => {
+    const next = { ...row, title: "A different episode", id: "next" };
+    let release;
+    const late = new Promise(resolve => { release = resolve; });
+    calls.filter.mockImplementation(async query => query.id === row.id ? late : query.id === next.id ? [next] : []);
+    function Journey() {
+      const navigate = useNavigate();
+      return <><button onClick={() => navigate("/WatchListen?mode=listen&item=next")}>Next</button><WatchListen /></>;
+    }
+    render(<MemoryRouter initialEntries={["/WatchListen?mode=listen&item=podcast-one"]}><Journey /></MemoryRouter>);
+    await waitFor(() => expect(calls.filter).toHaveBeenCalledWith({ id: row.id, status: "PUBLISHED" }, "-created_date", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText(next.title)).toBeVisible();
+    release([row]);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Details & tools for A different episode" })).toHaveFocus());
+    expect(screen.queryByText(row.title)).toBeNull();
+    expect(calls.filter).toHaveBeenCalledTimes(6);
+  });
   it("remembers the selected real watch without auto-starting a video on return", async () => {
     const video = { id: "watch-one", title: "A short watch", media_type: "VIDEO", status: "PUBLISHED", video_id: "fixture0011" };
     calls.filter.mockImplementation(async query => query.media_type === "VIDEO" ? [video] : []);
@@ -127,6 +145,32 @@ describe('opened Listen directory', () => {
     fireEvent.click(screen.getByRole("button", {name:"Try again"}));
     await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
     expect(screen.getByText(practice.title)).toBeVisible();
+  });
+
+  it.each(["partial", "failed"])("retains the confirmed window when a refresh has a %s marker", async marker => {
+    calls.filter.mockImplementation(async query => {
+      if (query.media_type === "PODCAST") return [row];
+      throw new Error("offline");
+    });
+    renderDirectory();
+    expect(await screen.findByText(row.title)).toBeVisible();
+    const unsafe = { ...row, title: "Unverified", id: "invalid" };
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST"
+      ? Object.assign([unsafe], { [marker]: true }) : [{ ...unsafe, [marker]: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled());
+    expect(screen.getByText(row.title)).toBeVisible();
+    expect(screen.queryByText(unsafe.title)).toBeNull();
+  });
+
+  it("does not trust an account result with an explicit error and a matching ID", async () => {
+    calls.me.mockResolvedValue({ id: "owner", failed: true });
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST"
+      ? [row, { ...row, id: "private", title: "Personal episode", user_id: "owner" }] : []);
+    renderDirectory();
+    expect(await screen.findByText(row.title)).toBeVisible();
+    expect(screen.queryByText("Personal episode")).toBeNull();
+    expect(screen.getByRole("alert")).toBeVisible();
   });
 
   it("preserves confirmed items when retrying a partial failure", async () => {

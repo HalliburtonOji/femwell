@@ -621,8 +621,8 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
         await read(user);
         if (!active) return;
         refreshOnReturn.current = false;
-        restoreFocus.current = true;
       }
+      restoreFocus.current = true;
       setNeedsVerification(false);
     }).catch(() => {
       if (active) {
@@ -636,15 +636,15 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
   useEffect(() => {
     if (!verifiedActive || !user || !restoreFocus.current) return;
     restoreFocus.current = false;
-    if (navigation === "POP" && lastLink.current?.key === location.key) {
-      const { element, center } = lastLink.current;
-      requestAnimationFrame(() => {
-        if (!element?.isConnected || element.closest("[inert]")) return;
-        if (center) element.scrollIntoView?.({ block: "center", behavior: "instant" });
-        element.focus({ preventScroll: true });
-      });
-    }
+    const opener = lastLink.current;
     lastLink.current = null;
+    if (navigation !== "POP" || opener?.key !== location.key) return;
+    const frame = requestAnimationFrame(() => {
+      if (!opener.element?.isConnected || opener.element.closest("[inert]") || document.activeElement !== document.body) return;
+      if (opener.center) opener.element.scrollIntoView?.({ block: "center", behavior: "instant" });
+      opener.element.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [verifiedActive, location.key, navigation, user]);
 
   const saveProfilePatch = async (patch, mirror = false) => {
@@ -746,7 +746,9 @@ function ProfileBoard({ ownerId, routeActive, reset, startupProfiles }) {
       const link = event.target.closest("a");
       const button = event.target.closest("button");
       if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
-      if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
+      if (link && /\/(Settings|CycleSettings|Onboarding|SkinHair|Deals|Events)$/i.test(link.pathname)
+        && !event.defaultPrevented && event.button === 0
+        && !event.metaKey && !event.altKey && !event.shiftKey && !event.ctrlKey) {
         lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link,
           center: link.hash === "#account-deletion" };
       }
