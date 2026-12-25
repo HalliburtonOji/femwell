@@ -166,7 +166,7 @@ export default function JournalLedger({ entries, onTap, onThread }) {
           <Stack key={`stack-${r.thread}`} entry={r.entry} thread={r.thread} count={r.count}
             onOpen={() => onThread && onThread(r.thread)} />
         ) : (
-          <div key={r.entry.id} onClick={() => onTap && onTap(r.entry)} role="button" tabIndex={0} aria-label="Open entry"
+          <div key={r.entry.id} data-journal-entry={r.entry.id} onClick={() => onTap && onTap(r.entry)} role="button" tabIndex={0} aria-label="Open entry"
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onTap && onTap(r.entry); } }}
             style={{ cursor: "pointer", marginBottom: 14 }}>
             <StickerFace entry={r.entry} onThread={onThread} />
