@@ -1,8 +1,9 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { settingsAccount } from "@/components/profile/profileData";
-import { withTimeout } from "@/utils/safeEntity";
+import { checkOwner, loggerReceipt, saveManualLog, readManualDay, syncWater, hydratingDrinks } from "../manualLogger";
+import { WaterNotice } from "../WaterNotice";
 import { base44 } from "@/api/base44Client";
-import SupportMetricSlider from "../lifestages/SupportMetricSlider";
+import DailyCareForm from "../lifestages/DailyCareForm";
+import { careDate } from "../lifestages/dailyCare";
 import { useScrollLock } from "@/utils/useScrollLock";
 
 // ── Slider row ────────────────────────────────────────────────────────────────
@@ -76,9 +77,13 @@ const CHECKIN_TABS = new Set(["cycle", "body", "skin", "lifestyle", "vitals"]);
 
 const inp = { border: "1.5px solid var(--border)", borderRadius: 12, padding: "10px 12px", fontSize: 13, color: "var(--plum)", backgroundColor: "var(--ivory)", outline: "none", width: "100%", boxSizing: "border-box" };
 
-export default function CheckinModal({ existing, onClose, onSave, userId, dateStr, initialTab }) {
-  const init = existing || {};
-  const todayDs = dateStr || new Date().toISOString().split("T")[0];
+export default function CheckinModal(props) {
+  const date = props.dateStr || careDate();
+  return <Checkin key={JSON.stringify([props.userId, date])} {...props} todayDs={date} />;
+}
+
+function Checkin({ existing, onClose, onSave, userId, todayDs, initialTab }) {
+  const init = existing?.user_id && existing.user_id !== userId ? {} : existing || {};
 
   // Lock the background page while this modal is open (no scroll-bleed). The
   // modal only mounts when it's shown, so the lock is always active here.
@@ -121,7 +126,12 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   const [waterSaved, setWaterSaved] = useState(null);
   // Drinks
   const [drinkLogs, setDrinkLogs]       = useState([]);
-  const [drinkLoaded, setDrinkLoaded]   = useState(false);
+  const [drinkError, setDrinkError] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const active = useRef(false);
+  const editingDrink = useRef(false);
+  const drinkVersion = useRef(0);
   const [showCustomDrink, setShowCustomDrink] = useState(false);
   const [customDrinkName, setCustomDrinkName] = useState("");
   const [customDrinkMl, setCustomDrinkMl]     = useState(250);
@@ -129,83 +139,34 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   const [loggingDrink, setLoggingDrink]       = useState(false);
   const [drinkSaved, setDrinkSaved]           = useState(false);
 
-  // ── Life stage tab state ───────────────────────────────────────────────────
-  const [lsLoaded, setLsLoaded]       = useState(false);
-  const [lsLoading, setLsLoading]     = useState(false);
-  const [pregProfile, setPregProfile] = useState(null);
-  const [menoProfile, setMenoProfile] = useState(null);
-  const [existingPregLogId, setExistingPregLogId] = useState(null);
-  const [existingMenoLogId, setExistingMenoLogId] = useState(null);
-  // Pregnancy form
-  const [pregEnergy, setPregEnergy]             = useState(3);
-  const [pregMood, setPregMood]                 = useState(3);
-  const [pregSleepQuality, setPregSleepQuality] = useState(3);
-  const [pregNausea, setPregNausea]             = useState(1);
-  const [pregPelvicPain, setPregPelvicPain]     = useState(1);
-  const [pregSwelling, setPregSwelling]         = useState(1);
-  const [pregNotes, setPregNotes]               = useState("");
-  const [pregSaving, setPregSaving]             = useState(false);
-  const [pregSaved, setPregSaved]               = useState(false);
-  // Menopause form
-  const [menoHotFlashes, setMenoHotFlashes]     = useState(1);
-  const [menoNightSweats, setMenoNightSweats]   = useState(1);
-  const [menoSleepQuality, setMenoSleepQuality] = useState(3);
-  const [menoMood, setMenoMood]                 = useState(3);
-  const [menoEnergy, setMenoEnergy]             = useState(3);
-  const [menoNotes, setMenoNotes]               = useState("");
-  const [menoSaving, setMenoSaving]             = useState(false);
-  const [menoSaved, setMenoSaved]               = useState(false);
-  const [pregError, setPregError]               = useState(false);
-  const [menoError, setMenoError]               = useState(false);
-
-  // Load life stage data when pregnancy or menopause tab opens
+  const [visited, setVisited] = useState(() => new Set([initialTab]));
   useEffect(() => {
-    if (!["pregnancy", "menopause"].includes(activeTab) || lsLoaded || !userId) return;
-    setLsLoading(true);
-    (async () => {
+    if (!visited.has(activeTab)) setVisited(previous => new Set([...previous, activeTab]));
+  }, [activeTab, visited]);
+
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useEffect(() => {
+    if (activeTab !== "nutrition" || !userId) return;
+    const version = drinkVersion.current;
+    let cancelled = false;
+    const load = async () => {
       try {
-        const [pregProfiles, menoProfiles, pregLogs, menoLogs] = await Promise.all([
-          base44.entities.PregnancyProfile.filter({ user_id: userId }),
-          base44.entities.MenopauseProfile.filter({ user_id: userId }),
-          base44.entities.PregnancyDailyLog.filter({ user_id: userId }, "-date", 30),
-          base44.entities.MenopauseDailyLog.filter({ user_id: userId }, "-date", 30),
-        ]);
-        setPregProfile(pregProfiles[0] || null);
-        setMenoProfile(menoProfiles[0] || null);
-        const todayPregLog = pregLogs.find(l => l.date === todayDs);
-        if (todayPregLog) {
-          setExistingPregLogId(todayPregLog.id);
-          if (todayPregLog.energy)        setPregEnergy(todayPregLog.energy);
-          if (todayPregLog.mood)          setPregMood(todayPregLog.mood);
-          if (todayPregLog.sleep_quality) setPregSleepQuality(todayPregLog.sleep_quality);
-          if (todayPregLog.nausea)        setPregNausea(todayPregLog.nausea);
-          if (todayPregLog.pelvic_pain)   setPregPelvicPain(todayPregLog.pelvic_pain);
-          if (todayPregLog.swelling)      setPregSwelling(todayPregLog.swelling);
-          if (todayPregLog.notes)         setPregNotes(todayPregLog.notes);
-        }
-        const todayMenoLog = menoLogs.find(l => l.date === todayDs);
-        if (todayMenoLog) {
-          setExistingMenoLogId(todayMenoLog.id);
-          if (todayMenoLog.hot_flashes)   setMenoHotFlashes(todayMenoLog.hot_flashes);
-          if (todayMenoLog.night_sweats)  setMenoNightSweats(todayMenoLog.night_sweats);
-          if (todayMenoLog.sleep_quality) setMenoSleepQuality(todayMenoLog.sleep_quality);
-          if (todayMenoLog.mood)          setMenoMood(todayMenoLog.mood);
-          if (todayMenoLog.energy)        setMenoEnergy(todayMenoLog.energy);
-          if (todayMenoLog.notes)         setMenoNotes(todayMenoLog.notes);
-        }
-      } catch {}
-      setLsLoading(false);
-      setLsLoaded(true);
-    })();
-  }, [activeTab, userId, lsLoaded, todayDs]);
-
-  // Load today's drinks when nutrition tab opens
-  useEffect(() => {
-    if (activeTab !== "nutrition" || drinkLoaded || !userId) return;
-    base44.entities.DrinkLog.filter({ user_id: userId, day_key: todayDs })
-      .then(data => { setDrinkLogs(data); setDrinkLoaded(true); })
-      .catch(() => setDrinkLoaded(true));
-  }, [activeTab, userId, drinkLoaded, todayDs]);
+        await checkOwner(userId);
+        const rows = await readManualDay(userId, todayDs, "DrinkLog");
+        await checkOwner(userId);
+        if (cancelled || version !== drinkVersion.current) return;
+        setDrinkLogs(rows);
+        setLoadError(false);
+      } catch {
+        if (!cancelled) setLoadError(true);
+      }
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [activeTab, userId, retry, todayDs]);
 
   // ── Save checkin ───────────────────────────────────────────────────────────
   const savingNow = useRef(false);
@@ -273,14 +234,9 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
     setMealSaved(false);
     setMealError(false);
     try {
-      await settingsAccount(userId);
-      const log = await withTimeout(base44.entities.MealLog.create({
-        user_id: userId, day_key: todayDs, logged_at: new Date().toISOString(),
-        meal_type: mealType, method: "text", raw_text, portion_size: "medium",
-      }), 6000, "Meal");
-      await settingsAccount(userId);
-      if (!log?.id || log.user_id !== userId || log.day_key !== todayDs || log.raw_text !== raw_text ||
-        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
+      await saveManualLog(userId, "MealLog", {
+        day_key: todayDs, meal_type: mealType, method: "text", raw_text, portion_size: "medium",
+      }, () => active.current);
       setMealText("");
       setMealSaved(true);
       setTimeout(() => setMealSaved(false), 2500);
@@ -292,97 +248,76 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
     }
   };
 
-  const logWater = async (ml) => {
-    if (!userId) return;
+  const logDrink = async (type, amount_ml, calories) => {
+    if (!userId || editingDrink.current) return;
+    if (!Number.isSafeInteger(amount_ml) || amount_ml <= 0 ||
+        !Number.isFinite(calories) || calories < 0) {
+      setDrinkError("Enter a positive amount in ml and zero or more kcal.");
+      return;
+    }
+    editingDrink.current = true;
+    drinkVersion.current++;
+    setLoggingDrink(true);
+    setDrinkSaved(false);
+    setDrinkError("");
+    setWaterSaved(null);
     setWaterError(false);
+    const water = type === "water";
     try {
-      await base44.entities.HydrationLog.create({ user_id: userId, day_key: todayDs, amount_ml: ml, logged_at: new Date().toISOString() });
-      setWaterSaved(ml);
-      setTimeout(() => setWaterSaved(null), 2000);
+      const row = await saveManualLog(userId, water ? "HydrationLog" : "DrinkLog", {
+        day_key: todayDs, amount_ml,
+        ...(water ? { source: "manual" } : { drink_type: type, calories }),
+      }, () => active.current);
+      if (water) {
+        setWaterSaved(amount_ml);
+        setTimeout(() => setWaterSaved(null), 2000);
+      } else {
+        setDrinkLogs(prev => [...prev.filter(item => item.id !== row.id), row]);
+        setDrinkSaved(true);
+        setTimeout(() => setDrinkSaved(false), 2000);
+      }
+      if (hydratingDrinks.has(type)) syncWater(userId, todayDs, row);
+      if (type === "other") {
+        setCustomDrinkName("");
+        setCustomDrinkMl(250);
+        setCustomDrinkCals(0);
+        setShowCustomDrink(false);
+      }
     } catch {
-      setWaterError(true);
+      if (active.current) {
+        if (water) setWaterError(true);
+        else setDrinkError("We couldn’t confirm your drink. Try again.");
+      }
+    } finally {
+      editingDrink.current = false;
+      if (active.current) setLoggingDrink(false);
     }
   };
 
-  const logSuggestedDrink = async (typeId) => {
-    if (!userId || loggingDrink) return;
+  const deleteDrink = async id => {
+    if (editingDrink.current) return;
+    editingDrink.current = true;
+    drinkVersion.current++;
     setLoggingDrink(true);
+    setDrinkError("");
     try {
-      const info = DRINK_TYPES.find(d => d.id === typeId);
-      const newLog = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayDs,
-        drink_type: typeId, amount_ml: info?.ml || 250,
-        calories: DRINK_CALS[typeId] || 0,
-        logged_at: new Date().toISOString(),
-      });
-      setDrinkLogs(prev => [...prev, newLog]);
-      setDrinkSaved(true);
-      setTimeout(() => setDrinkSaved(false), 2000);
-    } catch {}
-    setLoggingDrink(false);
-  };
-
-  const logCustomDrink = async () => {
-    if (!customDrinkName.trim() || !userId) return;
-    setLoggingDrink(true);
-    try {
-      const newLog = await base44.entities.DrinkLog.create({
-        user_id: userId, day_key: todayDs,
-        drink_type: customDrinkName.trim(),
-        amount_ml: Number(customDrinkMl) || 250,
-        calories: Number(customDrinkCals) || 0,
-        logged_at: new Date().toISOString(),
-      });
-      setDrinkLogs(prev => [...prev, newLog]);
-      setCustomDrinkName(""); setCustomDrinkMl(250); setCustomDrinkCals(0);
-      setShowCustomDrink(false);
-      setDrinkSaved(true);
-      setTimeout(() => setDrinkSaved(false), 2000);
-    } catch {}
-    setLoggingDrink(false);
-  };
-
-  const deleteDrink = async (id) => {
-    await base44.entities.DrinkLog.delete(id).catch(() => {});
-    setDrinkLogs(prev => prev.filter(d => d.id !== id));
-  };
-
-  // ── Life stage save helpers ────────────────────────────────────────────────
-  const savePregLog = async () => {
-    if (!userId) return;
-    setPregSaving(true);
-    setPregError(false);
-    const data = { user_id: userId, date: todayDs, energy: pregEnergy, mood: pregMood, sleep_quality: pregSleepQuality, nausea: pregNausea, pelvic_pain: pregPelvicPain, swelling: pregSwelling, notes: pregNotes };
-    try {
-      if (existingPregLogId) {
-        await base44.entities.PregnancyDailyLog.update(existingPregLogId, data);
-      } else {
-        const created = await base44.entities.PregnancyDailyLog.create(data);
-        setExistingPregLogId(created.id);
-      }
-      setPregSaving(false); setPregSaved(true);
-      setTimeout(() => setPregSaved(false), 2500);
+      await checkOwner(userId);
+      const rows = await readManualDay(userId, todayDs, "DrinkLog");
+      const entry = rows.find(item => item.id === id);
+      await checkOwner(userId);
+      if (!active.current || !entry) throw new Error("Drink changed");
+      const result = await base44.entities.DrinkLog.delete(id);
+      if (result === false || (result && !loggerReceipt(result))) throw new Error("Removal failed");
+      const remaining = await readManualDay(userId, todayDs, "DrinkLog");
+      await checkOwner(userId);
+      if (!active.current || remaining.some(item => item.id === id)) throw new Error("Unconfirmed removal");
+      setDrinkLogs(remaining);
+      if (hydratingDrinks.has(entry.drink_type)) syncWater(userId, todayDs);
     } catch {
-      setPregSaving(false); setPregError(true);
-    }
-  };
-
-  const saveMenoLog = async () => {
-    if (!userId) return;
-    setMenoSaving(true);
-    setMenoError(false);
-    const data = { user_id: userId, date: todayDs, hot_flashes: menoHotFlashes, night_sweats: menoNightSweats, sleep_quality: menoSleepQuality, mood: menoMood, energy: menoEnergy, notes: menoNotes };
-    try {
-      if (existingMenoLogId) {
-        await base44.entities.MenopauseDailyLog.update(existingMenoLogId, data);
-      } else {
-        const created = await base44.entities.MenopauseDailyLog.create(data);
-        setExistingMenoLogId(created.id);
-      }
-      setMenoSaving(false); setMenoSaved(true);
-      setTimeout(() => setMenoSaved(false), 2500);
-    } catch {
-      setMenoSaving(false); setMenoError(true);
+      if (active.current) setDrinkError("We couldn’t confirm removal. Try again.");
+    } finally {
+      editingDrink.current = false;
+      if (active.current) setLoggingDrink(false);
     }
   };
 
@@ -555,13 +490,14 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                   <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 10 }}>Water</p>
                   <div style={{ display: "flex", gap: 8 }}>
                     {[250, 500, 750].map(ml => (
-                      <button key={ml} onClick={() => logWater(ml)}
+                      <button key={ml} onClick={() => logDrink("water", ml, 0)} disabled={loggingDrink}
                         style={{ flex: 1, padding: "10px 8px", borderRadius: 12, backgroundColor: waterSaved === ml ? "var(--sage-subtle)" : "var(--ivory-dark)", color: waterSaved === ml ? "var(--sage)" : "var(--plum)", border: `1px solid ${waterSaved === ml ? "var(--sage-light)" : "var(--border)"}`, fontSize: 13, fontWeight: 600, cursor: "pointer", }}>
                         {waterSaved === ml ? "Added" : `+${ml}ml`}
                       </button>
                     ))}
                   </div>
-                  {waterError && <p style={{ fontSize: 11, color: "var(--rose-dust)", marginTop: 6 }}>Couldn't log water. Please try again.</p>}
+                  {waterError && <p role="alert">We couldn’t confirm your water. Try again.</p>}
+                  <WaterNotice ownerId={userId} day={todayDs} />
                 </div>
 
                 {/* Drinks */}
@@ -569,7 +505,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                   <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 10 }}>Drinks</p>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
                     {DRINK_TYPES.map(d => (
-                      <button key={d.id} onClick={() => logSuggestedDrink(d.id)} disabled={loggingDrink}
+                      <button key={d.id} onClick={() => logDrink(d.id, d.ml, DRINK_CALS[d.id])} disabled={loggingDrink}
                         style={{ padding: "6px 12px", borderRadius: 9999, border: "1px solid var(--border)", backgroundColor: "var(--ivory-dark)", cursor: loggingDrink ? "default" : "pointer", opacity: loggingDrink ? 0.5 : 1 }}>
                         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", }}>{d.label}</span>
                         {DRINK_CALS[d.id] > 0 && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 4 }}>~{DRINK_CALS[d.id]} kcal</span>}
@@ -584,18 +520,20 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                   </button>
                   {showCustomDrink && (
                     <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 12, border: "1px solid var(--border)", marginBottom: 8 }}>
-                      <input value={customDrinkName} onChange={e => setCustomDrinkName(e.target.value)} placeholder="Drink name (e.g. matcha latte)" style={{ ...inp, marginBottom: 8 }} />
+                      <p>We save the amount and calories under Other. The custom name is temporary.</p>
+                      <input disabled={loggingDrink} value={customDrinkName} onChange={e => setCustomDrinkName(e.target.value)} placeholder="Drink name (e.g. matcha latte)" style={{ ...inp, marginBottom: 8 }} />
                       <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
                         <div style={{ flex: 1 }}>
                           <p style={{ fontSize: 10, color: "var(--mauve)", marginBottom: 4 }}>Size (ml)</p>
-                          <input type="number" value={customDrinkMl} onChange={e => setCustomDrinkMl(e.target.value)} style={{ ...inp }} />
+                          <input type="number" disabled={loggingDrink} min="1" value={customDrinkMl} onChange={e => setCustomDrinkMl(e.target.value)} style={{ ...inp }} />
                         </div>
                         <div style={{ flex: 1 }}>
                           <p style={{ fontSize: 10, color: "var(--mauve)", marginBottom: 4 }}>Calories</p>
-                          <input type="number" value={customDrinkCals} onChange={e => setCustomDrinkCals(e.target.value)} style={{ ...inp }} />
+                          <input type="number" disabled={loggingDrink} min="0" value={customDrinkCals} onChange={e => setCustomDrinkCals(e.target.value)} style={{ ...inp }} />
                         </div>
                       </div>
-                      <button onClick={logCustomDrink} disabled={!customDrinkName.trim() || loggingDrink}
+                      <button onClick={() => logDrink("other", Number(customDrinkMl), Number(customDrinkCals))}
+                        disabled={!customDrinkName.trim() || loggingDrink}
                         style={{ width: "100%", padding: "9px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 12, fontWeight: 600, cursor: "pointer", opacity: !customDrinkName.trim() ? 0.5 : 1 }}>
                         {loggingDrink ? "Logging..." : "Log drink"}
                       </button>
@@ -603,6 +541,8 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                   )}
 
                   {drinkSaved && <p style={{ fontSize: 11, color: "var(--sage)", marginTop: 4 }}>Drink logged</p>}
+                  {drinkError && <p role="alert">{drinkError}</p>}
+                  {loadError && <p role="alert">We couldn’t load today’s drinks. <button onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
 
                   {/* Today's drinks list */}
                   {drinkLogs.length > 0 && (
@@ -612,11 +552,11 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                         {drinkLogs.map(log => (
                           <div key={log.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", backgroundColor: "var(--ivory)", borderRadius: 10, padding: "6px 10px" }}>
                             <div>
-                              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", textTransform: "capitalize" }}>{log.drink_type.replace(/_/g, " ")}</span>
+                              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", textTransform: "capitalize" }}>{String(log.drink_type || "Other").replace(/_/g, " ")}</span>
                               {log.calories > 0 && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 6 }}>{log.calories} kcal</span>}
                               {log.amount_ml && <span style={{ fontSize: 10, color: "var(--mauve)", marginLeft: 6 }}>{log.amount_ml}ml</span>}
                             </div>
-                            <button onClick={() => deleteDrink(log.id)} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--mauve)", fontSize: 14, lineHeight: 1 }}>x</button>
+                            <button disabled={loggingDrink} aria-label={`Remove ${log.drink_type || "drink"}`} onClick={() => deleteDrink(log.id)} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--mauve)", fontSize: 14, lineHeight: 1 }}>x</button>
                           </div>
                         ))}
                       </div>
@@ -631,85 +571,14 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               </div>
             )}
 
-            {/* PREGNANCY */}
-            {activeTab === "pregnancy" && (
-              <div>
-                {lsLoading && (
-                  <div style={{ textAlign: "center", padding: "32px 0" }}>
-                    <div style={{ width: 20, height: 20, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />
-                  </div>
-                )}
-                {!lsLoading && !pregProfile && (
-                  <div style={{ textAlign: "center", padding: "24px 0" }}>
-                    <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up pregnancy support to log here.</p>
-                    <a href="/LifeStageCare?tab=pregnancy&section=setup" onClick={onClose}
-                      style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
-                      Set up pregnancy support
-                    </a>
-                  </div>
-                )}
-                {!lsLoading && pregProfile && (
-                  <div>
-                    <p style={{ fontSize: 11, fontWeight: 600, color: "var(--rose-dust)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 14 }}>Pregnancy daily log</p>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 }}>
-                      <SupportMetricSlider label="Energy" value={pregEnergy} onChange={setPregEnergy} />
-                      <SupportMetricSlider label="Mood" value={pregMood} onChange={setPregMood} />
-                      <SupportMetricSlider label="Sleep quality" value={pregSleepQuality} onChange={setPregSleepQuality} />
-                      <SupportMetricSlider label="Nausea (1=none, 5=severe)" value={pregNausea} onChange={setPregNausea} />
-                      <SupportMetricSlider label="Pelvic discomfort" value={pregPelvicPain} onChange={setPregPelvicPain} />
-                      <SupportMetricSlider label="Swelling" value={pregSwelling} onChange={setPregSwelling} />
-                    </div>
-                    <textarea value={pregNotes} onChange={e => setPregNotes(e.target.value)} placeholder="Notes (optional)"
-                      rows={2} style={{ ...inp, resize: "none", marginBottom: 12 }} />
-                    <button onClick={savePregLog} disabled={pregSaving}
-                      style={{ width: "100%", padding: "11px", borderRadius: 9999, backgroundColor: "var(--rose-dust)", color: "white", border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: pregSaving ? 0.6 : 1 }}>
-                      {pregSaved ? "Saved" : pregSaving ? "Saving..." : "Save pregnancy log"}
-                    </button>
-                    {pregError && <p style={{ fontSize: 12, color: "var(--rose-dust)", marginTop: 8 }}>Couldn't save. Please try again.</p>}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* MENOPAUSE */}
-            {activeTab === "menopause" && (
-              <div>
-                {lsLoading && (
-                  <div style={{ textAlign: "center", padding: "32px 0" }}>
-                    <div style={{ width: 20, height: 20, border: "2px solid var(--rose-dust-light)", borderTopColor: "var(--rose-dust)", borderRadius: "50%", animation: "spin 0.7s linear infinite", margin: "0 auto" }} />
-                  </div>
-                )}
-                {!lsLoading && !menoProfile && (
-                  <div style={{ textAlign: "center", padding: "24px 0" }}>
-                    <p style={{ fontSize: 13, color: "var(--mauve)", marginBottom: 16 }}>Set up menopause support to log here.</p>
-                    <a href="/LifeStageCare?tab=menopause&section=setup" onClick={onClose}
-                      style={{ display: "inline-block", padding: "10px 20px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>
-                      Set up menopause support
-                    </a>
-                  </div>
-                )}
-                {!lsLoading && menoProfile && (
-                  <div>
-                    <p style={{ fontSize: 11, fontWeight: 600, color: "var(--mauve)", textTransform: "uppercase", letterSpacing: "0.12em", marginBottom: 14 }}>Menopause daily log</p>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 }}>
-                      <SupportMetricSlider label="Hot flashes (1=none, 5=severe)" value={menoHotFlashes} onChange={setMenoHotFlashes} />
-                      <SupportMetricSlider label="Night sweats" value={menoNightSweats} onChange={setMenoNightSweats} />
-                      <SupportMetricSlider label="Sleep quality" value={menoSleepQuality} onChange={setMenoSleepQuality} />
-                      <SupportMetricSlider label="Mood" value={menoMood} onChange={setMenoMood} />
-                      <SupportMetricSlider label="Energy" value={menoEnergy} onChange={setMenoEnergy} />
-                    </div>
-                    <textarea value={menoNotes} onChange={e => setMenoNotes(e.target.value)} placeholder="Notes (optional)"
-                      rows={2} style={{ ...inp, resize: "none", marginBottom: 12 }} />
-                    <button onClick={saveMenoLog} disabled={menoSaving}
-                      style={{ width: "100%", padding: "11px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: menoSaving ? 0.6 : 1 }}>
-                      {menoSaved ? "Saved" : menoSaving ? "Saving..." : "Save menopause log"}
-                    </button>
-                    {menoError && <p style={{ fontSize: 12, color: "var(--rose-dust)", marginTop: 8 }}>Couldn't save. Please try again.</p>}
-                  </div>
-                )}
-              </div>
-            )}
-
+            {["Pregnancy", "Menopause"].map(name => {
+              const stage = name.toLowerCase();
+              return visited.has(stage) && (
+                <div key={stage} hidden={activeTab !== stage}>
+                  <DailyCareForm name={name} owner={userId} date={todayDs} onClose={onClose} />
+                </div>
+              );
+            })}
           </div>
         </div>
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import SearchResultTarget from "@/components/SearchResultTarget";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
@@ -10,10 +10,9 @@ import { addDays, format, isValid, parseISO } from "date-fns";
 import { Plus, ChevronLeft, ChevronRight, Droplets, Activity, Heart, Pill, Play, Trash2, Sparkles } from "lucide-react";
 import HabitCard from "../components/habits/HabitCard";
 import StreakMilestoneToast from "../components/habits/StreakMilestoneToast";
-// Ritual Builder — same wizard the Planner Rituals row uses. Mounted
-// at the bottom of this page and opened from the entry button at the
-// top of the Habits tab.
-import RitualBuilder from "../components/planner/RitualBuilder";
+import RitualBuilder, { SavedRituals } from "../components/planner/RitualBuilder";
+import { computeStreaks, habitDate } from "@/utils/habitStreaks";
+import { useHealthRefresh } from "@/utils/healthWrites";
 
 const TABS = ["Cycle", "Symptoms", "Habits", "Meds", "Sessions"];
 
@@ -161,10 +160,12 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   const [milestone, setMilestone] = useState(null);
   const [ritualBuilderOpen, setRitualBuilderOpen] = useState(false);
   const logger = useSyncExternalStore(subscribeLoggerState, getLoggerState);
-  const medRequest = useRef(null);
+  const loggerRequest = useRef(null);
   const pending = useRef(new Map());
   const busy = useRef(false);
   const mounted = useRef(false);
+  const refreshAfterWrite = useRef(false);
+  const revision = useRef(0);
   const active = () => mounted.current;
 
   useLayoutEffect(() => {
@@ -172,19 +173,37 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
     return () => { mounted.current = false; };
   }, []);
 
+  const refresh = () => {
+    if (busy.current) {
+      refreshAfterWrite.current = true;
+      return;
+    }
+    revision.current++;
+    setRemoval(null);
+    setMilestone(null);
+    setData(null);
+    setAttempt(value => value + 1);
+  };
+  useHealthRefresh(owner, sources => {
+    if (!sources || sources.some(source => ["SymptomLogs", "CycleEvents", "HabitLogs", "MedicationLogs"].includes(source))) {
+      refresh();
+    }
+  });
+
   useEffect(() => {
     let alive = true;
+    const current = revision.current;
     setLoadError(false);
     setData(null);
     const load = async () => {
       try {
         const day = await readTrackDay(owner, selectedDate, activeTab);
-        if (!alive) return;
+        if (!alive || revision.current !== current) return;
         const history = activeTab === "Habits" ? await readHabitHistory(owner) : [];
-        if (!alive) return;
+        if (!alive || revision.current !== current) return;
         setData({ ...day, history });
       } catch {
-        if (alive) setLoadError(true);
+        if (alive && revision.current === current) setLoadError(true);
       }
     };
     load();
@@ -192,23 +211,30 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   }, [owner, selectedDate, activeTab, attempt]);
 
   useEffect(() => {
-    if (medRequest.current === null || logger.open) return;
-    if (logger.sequence === medRequest.current && logger.savedType === "med") setAttempt(value => value + 1);
-    medRequest.current = null;
+    if (logger?.open) {
+      loggerRequest.current = logger.sequence;
+      return;
+    }
+    if (loggerRequest.current === null) return;
+    const saved = logger?.sequence === loggerRequest.current &&
+      ["med", "habit", "ritual", "symptom", "cycle"].includes(logger?.savedType);
+    loggerRequest.current = null;
+    if (saved) refresh();
   }, [logger]);
 
   function logMedication() {
     openLogger("med", { scope: "today-calendar", date: selectedDate });
-    medRequest.current = getLoggerState().sequence;
+    loggerRequest.current = getLoggerState().sequence;
   }
 
   const cycleEvents = data?.Cycle || [];
   const symptomLogs = data?.Symptoms || [];
-  const allHabitLogs = (data?.history || []).map(row => ({ ...row, completed: habitCompletedOf(row) }));
-  const habitLogs = activeTab === "Habits" ? allHabitLogs.filter(row => row.date === selectedDate) : data?.Habits || [];
+  const allHabitLogs = data?.history || [];
+  const habitLogs = activeTab === "Habits" ? allHabitLogs.filter(row => habitDate(row) === selectedDate) : data?.Habits || [];
   const medLogs = data?.Meds || [];
   const sessionHistory = (data?.Sessions || []).filter(row => !row.is_deleted);
-  const allHabitNames = [...new Set(allHabitLogs.map(habitNameOf).filter(Boolean))];
+  const allHabitNames = [...new Set(allHabitLogs.map(habitNameOf).filter(name => typeof name === "string" && name.trim()))];
+  const streaks = useMemo(() => computeStreaks(allHabitLogs, selectedDate), [data?.history, selectedDate]);
   const isToday = selectedDate === todayStr;
   const displayDate = isToday ? "Today" : format(parseISO(selectedDate), "EEE, d MMM");
 
@@ -228,7 +254,13 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
       if (active()) setWriteError("We couldn’t confirm this change. Check your entry and try again.");
     } finally {
       busy.current = false;
-      if (active()) setSaving(false);
+      if (active()) {
+        setSaving(false);
+        if (refreshAfterWrite.current) {
+          refreshAfterWrite.current = false;
+          refresh();
+        }
+      }
     }
   }
 
@@ -257,31 +289,33 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   function handleAddHabit() {
     const name = newHabitName.trim();
     if (!name) return;
-    if (allHabitNames.includes(name)) {
+    if (allHabitNames.some(existing => existing.trim().toLowerCase() === name.toLowerCase())) {
       setWriteError("This habit is already in your list.");
       return;
     }
-    create("HabitLogs", { habit_type: name, habit_name: name, completed: false }, () => {
+    create("HabitLogs", { habit_type: name, habit_name: name, completed: false, is_completed: false }, () => {
       setNewHabitName("");
       setAddingHabit(false);
     });
   }
 
   function handleHabitComplete(name) {
+    if (!isToday || selectedDate !== dateKey(new Date())) {
+      setWriteError("The day has changed. Open today’s log to continue.");
+      return;
+    }
     const existing = habitLogs.filter(row => habitNameOf(row) === name);
     if (existing.length > 1) {
       setWriteError("There are multiple entries for this habit. Check its history first.");
       return;
     }
-    const done = new Set(allHabitLogs.filter(row => habitNameOf(row) === name && row.completed).map(row => row.date));
-    let streak = 1;
-    while (done.has(dateKey(addDays(parseISO(selectedDate), -streak)))) streak += 1;
     const acknowledge = () => {
+      const streak = computeStreaks([...allHabitLogs, { habit_type: name, date: selectedDate, completed: true }], selectedDate)[name];
       if ([7, 14, 30, 60, 100].includes(streak)) setMilestone({ streak, habitName: name });
     };
-    if (!existing.length) return create("HabitLogs", { habit_type: name, habit_name: name, completed: true }, acknowledge);
+    if (!existing.length) return create("HabitLogs", { habit_type: name, habit_name: name, completed: true, is_completed: true }, acknowledge);
     const original = data.history.find(row => row.id === existing[0].id);
-    submit(() => changeTrackEntry("HabitLogs", original, { completed: true }, pending.current, active), acknowledge);
+    submit(() => changeTrackEntry("HabitLogs", original, { completed: true, is_completed: true }, pending.current, active), acknowledge);
   }
 
   function remove() {
@@ -297,7 +331,7 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
   const canShow = data && !unavailable;
   const savingHabit = saving;
   // Daily summary counts
-  const completeCount = habitLogs.filter(habitCompletedOf).length;
+  const completeCount = new Set(habitLogs.filter(habitCompletedOf).map(habitNameOf).filter(Boolean)).size;
   const dailySummary = data ? [
     cycleEvents.length > 0 && `${cycleEvents.length} cycle ${cycleEvents.length === 1 ? "event" : "events"}`,
     symptomLogs.length > 0 && `${symptomLogs.length} ${symptomLogs.length === 1 ? "symptom" : "symptoms"}`,
@@ -571,7 +605,7 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
                 matches the Planner RowAddFooter style. */}
             <button
               type="button"
-              onClick={() => setRitualBuilderOpen(true)}
+              disabled={saving} onClick={event => { event.currentTarget.focus(); setRitualBuilderOpen(true); }}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
                 width: "100%", padding: "12px 16px", borderRadius: 16,
@@ -585,12 +619,14 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
               <Sparkles size={14} style={{ color: "var(--rose-dust)" }} />
               Build a ritual
             </button>
+            <SavedRituals userId={owner} />
 
             <div data-habits className="space-y-2.5">
             {allHabitNames.length > 0 ? allHabitNames.map((habitName) => (
               <HabitCard key={habitName} habit={habitName}
                 habitLogs={habitLogs} allHabitLogs={allHabitLogs}
                 selectedDate={selectedDate} todayStr={todayStr}
+                streak={streaks[habitName]} saving={saving}
                 onComplete={handleHabitComplete} onDelete={name => setRemoval({
                   entity: "HabitLogs", rows: data.history.filter(row => habitNameOf(row) === name),
                   label: "Remove " + name + " and its entire history?",
@@ -603,7 +639,7 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
             {addingHabit ? (
               <div className="rounded-[24px] p-5 space-y-3.5" style={card}>
                 <p className="font-semibold text-sm" style={{ color: "var(--plum)", }}>New Habit</p>
-                <input type="text" placeholder="Name your habit…" value={newHabitName}
+                <input type="text" placeholder="Name your habit…" aria-label="Habit name" value={newHabitName} disabled={savingHabit}
                   onChange={(e) => setNewHabitName(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleAddHabit()}
                   className="w-full p-3.5 rounded-2xl text-sm focus:outline-none"
@@ -613,7 +649,7 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
                   onBlur={e => e.target.style.borderColor = "var(--border)"} />
                 <div className="flex flex-wrap gap-1.5">
                   {["Drink water", "Morning walk", "Meditate", "Stretch", "Read", "Journal", "No screen before bed"].map((s) => (
-                    <button key={s} onClick={() => setNewHabitName(s)}
+                    <button key={s} disabled={savingHabit} onClick={() => setNewHabitName(s)}
                       className="text-xs px-3 py-1.5 rounded-full transition-all"
                       style={{ backgroundColor: "var(--ivory)", color: "var(--plum)", border: "1px solid var(--border)", }}
                       onMouseEnter={e => { e.currentTarget.style.backgroundColor = "var(--rose-dust-subtle)"; e.currentTarget.style.borderColor = "var(--rose-dust-light)"; }}
@@ -623,7 +659,7 @@ function TrackDay({ owner, activeTab, selectedDate, todayStr, select, back, open
                   ))}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={() => { setAddingHabit(false); setNewHabitName(""); }}
+                  <button disabled={savingHabit} onClick={() => { setAddingHabit(false); setNewHabitName(""); setWriteError(""); }}
                     className="flex-1 py-2.5 rounded-xl text-sm font-semibold"
                     style={{ border: "1.5px solid var(--border)", color: "var(--plum)", }}>
                     Cancel

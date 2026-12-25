@@ -361,7 +361,7 @@ function KitchenBoard({ children }) {
   return <div ref={ref}>{ready ? <BoardBody>{children}</BoardBody> : <BoardBody />}</div>;
 }
 
-function KitchenDialog({ title, eyebrowText, onClose, children, fullPage = false }) {
+function KitchenDialog({ title, eyebrowText, onClose, children, fullPage = false, calendarHandoff }) {
   const opener = useRef(document.activeElement);
   return <Dialog.Root open onOpenChange={open => !open && onClose()}>
     <Dialog.Portal>
@@ -369,7 +369,7 @@ function KitchenDialog({ title, eyebrowText, onClose, children, fullPage = false
       <Dialog.Content className="fw-clean fw-nutrition" aria-describedby={undefined}
         onCloseAutoFocus={event => {
           event.preventDefault();
-          if (opener.current?.isConnected) opener.current.focus();
+          if (!calendarHandoff?.current && opener.current?.isConnected) opener.current.focus();
         }}
         style={{
           position: "fixed", inset: fullPage ? 0 : "auto 0 0", zIndex: 9993, margin: "auto",
@@ -504,8 +504,15 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   const [loggerView, setLoggerView] = useState(null);
   const openLogger = (view) => { setLoggerView(view || null); setLoggerOpen(true); };
   const [calOpen, setCalOpen] = useState(false);
+  const calendarTrigger = useRef(null);
+  const plannerTrigger = useRef(null);
+  const calendarHandoff = useRef(false);
   const [plannerOpen, setPlannerOpen] = useState(false); // full-screen meal-generator overlay
-  const openPlanner = () => setPlannerOpen(true);
+  const openPlanner = event => {
+    calendarHandoff.current = false;
+    plannerTrigger.current = event?.currentTarget || document.activeElement;
+    setPlannerOpen(true);
+  };
   // V2 · seed + Jess-sheet open-state are backed by module vars so they survive the route's periodic re-mounts
   const [loadSeed] = useState(v2Seed);
   const [jessSheetOpen, setJessSheetOpen] = useState(() => lastKitchen?.owner === owner && lastKitchen.sheet);
@@ -525,7 +532,9 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     if (linkedPlan.current) setPlannerOpen(false);
     linkedPlan.current = tab === "plan";
     if (linkedPlan.current) {
+      calendarHandoff.current = false;
       setHeroCard(0);
+      plannerTrigger.current = planButton.current;
       planButton.current?.focus({ preventScroll: true });
       setPlannerOpen(true);
       return;
@@ -1594,7 +1603,10 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
                       hasPlan={(mealPlan?.plan_days || []).filter(Boolean).length > 0}
                       distinctDinners={new Set((mealPlan?.plan_days || []).map((d) => cellName(d?.dinner)).filter(Boolean)).size}
                       onOpen={openPlanner} /></Panel>,
-                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}>{failed.includes("saved weeks") ? <p>Saved weeks unavailable. Try again above.</p> : <MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={logDinner} onOpen={() => setCalOpen(true)} onGenerate={openPlanner} busy={busy} />}</Panel>,
+                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}>{failed.includes("saved weeks") ? <p>Saved weeks unavailable. Try again above.</p> : <MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={logDinner} onOpen={event => {
+                      calendarTrigger.current = event.currentTarget;
+                      setCalOpen(true);
+                    }} onGenerate={openPlanner} busy={busy} />}</Panel>,
                     <Panel key="saved" label="Saved recipes" Icon={BookOpen} accent={sage}>{failed.includes("recipes") ? <p>Recipes unavailable. Try again above.</p> : <SavedRecipesLens recipes={savedRecipes} onReLog={reLog} onExplore={() => jumpTo(1)} />}</Panel>,
                   ]}
                   bottom={[
@@ -1664,10 +1676,10 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
           </button>)}
         </div>
       </KitchenDialog>}
-      {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
+      {calOpen && <CalendarOverlay user={user} profile={profile} opener={calendarTrigger.current} onClose={() => setCalOpen(false)} />}
       {plannerOpen && (
         <GeneratorOverlay
-          onClose={closePlanner}
+          onClose={closePlanner} calendarHandoff={calendarHandoff}
           setup={{
             goal: planGoal, onGoal: setPlanGoalP, cuisine: planCuisine, onCuisine: setPlanCuisineP,
             dietary: planDietary, onToggleDietary: togglePlanDietary, allergens: planAllergens, onAddAllergen: addAllergen, onRemoveAllergen: removeAllergen,
@@ -1677,7 +1689,12 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
             requestScope: mealScope(mealRequest), onLibrary: canUseLibrary ? () => generatePlan(true) : null,
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
-          onUsePlan={usePlan} onOpenWeek={() => { closePlanner(); setCalOpen(true); }}
+          onUsePlan={usePlan} onOpenWeek={() => {
+            calendarHandoff.current = true;
+            calendarTrigger.current = plannerTrigger.current?.isConnected ? plannerTrigger.current : planButton.current;
+            closePlanner();
+            setCalOpen(true);
+          }}
           onBuildShopping={buildShoppingFromPlan} isAllowed={isAllowed} toast={toast} onLogMeal={reLog} onSwapMeal={swapMeal} onShopMeal={shopMeal} onLogDay={logPlanDay} busy={busy}
         />
       )}
@@ -2488,7 +2505,7 @@ function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy, isA
 }
 
 // ── FULL-SCREEN meal-generator overlay — elite cards: a day at a time, each meal its own tappable card ──
-function GeneratorOverlay({ toast, isAllowed, onClose, setup, mealPlan, planResult, history, activeId, numbersOff, onUsePlan, onOpenWeek, onBuildShopping, onLogMeal, onSwapMeal, onShopMeal, onLogDay, busy }) {
+function GeneratorOverlay({ toast, isAllowed, onClose, calendarHandoff, setup, mealPlan, planResult, history, activeId, numbersOff, onUsePlan, onOpenWeek, onBuildShopping, onLogMeal, onSwapMeal, onShopMeal, onLogDay, busy }) {
   const gold = cwOf("gold").petal, sage = cwOf("sage").petal;
   const planDays = [...((mealPlan?.plan_days || []).filter(Boolean))].sort((a, b) => (a.day ?? 0) - (b.day ?? 0));
   const todayIdx = (new Date().getDay() + 6) % 7;
@@ -2503,7 +2520,7 @@ function GeneratorOverlay({ toast, isAllowed, onClose, setup, mealPlan, planResu
   };
   const doShop = (meal) => { onShopMeal(meal.name); };
   return (
-    <KitchenDialog title="Plan your week" eyebrowText="Plan & cook" onClose={onClose} fullPage>
+    <KitchenDialog title="Plan your week" eyebrowText="Plan & cook" onClose={onClose} calendarHandoff={calendarHandoff} fullPage>
         {toast && <p role="status" className="sticky top-0 z-10 rounded-xl p-3" style={{ background: C.ink, color: C.surface }}>{toast}</p>}
         <Section>Tell me what would help</Section>
         <div style={card}><fieldset disabled={busy} style={{ display: "flex", flexDirection: "column", minHeight: 10 }}><PlanSetupLens {...setup} busy={busy} /></fieldset></div>

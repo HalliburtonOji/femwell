@@ -43,7 +43,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import useReadingPlace from "@/components/lifestyle-elite/useReadingPlace";
 import { T, SERIF, UI, PAPER_BG, Heart } from "@/components/journal/Editorial";
-import { OXBLOOD } from "@/components/brand/SliderKit";
+import { OXBLOOD } from "./sliderTokens";
 import { base44 } from "@/api/base44Client";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
 import { Link, useInRouterContext } from "react-router-dom";

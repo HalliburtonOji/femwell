@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import ProfileClipboardDemo from "./ProfileClipboardDemo";
 
@@ -48,6 +48,47 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("joins the startup read once and refreshes only after a verified cached return", async () => {
+    const startupProfiles = vi.fn().mockResolvedValue([profile]);
+    render(<MemoryRouter><ProfileClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+
+    profile = { ...profile, location_city: "York" };
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "other" } })));
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await screen.findByRole("button", { name: /City.*York/i });
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledOnce();
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+  });
+
+  it("offers the Settings deletion review alongside support and restores the exact opener after Back", async () => {
+    function ProfileJourney() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return <>
+        <ProfileClipboardDemo routeActive={location.pathname === "/Profile"} />
+        {location.pathname === "/Settings" && <button onClick={() => navigate(-1)}>
+          {location.state?.fromProfile && location.search + location.hash}
+        </button>}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Profile"]}><ProfileJourney /></MemoryRouter>);
+    const opener = await screen.findByRole("button", { name: /Delete my data/i });
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Delete my data" });
+    expect(within(dialog).getByRole("link", { name: "Write to support" })).toHaveAttribute(
+      "href", "mailto:support@femwells.com?subject=FemWell%20data%20deletion%20request");
+    fireEvent.click(within(dialog).getByRole("link", { name: "Review deletion options" }));
+    fireEvent.click(await screen.findByRole("button", { name: "?section=privacy#account-deletion" }));
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
   it("opens the profile while tone preferences are pending, then enables verified choices", async () => {
     let finish;
     api.entities.UserPreferences.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

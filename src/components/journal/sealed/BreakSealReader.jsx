@@ -20,11 +20,11 @@ export default function BreakSealReader(props) {
   return <Reader key={JSON.stringify([letter.user_id, letter.id, letter.unsealed_at])} {...props} />;
 }
 
-function Reader({ letter, onClose, onSeen, onWriteBack, onInvalid }) {
+function Reader({ letter, onClose, onSeen, onWriteBack, onInvalid, restoreFocus }) {
   const { stage, opened, reveal, seenError, retrySeen } = useLetterReader(letter, onSeen, onInvalid);
 
   return (
-    <JournalDialog title="A letter from you" onClose={onClose}>
+    <JournalDialog title="A letter from you" onClose={onClose} restoreFocus={restoreFocus}>
       <style>{`
         @keyframes fwSealReveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes fwSealGive { 0% { transform: scale(1); } 40% { transform: scale(1.08); } 100% { transform: scale(0.6); opacity: 0; } }

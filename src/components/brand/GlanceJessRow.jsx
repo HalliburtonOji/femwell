@@ -10,7 +10,7 @@
 import { useRef, useState } from "react";
 import { ChevronUp, X } from "lucide-react";
 import { T, SERIF, UI } from "@/components/journal/Editorial";
-import { OXBLOOD } from "@/components/brand/SliderKit";
+import { OXBLOOD } from "./sliderTokens";
 
 export const GLANCE_SWIPE_H = 380;
 

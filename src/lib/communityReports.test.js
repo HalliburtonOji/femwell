@@ -77,6 +77,118 @@ function harness({ entity, body, participant }, initial = {}) {
 
 const receipt = { ok: true, reported: true, confirmed: true, target_id: target };
 
+function messages({ mode = "open", state = "active", recipient = false } = {}) {
+  const peer = "other-member";
+  const conversation = {
+    id: target, a_hash: recipient ? peer : identity.author_hash,
+    b_hash: recipient ? identity.author_hash : peer, status: state,
+  };
+  const prefs = { id: "pref", user_id: owner.id, mode, blocked_hashes: [] };
+  const service = {
+    MentorPair: { filter: vi.fn(async () => []) },
+    ConnectionPref: { filter: vi.fn(async () => [prefs]) },
+    CommunityPost: { get: vi.fn(async id => ({ id, author_hash: peer, hidden: false })) },
+    Conversation: {
+      get: vi.fn(async () => ({ ...conversation })),
+      filter: vi.fn(async query => Object.entries(query).every(([key, value]) => conversation[key] === value) ? [conversation] : []),
+      update: vi.fn(async (id, fields) => Object.assign(conversation, fields)),
+      create: vi.fn(async row => Object.assign(conversation, row)),
+    },
+    Message: { filter: vi.fn(async () => []), create: vi.fn(async row => ({ ...row, id: "sent" })), get: vi.fn() },
+  };
+  const moderate = vi.fn(async () => ({ ok: true, json: async () => ({ results: [{ flagged: false, categories: {} }] }) }));
+  let handler;
+  runInNewContext(code, {
+    Deno: { serve: fn => { handler = fn; }, env: { get: key => key === "OPENAI_API_KEY" ? "fixture" : undefined } },
+    createClientFromRequest: () => ({ auth: { me: async () => owner }, asServiceRole: { entities: service } }),
+    Response, crypto: webcrypto, TextEncoder, AbortController, setTimeout, clearTimeout, fetch: moderate,
+    console: { error: vi.fn(), warn: vi.fn(), log: vi.fn() },
+  });
+  const call = async (action, fields = {}) => {
+    const response = await handler(new Request("https://fixture.invalid/messages", {
+      method: "POST", body: JSON.stringify({ ...identity, action, conversation_id: target, ...fields }),
+    }));
+    return { status: response.status, data: await response.json() };
+  };
+  return { peer, conversation, prefs, service, moderate, call };
+}
+
+describe("Private conversation boundaries", () => {
+  it.each(["paused", "letters"])("refuses new chats and sends with %s settings", async mode => {
+    const h = messages({ mode });
+    expect((await h.call("dm.request", { target_post_id: "post" })).status).toBe(403);
+    expect((await h.call("dm.send", { body: "Hello" })).status).toBe(403);
+    expect(h.service.Message.create).not.toHaveBeenCalled();
+    expect(h.moderate).not.toHaveBeenCalled();
+    expect((await h.call("dm.leave")).data).toMatchObject({ ok: true, status: "left" });
+  });
+
+  it("does not use a raw recipient hash or a hidden source", async () => {
+    const h = messages();
+    expect((await h.call("dm.request", { target_hash: h.peer })).status).toBe(400);
+    h.service.CommunityPost.get.mockResolvedValue({ id: "post", author_hash: h.peer, hidden: true });
+    expect((await h.call("dm.request", { target_post_id: "post" })).status).toBe(404);
+    expect(h.service.Conversation.create).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a blocked conversation with a new request", async () => {
+    const h = messages({ state: "blocked" });
+    expect((await h.call("dm.request", { target_post_id: "post" })).status).toBe(403);
+    expect(h.service.Conversation.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unverified acceptance, and can still decline", async () => {
+    const h = messages({ state: "pending", recipient: true });
+    h.service.Conversation.update.mockResolvedValueOnce({ id: target, ok: false });
+    expect((await h.call("dm.respond", { accept: true })).status).toBe(503);
+    expect((await h.call("dm.respond", { accept: false })).data).toMatchObject({ ok: true, status: "declined" });
+  });
+
+  it("never returns foreign or held messages", async () => {
+    const h = messages();
+    const visible = { id: "msg", conversation_id: target, sender_hash: h.peer, status: "delivered", body: "Hello" };
+    for (const changes of [{ status: "held" }, { sender_hash: "outside" }, { conversation_id: "other" }]) {
+      h.service.Message.filter.mockResolvedValueOnce([{ ...visible, ...changes }]);
+      const reply = await h.call("dm.messages");
+      expect(reply.status).toBe(503);
+      expect(reply.data).not.toHaveProperty("messages");
+    }
+    expect(h.service.Conversation.update).not.toHaveBeenCalled();
+    h.service.Message.filter.mockResolvedValueOnce([visible]);
+    expect((await h.call("dm.messages")).data).toMatchObject({ ok: true, messages: [{ id: "msg", body: "Hello" }] });
+  });
+
+  it("withholds delivery if moderation fails or settings change while it runs", async () => {
+    const h = messages();
+    h.moderate.mockRejectedValueOnce(new Error("offline"));
+    expect((await h.call("dm.send", { body: "Hello" })).data).toMatchObject({ ok: false, held: true });
+    h.moderate.mockImplementationOnce(async () => {
+      h.prefs.blocked_hashes.push(h.peer);
+      return { ok: true, json: async () => ({ results: [{ flagged: false, categories: {} }] }) };
+    });
+    expect((await h.call("dm.send", { body: "Hello" })).status).toBe(403);
+    expect(h.service.Message.create).not.toHaveBeenCalled();
+  });
+
+  it("blocks a message when a linked mentoring relationship has ended", async () => {
+    const h = messages();
+    h.service.MentorPair.filter.mockResolvedValue([{ id: "pair", conversation_id: target, status: "ended" }]);
+    expect((await h.call("dm.send", { body: "Hello" })).status).toBe(403);
+    expect(h.moderate).not.toHaveBeenCalled();
+    expect(h.service.Message.create).not.toHaveBeenCalled();
+  });
+
+  it("confirms an exact delivered message and stops before acknowledging a stale receipt", async () => {
+    const h = messages();
+    const body = "Hello";
+    const message = { id: "sent", conversation_id: target, sender_hash: identity.author_hash, body, status: "delivered" };
+    h.service.Message.get.mockResolvedValueOnce({ ...message, status: "held" }).mockResolvedValueOnce(message);
+    expect((await h.call("dm.send", { body })).status).toBe(503);
+    expect(h.service.Conversation.update).not.toHaveBeenCalled();
+    expect((await h.call("dm.send", { body })).data).toMatchObject({ delivered: true, message: { id: "sent", body } });
+  });
+});
+
 describe.each([...counted, ...privateReports])("$entity reports", spec => {
   it("confirms the exact written target", async () => {
     const { report, table, stored } = harness(spec);

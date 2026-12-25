@@ -27,7 +27,6 @@ const KNOWN_ROUTES = new Set([
 
 function safeRoute(path) {
   if (KNOWN_ROUTES.has(path)) return path;
-  // eslint-disable-next-line no-console
   console.warn(`Route ${path} not yet implemented`);
   return "/";
 }
@@ -128,10 +127,26 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   useScrollLock(open);
 
   useLayoutEffect(() => {
-    if (navigationType === "POP" && ownerId && location.state?.menuReturn === ownerId &&
-        document.activeElement === document.body) {
-      returnFocusRef?.current?.focus({ preventScroll: true });
+    if (navigationType !== "POP" || !ownerId || location.state?.menuReturn !== ownerId) return;
+    // A lazy route may keep the departing input mounted for several frames.
+    // Restore focus once that input leaves, unless a new control took focus.
+    const previous = document.activeElement;
+    const restore = () => {
+      if (document.activeElement === document.body) returnFocusRef?.current?.focus({ preventScroll: true });
+    };
+    if (previous === document.body) {
+      restore();
+      return;
     }
+    const onLeave = event => {
+      if (!event.relatedTarget) queueMicrotask(() => {
+        if (!previous.isConnected) restore();
+      });
+    };
+    previous?.addEventListener("focusout", onLeave, { once: true });
+    const stop = () => previous?.removeEventListener("focusout", onLeave);
+    const timeout = setTimeout(stop, 2000);
+    return () => { clearTimeout(timeout); stop(); };
   }, [location.key, location.state, navigationType, ownerId, returnFocusRef]);
 
   useLayoutEffect(() => {

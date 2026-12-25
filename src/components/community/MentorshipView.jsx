@@ -43,7 +43,7 @@ export default function MentorshipView(props) {
   return <MentorshipSession key={props.user?.id || "signed-out"} {...props} />;
 }
 
-function MentorshipSession({ user, lifeStage, onBack, onOpenMessages }) {
+function MentorshipSession({ user, lifeStage, onBack, onOpenMessages, restoreMessages }) {
   const [pair, setPair] = useState(null);
   const [reading, setReading] = useState(true);
   const [readError, setReadError] = useState(false);
@@ -52,6 +52,7 @@ function MentorshipSession({ user, lifeStage, onBack, onOpenMessages }) {
   const request = useRef(0);
   const locked = useRef(false);
   const resultRef = useRef(null);
+  const messageButton = useRef(null);
   const focusResult = useRef(false);
   const season = lifeStage || "";
   const owner = user?.id;
@@ -80,6 +81,10 @@ function MentorshipSession({ user, lifeStage, onBack, onOpenMessages }) {
     }
   }, [owner]);
   useEffect(() => { load(); }, [load]);
+
+  useLayoutEffect(() => {
+    if (!reading && restoreMessages && pair?.conversation_id === restoreMessages) messageButton.current?.focus();
+  }, [reading, pair?.conversation_id, restoreMessages]);
 
   useLayoutEffect(() => {
     if (focusResult.current && !reading && !acting) {
@@ -211,7 +216,7 @@ function MentorshipSession({ user, lifeStage, onBack, onOpenMessages }) {
                 </div>
               </div>
               <p style={body}>You're paired, quietly. Say hello when you're ready — a sentence is plenty. Everything's screened and anonymous.</p>
-              <button type="button" disabled={!!acting || !canMessage} onClick={() => onOpenMessages(pair.conversation_id)} style={{ ...primaryBtn, marginBottom: 12 }}><MessageCircle aria-hidden size={16} /> Open your messages</button>
+              <button ref={messageButton} type="button" disabled={!!acting || !canMessage} onClick={() => onOpenMessages(pair.conversation_id)} style={{ ...primaryBtn, marginBottom: 12 }}><MessageCircle aria-hidden size={16} /> Open your messages</button>
               {!canMessage && <p role="status" style={body}>Messages are unavailable for this pairing.</p>}
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
                 <button type="button" disabled={!!acting} onClick={() => act("end")} style={ghostBtn}>End pairing</button>

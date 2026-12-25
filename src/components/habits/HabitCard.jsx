@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Circle, CheckCircle2 } from "lucide-react";
 import HabitStreakCalendar from "./HabitStreakCalendar";
+import { habitNameOf, habitCompletedOf } from "../planner/cycle/habitLogNormalise";
+import { habitDate } from "@/utils/habitStreaks";
 
 const card = {
   backgroundColor: "var(--surface)",
@@ -16,32 +18,13 @@ const MILESTONE_LABELS = {
   100: "100 days",
 };
 
-export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate, todayStr, onComplete, onDelete }) {
+export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate, todayStr, onComplete, onDelete, streak, saving }) {
   const [expanded, setExpanded] = useState(false);
 
   const isToday = selectedDate === todayStr;
   const isCompleted = habitLogs.some(
-    (l) => (l.habit_type === habit || l.habit_name === habit) && l.completed && l.date === selectedDate
+    (l) => habitNameOf(l) === habit && habitCompletedOf(l) && habitDate(l) === selectedDate
   );
-
-  const streak = (() => {
-    let count = 0;
-    const check = new Date();
-    const todayCompleted = allHabitLogs.some(
-      (l) => (l.habit_type === habit || l.habit_name === habit) && l.completed && l.date === todayStr
-    );
-    if (!todayCompleted) check.setDate(check.getDate() - 1);
-    while (true) {
-      const ds = check.toISOString().split("T")[0];
-      const found = allHabitLogs.find(
-        (l) => (l.habit_type === habit || l.habit_name === habit) && l.completed && l.date === ds
-      );
-      if (!found) break;
-      count++;
-      check.setDate(check.getDate() - 1);
-    }
-    return count;
-  })();
 
   const isMilestone = MILESTONE_LABELS[streak];
 
@@ -56,7 +39,9 @@ export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate
           {/* Complete toggle */}
           <button
             onClick={() => !isCompleted && isToday && onComplete(habit)}
-            disabled={isCompleted || !isToday}
+            disabled={isCompleted || !isToday || saving}
+            aria-label={isCompleted ? habit + " completed" : "Complete " + habit}
+            aria-pressed={isCompleted}
             className="flex-shrink-0 transition-all"
             style={{ opacity: !isToday && !isCompleted ? 0.35 : 1 }}
           >
@@ -68,7 +53,7 @@ export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate
 
           {/* Habit info */}
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm truncate"
+            <p className="font-semibold text-sm break-words"
               style={{
                 color: isCompleted ? "var(--sage)" : "var(--plum)",
                 textDecoration: isCompleted ? "line-through" : "none",
@@ -92,7 +77,8 @@ export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate
           )}
 
           {/* Expand toggle */}
-          <button onClick={() => setExpanded((v) => !v)}
+          <button onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}
+            aria-label={(expanded ? "Hide " : "Show ") + habit + " history"}
             className="w-7 h-7 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors"
             style={{ backgroundColor: "var(--ivory-dark)", color: "var(--mauve)" }}>
             {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -117,9 +103,9 @@ export default function HabitCard({ habit, habitLogs, allHabitLogs, selectedDate
       {expanded && (
         <div className="px-4 pb-4" style={{ borderTop: "1px solid var(--border-subtle)" }}>
           <div className="pt-3">
-            <HabitStreakCalendar habitLogs={allHabitLogs} habitName={habit} />
+            <HabitStreakCalendar habitLogs={allHabitLogs} habitName={habit} selectedDate={selectedDate} />
           </div>
-          <button onClick={() => onDelete(habit)}
+          <button onClick={() => onDelete(habit)} disabled={saving}
             className="mt-3 text-xs font-medium"
             style={{ color: "var(--mauve)", }}>
             Remove habit

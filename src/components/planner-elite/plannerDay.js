@@ -17,7 +17,8 @@ export function plannerCycle(profile, date) {
 
 export async function checkPlannerOwner(userId) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
-  if (!userId || account?.id !== userId || account.error || account.ok === false || account.success === false) {
+  if (!userId || account?.id !== userId || account.error || account.failed || account.partial ||
+      account.ok === false || account.success === false) {
     throw new Error("Account changed");
   }
 }
@@ -115,6 +116,10 @@ export async function confirmCreate(entity, payload, key, pending, read, matches
     attempt = { createdAt: payload.created_at };
     pending.set(key, attempt);
     const write = base44.entities[entity].create(payload).then(row => {
+      if (row === false || row?.error || row?.failed || row?.partial || row?.ok === false ||
+          row?.success === false || (row?.user_id && row.user_id !== userId)) {
+        throw new Error("Save unconfirmed");
+      }
       if (row?.id && (!row.user_id || row.user_id === userId)) attempt.id = row.id;
     });
     try {
@@ -126,8 +131,9 @@ export async function confirmCreate(entity, payload, key, pending, read, matches
     }
   }
   const rows = await read(attempt.id);
-  const [confirmed] = attempt.id ? rows : rows.filter(row => row.created_at === attempt.createdAt);
-  if (!confirmed || !matches(confirmed)) {
+  const matchesAttempt = attempt.id ? rows : rows.filter(row => row.created_at === attempt.createdAt);
+  const [confirmed] = matchesAttempt;
+  if (matchesAttempt.length !== 1 || !confirmed || !matches(confirmed)) {
     throw new Error("Plan not confirmed");
   }
   pending.delete(key);

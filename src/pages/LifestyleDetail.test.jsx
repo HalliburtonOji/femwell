@@ -100,6 +100,26 @@ describe('owned keeps and likes authority',()=>{
   it.each([{id:'wrong',user_id:'reader',saved_item_ids:['article']},{id:'profile',user_id:'other',saved_item_ids:['article']},{id:'profile',user_id:'reader',saved_item_ids:[]}])('does not accept mismatched acknowledgement %j',async ack=>{
     api.profiles.mockResolvedValue([owned()]);api.update.mockResolvedValue(ack);open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await screen.findByRole('alert');expect(screen.getByRole('button',{name:'Keep this find'})).toBeEnabled();
   });
+  it("does not accept a mixed-owner readback after an incomplete write", async () => {
+    const target = owned({ saved_item_ids: ["article"] });
+    api.profiles.mockImplementation(async query => query.id ? [target, { ...target, user_id: "other" }] : [owned()]);
+    api.update.mockResolvedValue({ id: "profile" });
+    open();
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Keep this find" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("confirm");
+    expect(screen.getByRole("button", { name: "Keep this find" })).toBeEnabled();
+  });
+  it("stops before the profile update when a physical removal explicitly fails", async () => {
+    api.profiles.mockResolvedValue([owned({ saved_item_ids: ["article"] })]);
+    api.physical.mockResolvedValue([keep]);
+    api.remove.mockResolvedValue({ failed: true });
+    open();
+    await ready("Remove from keeps");
+    fireEvent.click(screen.getByRole("button", { name: "Remove from keeps" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("confirm");
+    expect(api.update).not.toHaveBeenCalled();
+  });
   it('accepts partial acknowledgement only after exact owned read-back',async()=>{
     api.profiles.mockImplementation(async q=>q.id ? [owned({saved_item_ids:['article']})] : [owned()]);api.update.mockResolvedValue({id:'profile'});open();await ready();fireEvent.click(screen.getByRole('button',{name:'Keep this find'}));await waitFor(()=>expect(screen.getByRole('button',{name:'Remove from keeps'})).toBeEnabled());expect(api.profiles).toHaveBeenCalledWith({user_id:'reader',id:'profile'});
   });
@@ -270,6 +290,23 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Read it instead'}));
     expect(screen.getByText(podcast.transcript)).toBeVisible();
     expect(api.expand).not.toHaveBeenCalled();
+  });
+  it("returns a legacy episode and the related article to Listen", async () => {
+    const podcast = { ...article, id: "episode", media_type: "PODCAST", title: "A real episode",
+      audio_url: "https://media.example.test/episode.mp3" };
+    const next = { ...article, id: "next", title: "Next read" };
+    api.items.mockImplementation(async query => query.id ? [query.id === podcast.id ? podcast : next] : [next, { ...article, id: "other" }]);
+    function Path() {
+      const location = useLocation();
+      return <output data-testid="path">{location.pathname + location.search}</output>;
+    }
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=episode"]}><Path /><LifestyleDetail /></MemoryRouter>);
+    const related = await screen.findByRole("link", { name: /Next read/i });
+    expect(related).toHaveAttribute("href", "/LifestyleDetail?id=next&appearance=calm&from=lifestyle-main&return_section=listen");
+    fireEvent.click(related);
+    await screen.findByRole("heading", { name: "Next read" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Lifestyle?section=listen"));
   });
   it('uses the clean reading room for direct article links with no appearance flag',async()=>{
     const {container}=open();await screen.findByRole('heading',{name:article.title});

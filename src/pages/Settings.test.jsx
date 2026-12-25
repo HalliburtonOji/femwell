@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import Settings from "./Settings";
 
 const api = vi.hoisted(() => {
@@ -231,6 +231,24 @@ describe("Settings exports and saved choices", () => {
     await waitFor(() => expect(api.entities.NotificationLog.filter).toHaveBeenCalledWith({ user_id: "owner" }, "-sent_at", 50));
     fireEvent.keyDown(sheet, { key: "Escape" });
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("restores the notification launcher after returning from Planner for the same account", async () => {
+    const note = { id: "plan", user_id: "owner", title: "A plan for now", is_read: true,
+      action_route: "/Planner", notification_type: "program_reminder" };
+    api.entities.NotificationLog.filter.mockResolvedValue([note]);
+    function Journey() {
+      const navigate = useNavigate();
+      const { pathname } = useLocation();
+      return pathname === "/Planner" ? <button onClick={() => navigate(-1)}>Back from Planner</button> : <Settings />;
+    }
+    render(<MemoryRouter initialEntries={["/Settings?section=notifications"]}><Journey /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "View notifications" }));
+    fireEvent.click(await screen.findByRole("button", { name: /A plan for now/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back from Planner" }));
+    const launcher = await screen.findByRole("button", { name: "View notifications" });
+    await waitFor(() => expect(launcher).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("opens timed reminders directly and restores the notifications link on Back", async () => {

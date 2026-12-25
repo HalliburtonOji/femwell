@@ -210,3 +210,33 @@ it("drops an ambiguous direct link without fetching or exposing another letter",
   expect(api.filter).not.toHaveBeenCalled();
   expect(screen.queryByText("Private words")).toBeNull();
 });
+
+it("returns a cancelled Community composer to the exact previous view", async () => {
+  render(view("/Today?section=letters", { pathname: "/SealedLetters", search: "?compose=1", state: { fromCommunityElite: true } }));
+  await screen.findByRole("textbox", { name: "Your letter" });
+  click("Cancel");
+  expect(screen.getByText("?section=letters")).toBeVisible();
+  expect(api.create).not.toHaveBeenCalled();
+});
+
+it("restores the selected letter when a reader closes and ignores late seen failures", async () => {
+  api.rows = [letter({ unseal_seen_at: null })];
+  let finish;
+  api.update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(view("/SealedLetters"));
+  fireEvent.click(await screen.findByRole("button", { name: /Future self/ }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  click("Close letter");
+  await act(async () => finish({ ok: false }));
+  expect(screen.queryByText("Private words")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: /Future self/ })).toHaveFocus());
+});
+
+it("rejects a partial response without revealing a body or changing unseal state", async () => {
+  api.filter.mockResolvedValue(Object.assign([letter({ unsealed_at: null })], { partial: true }));
+  render(view("/SealedLetters?open=mine"));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("Private words")).toBeNull();
+  expect(api.update).not.toHaveBeenCalled();
+});

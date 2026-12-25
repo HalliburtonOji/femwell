@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { withTimeout } from "@/utils/safeEntity";
 import { SKY_LESSONS, skyLessonRoute } from "@/components/lifestyle-elite/sky/skyLessons";
 
 // Only recognised app-owned references become links. Never navigate to a URL
@@ -42,15 +43,23 @@ export function parseJournalEntryRequest(search) {
   if (!params.has("entry")) return null;
   const id = params.get("entry") || "";
   const contentKey = params.get("content_key");
-  return { id, contentKey, valid: /^[\w-]{1,160}$/.test(id) && (contentKey === null || (contentKey.length > 0 && contentKey.length <= 300 && !/[\u0000-\u001f\u007f]/.test(contentKey))) };
+  const unique = params.getAll("entry").length === 1 && params.getAll("content_key").length <= 1;
+  return { id, contentKey, valid: unique && /^[\w-]{1,160}$/.test(id) && (contentKey === null || (contentKey.length > 0 && contentKey.length <= 300 && !/[\u0000-\u001f\u007f]/.test(contentKey))) };
 }
 
 export async function loadExactJournalEntry(entity, userId, request) {
   if (!userId || !request?.valid) return null;
   const filter = { user_id: userId, id: request.id };
   if (request.contentKey !== null) filter.content_key = request.contentKey;
-  const rows = await entity.filter(filter, "-created_date", 1);
-  return (Array.isArray(rows) ? rows : []).find(entry => entry?.id === request.id && entry.user_id === userId && (request.contentKey === null || entry.content_key === request.contentKey)) || null;
+  const rows = await withTimeout(entity.filter(filter, "-created_date", 1), 5000, "Journal note");
+  const failed = value => value?.error || value?.partial || value?.failed || value?.ok === false || value?.success === false;
+  if (!Array.isArray(rows) || rows.length > 1 || failed(rows) ||
+      rows.some(entry => failed(entry) || !entry?.id || !entry.user_id)) {
+    throw new Error("Journal note unavailable");
+  }
+  const [entry] = rows;
+  return entry?.id === request.id && entry.user_id === userId &&
+    (request.contentKey === null || entry.content_key === request.contentKey) ? entry : null;
 }
 
 export function journalSourceReturn(entry) {

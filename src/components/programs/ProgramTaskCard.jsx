@@ -1,4 +1,5 @@
 import { createPageUrl } from "@/utils";
+import { safeMediaUrl } from "@/lib/workoutMedia";
 import { BookOpen, CheckCircle2, ExternalLink, Headphones, Play, SkipForward } from "lucide-react";
 
 const card = {
@@ -7,16 +8,34 @@ const card = {
   boxShadow: "var(--shadow-sm)",
 };
 
+function resourceLinks(value) {
+  if (!value) return [];
+  try {
+    const links = JSON.parse(value);
+    if (!Array.isArray(links)) return [];
+    const unique = new Map();
+    for (const link of links) {
+      const url = safeMediaUrl(link?.url);
+      if (url && typeof link.label === "string" && link.label.trim()) unique.set(url, { url, label: link.label });
+    }
+    return [...unique.values()];
+  } catch {
+    return [];
+  }
+}
+
 export default function ProgramTaskCard({ task, content, done, index, opened, onOpen, onComplete, onSkip }) {
   const isRead     = task.task_type === "READ";
   const isJournal  = task.task_type === "JOURNAL";
-  const isExternal = Boolean(task.external_url);
+  const external = safeMediaUrl(task.external_url);
+  const isExternal = Boolean(external);
   const isInternal = Boolean(content);
   const isNullContent = task.task_type === "CONTENT" && !content && !task.external_url;
   const usesAudio  = content && ["BREATHWORK", "MEDITATION"].includes(content.content_type);
   const needsOpen  = isInternal || isExternal;
   const taskLabel  = task.label || task.title || `Step ${index + 1}`;
-  const resourceLinks = task.resource_links_json ? JSON.parse(task.resource_links_json) : [];
+  const links = resourceLinks(task.resource_links_json);
+  const unavailable = !isInternal && !!task.external_url && !isExternal;
 
   // Type indicator
   const typeLabel = isRead ? "Read" : isJournal ? "Reflect" : usesAudio ? "Audio" : isExternal ? "Video" : "Session";
@@ -78,9 +97,9 @@ export default function ProgramTaskCard({ task, content, done, index, opened, on
               </div>
             )}
 
-            {resourceLinks.length > 0 && (
+            {links.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
-                {resourceLinks.map((link) => (
+                {links.map((link) => (
                   <a key={`${task.id}-${link.url}`} href={link.url} target="_blank" rel="noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-medium px-3 py-1.5 rounded-full transition-colors"
                     style={{ border: "1px solid var(--border)", color: "var(--plum)", backgroundColor: "var(--ivory)", }}>
@@ -95,6 +114,7 @@ export default function ProgramTaskCard({ task, content, done, index, opened, on
         {/* Actions */}
         {!done && (
           <div className="ml-[3.25rem] mt-3.5 space-y-2">
+            {unavailable && <p style={{ color: "var(--mauve)" }}>This video link is unavailable.</p>}
             {needsOpen && !opened && (
               <p className="text-xs" style={{ color: "var(--mauve)", }}>
                 Open this step first, then mark it complete.
@@ -102,14 +122,14 @@ export default function ProgramTaskCard({ task, content, done, index, opened, on
             )}
             <div className="flex flex-wrap gap-2">
               {isInternal ? (
-                <a href={createPageUrl(`ContentPlayer?key=${content.content_key}`)} onClick={onOpen}
+                <a href={createPageUrl(`ContentPlayer?key=${encodeURIComponent(content.content_key)}`)} onClick={onOpen}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold"
                   style={{ backgroundColor: "var(--plum)", color: "white", }}>
                   {usesAudio ? <Headphones className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   Open session
                 </a>
               ) : isExternal ? (
-                <a href={task.external_url} target="_blank" rel="noreferrer" onClick={onOpen}
+                <a href={external} target="_blank" rel="noreferrer" onClick={onOpen}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold"
                   style={{ backgroundColor: "var(--plum)", color: "white", }}>
                   <Play className="w-3.5 h-3.5" /> Watch video
@@ -136,7 +156,7 @@ export default function ProgramTaskCard({ task, content, done, index, opened, on
               )}
 
               {/* CONTENT/EXTERNAL tasks: mark complete after opening */}
-              {!isRead && !isJournal && !isNullContent && (!needsOpen || opened) && (
+              {!isRead && !isJournal && !isNullContent && !unavailable && (!needsOpen || opened) && (
                 <button onClick={onComplete}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold"
                   style={{ backgroundColor: "var(--sage-subtle)", color: "var(--sage)", border: "1px solid var(--sage-light)", }}>
