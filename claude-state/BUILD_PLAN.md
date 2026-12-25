@@ -2,6 +2,8 @@
 
 Owner: Codex. Halli's staged-delivery instruction, 7 October 2026. Forward queue only: STATUS.md remains authoritative for what actually shipped; critique/STATE.json holds the precise resumable cursor. Revise this plan with evidence and decisions, preserving completed outcomes in STATUS/reports.
 
+**LC41, 25 December.** [Community, partner sharing and private device data](critique/lifestyle-lc41-2026-12-25.md) shipped. Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices. Keep the Director, parallel builds and independent reviews.
+
 **LC40, 25 December.** [Community reporting, Explore, Programmes and account settings](critique/lifestyle-lc40-2026-12-25.md) shipped. Confirm the storage choice for Plus waitlist signups. Continue the [route ledger](critique/LEGACY_SURFACES.md) and check lower-end phones. Keep the Director, parallel builds and independent reviews.
 
 **LC39, 25 December.** [Search, Community, shared tools and Garden](critique/lifestyle-lc39-2026-12-25.md) shipped. Continue the [route ledger](critique/LEGACY_SURFACES.md) with Explore, secondary programme and account journeys, production service acknowledgements, consent gates and physical phone checks. Use the Director and independent reviews, with eight-agent runs where the work is independent.
