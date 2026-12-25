@@ -281,11 +281,11 @@ describe("Sky review restoration — one connected continuous section", () => {
 
   it("should show each logged calendar day once and open the complete reading without raw markup", async () => {
     data.filter.mockResolvedValueOnce([
-      { id: "start-1", type: "period_start", date: "2026-09-04T09:00:00" },
-      { id: "start-duplicate", type: "period_start", date: "2026-09-04T16:30:00" },
-      { id: "next-start", type: "period_start", date: "2026-09-20T10:00:00" },
+      { id: "start-1", user_id: "test-user", type: "period_start", date: "2026-09-04T09:00:00" },
+      { id: "start-duplicate", user_id: "test-user", type: "period_start", date: "2026-09-04T16:30:00" },
+      { id: "next-start", user_id: "test-user", type: "period_start", date: "2026-09-20T10:00:00" },
     ]).mockResolvedValueOnce([{
-      id: "reading-1", reading_date: "2026-09-28",
+      id: "reading-1", user_id: "test-user", reading_date: "2026-09-28",
       headline: "Room for **friendship** and *rest*.",
       narrative: "<p>**First** thought.</p>\n\n*A second* invitation.\n\nThird paragraph stays.\n\n**Fourth paragraph** closes the whole reading.",
     }]);
@@ -315,7 +315,7 @@ describe("Sky review restoration — one connected continuous section", () => {
 
   it("should keep twelve diary entries reachable inline while initially showing only two and resetting disclosure state", async () => {
     const readings = Array.from({ length: 12 }, (_, i) => ({
-      id: `reading-${i}`, reading_date: `2026-09-${String(28 - i).padStart(2, "0")}`,
+      id: `reading-${i}`, user_id: "test-user", reading_date: `2026-09-${String(28 - i).padStart(2, "0")}`,
       headline: `A moment kept ${i + 1}`,
       narrative: `Opening thought ${i + 1}.\n\nA second paragraph.\n\nA third paragraph.\n\nThe complete ending ${i + 1}.`,
     }));
