@@ -9,7 +9,7 @@ import ProgramDayPreviewCard from "../components/programs/ProgramDayPreviewCard"
 import ProgramProgressBar from "../components/programs/ProgramProgressBar";
 import { programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
 
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+import { canAccessContent } from "@/utils/contentAccess";
 const panel = { background: C.surface, border: `1px solid ${C.hair}`, boxShadow: CLEAN_SHADOW };
 const primary = { backgroundColor: C.ink, color: C.surface };
 const secondary = { backgroundColor: C.surface, border: `1px solid ${C.hair}`, color: C.ink };
@@ -37,8 +37,7 @@ async function readSelection(programKey, userId) {
   if (!program) return null;
   const tier = program.access_tier || "free";
   const plan = entitlements[0]?.plan || "free";
-  const rank = Object.hasOwn(TIER_ORDER, plan) ? TIER_ORDER[plan] : 0;
-  const locked = !Object.hasOwn(TIER_ORDER, tier) || TIER_ORDER[tier] > rank;
+  const locked = !canAccessContent(tier, plan);
   return { program, locked };
 }
 
@@ -327,10 +326,13 @@ function Detail({ programKey, detail, returnTo }) {
   const totalSessions = tasks.filter(task => task.content_key).length;
   const totalDays = days.length || program.duration_days || 1;
   const programProgress = completedDays.size / totalDays * 100;
-  const dayEstimates = days.filter(day => day.estimated_minutes).map(day => day.estimated_minutes);
-  const minPerDay = program.time_per_day_min || (dayEstimates.length ? Math.min(...dayEstimates) : 8);
-  const maxPerDay = program.time_per_day_max || (dayEstimates.length ? Math.max(...dayEstimates) : Math.max(minPerDay, 18));
-  const averagePerDay = Math.round((minPerDay + maxPerDay) / 2);
+  const dayEstimates = days.map(day => day.estimated_minutes).filter(value => value > 0);
+  const completeEstimates = dayEstimates.length > 0 && dayEstimates.length === days.length;
+  const minPerDay = program.time_per_day_min || (completeEstimates ? Math.min(...dayEstimates) : 0);
+  const maxPerDay = program.time_per_day_max || (completeEstimates ? Math.max(...dayEstimates) : 0);
+  const dailyTime = minPerDay > 0 && maxPerDay >= minPerDay
+    ? (minPerDay === maxPerDay ? minPerDay : minPerDay + "–" + maxPerDay) + " minutes"
+    : "";
   const reminderIsDue = isReminderDue(userProgram?.reminder_time);
   const hasCurrentDay = days.some(day => day.day_number === currentDay);
   const bookmarkLabel = userProgram?.is_saved ? "Remove programme from Saved" : "Save programme";
@@ -441,10 +443,12 @@ function Detail({ programKey, detail, returnTo }) {
         </section>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <OverviewCard title="What you’ll do daily" body={program.daily_activities_summary || "Guided sessions, supportive videos and quick read-ups, all in one daily flow."} />
-          <OverviewCard title="Time per day" body={`${minPerDay}–${maxPerDay} minutes per day, with an average of about ${averagePerDay} minutes.`} />
-          <OverviewCard title="What you’ll need" body={program.what_you_need || "A quiet corner, your phone and headphones when you want to settle into the session."} />
-          <OverviewCard title="Who it’s best for" body={program.best_for_tags?.length ? `${program.best_for_tags.join(", ")}. ${program.expected_results || ""}`.trim() : (program.expected_results || "Ideal if you want a calmer, more guided structure you can actually stick with.")} />
+          {program.daily_activities_summary && <OverviewCard title="What you’ll do daily" body={program.daily_activities_summary} />}
+          {dailyTime && <OverviewCard title="Time per day" body={dailyTime} />}
+          {program.what_you_need && <OverviewCard title="What you’ll need" body={program.what_you_need} />}
+          {(program.best_for_tags?.length > 0 || program.expected_results) && (
+            <OverviewCard title="Who it’s best for" body={[program.best_for_tags?.join(", "), program.expected_results].filter(Boolean).join(". ")} />
+          )}
         </div>
       </div>
 

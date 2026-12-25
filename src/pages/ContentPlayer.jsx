@@ -1,4 +1,7 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { withTimeout } from "@/utils/safeEntity";
+import { CLEAN_CSS, CLEAN_BG } from "@/components/brand/cleanTokens";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { ArrowLeft, Play, Lock, BookmarkCheck, Bookmark, Flower2, Sparkles } from "lucide-react";
@@ -10,7 +13,7 @@ const PHASE_ACCENTS = {
   luteal: "var(--sage)",
 };
 import { createPageUrl } from "@/utils";
-import { saveItem, removeSavedItem } from "@/lib/savedItems";
+import { loadExploreBookmarks, saveExploreBookmark } from "@/components/explore/exploreBookmarks";
 import GuidedPlayer from "../components/content/GuidedPlayer";
 import AudioPlayer from "../components/content/AudioPlayer";
 import BreathworkLoopPlayer from "../components/content/BreathworkLoopPlayer";
@@ -18,7 +21,7 @@ import WorkoutPlayer from "../components/content/WorkoutPlayer";
 import GuideReadingPlayer from "../components/content/GuideReadingPlayer";
 import ManualCompleteButton from "../components/sessions/ManualCompleteButton";
 
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+import { canAccessContent } from "@/utils/contentAccess";
 
 function getYoutubeId(url) {
   if (!url) return null;
@@ -47,7 +50,7 @@ function VideoPlayer({ embedUrl }) {
 
   if (!clicked) {
     return (
-      <div className="relative w-full aspect-video rounded-2xl overflow-hidden cursor-pointer group"
+      <button type="button" aria-label="Play video" className="relative w-full aspect-video rounded-2xl overflow-hidden cursor-pointer group"
         style={{ backgroundColor: "#111" }} onClick={() => setClicked(true)}>
         {thumbUrl
           ? <img src={thumbUrl} alt="Video thumbnail" className="w-full h-full object-cover" />
@@ -60,7 +63,7 @@ function VideoPlayer({ embedUrl }) {
             <Play className="w-7 h-7 ml-1" style={{ color: "var(--rose-dust)" }} />
           </div>
         </div>
-      </div>
+      </button>
     );
   }
 
@@ -72,58 +75,75 @@ function VideoPlayer({ embedUrl }) {
 }
 
 export default function ContentPlayer() {
-  const urlParams = new URLSearchParams(window.location.search);
+  const location = useLocation();
+  const urlParams = new URLSearchParams(location.search);
   const contentKey = urlParams.get("key");
   const contentId = urlParams.get("id"); // fallback for old links
+  const savedVideo = /^youtube:([A-Za-z0-9_-]{11})$/.exec(contentId || "");
+  if (savedVideo && !contentKey) {
+    return <Navigate replace to={"/Explore?type=Saved&video=" + savedVideo[1]} />;
+  }
+  return <Session key={location.search} contentId={contentId} contentKey={contentKey} />;
+}
 
+function Session({ contentId, contentKey }) {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState(null);
   const [item, setItem] = useState(null);
   const [userPlan, setUserPlan] = useState("free");
   const [bookmarked, setBookmarked] = useState(false);
-  const [bookmarkId, setBookmarkId] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState("");
+  const [readError, setReadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const back = () => location.key === "default" ? navigate("/Explore") : navigate(-1);
   const [userProfile, setUserProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [generatingAudio, setGeneratingAudio] = useState(false);
-  const [itemId, setItemId] = useState(null);
+  const [audioError, setAudioError] = useState(false);
+
 
   useEffect(() => {
-    (async () => {
+    let active = true;
+    setItem(null);
+    setLoading(true);
+    setReadError(false);
+    setBookmarkError("");
+    const load = async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [ents, bookmarks, saved, profiles] = await Promise.all([
-          base44.entities.Entitlements.filter({ user_id: u.id }).catch(() => []),
-          contentKey ? base44.entities.ContentBookmarks.filter({ user_id: u.id }).catch(() => []) : Promise.resolve([]),
-          base44.entities.SavedItems.filter({ user_id: u.id, item_type: "CONTENT" }, "-created_at", 50).catch(() => []),
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
+        const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!owner?.id) throw new Error("Account unavailable");
+        if (!active || (!contentKey && !contentId)) return;
+        const filter = contentKey ? { content_key: contentKey } : { id: contentId };
+        const [rows, plans, profiles, saved] = await Promise.all([
+          withTimeout(base44.entities.ContentItems.filter(filter, "-created_date", 2)),
+          withTimeout(base44.entities.Entitlements.filter({ user_id: owner.id })),
+          withTimeout(base44.entities.UserProfile.filter({ user_id: owner.id })).catch(() => []),
+          loadExploreBookmarks(owner.id).catch(() => null),
         ]);
-        setUserProfile(pickProfile(profiles));   // not [0] — see utils/userProfile
-        if (ents[0]) setUserPlan(ents[0].plan || "free");
-
-        let ci = null;
-        if (contentKey) {
-          const items = await base44.entities.ContentItems.filter({ content_key: contentKey }).catch(() => []);
-          ci = items[0] || null;
-        } else if (contentId) {
-          const items = await base44.entities.ContentItems.filter({ id: contentId }).catch(() => []);
-          ci = items[0] || null;
-        }
-
-        setItem(ci);
-        if (ci) setItemId(ci.id);
-        if (ci) {
-          const bm = bookmarks.find((b) => b.content_id === ci.id);
-          const savedItem = saved.find((entry) => entry.item_id === ci.id);
-          if (bm) { setBookmarked(true); setBookmarkId(bm.id); }
-          if (savedItem) setBookmarked(true);
-        }
-      } catch (err) {
-        console.error("ContentPlayer init failed:", err);
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active) return;
+        if (verified?.id !== owner.id || !Array.isArray(rows) || !Array.isArray(plans) ||
+            plans.some(plan => plan?.user_id !== owner.id)) throw new Error("Couldn’t verify access");
+        const matches = rows.filter(row => row?.id && (contentKey ? row.content_key === contentKey : row.id === contentId));
+        if (matches.length > 1) throw new Error("Ambiguous session");
+        const current = matches[0] || null;
+        setUser(owner);
+        setItem(current);
+        setUserProfile(pickProfile(Array.isArray(profiles) ? profiles.filter(row => row?.user_id === owner.id) : []));
+        setUserPlan(plans[0]?.plan || "free");
+        setBookmarked(!!current && !!saved?.has(current.id));
+        if (!saved) setBookmarkError("Couldn’t load your saved sessions.");
+      } catch {
+        if (active) setReadError(true);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
-    })();
-  }, [contentKey, contentId]);
+    };
+    load();
+    return () => { active = false; };
+  }, [contentKey, contentId, attempt]);
 
   const MEDITATION_SCRIPTS = {
     "anxiety-reset": "Close your eyes and take a deep breath in... and out. You are safe. Whatever is weighing on you right now doesn't need to be solved in this moment. Breathe in for four counts... hold... and release. Let your shoulders drop. Let your jaw soften. You are here, and that is enough. Take another breath...",
@@ -133,52 +153,39 @@ export default function ContentPlayer() {
     "sleep-wind-down": "It's time to let the day go. You've done enough. You've been enough. As you breathe out, release any thoughts about tomorrow. They can wait. Right now, there is only this moment, this breath, this softening. Let your body feel heavy and warm. You are safe to rest now.",
   };
 
-  const getOrGenerateMeditationAudio = useCallback(async (contentItem) => {
+  const getOrGenerateMeditationAudio = async (contentItem) => {
     if (contentItem.audio_file_url) return;
+    setAudioError(false);
     setGeneratingAudio(true);
-    const script = MEDITATION_SCRIPTS[contentItem.content_key] ||
+    try {
+      const script = MEDITATION_SCRIPTS[contentItem.content_key] ||
       `Take a comfortable seat and close your eyes. Welcome to ${contentItem.title}. Take a deep breath in... and slowly release. Allow yourself to arrive fully in this moment. ${contentItem.summary || "Breathe gently, noticing the rise and fall of your chest."} Take your time here. There is nowhere else to be.`;
-    const response = await base44.functions.invoke("generateAudio", {
-      text: script,
-      voice: "nova",
-      speed: 0.9,
-      cacheKey: `meditation_${contentItem.content_key}`,
-    });
-    const audioUrl = response.data?.audio_url;
-    if (audioUrl) {
-      await base44.entities.ContentItems.update(contentItem.id, { audio_file_url: audioUrl });
-      setItem(prev => ({ ...prev, audio_file_url: audioUrl }));
-    }
-    setGeneratingAudio(false);
-  }, []);
-
-  // Auto-generate audio for meditation on first load (must be before early returns)
-  useEffect(() => {
-    if (item && item.content_type === "MEDITATION" && !item.audio_file_url && !generatingAudio) {
-      getOrGenerateMeditationAudio(item);
-    }
-  }, [itemId, item?.audio_file_url]);
+      const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+      if (owner?.id !== user.id) throw new Error("Account changed");
+      const response = await withTimeout(base44.functions.invoke("generateAudio", {
+        text: script,
+        voice: "nova",
+        speed: 0.9,
+        cacheKey: `meditation_${contentItem.content_key || contentItem.id}`,
+      }), 45000, "Guided audio");
+      const audioUrl = response.data?.audio_url;
+      if (!audioUrl) throw new Error("Audio unavailable");
+      await withTimeout(base44.entities.ContentItems.update(contentItem.id, { audio_file_url: audioUrl }));
+      setItem(prev => prev?.id === contentItem.id ? { ...prev, audio_file_url: audioUrl } : prev);
+    } catch { setAudioError(true); }
+    finally { setGeneratingAudio(false); }
+  };
 
   const toggleBookmark = async () => {
-    if (!user || !item) return;
-    if (bookmarked) {
-      // Dual-delete: remove any legacy ContentBookmarks row + the SavedItems row.
-      if (bookmarkId) await base44.entities.ContentBookmarks.delete(bookmarkId).catch(() => {});
-      await removeSavedItem("CONTENT", item.id);
-      setBookmarked(false);
-      setBookmarkId(null);
-    } else {
-      // MERGE: ContentBookmarks→SavedItems — write ONLY to SavedItems now.
-      // The init effect still dual-reads ContentBookmarks so legacy bookmarks show.
-      await saveItem({
-        itemType: "CONTENT",
-        itemId: item.id,
-        title: item.title,
-        previewText: item.summary || "",
-        meta: { route: createPageUrl(`ContentPlayer?id=${item.id}`) },
-      });
-      setBookmarked(true);
-      setBookmarkId(null);
+    if (!user || !item || saving) return;
+    setSaving(true);
+    try {
+      setBookmarked(await saveExploreBookmark(user.id, item, !bookmarked));
+      setBookmarkError("");
+    } catch {
+      setBookmarkError("Couldn’t confirm that bookmark.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -190,12 +197,14 @@ export default function ContentPlayer() {
   );
 
   if (!item) return (
-    <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
-      <p style={{ color: "var(--mauve)" }}>Content not found.</p>
+    <div className="fw-clean min-h-screen flex flex-col items-center justify-center gap-4" style={CLEAN_BG}>
+      <p role="alert">{readError ? "We couldn’t open this session." : "This session is unavailable."}</p>
+      {readError && <button onClick={() => setAttempt(n => n + 1)} style={{ minHeight: 44 }}>Try again</button>}
+      <button onClick={back} style={{ minHeight: 44 }}>Back</button>
     </div>
   );
 
-  const locked = (TIER_ORDER[item.access_tier || 'free'] || 0) > (TIER_ORDER[userPlan] || 0);
+  const locked = !canAccessContent(item.access_tier, userPlan);
   const isBreathwork = item.content_type === "BREATHWORK";
   const isMeditation = item.content_type === "MEDITATION";
   const isWorkout = item.content_type === "WORKOUT" || item.content_type === "MOBILITY";
@@ -222,14 +231,15 @@ export default function ContentPlayer() {
   })();
 
   return (
-    <div className="min-h-screen pb-10" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="max-w-md mx-auto px-4">
+    <div className="fw-clean min-h-screen pb-10" style={CLEAN_BG}>
+      <style>{CLEAN_CSS}{".fw-session button{min-height:44px;min-width:44px}.fw-session button:focus-visible{outline:2px solid #51444e;outline-offset:2px}"}</style>
+      <div className="fw-session max-w-md mx-auto px-4">
         <div className="pt-12 pb-4 flex items-center justify-between">
-          <button onClick={() => window.history.back()} className="w-9 h-9 rounded-full flex items-center justify-center"
+          <button onClick={back} aria-label="Back" className="w-9 h-9 rounded-full flex items-center justify-center"
             style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
             <ArrowLeft className="w-4 h-4" style={{ color: "var(--plum)" }} />
           </button>
-          <button onClick={toggleBookmark} className="w-9 h-9 rounded-full flex items-center justify-center"
+          <button onClick={toggleBookmark} disabled={saving || !!bookmarkError} aria-label={bookmarked ? "Remove from Saved" : "Save session"} aria-pressed={bookmarked} className="w-9 h-9 rounded-full flex items-center justify-center"
             style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
             {bookmarked
               ? <BookmarkCheck className="w-4 h-4" style={{ color: "var(--rose-dust)" }} />
@@ -238,8 +248,11 @@ export default function ContentPlayer() {
           </button>
         </div>
 
+        {bookmarkError && <div role="alert">
+          {bookmarkError} <button onClick={() => setAttempt(n => n + 1)}>Check saved sessions</button>
+        </div>}
         <div style={{ textAlign: "center", padding: "8px 0" }}>
-          <h1 className="fw-display" style={{ fontSize: 32, margin: 0 }}>Session</h1>
+          <h1 className="fw-display" style={{ fontSize: 32, margin: 0, overflowWrap: "anywhere" }}>{item.title || "Session"}</h1>
         </div>
 
         {currentPhase && (
@@ -261,12 +274,11 @@ export default function ContentPlayer() {
         )}
 
         {/* Manual complete card — shown for video/audio content */}
-        {!locked && !isBreathwork && (
-          <div className="mt-3 rounded-2xl p-4 flex items-center justify-between"
+        {!locked && !isBreathwork && !isWorkout && (
+          <div className="mt-3 rounded-2xl p-4 flex flex-wrap gap-2 items-center justify-between"
             style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-sm)" }}>
             <div>
-              <p className="text-sm font-semibold" style={{ color: "var(--plum)" }}>Mark as complete</p>
-              <p className="text-xs" style={{ color: "var(--mauve)" }}>Log this session manually</p>
+              <p className="text-sm" style={{ color: "var(--plum)" }}>Session log</p>
             </div>
             {user && item && (
               <ManualCompleteButton item={item} user={user} source="CONTENT_PLAYER" />
@@ -293,7 +305,9 @@ export default function ContentPlayer() {
                 <p className="text-xs" style={{ color: "var(--mauve)", opacity: 0.7 }}>This only happens once</p>
               </>
             ) : (
-              <Flower2 className="w-12 h-12" style={{ color: "var(--rose-dust-light)" }} />
+              <button onClick={() => getOrGenerateMeditationAudio(item)}>
+                {audioError ? "Retry guided audio" : "Prepare guided audio"}
+              </button>
             )}
           </div>
         ) : isWorkout ? (

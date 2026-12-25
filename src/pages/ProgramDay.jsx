@@ -10,7 +10,7 @@ import ProgramProgressBar from "../components/programs/ProgramProgressBar";
 import { getMilestoneKey } from "../components/programs/MilestoneCelebrationModal";
 import { programMembership, readProgramRows, requireProgramOwner, saveProgramme } from "../components/programs/programAccess";
 
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+import { canAccessContent } from "@/utils/contentAccess";
 
 function isReminderDue(reminderTime) {
   if (!reminderTime) return false;
@@ -72,8 +72,7 @@ async function readReflection(query, program) {
 
 function accessible(item, plan) {
   const tier = item.access_tier || "free";
-  const rank = Object.hasOwn(TIER_ORDER, plan) ? TIER_ORDER[plan] : 0;
-  return Object.hasOwn(TIER_ORDER, tier) && TIER_ORDER[tier] <= rank;
+  return canAccessContent(tier, plan);
 }
 
 async function loadDay(key, dayNumber) {
@@ -278,7 +277,7 @@ function Day({ programKey, dayNumber, back, href, retry }) {
   const skipped = resolved.filter(task => completions.some(row => row.task_id === task.id && row.skipped)).length;
   const progress = tasks.length ? resolved.length / tasks.length * 100 : 0;
   const minutes = task => contentMap?.get(task.content_key)?.duration_minutes || task.duration_minutes || 0;
-  const remaining = tasks.some(minutes)
+  const remaining = tasks.every(task => minutes(task) > 0)
     ? tasks.filter(task => !resolved.includes(task)).reduce((total, task) => total + minutes(task), 0)
     : Math.round((day.estimated_minutes || 0) * (tasks.length - resolved.length) / Math.max(tasks.length, 1));
 
@@ -434,7 +433,7 @@ function Day({ programKey, dayNumber, back, href, retry }) {
           <div className="mt-4 border-t pt-4" style={{ borderColor: C.hair }}>
             <h3 ref={status} tabIndex={-1} className="flex items-center gap-2"><BookOpen size={18} /> Day progress</h3>
             <p role="status" className="my-2 text-sm" style={{ color: C.slate }}>
-              {resolved.length - skipped} of {tasks.length} tasks done{skipped > 0 && ` · ${skipped} skipped`} · {Math.max(remaining, 0)} min remaining · {Math.round(progress)}%
+              {resolved.length - skipped} of {tasks.length} tasks done{skipped > 0 && ` · ${skipped} skipped`}{remaining > 0 && ` · ${remaining} min remaining`} · {Math.round(progress)}%
             </p>
             <ProgramProgressBar value={progress} label="Day progress" />
           </div>

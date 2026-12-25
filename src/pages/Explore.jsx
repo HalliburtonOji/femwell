@@ -233,7 +233,7 @@ const COLLECTION_KEYWORDS = {
   stress: ["stress", "focus", "calm", "breathing"],
 };
 
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+import { canAccessContent } from "@/utils/contentAccess";
 const AUDIO_TYPES = ["BREATHWORK", "MEDITATION"];
 
 function getTextHaystack(title, tags) {
@@ -479,7 +479,7 @@ function ExploreLibrary({ owner }) {
     }
   }
 
-  const isLocked = item => (TIER_ORDER[item.access_tier] || 0) > (TIER_ORDER[userPlan] || 0);
+  const isLocked = item => !canAccessContent(item.access_tier, userPlan);
   const term = search.trim().toLowerCase();
   const advanced = filters.showFreeOnly || filters.level !== "all" || filters.durationBucket !== "all";
   const browsing = !term && !activeCollection && activeType === "All" && !advanced;

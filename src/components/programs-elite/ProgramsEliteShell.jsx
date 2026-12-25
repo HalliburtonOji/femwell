@@ -62,7 +62,7 @@ const PHASE_BLOOM = {
   luteal: { bloom: "dahlia", cw: "plum", hue: PHASE_CLEAN.luteal },
 };
 const phaseMeta = (key) => PHASE_BLOOM[key] || PHASE_BLOOM.follicular;
-const TIER_ORDER = { free: 0, plus: 1, pro: 2 };
+import { canAccessContent } from "@/utils/contentAccess";
 const BOARDS = [
   { t: "Continue", sub: "Pick up where you left off" },
   { t: "For you", sub: "Phase picks & collections" },
@@ -84,7 +84,6 @@ const COLLECTIONS = [
 ];
 
 const inset = { background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 12, padding: "10px 12px" };
-const tierRank = (tier) => tier ? (TIER_ORDER[tier] ?? Infinity) : 0;
 const upgradeUrl = (source) => createPageUrl(`Upgrade?return_to=${encodeURIComponent(source)}`);
 
 async function currentPlan(userId) {
@@ -221,7 +220,7 @@ export default function ProgramsEliteShell() {
   const gold = C.gold, sage = cwOf("sage").petal, plum = cwOf("plum").petal, crim = C.crimson;
 
   // ── derived (ported from live ProgramsHub) ──
-  const isLocked = (p) => tierRank(p.access_tier) > (TIER_ORDER[userPlan] ?? 0);
+  const isLocked = (p) => !canAccessContent(p.access_tier, userPlan);
   const upFor = (programId) => ups.find((entry) => entry.program_id === programId);
   const metaOf = (key) => Object.hasOwn(summaries, key) ? summaries[key] : {};
   const totalDays = (p) => metaOf(p.program_key).dayCount || p.duration_days || 0;
@@ -272,7 +271,7 @@ export default function ProgramsEliteShell() {
         throw new Error("Programme changed");
       }
       setUserPlan(plan);
-      if (tierRank(p.access_tier) > (TIER_ORDER[plan] ?? 0)) {
+      if (!canAccessContent(p.access_tier, plan)) {
         setAction({ id: p.id, error: "Your plan has changed. Check your access before continuing." });
         return;
       }
@@ -437,7 +436,7 @@ export default function ProgramsEliteShell() {
 
 // ── shared bits ───────────────────────────────────────────────────────────────
 function TierBadge({ tier }) {
-  if (tierRank(tier) > 0) return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontFamily: UI, fontSize: 9.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: C.ink, border: `1px solid ${cwOf("gold").petal}`, borderRadius: 999, padding: "2px 7px" }}><Lock size={9} /> {tier === "pro" ? "Pro" : "Plus"}</span>;
+  if (!canAccessContent(tier, "free")) return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, fontFamily: UI, fontSize: 9.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: C.ink, border: `1px solid ${cwOf("gold").petal}`, borderRadius: 999, padding: "2px 7px" }}><Lock size={9} /> {tier === "pro" ? "Pro" : tier === "plus" ? "Plus" : "Locked"}</span>;
   return <span style={{ fontFamily: UI, fontSize: 9.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: C.ink, border: `1px solid ${cwOf("sage").petal}`, borderRadius: 999, padding: "2px 7px" }}>Free</span>;
 }
 function Thumb({ p, size = 88 }) {
@@ -552,7 +551,7 @@ function FeaturedLens({ p, ctx }) {
   return (<div><ProgramCard p={p} ctx={ctx} big /><p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13.5, color: C.slate, textAlign: "center", margin: "12px 6px 0", lineHeight: 1.5 }}>Hand-picked for where you are — short, kind, and easy to keep.</p></div>);
 }
 function BeginLens({ programs, ctx }) {
-  const picks = programs.filter((p) => tierRank(p.access_tier) === 0).slice(0, 4);
+  const picks = programs.filter((p) => canAccessContent(p.access_tier, "free")).slice(0, 4);
   if (!picks.length) return <EmptyLens Icon={Sparkles} title="A gentle start" line="Free journeys to begin with appear here." />;
   return <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>{picks.map((p) => <MiniRow key={p.id} p={p} ctx={ctx} note={ctx.totalDays(p) ? `${ctx.totalDays(p)} days · free` : "Free"} />)}</div>;
 }
@@ -596,7 +595,7 @@ function BrowseLens({ list, q, ctx }) {
   return <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>{list.map((p) => <MiniRow key={p.id} p={p} ctx={ctx} />)}</div>;
 }
 function PlanLens({ userPlan, navigate, source }) {
-  const plus = TIER_ORDER[userPlan] > 0;
+  const plus = canAccessContent("plus", userPlan);
   return (
     <div>
       <div style={{ ...inset, display: "flex", alignItems: "center", gap: 10 }}>

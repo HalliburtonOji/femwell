@@ -97,15 +97,12 @@ export default function ExploreContentCard({ item, locked, bookmarked, onToggleB
             </div>
           )}
         </div>
+        <p className="text-sm font-semibold leading-tight px-3 pt-3 mb-1.5"
+          style={{ color: "#191510", overflowWrap: "anywhere" }}>
+          {item.title}
+        </p>
       </Link>
-
-      <div className="p-3">
-        <Link to={playerUrl} tabIndex={-1}>
-          <p className="text-sm font-semibold leading-tight mb-1.5"
-            style={{ color: "#191510", overflowWrap: "anywhere" }}>
-            {item.title}
-          </p>
-        </Link>
+      <div className="px-3 pb-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
