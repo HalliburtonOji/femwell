@@ -7,7 +7,8 @@ import { habitRates, mean, readings, recent, symptomCounts } from "./trendData";
 const metrics = [["mood", "Mood"], ["energy", "Energy"], ["sleep_quality", "Sleep quality"], ["stress", "Stress"]];
 
 export default function HealthOverviewSection({ checkins, symptomLogs, habitLogs, cutoffDate, timeRange }) {
-  const owner = useAuth().user?.id;
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated && user?.id;
   const overview = useMemo(() => {
     if (!owner || [checkins, symptomLogs, habitLogs].some(rows => rows.some(row => row.user_id !== owner))) return null;
     const daily = recent(checkins, cutoffDate);

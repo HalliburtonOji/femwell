@@ -75,6 +75,19 @@ it("uses exact local windows, the latest check-in per day and valid recorded val
   await waitFor(() => expect(trigger).toHaveFocus());
 });
 
+it("requires recorded cycle lengths and actual readings for the phase overlay", async () => {
+  const profile = { id: "profile", user_id: "one", last_period_start_date: date(4) };
+  api.profiles.mockResolvedValue([profile]);
+  api.checkins.mockResolvedValue([row(0, { mood: 4 })]);
+  const view = render(page());
+  await screen.findByText("8.0/10");
+  expect(screen.queryByRole("group", { name: /phase overlay/ })).toBeNull();
+  view.unmount();
+  api.profiles.mockResolvedValue([{ ...profile, period_length: 5, cycle_avg_length: 28 }]);
+  render(page());
+  expect(await screen.findByRole("group", { name: /phase overlay/ })).toBeVisible();
+});
+
 it.each(["profile", "check-in", "foreign", "invalid", "account"])("offers retry after a failed %s read", async failure => {
   if (failure === "profile") api.profiles.mockRejectedValueOnce(new Error());
   if (failure === "check-in") api.checkins.mockRejectedValueOnce(new Error());

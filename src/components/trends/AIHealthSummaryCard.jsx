@@ -35,8 +35,8 @@ function summaryPrompt(timeRange, checkins, symptoms, habits) {
 }
 
 export default function AIHealthSummaryCard({ timeRange, checkins, symptomLogs, habitLogs, cutoffDate, unavailable = false }) {
-  const { user } = useAuth();
-  const owner = user?.id;
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated && user?.id;
   if (!owner || unavailable || [checkins, symptomLogs, habitLogs].some(rows => rows.some(row => row?.user_id !== owner))) {
     return <p role="status">Smart insights need a verified account and complete readings.</p>;
   }

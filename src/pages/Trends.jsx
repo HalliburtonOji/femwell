@@ -17,7 +17,8 @@ const sources = [
 ];
 
 export default function Trends() {
-  const owner = useAuth().user?.id;
+  const { user, isAuthenticated } = useAuth();
+  const owner = isAuthenticated && user?.id;
   const location = useLocation();
   const navigate = useNavigate();
   const direct = location.state?.trendsDirect ?? location.key === "default";

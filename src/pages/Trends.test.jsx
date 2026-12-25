@@ -1,6 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { format, subDays, subMonths } from "date-fns";
 import { base44 } from "@/api/base44Client";
@@ -41,7 +41,7 @@ function open(path = "/Trends") {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  useAuth.mockReturnValue({ user });
+  useAuth.mockReturnValue({ user, isAuthenticated: true });
   base44.auth.me.mockResolvedValue(user);
   Object.values(rows).forEach(entity => entity.filter.mockResolvedValue([]));
   rows.DailyCheckins.filter.mockResolvedValue(checkins);
@@ -51,6 +51,17 @@ beforeEach(() => {
 });
 
 describe("Trends", () => {
+  it("clears private results when authentication ends even if the previous user object remains", async () => {
+    const { rerender } = render(<MemoryRouter><Trends /></MemoryRouter>);
+    await screen.findByText("brain fog · 1 entry");
+    useAuth.mockReturnValue({ user, isAuthenticated: false });
+    rerender(<MemoryRouter><Trends /></MemoryRouter>);
+    expect(screen.getByText("Sign in to view your trends.")).toBeVisible();
+    expect(screen.queryByText("brain fog · 1 entry")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Generate smart insight" })).toBeNull();
+    expect(rows.DailyCheckins.filter).toHaveBeenCalledOnce();
+  });
+
   it("loads scoped history once, preserves 3–6 month filters on return, and never generates on mount", async () => {
     const { router } = open();
     await screen.findByRole("heading", { name: "Your last 3 months" });
