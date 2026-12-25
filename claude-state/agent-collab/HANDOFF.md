@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC37 Planner | Elite secondary tools | 2026-12-25 | ACTIVE on codex/lc37-planner. |
+| Codex | LC37 Lifestyle | Audio player and reader interiors | 2026-12-25 | ACTIVE on codex/lc37-lifestyle. |
+| Codex | LC37 Nutrition | NutritionV2Shell and opened Nutrition tools | 2026-12-25 | ACTIVE on codex/lc37-nutrition. |
+| Codex | LC37 integration | Health, Pulse, performance, Layout, routing and verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc37. |
 | Codex | LC36 Planner | Planner route, clipboard shell and Planner-specific children and tests | 2026-12-24 | RELEASED. Elite and clipboard day journeys reviewed. Sources 899ec77, 8ecf4a7, d46b771 and 5290b7c. |
 | Codex | LC36 Lifestyle | Saved and WatchListen, saved cards, specific journeys and tests | 2026-12-24 | RELEASED. Sources 4f193d5, 2669bff and 074b85a. Direct and filtered returns verified. |
 | Codex | LC36 integration | Layout, Ideas, release verification, shared memory, whole-app migration ledger | 2026-12-24 | RELEASED. 6710f92 deployed as index-tQHi0Uuk.js on both origins. Director and independent review complete for tested paths. |
