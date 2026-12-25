@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Permissions | AI reading checks and existing functions | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Previews | Mocked browser and integration checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
 | Codex | LC46 Jess | Jess and Assistant chat return, consent and scoped history | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
 | Codex | LC46 Voice | Jess input, voice, audio and cancel | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
 | Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
