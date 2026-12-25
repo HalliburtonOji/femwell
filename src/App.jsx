@@ -283,7 +283,9 @@ const AuthenticatedApp = () => {
 
   // Bare routes render with NO app shell (public partner view / admin tools).
   if (location.pathname === "/PartnerView") return <PartnerView />;
-  if (location.pathname === "/admin/migrations") return <AdminMigrations />;
+  if (location.pathname === "/admin/migrations") {
+    return authUser?.role === "admin" ? <AdminMigrations key={authUser.id} accountId={authUser.id} /> : <Navigate to="/Today" replace />;
+  }
   if (location.pathname === "/admin/jess-conversations") {
     return authUser?.role === "admin" ? <AdminJessConversations key={authUser.id} accountId={authUser.id} /> : <Navigate to="/Today" replace />;
   }

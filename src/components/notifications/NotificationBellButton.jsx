@@ -3,6 +3,8 @@ import { base44 } from "@/api/base44Client";
 import { Bell } from "lucide-react";
 import { C } from "@/components/brand/cleanTokens";
 import NotificationSheet, { belongsToUser } from "./NotificationSheet";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
 
 export default function NotificationBellButton({ userId }) {
   return <AccountBell key={userId} userId={userId} />;
@@ -17,18 +19,22 @@ function AccountBell({ userId }) {
   const fetchUnread = useCallback(async () => {
     const current = ++request.current;
     try {
-      const notes = await base44.entities.NotificationLog.filter({ user_id: userId, is_read: false }, "-sent_at", 50);
+      await settingsAccount(userId);
       if (current !== request.current) return;
-      setUnreadCount(notes.filter(note => belongsToUser(note, userId) && note.is_read === false).length);
+      const notes = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId, is_read: false }, "-sent_at", 50));
+      await settingsAccount(userId);
+      if (current !== request.current) return;
+      const ids = new Set(notes.filter(note => belongsToUser(note, userId) && note.is_read === false).map(note => note.id));
+      setUnreadCount(ids.size);
     } catch {
-      // Keep the last confirmed badge until the next poll.
+      if (current === request.current) setUnreadCount(0);
     }
   }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
     fetchUnread();
-    const interval = setInterval(fetchUnread, 30000);
+    const interval = setInterval(() => { if (!document.hidden) fetchUnread(); }, 30000);
     return () => {
       request.current++;
       clearInterval(interval);
@@ -41,7 +47,7 @@ function AccountBell({ userId }) {
         ref={trigger}
         type="button"
         disabled={!userId}
-        aria-label={unreadCount ? `Notifications, ${unreadCount} unread` : "Notifications"}
+        aria-label={unreadCount ? `Notifications, ${unreadCount === 50 ? "50+" : unreadCount} unread` : "Notifications"}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}
