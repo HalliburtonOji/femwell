@@ -5,7 +5,7 @@ import { queryClientInstance } from '@/lib/query-client'
 import { pagesConfig } from './pages.config'
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 // Sprint 10 — public partner-view route, mounted OUTSIDE the auth gate.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, memo, lazy, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, memo, lazy, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
@@ -23,6 +23,7 @@ const loadLogger = () => import('./components/UnifiedTabLogger');
 const loadCalendar = () => import('./components/calendar/CalendarOverlay');
 const loadMorningBriefSheet = () => import('./components/planner/MorningBriefSheet');
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
+import { createStartupProfiles } from '@/utils/startupProfiles';
 
 
 const Partner = lazy(() => import('./pages/Partner'));
@@ -52,8 +53,8 @@ const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 const KEEP_ALIVE = ["Today", "Lifestyle", "Profile"];
 // Cached pages may own first-open overlays and scroll locks. Give each its
 // exact visibility owner even while the page stays mounted for fast returns.
-const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive, accountId }) {
-  return <Comp routeActive={routeActive} accountId={accountId} />;
+const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive, accountId, startupProfiles }) {
+  return <Comp routeActive={routeActive} accountId={accountId} startupProfiles={startupProfiles} />;
 });
 const PAGE_ALIASES = { CommunityMP8: "Community", terms: "Terms", privacy: "Privacy", SkinHairLegacy: "SkinHair" };
 const pageNameFromPath = (pathname) => {
@@ -107,11 +108,11 @@ async function verifyStartupOwner(ownerId) {
   return account;
 }
 
-async function loadMorningBrief(authUser) {
+async function loadMorningBrief(authUser, readProfiles) {
   const user = authUser;
   if (!confirmedStartupRecord(user) || hasSeenMorningBrief(user.id)) return null;
   // A newer, empty profile row can sit above the user's completed one.
-  const profiles = await withTimeout(readProfileRows(user.id), 6000, "Profile");
+  const profiles = await withTimeout(readProfiles(), 6000, "Profile");
   if (!confirmedStartupRows(profiles, user.id)) return null;
   const verified = await verifyStartupOwner(user.id);
   return { user: verified, profile: pickProfile(profiles) };
@@ -184,13 +185,21 @@ const AuthenticatedApp = () => {
   // from onboarding needs fresh profile data, including any answers just saved.
   const [brief, setBrief] = useState(null);
   const briefRequest = useRef(null);
-  const briefOwner = authUser?.id;
+  const startupOwner = confirmedStartupRecord(authUser) && !isLoadingAuth && !isLoadingPublicSettings && !authError &&
+    location.pathname !== "/PartnerView" ? authUser?.id : null;
+  const briefOwner = startupOwner;
   const dismissBrief = () => {
     markMorningBriefSeen(briefOwner);
     briefRequest.current = null;
     setBrief(null);
   };
   const briefDay = new Date().toDateString();
+  const initialEntry = useRef({ key: location.key, day: briefDay, name: currentPageName });
+  const startup = useMemo(() => startupOwner && ["Today", "Profile"].includes(initialEntry.current.name)
+    ? createStartupProfiles(startupOwner) : null, [startupOwner]);
+  const firstTab = location.key === initialEntry.current.key && briefDay === initialEntry.current.day;
+  useLayoutEffect(() => () => startup?.cancel(), [startup]);
+  const readProfiles = useMemo(() => startup?.read || (() => readProfileRows(startupOwner)), [startup, startupOwner]);
   const onboarding = location.pathname === "/Onboarding";
   // A browser-modal brief would intercept gestures on a peer consent dialog.
   // Keep the day's brief available for the next eligible page.
@@ -203,12 +212,12 @@ const AuthenticatedApp = () => {
       briefRequest.current = null;
       setBrief(null);
     }
-    if (isLoadingAuth || authError || !briefVisible) return;
+    if (!briefOwner || !briefVisible) return;
     if (!briefRequest.current) {
       briefRequest.current = {
         owner: briefOwner,
         day: briefDay,
-        result: loadMorningBrief(authUser).catch(() => null),
+        result: loadMorningBrief(authUser, readProfiles).catch(() => null),
       };
     }
     let cancelled = false;
@@ -217,11 +226,9 @@ const AuthenticatedApp = () => {
       setBrief(result && !hasSeenMorningBrief(result.user.id) ? { ...result, owner: briefOwner } : null);
     });
     return () => { cancelled = true; };
-  }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
+  }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser, readProfiles]);
   // Shared links and public pages must not replay a viewer's queued records
   // or schedule device notifications. Only the signed-in app runs these tasks.
-  const startupOwner = confirmedStartupRecord(authUser) && !isLoadingAuth && !isLoadingPublicSettings && !authError &&
-    location.pathname !== "/PartnerView" ? authUser?.id : null;
   useEffect(() => {
     if (!startupOwner) return;
     const replay = () => flushPending(base44, startupOwner).catch(() => {});
@@ -234,14 +241,14 @@ const AuthenticatedApp = () => {
     if (!needsStartupSchedule(startupOwner)) return;
     let cancelled = false;
     async function schedule() {
-      const profiles = await readProfileRows(startupOwner);
+      const profiles = await readProfiles();
       if (cancelled || !confirmedStartupRows(profiles, startupOwner)) return;
       const profile = pickProfile(profiles);
       if (profile) await scheduleNotifications(profile, { ownerId: startupOwner, requestPermission: false });
     }
     schedule().catch(() => {});
     return () => { cancelled = true; };
-  }, [startupOwner]);
+  }, [startupOwner, readProfiles]);
 
   // One-time onboarding check after auth resolves (sessionStorage survives refreshes within session)
   useEffect(() => {
@@ -252,7 +259,7 @@ const AuthenticatedApp = () => {
     // Start the profile read alongside the morning brief and reminders so
     // overlapping startup consumers share one request. Navigation still waits
     // for the background check and a fresh account after the private reads.
-    const profileRequest = withTimeout(readProfileRows(startupOwner)).catch(() => null);
+    const profileRequest = withTimeout(readProfiles()).catch(() => null);
     const timeout = setTimeout(async () => {
       try {
         const user = authUser;
@@ -283,7 +290,7 @@ const AuthenticatedApp = () => {
       } catch {}
     }, 100);
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [startupOwner, authUser, onboarding, navigate]);
+  }, [startupOwner, authUser, onboarding, navigate, readProfiles]);
 
   // Show loading spinner while checking app public settings or auth
   if (isLoadingPublicSettings || isLoadingAuth) {
@@ -352,7 +359,8 @@ const AuthenticatedApp = () => {
             style={{ display: active ? "block" : "none" }}
           >
             <Suspense fallback={<PageLoader />}>
-              <KeepAlivePage Comp={PageComp} routeActive={active} accountId={authUser?.id} />
+              <KeepAlivePage Comp={PageComp} routeActive={active} accountId={authUser?.id}
+                startupProfiles={active && firstTab ? startup?.start : undefined} />
             </Suspense>
           </div>
         );

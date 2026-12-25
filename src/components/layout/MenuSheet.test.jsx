@@ -33,6 +33,25 @@ function press(key, shiftKey = false) {
 }
 
 describe("Menu sheet", () => {
+  it("restores the opener after a search field unmounts on Back", async () => {
+    function Shell() {
+      const navigate = useNavigate();
+      const { pathname } = useLocation();
+      return <>
+        <MobileBottomNav currentPageName={pathname.slice(1)} />
+        {pathname === "/Search" && <input aria-label="Search query" autoFocus onKeyDown={() => navigate(-1)} />}
+      </>;
+    }
+    render(<MemoryRouter initialEntries={["/Deals"]}><Shell /></MemoryRouter>);
+    const opener = screen.getByRole("button", { name: "Open menu" });
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const search = screen.getByRole("textbox", { name: "Search query" });
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
   it("does not sign out an account that changed while confirmation was open", async () => {
     base44.auth.me.mockResolvedValueOnce({ id: "different" });
     fireEvent.click(renderMenu());

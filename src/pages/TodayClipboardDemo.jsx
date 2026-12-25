@@ -307,7 +307,49 @@ function buildProgramsInsight(prog) {
   return { hook: clip(title, 38), line: (len ? `Day ${day} of ${len} · ` : `Day ${day} · `) + clip(prog.prog?.daily_activities_summary || prog.prog?.summary || "Tonight: a 10-minute body-scan to settle.", 64), inset: null };
 }
 
-export default function TodayClipboardDemo({ routeActive = true }) {
+function todayReader(ownerId) {
+  const query = { user_id: ownerId };
+  const failures = [];
+  const read = async (name, task) => {
+    try {
+      return await bounded(Promise.resolve().then(task), 6000, name);
+    } catch {
+      failures.push(name);
+      return null;
+    }
+  };
+  const confirmedRows = (rows, entity, fields = {}) => {
+    const result = ownedRows(rows, ownerId);
+    const unconfirmed = row => row.error || row.partial || row.failed || row.ok === false || row.success === false;
+    if (unconfirmed(rows) || result.length !== rows.length || new Set(result.map(row => row.id)).size !== result.length ||
+      result.some(row => typeof row.id !== "string" || !row.id.trim() || unconfirmed(row) ||
+      Object.entries(fields).some(([key, value]) => row[key] !== value))) {
+      throw new Error("Unverified " + entity);
+    }
+    return result;
+  };
+  const owned = async (entity, fields, sort, limit, skip) => {
+    const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit, skip);
+    return confirmedRows(rows, entity, fields);
+  };
+  const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
+    const scope = storyScope(row, ownerId);
+    return scope === "public" || scope === "owned";
+  });
+  const activeProgram = async () => {
+    const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
+    const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
+    if (!up) return null;
+    const matches = up.program_key
+      ? await base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)
+      : [];
+    const prog = visible(matches).find(row => row.program_key === up.program_key && (!up.program_id || row.id === up.program_id));
+    return { up, prog: prog || null };
+  };
+  return { read, owned, confirmedRows, failures, visible, activeProgram };
+}
+
+export default function TodayClipboardDemo({ routeActive = true, startupProfiles }) {
   const { user } = useAuth();
   const location = useLocation();
   const params = new URLSearchParams(location.search);
@@ -315,14 +357,15 @@ export default function TodayClipboardDemo({ routeActive = true }) {
   if (!user?.id) return <p role="status">Sign in to open Today.</p>;
   params.delete("tab");
   return <>
-    <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive && !redirect} />
+    <TodayBoard key={user.id} ownerId={user.id} routeActive={routeActive && !redirect} startupProfiles={startupProfiles} />
     {redirect && <Navigate to={{ pathname: "/Track", search: params.toString() }} replace
       state={{ trackDirect: location.key === "default" }} />}
   </>;
 }
 
-function TodayBoard({ ownerId, routeActive }) {
+function TodayBoard({ ownerId, routeActive, startupProfiles }) {
   useEditorialFonts();
+  const firstProfileRequest = useRef(startupProfiles);
   const [tod] = useState(() => { try { const h = new Date().getHours(); return h < 11 ? "morning" : h < 17 ? "afternoon" : "evening"; } catch { return "afternoon"; } });
   const [first] = useState(false);                    // the empty/first-day state (set by the first-open ceremony)
   const [done, setDone] = useState({});
@@ -340,6 +383,9 @@ function TodayBoard({ ownerId, routeActive }) {
   const [sActive, setSActive] = useState(0);          // per-section slider index
   const sTrackRef = useRef(null);
   const [showArtwork, setShowArtwork] = useState(typeof IntersectionObserver === "undefined");
+  const [sectionsRequested, setSectionsRequested] = useState(typeof IntersectionObserver === "undefined");
+  const [loopRequested, setLoopRequested] = useState(typeof IntersectionObserver === "undefined");
+  const loopPanel = useRef(null);
   const pendingJump = useRef(null);                   // jump target, run AFTER the sheet closes (below)
   const programScroll = useRef(false);                // suppress onScroll's chip-sync during a programmatic jump
 
@@ -386,12 +432,24 @@ function TodayBoard({ ownerId, routeActive }) {
   useEffect(() => {
     const track = sTrackRef.current;
     if (!uid || !track || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setShowArtwork(entry.isIntersecting), {
+    const observer = new IntersectionObserver(([entry]) => {
+      setShowArtwork(entry.isIntersecting);
+      if (entry.isIntersecting) setSectionsRequested(true);
+    }, {
       rootMargin: "360px",
     });
     observer.observe(track);
     return () => observer.disconnect();
   }, [uid]);
+
+  useEffect(() => {
+    if (!uid || !verifiedActive || loopRequested || !loopPanel.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setLoopRequested(true);
+    }, { rootMargin: "240px" });
+    observer.observe(loopPanel.current);
+    return () => observer.disconnect();
+  }, [uid, verifiedActive, loopRequested]);
 
   useEffect(() => {
     if (!routeActive || !uid || !needsVerification) return;
@@ -447,40 +505,8 @@ function TodayBoard({ ownerId, routeActive }) {
   useEffect(() => {
     let alive = true;
     const day = todayKey();
-    const query = { user_id: ownerId };
-    const failures = [];
-    const read = async (name, task) => {
-      try {
-        return await bounded(Promise.resolve().then(task), 6000, name);
-      } catch {
-        failures.push(name);
-        return null;
-      }
-    };
-    const owned = async (entity, fields, sort, limit, skip) => {
-      const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit, skip);
-      const result = ownedRows(rows, ownerId);
-      if (result.length !== rows.length || result.some(row =>
-        Object.entries(fields).some(([key, value]) => row[key] !== value))) {
-        throw new Error("Unverified " + entity);
-      }
-      return result;
-    };
+    const { read, owned, confirmedRows, failures } = todayReader(ownerId);
     const readSchedule = () => readDaySchedule(ownerId, day, () => alive && !failures.includes("schedule"));
-    const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
-      const scope = storyScope(row, ownerId);
-      return scope === "public" || scope === "owned";
-    });
-    const activeProgram = async () => {
-      const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
-      const up = rows.find(row => row.status === "active") || rows.find(row => row.status !== "completed") || rows[0];
-      if (!up) return null;
-      const matches = up.program_key
-        ? await base44.entities.Programs.filter({ program_key: up.program_key }, null, 1)
-        : [];
-      const prog = visible(matches).find(row => row.program_key === up.program_key && (!up.program_id || row.id === up.program_id));
-      return { up, prog: prog || null };
-    };
 
     async function load() {
       try {
@@ -489,10 +515,10 @@ function TodayBoard({ ownerId, routeActive }) {
         // Launch together, but a slow catalogue or programme should not hold up her day.
         const essentials = Promise.all([
           read("profile", async () => {
-            const rows = await readProfileRows(ownerId);
-            const checked = ownedRows(rows, ownerId);
-            if (checked.length !== rows.length) throw new Error("Unverified profile");
-            return checked;
+            const startup = firstProfileRequest.current;
+            firstProfileRequest.current = undefined;
+            const rows = await (startup?.() || readProfileRows(ownerId));
+            return confirmedRows(rows, "profile");
           }),
           read("companion", () => readCompanionRow(ownerId)),
           read("meals", () => owned("MealLog", { day_key: day })),
@@ -501,18 +527,6 @@ function TodayBoard({ ownerId, routeActive }) {
           read("symptoms", () => owned("SymptomLogs", {}, "-date", 40)),
           read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
           read("schedule", readSchedule),
-        ]);
-        const extras = Promise.all([
-          read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
-          read("insight cards", () => owned("InsightCards", {}, "-insight_date", 6)),
-          read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
-          read("programme", activeProgram),
-          read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
-          read("story", fetchStoryChapters),
-          read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
-          read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
-          read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
-          read("listen", () => base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)),
         ]);
         const [profiles, companionRow, meals, hydration, entries, recent, plans, items] = await essentials;
         if (!alive) return;
@@ -543,30 +557,6 @@ function TodayBoard({ ownerId, routeActive }) {
         });
         setLoadError(failures.length ? "Some details couldn’t load." : "");
 
-        const [weeks, insights, readings, program, books, chapters, picks, catalogue, editorial, episodes] = await extras;
-        if (!alive) return;
-        await settingsAccount(ownerId);
-        if (!alive) return;
-        const seen = new Set();
-        const reads = [...visible(editorial), ...visible(catalogue)]
-          .filter(row => eligibleCurrentRead(row) && !seen.has(row.id) && seen.add(row.id));
-        const followed = new Set((Array.isArray(prof?.followed_categories) ? prof.followed_categories : [])
-          .map(value => String(value).toLowerCase()));
-        const reviewed = reads.filter(isReviewedEditorial);
-        const preferred = reviewed.find(row => followed.has(String(row.category || "").toLowerCase())) || reviewed[0];
-        setContent(current => ({
-          ...current,
-          storyChapters: visible(chapters),
-          foryou: preferred ? [preferred, ...reads.filter(row => row.id !== preferred.id)] : reads,
-          book: visible(picks).find(row => row.active === true),
-          continueRead: books?.[0],
-          weekly: weeks?.[0],
-          insights: (insights || []).filter(row => row.insight_text || row.content || row.title),
-          horoscope: readings?.[0],
-          listen: firstPlayableEpisode(visible(episodes).filter(row => row.status === "PUBLISHED" && row.media_type === "PODCAST")),
-          program,
-        }));
-        setLoadError(failures.length ? "Some details couldn’t load." : "");
       } catch {
         if (alive) {
           setUid(null);
@@ -577,6 +567,62 @@ function TodayBoard({ ownerId, routeActive }) {
     load();
     return () => { alive = false; };
   }, [ownerId, attempt]);
+
+  useEffect(() => {
+    if (!verifiedActive || !uid || !sectionsRequested || content.sectionsReady) return;
+    let alive = true;
+    const day = todayKey();
+    const { read, owned, failures, visible, activeProgram } = todayReader(uid);
+    async function loadSections() {
+      try {
+        await settingsAccount(uid);
+        if (!alive) return;
+        const extras = Promise.all([
+          read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
+          read("insight cards", () => owned("InsightCards", {}, "-insight_date", 6)),
+          read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
+          read("programme", activeProgram),
+          read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
+          read("story", fetchStoryChapters),
+          read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
+          read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
+          read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
+          read("listen", () => base44.entities.LifestyleItems.filter({ media_type: "PODCAST", status: "PUBLISHED" }, "-published_at", 6)),
+        ]);
+        const [weeks, insights, readings, program, books, chapters, picks, catalogue, editorial, episodes] = await extras;
+        if (!alive) return;
+        await settingsAccount(ownerId);
+        if (!alive) return;
+        const seen = new Set();
+        const reads = [...visible(editorial), ...visible(catalogue)]
+          .filter(row => eligibleCurrentRead(row) && !seen.has(row.id) && seen.add(row.id));
+        const followed = new Set((Array.isArray(profile?.followed_categories) ? profile.followed_categories : [])
+          .map(value => String(value).toLowerCase()));
+        const reviewed = reads.filter(isReviewedEditorial);
+        const preferred = reviewed.find(row => followed.has(String(row.category || "").toLowerCase())) || reviewed[0];
+        setContent(current => ({
+          ...current, sectionsReady: true,
+          storyChapters: visible(chapters),
+          foryou: preferred ? [preferred, ...reads.filter(row => row.id !== preferred.id)] : reads,
+          book: visible(picks).find(row => row.active === true),
+          continueRead: books?.[0],
+          weekly: weeks?.[0],
+          insights: (insights || []).filter(row => row.insight_text || row.content || row.title),
+          horoscope: readings?.[0],
+          listen: firstPlayableEpisode(visible(episodes).filter(row => row.status === "PUBLISHED" && row.media_type === "PODCAST")),
+          program,
+        }));
+        if (failures.length) setLoadError("Some details couldn’t load.");
+      } catch {
+        if (alive) {
+          setUid(null);
+          setLoadError("We couldn’t verify your account.");
+        }
+      }
+    }
+    loadSections();
+    return () => { alive = false; };
+  }, [uid, verifiedActive, sectionsRequested, content.sectionsReady, ownerId, profile, attempt]);
 
   // sticky Jump-to: pin a slim bar once the masthead has scrolled past. An IntersectionObserver on a
   // sentinel (placed ~200px down) is robust to window-vs-container scrolling and needs no scrollY math
@@ -1123,14 +1169,20 @@ function TodayBoard({ ownerId, routeActive }) {
               you) — not a vertical stack. The deck's overscroll-contain keeps the inner swipe from fighting
               the outer board slide. Each item is the real GrowthLive component, so every write is preserved. */}
           <Clipboard title="Today's loop" sub="swipe through your loop →" accent={T.gold} flower="camellia" idx="cb-loop">
-            <GrowthStyles />
-            <CardDeck accent={T.gold}>
-              <IntentionLive userId={uid} />
-              <LineOfDayLive />
-              <TinyMissionLive userId={uid} />
-              <DayOffLive userId={uid} wide />
-              <ResonanceLive wide />
-            </CardDeck>
+            <div ref={loopPanel}>
+              {loopRequested ? <>
+                <GrowthStyles />
+                <CardDeck accent={T.gold}>
+                  <IntentionLive userId={uid} />
+                  <LineOfDayLive />
+                  <TinyMissionLive userId={uid} />
+                  <DayOffLive userId={uid} wide />
+                  <ResonanceLive wide />
+                </CardDeck>
+              </> : <button type="button" onClick={() => setLoopRequested(true)} style={inlineBtn(T.gold)}>
+                Open today’s loop
+              </button>}
+            </div>
           </Clipboard>
 
           {/* Board 3 — Cycle & body */}
@@ -1707,16 +1759,36 @@ export function TodayStoryLink({ action, accent, owner, routeActive }) {
 
 function AudioAction({ action, accent }) {
   const ref = useRef(null); const playRef = useRef(null); const fallbackRef = useRef(null); const restoreFocus = useRef(false);
+  const requested = useRef(false);
   const [playing, setPlaying] = useState(false); const [err, setErr] = useState(false);
-  const fail = () => { restoreFocus.current = document.activeElement === playRef.current; setErr(true); };
+  const fail = () => {
+    if (!requested.current) return;
+    requested.current = false;
+    restoreFocus.current = document.activeElement === playRef.current;
+    setErr(true);
+  };
   useEffect(() => {
     if (!err || !fallbackRef.current) return;
+    const { top, bottom, left, right } = fallbackRef.current.getBoundingClientRect();
+    if (bottom <= 0 || top >= window.innerHeight || right <= 0 || left >= window.innerWidth) return;
     if (restoreFocus.current) { fallbackRef.current.focus({preventScroll:true}); restoreFocus.current = false; }
-    const bottom = fallbackRef.current.getBoundingClientRect().bottom;
     const clearOfNav = window.innerHeight - 108;
     if (bottom > clearOfNav) window.scrollBy({top:bottom - clearOfNav + 8,behavior:"auto"});
   }, [err]);
-  const toggle = () => { const el = ref.current; if (!el) return; if (el.paused) { el.play().then(() => setPlaying(true)).catch(fail); } else { el.pause(); setPlaying(false); } };
+  const toggle = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.paused) {
+      playRef.current?.focus({ preventScroll: true });
+      requested.current = true;
+      if (!el.getAttribute("src")) el.src = action.url;
+      el.play().then(() => { if (requested.current) setPlaying(true); }).catch(fail);
+    } else {
+      requested.current = false;
+      el.pause();
+      setPlaying(false);
+    }
+  };
   if (err || !action.url) return (
     <div>
       <Link ref={fallbackRef} to={action.href} style={{...inlineBtn(accent),color:T.ink}}><Headphones size={15} /> Open episode</Link>
@@ -1732,7 +1804,7 @@ function AudioAction({ action, accent }) {
         <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.slate, letterSpacing: "0.04em" }}>{playing ? "Playing — right here" : "Play inline"}</div>
         <div style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, ...CLAMP2 }}>{clip(action.title, 40)}</div>
       </div>
-      <audio ref={ref} src={action.url} preload="none" onEnded={() => setPlaying(false)} onError={fail} />
+      <audio ref={ref} preload="none" onEnded={() => { requested.current = false; setPlaying(false); }} onError={fail} />
     </div>
   );
 }

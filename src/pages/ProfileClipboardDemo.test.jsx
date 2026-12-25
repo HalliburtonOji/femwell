@@ -48,6 +48,23 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("joins the startup read once and refreshes only after a verified cached return", async () => {
+    const startupProfiles = vi.fn().mockResolvedValue([profile]);
+    render(<MemoryRouter><ProfileClipboardDemo startupProfiles={startupProfiles} /></MemoryRouter>);
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+
+    profile = { ...profile, location_city: "York" };
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "other" } })));
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(new CustomEvent("fw_account_resumed", { detail: { owner: "owner" } })));
+    await screen.findByRole("button", { name: /City.*York/i });
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledOnce();
+    expect(api.auth.me).toHaveBeenLastCalledWith({ fresh: true });
+    expect(startupProfiles).toHaveBeenCalledOnce();
+  });
+
   it("opens the profile while tone preferences are pending, then enables verified choices", async () => {
     let finish;
     api.entities.UserPreferences.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
