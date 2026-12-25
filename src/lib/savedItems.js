@@ -1,76 +1,113 @@
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+
+const pending = new Map();
 
 async function getUser(expectedOwnerId) {
-  const user = await base44.auth.me();
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
   if (!user?.id || (expectedOwnerId && user.id !== expectedOwnerId)) throw new Error("Saved collection account changed");
   return user;
 }
 
-export async function findSavedItem(itemType, itemId, expectedOwnerId) {
-  const user = await getUser(expectedOwnerId);
-  const items = await base44.entities.SavedItems.filter({
-    user_id: user.id,
-    item_type: itemType,
-    item_id: itemId,
-  });
-  if (expectedOwnerId) await getUser(expectedOwnerId);
-  return items.find(item => item.user_id === user.id && item.item_type === itemType && item.item_id === itemId) || null;
+function matches(row, scope) {
+  return !!row?.id && !!row.item_id && !row.error && row.success !== false && row.ok !== false &&
+    Object.entries(scope).every(([field, value]) => row[field] === value);
 }
 
-export async function saveItem({ itemType, itemId, title, previewText = "", meta = {}, expectedOwnerId }) {
-  const user = await getUser(expectedOwnerId);
-  const existing = await findSavedItem(itemType, itemId, expectedOwnerId);
-  if (existing) return existing;
-  if (expectedOwnerId) await getUser(expectedOwnerId);
+async function readMatches(scope) {
+  const rows = [];
+  const seen = new Set();
+  for (;;) {
+    const page = await withTimeout(base44.entities.SavedItems.filter(scope, "-created_date", 100, rows.length));
+    await getUser(scope.user_id);
+    if (!Array.isArray(page) || page.length > 100) throw new Error("Invalid saved collection response");
+    for (const row of page) {
+      if (!matches(row, scope) || seen.has(row.id)) throw new Error("Saved record changed");
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (page.length < 100) return rows;
+  }
+}
+
+async function save(scope, { title, previewText = "", meta = {} }, existing) {
+  if (existing.length) return existing[0];
+  const metadata = JSON.stringify(meta);
   const created = await base44.entities.SavedItems.create({
-    user_id: user.id,
-    item_type: itemType,
-    item_id: itemId,
+    ...scope,
     title,
     preview_text: previewText,
     created_at: new Date().toISOString(),
-    meta_json: JSON.stringify(meta),
+    meta_json: metadata,
   });
-  if (expectedOwnerId) await getUser(expectedOwnerId);
-  return created;
+  if (!matches(created, scope)) throw new Error("Save receipt mismatch");
+  await getUser(scope.user_id);
+  const confirmed = (await readMatches(scope)).find(row => row.id === created.id);
+  if (!confirmed || confirmed.meta_json !== metadata) throw new Error("Save unconfirmed");
+  return confirmed;
 }
 
-export async function removeSavedItem(itemType, itemId, expectedOwnerId) {
+async function remove(scope, existing) {
+  if (!existing.length) return null;
+  for (const row of existing) {
+    await getUser(scope.user_id);
+    await base44.entities.SavedItems.delete(row.id);
+  }
+  await getUser(scope.user_id);
+  if ((await readMatches(scope)).length) throw new Error("This keep is still present");
+  return existing[0];
+}
+
+async function change(itemType, itemId, expectedOwnerId, intent, write) {
+  if (!itemType || !itemId) throw new Error("Missing saved item");
   const user = await getUser(expectedOwnerId);
-  const filter = {user_id:user.id,item_type:itemType,item_id:itemId};
-  const matches = [], seen = new Set();
-  for(let skip=0;;skip+=100){
-    if (expectedOwnerId) await getUser(expectedOwnerId);
-    const page=await base44.entities.SavedItems.filter(filter,"-created_date",100,skip);
-    if (expectedOwnerId) await getUser(expectedOwnerId);
-    const fresh=page.filter(row=>row.user_id===user.id && row.item_type===itemType && row.item_id===itemId && !seen.has(row.id));
-    fresh.forEach(row=>{seen.add(row.id);matches.push(row);});
-    if(page.length<100)break;
-    if(!fresh.length)throw new Error("Saved pagination did not advance");
+  const key = JSON.stringify([user.id, itemType, itemId]);
+  const existing = pending.get(key);
+  if (existing && existing.intent !== intent) throw new Error("Another save is still pending");
+
+  // A caller can time out while a server write is still pending. Keep the original
+  // operation shared so another tap never duplicates the outstanding request.
+  if (!existing) {
+    const scope = { user_id: user.id, item_type: itemType, item_id: itemId };
+    const request = readMatches(scope).then(rows => write(scope, rows)).finally(() => pending.delete(key));
+    pending.set(key, { intent, request });
   }
-  if(!matches.length)return null;
-  for(const row of matches){if (expectedOwnerId) await getUser(expectedOwnerId);await base44.entities.SavedItems.delete(row.id);if (expectedOwnerId) await getUser(expectedOwnerId);}
-  if (expectedOwnerId) await getUser(expectedOwnerId);
-  const remaining=await base44.entities.SavedItems.filter(filter,undefined,1);
-  if (expectedOwnerId) await getUser(expectedOwnerId);
-  if(remaining.some(row=>row.user_id===user.id))throw new Error("This keep is still present");
-  return matches[0];
+  return withTimeout(pending.get(key).request, 18000, "Saved item");
 }
 
-export async function toggleSavedItem({ itemType, itemId, title, previewText = "", meta = {} }) {
-  const existing = await findSavedItem(itemType, itemId);
-  if (existing) {
-    await base44.entities.SavedItems.delete(existing.id);
-    return { saved: false, item: existing };
-  }
-  const created = await saveItem({ itemType, itemId, title, previewText, meta });
-  return { saved: true, item: created };
+export async function findSavedItem(itemType, itemId, expectedOwnerId) {
+  if (!itemType || !itemId) throw new Error("Missing saved item");
+  const user = await getUser(expectedOwnerId);
+  const rows = await readMatches({ user_id: user.id, item_type: itemType, item_id: itemId });
+  return rows[0] || null;
+}
+
+export async function readSavedItemsForType(itemType, expectedOwnerId) {
+  if (!itemType) throw new Error("Missing saved category");
+  const user = await getUser(expectedOwnerId);
+  return readMatches({ user_id: user.id, item_type: itemType });
+}
+
+export function saveItem(input) {
+  return change(input.itemType, input.itemId, input.expectedOwnerId, "save", (scope, rows) => save(scope, input, rows));
+}
+
+export function removeSavedItem(itemType, itemId, expectedOwnerId) {
+  return change(itemType, itemId, expectedOwnerId, "remove", remove);
+}
+
+export function toggleSavedItem(input) {
+  return change(input.itemType, input.itemId, input.expectedOwnerId, "toggle", async (scope, rows) => {
+    if (rows.length) return { saved: false, item: await remove(scope, rows) };
+    return { saved: true, item: await save(scope, input, rows) };
+  });
 }
 
 export function parseSavedMeta(savedItem) {
   if (!savedItem?.meta_json) return {};
   try {
-    return JSON.parse(savedItem.meta_json);
+    const metadata = JSON.parse(savedItem.meta_json);
+    return metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : {};
   } catch {
     return {};
   }

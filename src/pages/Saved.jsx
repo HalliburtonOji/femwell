@@ -4,6 +4,7 @@ import SavedItemCard from "@/components/saved/SavedItemCard";
 import { ArrowLeft, Bookmark, BookMarked } from "lucide-react";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
+import { withTimeout } from "@/utils/safeEntity";
 import { useInRouterContext, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
@@ -66,16 +67,16 @@ function RoutedSaved() {
   const returning = useNavigationType() === "POP";
   const remember = event => {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest("a[data-saved-session]");
+    const link = event.target.closest("a[data-saved-item]");
     if (link) navigate(pathname + search, {
       replace: true, preventScrollReset: true,
-      state: { ...state, savedSession: link.dataset.savedSession },
+      state: { ...state, savedReturn: { id: link.dataset.savedItem, scroll: window.scrollY } },
     });
   };
   return <SavedPage search={search} navigate={navigate} state={state} remember={remember}
-    restoreSession={returning ? state?.savedSession : null} />;
+    restore={returning ? state?.savedReturn : null} />;
 }
-function SavedPage({ search, navigate, state, remember, restoreSession }) {
+function SavedPage({ search, navigate, state, remember, restore }) {
   const params = new URLSearchParams(search);
   const returnToMain = params.get("from") === "lifestyle-main";
   const fromPreview = params.get("from") === "lifestyle-ideas" || (!params.has("from") && params.get("appearance") === "calm");
@@ -97,13 +98,11 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
 
   const load = useCallback(async () => {
     const request = ++generation.current;
-    let authenticated = false;
     setLoading(true); setErrors([]);
       try {
-        const currentUser = await base44.auth.me();
+        const currentUser = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
         if (!currentUser?.id) throw new Error("No authenticated owner");
-        authenticated = true;
         if (confirmed.current?.ownerId !== currentUser.id) {
           confirmed.current = ownerSnapshot(currentUser.id);
           removingRef.current = false;
@@ -114,7 +113,7 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
         const profileReadVersion = snapshot.profileMutation;
         const [savedRead, profileRead] = await Promise.allSettled([
           readOwnerSavedRows(currentUser.id),
-          base44.entities.UserProfile.filter({ user_id: currentUser.id }),
+          withTimeout(base44.entities.UserProfile.filter({ user_id: currentUser.id })),
         ]);
         if (request !== generation.current) return;
         const messages = [];
@@ -145,16 +144,19 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
         // Exact-ID reads also find keeps outside the ranked/capped Lifestyle feed.
         for (let start = 0; start < ids.length; start += 6) {
           const batch = ids.slice(start, start + 6);
-          const resolved = await Promise.allSettled(batch.map(id => base44.entities.LifestyleItems.filter({ id }, undefined, 1)));
+          const resolved = await Promise.allSettled(batch.map(id => withTimeout(base44.entities.LifestyleItems.filter({ id }, undefined, 1))));
           resolved.forEach((result, index) => {
             const id = batch[index];
-            resolutions.set(id, result.status === "fulfilled" && Array.isArray(result.value)
-              ? { item: result.value.find(row => row?.id === id) || null }
+            resolutions.set(id, result.status === "fulfilled" && Array.isArray(result.value) &&
+              result.value.length <= 1 && result.value.every(row => row?.id === id)
+              ? { item: result.value[0] || null }
               : { error: true, item: snapshot.resolutions.get(id)?.item || null });
           });
           if (request !== generation.current) return;
         }
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
         if (request !== generation.current) return;
+        if (verified?.id !== currentUser.id) throw new Error("Account changed");
         // An acknowledged removal can finish while a refresh is in flight. Apply its
         // owner-local tombstones again so neither failed nor stale read-back revives it.
         snapshot.rows = saved.filter(row => !snapshot.deletedRows.has(row.id));
@@ -163,7 +165,11 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
         setItems(mergeSavedCollections(snapshot.rows, snapshot.profile, resolutions)); setErrors(messages);
       } catch {
         if (request === generation.current) {
-          if (!authenticated) { confirmed.current = null; removingRef.current = false; setRemoving(null); setUser(null); setItems([]); }
+          confirmed.current = null;
+          removingRef.current = false;
+          setRemoving(null);
+          setUser(null);
+          setItems([]);
           setErrors(["Your saves couldn’t open. Sign in, or try again."]);
         }
       } finally {
@@ -181,14 +187,15 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
   const results = useRef(null);
   const restored = useRef(false);
   useEffect(() => {
-    if (loading || !restoreSession || restored.current || tab !== "CONTENT") return;
-    const link = Array.from(results.current?.querySelectorAll("a[data-saved-session]") || [])
-      .find(node => node.dataset.savedSession === restoreSession);
+    if (loading || !restore?.id || restored.current) return;
+    const link = Array.from(results.current?.querySelectorAll("a[data-saved-item]") || [])
+      .find(node => node.dataset.savedItem === restore.id);
     if (link) {
       restored.current = true;
-      link.focus();
+      if (Number.isFinite(restore.scroll)) window.scrollTo(0, restore.scroll);
+      link.focus({ preventScroll: true });
     }
-  }, [loading, restoreSession, tab]);
+  }, [loading, restore, tab]);
 
   const removeItem = async (item) => {
     if (!user?.id || removingRef.current || item.user_id !== user.id) return;
@@ -196,7 +203,7 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
     if (snapshot?.ownerId !== user.id) return;
     const stillOwner = () => confirmed.current === snapshot;
     const assertOwner = async () => {
-      if (!stillOwner() || (await base44.auth.me())?.id !== snapshot.ownerId || !stillOwner()) throw new Error("Account changed");
+      if (!stillOwner() || (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"))?.id !== snapshot.ownerId || !stillOwner()) throw new Error("Account changed");
     };
     const removal = {};
     const removalKey = JSON.stringify([item.item_type, item.item_id || item.id]);
@@ -212,16 +219,16 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
         if (record.user_id !== snapshot.ownerId) throw new Error("Owner changed");
         if (snapshot.deletedRows.has(record.id)) continue;
         if (attempts.has(record.id)) {
-          const before = await base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1);
+          const before = await withTimeout(base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1));
           await assertOwner();
           if (!Array.isArray(before) || before.some(row => row?.id !== record.id || row.user_id !== snapshot.ownerId)) throw new Error("Save removal not confirmed");
-          if (before.length) await base44.entities.SavedItems.delete(record.id);
+          if (before.length) await withTimeout(base44.entities.SavedItems.delete(record.id));
         } else {
           attempts.set(record.id, record); // A failed request may still have deleted the row.
-          await base44.entities.SavedItems.delete(record.id);
+          await withTimeout(base44.entities.SavedItems.delete(record.id));
         }
         await assertOwner();
-        const surviving = await base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1);
+        const surviving = await withTimeout(base44.entities.SavedItems.filter({ id: record.id, user_id: snapshot.ownerId }, undefined, 1));
         await assertOwner();
         if (!Array.isArray(surviving) || surviving.length) throw new Error("Save removal not confirmed");
         attempts.delete(record.id);
@@ -236,17 +243,17 @@ function SavedPage({ search, navigate, state, remember, restoreSession }) {
       }
       await assertOwner();
       if (item._profileId) {
-        const profiles = await base44.entities.UserProfile.filter({ user_id: snapshot.ownerId });
+        const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id: snapshot.ownerId }));
         await assertOwner();
         const ownerProfile = Array.isArray(profiles) && profiles.find(row => row?.id === item._profileId && row.user_id === snapshot.ownerId);
         if (!isOwnedKeepProfile(ownerProfile, item._profileId, snapshot.ownerId)) throw new Error("Profile unavailable");
         const intendedIds = ownerProfile.saved_item_ids.filter(id => id !== item.item_id);
         await assertOwner();
-        const updated = await base44.entities.UserProfile.update(ownerProfile.id, { saved_item_ids: intendedIds });
+        const updated = await withTimeout(base44.entities.UserProfile.update(ownerProfile.id, { saved_item_ids: intendedIds }));
         await assertOwner();
         acknowledgedProfile = confirmedKeepRemoval(updated, ownerProfile.id, snapshot.ownerId, intendedIds);
         if (!acknowledgedProfile) {
-          const readBack = await base44.entities.UserProfile.filter({ id: ownerProfile.id, user_id: snapshot.ownerId }, undefined, 1);
+          const readBack = await withTimeout(base44.entities.UserProfile.filter({ id: ownerProfile.id, user_id: snapshot.ownerId }, undefined, 1));
           await assertOwner();
           acknowledgedProfile = Array.isArray(readBack) && readBack.length === 1
             ? confirmedKeepRemoval(readBack[0], ownerProfile.id, snapshot.ownerId, intendedIds) : null;

@@ -1,6 +1,6 @@
 import React, { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Saved, { mergeSavedCollections, savedReturnRoute } from "./Saved";
 import SavedItemCard, { calmSavedDestination } from "@/components/saved/SavedItemCard";
@@ -12,6 +12,40 @@ const profile={id:"profile",user_id:"owner",saved_item_ids:["find"]};
 beforeEach(()=>{vi.resetAllMocks();window.history.replaceState({},"","/Saved?tab=LIFESTYLE");mock.me.mockResolvedValue({id:"owner"});mock.saved.mockResolvedValue([]);mock.exact.mockResolvedValue([]);mock.profiles.mockResolvedValue([]);mock.lifestyle.mockImplementation(async({id})=>[{id,title:`Find ${id}`,content_type:"ARTICLE"}]);mock.remove.mockResolvedValue();mock.update.mockImplementation(async(id,data)=>({id,user_id:"owner",...data}));});
 
 describe("Saved identity and truthful exact returns",()=>{
+  it.each([
+    [{ url: "https://example.com/ticket" }, "https://example.com/ticket"],
+    [{ route: "/Events?event=event%2Fone", url: "https://example.com/ticket" }, "/Events?event=event%2Fone"],
+    [{ url: "/Events" }, "/Events"],
+    [{ route: "/Events?event=another" }, null],
+    [{ route: "/Events?event=event%2Fone&event=another" }, null],
+    [{ url: "javascript:alert(1)" }, null],
+  ])("preserves the correct event destination for %j", (meta, expected) => {
+    expect(savedReturnRoute({ ...row("saved-event", "event/one"), item_type: "EVENT", meta_json: JSON.stringify(meta) })).toBe(expected);
+  });
+
+  it("returns to the exact saved event link and selected tab", async () => {
+    const event = {
+      ...row("saved-event", "event-one"), item_type: "EVENT", title: "Book club",
+      meta_json: JSON.stringify({ route: "/Events?event=event-one" }),
+    };
+    mock.saved.mockResolvedValue([event]);
+    function Journey() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return location.pathname === "/Saved" ? <Saved /> : <button onClick={() => navigate(-1)}>Back</button>;
+    }
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    try {
+      render(<MemoryRouter initialEntries={["/Saved?tab=EVENT"]}><Journey /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole("link", { name: "Open event Book club" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+      expect(await screen.findByRole("link", { name: "Open event Book club" })).toHaveFocus();
+      expect(screen.getByRole("button", { name: "Events" })).toHaveAttribute("aria-pressed", "true");
+      expect(scroll).toHaveBeenCalledWith(0, 0);
+    } finally {
+      scroll.mockRestore();
+    }
+  });
   it("uses the route tab and keeps the exact saved source for a legacy direct link", async () => {
     mock.profiles.mockResolvedValue([profile]);
     function Location() { return <output aria-label="Location">{useLocation().search}</output>; }
@@ -77,6 +111,25 @@ describe("Saved identity and truthful exact returns",()=>{
 });
 
 describe("Saved collection loading and removal read-back",()=>{
+  it("withholds old saves when the account changes during an exact source read", async () => {
+    mock.saved.mockResolvedValue([row()]);
+    mock.lifestyle.mockImplementation(async () => {
+      mock.me.mockResolvedValue({ id: "new-owner" });
+      return [{ id: "find", title: "Private record" }];
+    });
+    render(<Saved />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your saves couldn’t open");
+    expect(screen.queryByText("An actual keep")).toBeNull();
+    expect(mock.me).toHaveBeenLastCalledWith({ fresh: true });
+  });
+
+  it("offers retry for a mismatched exact source rather than claiming deletion", async () => {
+    mock.saved.mockResolvedValue([row()]);
+    mock.lifestyle.mockResolvedValue([{ id: "another", title: "Wrong item" }]);
+    render(<Saved />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This find couldn’t load.");
+    expect(screen.queryByRole("link")).toBeNull();
+  });
   it("does not remove the previous account's keep after an account switch without a page reload",async()=>{
     mock.saved.mockResolvedValue([row()]);render(<Saved/>);
     await screen.findByRole("heading",{name:"An actual keep"});
@@ -320,7 +373,7 @@ describe("Saved confirmed collection recovery", () => {
   });
 
   it("ignores a superseded auth lookup in StrictMode", async () => {
-    const previous = deferred(); mock.me.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({ id: "next-owner" });
+    const previous = deferred(); mock.me.mockReturnValueOnce(previous.promise).mockResolvedValue({ id: "next-owner" });
     render(<StrictMode><Saved /></StrictMode>);
     await screen.findByText("Nothing saved here yet");
     await act(async () => previous.resolve({ id: "owner" }));

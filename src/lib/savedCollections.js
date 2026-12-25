@@ -1,6 +1,7 @@
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
+import { withTimeout } from "@/utils/safeEntity";
 import { findSkyPiece, skyLessonRoute } from "@/components/lifestyle-elite/sky/skyLessons";
 const SKY_ROUTES = new Set(["/Lifestyle", "/LivingLifestyleDemo", "/LivingAtelierDemo", "/LivingReadingRoomDemo", "/SkyWorldsDemo", "/FocusedLifestyleDemo", "/CalmLifestyleDemo"]);
 const cleanText = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -10,7 +11,7 @@ const cleanText = value => String(value || "").replace(/<[^>]*>/g, " ").replace(
 async function readAuthorityPages(entity, filter, validate, ownerId, assertOwner) {
     const rows = [], seen = new Set();
     for (let skip = 0; ; skip += 100) {
-      const page = await entity.filter(filter, "-created_date", 100, skip);
+      const page = await withTimeout(entity.filter(filter, "-created_date", 100, skip));
       if (!Array.isArray(page) || page.some(row => !row?.id || row.user_id !== ownerId || !validate(row))) throw new Error("Authority unavailable");
       const fresh = page.filter(row => !seen.has(row.id));
       fresh.forEach(row => { seen.add(row.id); rows.push(row); });
@@ -65,7 +66,13 @@ export function savedReturnRoute(row, lifestyleItem) {
     const fiction = lifestyleItem.content_type === "FICTION" || /^FEMWELL_FICTION_/.test(lifestyleItem.provider || "");
     return `/${fiction ? "FictionReader" : "LifestyleDetail"}?id=${encodeURIComponent(lifestyleItem.id)}`;
   }
-  return safeSavedHref(meta.route) || safeSavedHref(meta.url) || safeSavedHref(meta.content_url)
+  const href = safeSavedHref(meta.route) || safeSavedHref(meta.url) || safeSavedHref(meta.content_url);
+  if (row.item_type === "EVENT" && href?.startsWith("/")) {
+    const url = new URL(href, "https://femwells.com");
+    const ids = url.searchParams.getAll("event");
+    if (url.pathname === "/Events" && ids.length && (ids.length !== 1 || !row.item_id || ids[0] !== row.item_id)) return null;
+  }
+  return href
     || (row.item_type === "ADVICE" ? "/Assistant" : row.item_type === "JOURNAL" ? "/Journal" : null);
 }
 
@@ -112,7 +119,7 @@ export async function readOwnerSavedRows(userId) {
   if (!userId) return rows;
   for (let skip = 0; ; skip += 150) {
     try {
-      const page = await base44.entities.SavedItems.filter({ user_id: userId }, "-created_at", 150, skip);
+      const page = await withTimeout(base44.entities.SavedItems.filter({ user_id: userId }, "-created_at", 150, skip));
       if (!Array.isArray(page)) throw new Error("Invalid saved collection response");
       const fresh = page.filter(row => row?.id && row.user_id === userId && !seen.has(row.id));
       fresh.forEach(row => { seen.add(row.id); rows.push(row); });
