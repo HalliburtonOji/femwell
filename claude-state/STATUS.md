@@ -7,6 +7,16 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC49 MEDIA, NOTIFICATIONS AND OFFLINE RECOVERY LIVE
+>
+> - **Done:** Base44 deployed 7b443db as index-j3O9pxOE.js on both domains. [LC49 checks](critique/lifestyle-lc49-2026-12-25.md) cover 2,313 distinct tests, Director and review agents, and three-width fixtures. Media managers verify admin access, player returns preserve the selected result, and queued edits keep newer remote data safe.
+> - **Next:** Finish the guarded Sky and meal paths, voice and checkout receipts. The scheduler stays paused.
+
+> ### CURRENT STATE - 2026-12-25 - LC48 LOWER-END MOBILE LOADING AND SHARED ROOMS LIVE
+>
+> - **Done:** Base44 deployed 5fc0f37 as index-BTbagb3f.js on both domains. [LC48 checks](critique/lifestyle-lc48-2026-12-25.md) cover 2,239 distinct tests, Director and review agents, and three-width fixtures. Deferred tool downloads, protected room changes, a bounded Community feed and lighter Garden and Profile rendering are live.
+> - **Next:** Verify the media, notification and offline queue batch, then continue with Sky, privacy and consent. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC47 READING, SAVED AND MEDIA CONTINUITY LIVE
 >
 > - **Done:** Base44 deployed e2572a7 as index-DvT-fNbA.js on both domains. [LC47 checks](critique/lifestyle-lc47-2026-12-25.md) cover 2,217 distinct tests, Director and review agents, and three-width fixtures. Stories, saved shelves and playback restore the selected item and return position. Owner-scoped storage protects shared devices.
