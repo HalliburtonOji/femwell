@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { readExportRows } from "@/utils/readExportRows";
+import { useAuth } from "@/lib/AuthContext";
 import { readSettingsProfile, saveSettingsProfile, settingsAccount } from "@/components/profile/profileData";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
@@ -146,26 +147,36 @@ function SettingsSidebar({ active, onSelect }) {
   );
 }
 
-function SettingsSave({ user, profile, onProfileChange, patch }) {
+function SettingsSave({ user, profile, onProfileChange, patch, onSavingChange }) {
   const [status, setStatus] = useState("");
-  const lock = useRef(false);
+  const lock = useRef(null);
   const timer = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useLayoutEffect(() => () => {
+    lock.current = null;
+    clearTimeout(timer.current);
+  }, []);
 
   const save = async () => {
     if (!user || lock.current) return;
-    lock.current = true;
+    const request = {};
+    const active = () => lock.current === request;
+    lock.current = request;
+    onSavingChange?.(true);
     clearTimeout(timer.current);
     setStatus("saving");
     try {
-      const saved = await saveSettingsProfile(user, profile, patch);
+      const saved = await saveSettingsProfile(user, profile, patch, active);
+      if (!active()) return;
       onProfileChange(saved);
       setStatus("saved");
       timer.current = setTimeout(() => setStatus(""), 2200);
     } catch {
-      setStatus("failed");
+      if (active()) setStatus("failed");
     } finally {
-      lock.current = false;
+      if (active()) {
+        lock.current = null;
+        onSavingChange?.(false);
+      }
     }
   };
 
@@ -321,6 +332,7 @@ import RemindersCard from "@/components/RemindersCard";
 import AnalyticsConsentCard from "@/components/compliance/AnalyticsConsentCard";
 
 function PrivacySection({ user, profile, onProfileChange }) {
+  const [saving, setSaving] = useState(false);
   const [prefs, setPrefs] = useState({
     profile_is_public:               !!profile?.profile_is_public,
     allow_anonymous_community_posts: profile?.allow_anonymous_community_posts ?? true,
@@ -340,23 +352,26 @@ function PrivacySection({ user, profile, onProfileChange }) {
       <SettingsCard
         title="Privacy"
         description="Control what others can see and how your data is used."
-        footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={prefs} />}
+        footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={prefs} onSavingChange={setSaving} />}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <SettingsToggle
             label="Public profile"
+            disabled={saving}
             description="Allow other members to see your display name and bio."
             checked={prefs.profile_is_public}
             onChange={(v) => setPrefs((p) => ({ ...p, profile_is_public: v }))}
           />
           <SettingsToggle
             label="Anonymous community posts"
+            disabled={saving}
             description="Keep your name hidden when you post anonymously."
             checked={prefs.allow_anonymous_community_posts}
             onChange={(v) => setPrefs((p) => ({ ...p, allow_anonymous_community_posts: v }))}
           />
           <SettingsToggle
             label="Show in Circle Finder"
+            disabled={saving}
             description="Appear as a match suggestion for support circles."
             checked={prefs.show_in_circle_finder}
             onChange={(v) => setPrefs((p) => ({ ...p, show_in_circle_finder: v }))}
@@ -373,13 +388,10 @@ function PrivacySection({ user, profile, onProfileChange }) {
       {/* V3 sprint Task 7 — notification preferences + scheduling. */}
       <RemindersCard user={user} profile={profile} onProfileChange={onProfileChange} />
 
-      {/* V3 sprint Task 5 — full GDPR data export (replaces legacy single-
-          button download). Emits a JSON + an HTML summary in one click. */}
+      {/* Account export with a companion HTML summary. */}
       <DataExportCard user={user} />
 
-      {/* Sprint C C4 — real cascade-deletion: type DELETE, removes every
-          personal-data row, deletes UserProfile, signs out, redirects. */}
-      <AccountDeletionCard user={user} profile={profile} />
+      <AccountDeletionCard key={profile?.id || user.id} user={user} profile={profile} />
     </>
   );
 }
@@ -408,12 +420,14 @@ function DataSection({ user, profile }) {
       if (lock.current !== request) return;
       const entities = ["CycleEvents", "DailyCheckins", "SymptomLogs"];
       if (format === "json") entities.push("HabitLogs", "MedicationLogs");
-      const rows = await Promise.all(entities.map(name => readExportRows(name, user.id)));
+      const rows = await Promise.all(entities.map(name => readExportRows(name, user.id, () => lock.current === request)));
       if (lock.current !== request) return;
-      await settingsAccount(user.id);
+      const latest = await readSettingsProfile(user.id);
       if (lock.current !== request) return;
-      if (format === "json") exportJson(rows);
-      else exportCsv(rows);
+      const account = await settingsAccount(user.id);
+      if (lock.current !== request) return;
+      if (format === "json") exportJson(rows, latest, account);
+      else exportCsv(rows, latest);
     } catch {
       if (lock.current === request) setError("Couldn’t prepare your file. Try again when you’re connected.");
     } finally {
@@ -424,13 +438,13 @@ function DataSection({ user, profile }) {
     }
   };
 
-  const exportJson = ([cycles, dailyCheckins, symptomLogs, habitLogs, medLogs]) => {
+  const exportJson = ([cycles, dailyCheckins, symptomLogs, habitLogs, medLogs], profile, account) => {
     const payload = {
       exported_at: new Date().toISOString(),
       app_version: APP_VERSION,
       user: {
-        id:    user.id,
-        email: user.email,
+        id:    account.id,
+        email: account.email,
         display_name: profile?.display_name || null,
       },
       profile: profile || null,
@@ -450,7 +464,7 @@ function DataSection({ user, profile }) {
     );
   };
 
-  const exportCsv = ([cycles, checkins, symptomLogs]) => {
+  const exportCsv = ([cycles, checkins, symptomLogs], profile) => {
     const recentCheckins  = withinLastMonths(checkins, 12, "date");
     const recentCycles    = withinLastMonths(cycles, 12, "date");
     const recentSymptoms  = withinLastMonths(symptomLogs, 12, "date");
@@ -551,6 +565,12 @@ function AboutSection() {
 
 // ── Main Settings page ───────────────────────────────────────────────────────
 export default function Settings() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="alert">Sign in to open Settings.</p>;
+  return <AccountSettings key={user.id} ownerId={user.id} />;
+}
+
+function AccountSettings({ ownerId }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -572,7 +592,7 @@ export default function Settings() {
     setProfile(null);
     (async () => {
       try {
-        const account = await settingsAccount();
+        const account = await settingsAccount(ownerId);
         if (!current) return;
         const selected = await readSettingsProfile(account.id);
         if (!current) return;
@@ -585,7 +605,7 @@ export default function Settings() {
       }
     })();
     return () => { current = false; };
-  }, [attempt]);
+  }, [attempt, ownerId]);
 
   const back = () => location.state?.fromProfile ? navigate(-1) : navigate("/Profile");
 

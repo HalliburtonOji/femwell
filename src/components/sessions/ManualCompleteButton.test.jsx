@@ -8,7 +8,7 @@ vi.mock("@/api/base44Client", () => ({
   base44: {
     auth: { me: vi.fn() },
     functions: { invoke: vi.fn() },
-    entities: { ContentHistory: { update: vi.fn() } },
+    entities: { ContentHistory: { update: vi.fn(), filter: vi.fn() } },
   },
 }));
 
@@ -36,6 +36,8 @@ describe("Session log", () => {
 
   it("keeps undo available until deletion is confirmed", async () => {
     base44.functions.invoke.mockResolvedValue({ data: { success: true, record } });
+    base44.entities.ContentHistory.filter.mockResolvedValueOnce([record])
+      .mockResolvedValueOnce([record]).mockResolvedValueOnce([{ ...record, is_deleted:true }]);
     base44.entities.ContentHistory.update.mockResolvedValueOnce(record)
       .mockResolvedValueOnce({ ...record, is_deleted: true });
     render(<ManualCompleteButton user={user} item={item} />);
@@ -45,5 +47,20 @@ describe("Session log", () => {
     fireEvent.click(screen.getByText("Undo"));
     await screen.findByText("Mark as Complete");
     expect(base44.entities.ContentHistory.update).toHaveBeenLastCalledWith(record.id, { is_deleted: true });
+  });
+
+  it("checks a previously saved undo again without a second mutation", async () => {
+    base44.functions.invoke.mockResolvedValue({ data: { success: true, record } });
+    const history = base44.entities.ContentHistory;
+    history.filter.mockResolvedValueOnce([record]).mockResolvedValueOnce([record])
+      .mockResolvedValueOnce([{ ...record, is_deleted:true }]);
+    history.update.mockResolvedValue({ ...record, is_deleted:true });
+    render(<ManualCompleteButton user={user} item={item} />);
+    fireEvent.click(screen.getByText("Mark as Complete"));
+    fireEvent.click(await screen.findByText("Undo"));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    fireEvent.click(screen.getByText("Undo"));
+    await screen.findByText("Mark as Complete");
+    expect(history.update).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,29 +1,10 @@
-import { useState } from "react";
-import { BookOpen, CheckCircle2 } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { BookOpen } from "lucide-react";
+import ManualCompleteButton from "@/components/sessions/ManualCompleteButton";
 
 export default function GuideReadingPlayer({ item, user }) {
-  const [completed, setCompleted] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  const readTime = item.duration_minutes || Math.max(1, Math.round((item.summary || "").split(" ").length / 200));
-  const content = item.summary || item.description || "No content available.";
-
-  const handleComplete = async () => {
-    setSaving(true);
-    if (user) {
-      await base44.entities.ContentHistory.create({
-        user_id: user.id,
-        content_id: item.id,
-        completed_at: new Date().toISOString(),
-        completion_source: "CONTENT_PLAYER",
-        completion_method: "MANUAL",
-        duration_done: readTime,
-      }).catch(() => {});
-    }
-    setCompleted(true);
-    setSaving(false);
-  };
+  const content = [item.summary, item.description].find(value => typeof value === "string" && value.trim());
+  const readTime = Number.isFinite(item.duration_minutes) && item.duration_minutes > 0 ? item.duration_minutes :
+    Math.max(1, Math.round((content || "").split(/\s+/).length / 200));
 
   return (
     <div className="space-y-5">
@@ -39,7 +20,7 @@ export default function GuideReadingPlayer({ item, user }) {
       {/* Content */}
       <div className="rounded-2xl p-5 space-y-4" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-sm)" }}>
         <p className="text-sm leading-relaxed" style={{ color: "var(--plum)", lineHeight: 1.8 }}>
-          {content}
+          {content || "No content available."}
         </p>
 
         {item.safety_notes && (
@@ -51,23 +32,10 @@ export default function GuideReadingPlayer({ item, user }) {
       </div>
 
       {/* Complete button */}
-      <button
-        onClick={handleComplete}
-        disabled={completed || saving}
-        className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl font-semibold text-sm transition-all"
-        style={{
-          backgroundColor: completed ? "var(--sage-subtle)" : "var(--plum)",
-          color: completed ? "var(--sage)" : "white",
-          border: completed ? "1px solid var(--sage-light)" : "none",
-          opacity: saving ? 0.7 : 1,
-        }}
-      >
-        {completed ? (
-          <><CheckCircle2 className="w-4 h-4" /> Guide complete</>
-        ) : saving ? "Saving..." : (
-          <>I&apos;ve read this</>
-        )}
-      </button>
+      {content && user?.id && item.id && <ManualCompleteButton
+        key={JSON.stringify([user.id, item.id])} user={user} item={item}
+        label="I've read this" completedLabel="Guide complete" durationSeconds={Math.round(readTime * 60)}
+      />}
     </div>
   );
 }

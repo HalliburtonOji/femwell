@@ -459,13 +459,14 @@ function JessGlanceSwipe({ accent, glancePanel, jessPanel }) {
 const V2QuickRow = QuickRow;
 
 // ════════════════════════════════════════════════════════════════════════════
-export default function NutritionV2Shell() {
+export default function NutritionV2Shell({ tab, navigationKey, onClosePlanLink }) {
   const { user, isAuthenticated } = useAuth();
   if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your kitchen.</p>;
-  return <NutritionKitchen key={user.id} owner={user.id} />;
+  return <NutritionKitchen key={user.id} owner={user.id} tab={tab} navigationKey={navigationKey}
+    onClosePlanLink={onClosePlanLink} />;
 }
 
-function NutritionKitchen({ owner }) {
+function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nutritionProfile, setNutritionProfile] = useState(null);
@@ -513,6 +514,33 @@ function NutritionKitchen({ owner }) {
   const [jumpOpen, setJumpOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const sliderRef = useRef(null);
+  const planButton = useRef(null);
+  const mealButton = useRef(null);
+  const waterButton = useRef(null);
+  const linkedPlan = useRef(false);
+  useEffect(() => {
+    if (loading || !user) return;
+    if (linkedPlan.current) setPlannerOpen(false);
+    linkedPlan.current = tab === "plan";
+    if (linkedPlan.current) {
+      setHeroCard(0);
+      planButton.current?.focus({ preventScroll: true });
+      setPlannerOpen(true);
+      return;
+    }
+    const target = tab === "today" ? mealButton.current : tab === "hydration" ? waterButton.current : null;
+    if (!target) return;
+    // A link brings the action into view. Logging still takes an explicit tap.
+    target.closest(".fw-v2-swipe").scrollLeft = 0;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }, [loading, user, tab, navigationKey]);
+
+  function closePlanner() {
+    setPlannerOpen(false);
+    if (linkedPlan.current) onClosePlanLink?.();
+    linkedPlan.current = false;
+  }
 
   const [numbersOff, setNumbersOff] = useState(false);
   const [condition, setCondition] = useState("pcos");
@@ -1406,7 +1434,7 @@ function NutritionKitchen({ owner }) {
               <div className="fw-hero-ctl" style={{ display: "flex", gap: 8, overflowX: "auto", padding: "12px 2px 2px", justifyContent: "center" }}>
                 <style>{`.fw-hero-ctl{scrollbar-width:none}.fw-hero-ctl::-webkit-scrollbar{display:none}`}</style>
                 {HERO_CARDS.map((c, i) => { const on = i === heroCard; const col = cwOf(c.cw).petal; return (
-                  <button key={c.id} onClick={() => setHeroCard(i)} aria-pressed={on} className="fw-elite-press" style={{ flex: "0 0 72px", height: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 14, cursor: "pointer", background: on ? `linear-gradient(160deg, ${T.paperHi} 0%, ${col}20 100%)` : T.paperHi, border: `1px solid ${on ? col : T.paperDeep}`, boxShadow: on ? `0 0 0 1px ${col}, 0 2px 8px ${col}30` : "0 1px 3px rgba(58,44,26,0.08)", transform: on ? "translateY(-1px)" : "none", transition: "border-color .15s, box-shadow .15s, transform .15s" }}>
+                  <button key={c.id} ref={i === 0 ? planButton : null} onClick={() => setHeroCard(i)} aria-pressed={on} className="fw-elite-press" style={{ flex: "0 0 72px", height: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 14, cursor: "pointer", background: on ? `linear-gradient(160deg, ${T.paperHi} 0%, ${col}20 100%)` : T.paperHi, border: `1px solid ${on ? col : T.paperDeep}`, boxShadow: on ? `0 0 0 1px ${col}, 0 2px 8px ${col}30` : "0 1px 3px rgba(58,44,26,0.08)", transform: on ? "translateY(-1px)" : "none", transition: "border-color .15s, box-shadow .15s, transform .15s" }}>
                     <span style={{ width: 27, height: 27, borderRadius: 8, background: `${col}1F`, display: "grid", placeItems: "center" }}><c.Icon size={15} color={col} /></span>
                     <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: on ? col : T.muted }}>{c.label}</span>
                   </button>
@@ -1454,8 +1482,8 @@ function NutritionKitchen({ owner }) {
                   <FwCard snap={false} minHeight={SWIPE_H} accent={gold} Icon={Flame} eyebrow="Today, at a glance" flower="marigold" idx="v2-glance"
                     action={<div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, width: "100%" }}>
                       <button onClick={() => openLogger("say")} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Say a meal</button>
-                      <button onClick={() => openLogger()} className="fw-elite-press" style={focusPill(T.crimson)}><UtensilsCrossed size={16} /> Add a meal</button>
-                      <button onClick={() => addWater(WATER_GLASS_ML)} className="fw-elite-press" style={focusPill(sky)}><Droplet size={16} /> Add water</button>
+                      <button ref={mealButton} onClick={() => openLogger()} className="fw-elite-press" style={focusPill(T.crimson)}><UtensilsCrossed size={16} /> Add a meal</button>
+                      <button ref={waterButton} onClick={() => addWater(WATER_GLASS_ML)} className="fw-elite-press" style={focusPill(sky)}><Droplet size={16} /> Add water</button>
                       <button onClick={busy ? undefined : logYesterday} className="fw-elite-press" style={focusPill(sage)}><Repeat size={16} /> Same as yesterday</button>
                     </div>}>
                     <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 2 }}>{glanceRows.map((r) => (
@@ -1613,7 +1641,7 @@ function NutritionKitchen({ owner }) {
       {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
       {plannerOpen && (
         <GeneratorOverlay
-          onClose={() => setPlannerOpen(false)}
+          onClose={closePlanner}
           setup={{
             goal: planGoal, onGoal: setPlanGoalP, cuisine: planCuisine, onCuisine: setPlanCuisineP,
             dietary: planDietary, onToggleDietary: togglePlanDietary, allergens: planAllergens, onAddAllergen: addAllergen, onRemoveAllergen: removeAllergen,
@@ -1622,7 +1650,7 @@ function NutritionKitchen({ owner }) {
             ingredientInput, setIngredientInput, pantryCount: pantryNames.length, onGenerate: generatePlan,
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
-          onUsePlan={usePlan} onOpenWeek={() => { setPlannerOpen(false); setCalOpen(true); }}
+          onUsePlan={usePlan} onOpenWeek={() => { closePlanner(); setCalOpen(true); }}
           onBuildShopping={buildShoppingFromPlan} isAllowed={isAllowed} toast={toast} onLogMeal={reLog} onSwapMeal={swapMeal} onShopMeal={shopMeal} onLogDay={logPlanDay} busy={busy}
         />
       )}

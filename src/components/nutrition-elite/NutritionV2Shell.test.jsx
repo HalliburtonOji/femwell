@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { format } from "date-fns";
 import NutritionV2Shell from "./NutritionV2Shell";
+import NutritionElite from "@/pages/NutritionElite";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 const api = vi.hoisted(() => {
   const empty = { filter: vi.fn().mockResolvedValue([]) };
@@ -48,6 +50,27 @@ beforeEach(() => {
 });
 
 describe("Nutrition, opened kitchen", () => {
+  it.each([["?tab=hydration", "Add water"], ["?log=hydration", "Add water"], ["?tab=today", "Add a meal"]])(
+    "takes %s to the existing kitchen action without logging", async (query, name) => {
+      render(<MemoryRouter initialEntries={["/Nutrition" + query]}><NutritionElite /></MemoryRouter>);
+      const target = await screen.findByRole("button", { name });
+      await waitFor(() => expect(target).toHaveFocus());
+      expect(api.entities.HydrationLog.create).not.toHaveBeenCalled();
+      expect(api.entities.MealLog.create).not.toHaveBeenCalled();
+    });
+
+  it("opens the weekly planner and closes to the kitchen, retaining unrelated link parameters", async () => {
+    function Location() { return <output>{useLocation().search}</output>; }
+    render(<MemoryRouter initialEntries={["/Nutrition?tab=plan&mode=preview"]}>
+      <NutritionElite /><Location />
+    </MemoryRouter>);
+    const dialog = await screen.findByRole("dialog", { name: "Plan your week" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close plan your week" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("?mode=preview")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Plan" })).toHaveFocus());
+  });
+
   it("keeps legacy preferences untouched and restores only choices made under the active account", async () => {
     const legacy = {
       fw_nutri_numbers_off: "1", fw_nutri_condition: "endo", fw_nutri_glp1: "1",

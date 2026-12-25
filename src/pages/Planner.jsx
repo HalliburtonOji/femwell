@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { settingsAccount, readSettingsProfile, ownedRows } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
 import { Calendar, Plus, Clock, Trash2, Check, ChevronLeft, ChevronRight, X, Sparkles, ListTodo, Repeat, Pill, Sparkle, BookHeart } from "lucide-react";
 import PlannerTabs, { readInitialView, writeStoredView, resolveViewId } from "@/components/planner/PlannerTabs";
 import ConfidencePill from "@/components/planner/ConfidencePill";
@@ -438,12 +439,12 @@ function weekdayKey(d) {
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 // Elite owns its data. Mount the separate clipboard loaders only for that preview.
-export default function Planner({ shellVariant = "elite" } = {}) {
+export default function Planner({ shellVariant = "elite", owner } = {}) {
   if (shellVariant === "elite") return <PlannerEliteShell />;
-  return <ClipboardPlanner shellVariant={shellVariant} />;
+  return <ClipboardPlanner shellVariant={shellVariant} owner={owner} />;
 }
 
-function ClipboardPlanner({ shellVariant }) {
+function ClipboardPlanner({ shellVariant, owner }) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -552,6 +553,7 @@ function ClipboardPlanner({ shellVariant }) {
   const [todayHabitLogs, setTodayHabitLogs] = useState({});
   const [mealPlan, setMealPlan] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [showAdd, setShowAdd] = useState(false);
   // Phase 2 BUILD 3 — controls which form the bottom sheet renders. Defaults
   // to "task" (the legacy single-form behaviour). BUILD 2's "+ add to evening
@@ -590,8 +592,7 @@ function ClipboardPlanner({ shellVariant }) {
     try {
       // no limit-1 + pickProfile — the newest row is often empty (see utils/userProfile),
       // which is why Planner showed a faked "Follicular · Day 1".
-      const rows = await base44.entities.UserProfile.filter({ user_id: targetUid });
-      const picked = pickProfile(rows);
+      const picked = await readSettingsProfile(targetUid);
       if (picked) {
         // Only update if the relevant fields actually changed. Spares us
         // a re-render storm on the focus / visibility / poll triggers.
@@ -608,22 +609,28 @@ function ClipboardPlanner({ shellVariant }) {
   // One-time load — user, profile, recurring entities. Day-specific data is
   // re-fetched in the second effect below when selectedDay changes.
   useEffect(() => {
+    let active = true;
     (async () => {
       try {
-        const u = await base44.auth.me().catch(() => null);
-        if (!u) { setLoading(false); return; }
-        setUser(u);
+        const u = await settingsAccount(owner);
+        if (!active) return;
 
-        const [profiles, allItems, allTasks, programs, habits] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.PlannerItems.filter({ user_id: u.id }, "-created_date", 200).catch(() => []),
-          base44.entities.PersonalTasks.filter({ user_id: u.id }, "-created_date", 200).catch(() => []),
-          base44.entities.UserPrograms.filter({ user_id: u.id, is_completed: false }, "-created_date", 5).catch(() => []),
-          base44.entities.HabitLogs.filter({ user_id: u.id }, "-created_date", 60).catch(() => []),
+        const load = async (entity, limit, filters = {}) => {
+          const rows = await withTimeout(base44.entities[entity].filter({ user_id: u.id, ...filters },
+            "-created_date", limit), 6000, entity);
+          if (rows?.error || rows?.failed || rows?.partial) throw new Error("Plan unavailable");
+          return ownedRows(rows, u.id);
+        };
+        const [picked, allTasks, programs, habits] = await Promise.all([
+          readSettingsProfile(u.id),
+          load("PersonalTasks", 200),
+          load("UserPrograms", 5, { is_completed: false }),
+          load("HabitLogs", 60),
         ]);
-
-        setProfile(pickProfile(profiles));
-        setItems(allItems);
+        await settingsAccount(u.id);
+        if (!active) return;
+        setUser(u);
+        setProfile(picked);
         setPersonalTasks(allTasks);
         // Phase 2 QA fix #3 — stage-filter active programmes so we never
         // show "Perimenopause Foundations" to a TTC or postpartum user.
@@ -632,11 +639,14 @@ function ClipboardPlanner({ shellVariant }) {
         // re-fetch, etc).
         setRawPrograms(programs);
         setHabitLogs(habits);
+      } catch {
+        if (active) setUser(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     })();
-  }, []);
+    return () => { active = false; };
+  }, [owner, attempt]);
 
   // Phase 2 QA-fix-bundle-2 — wire refetchProfile to the four moments where
   // life_stage could have changed under us:
@@ -1231,6 +1241,15 @@ function ClipboardPlanner({ shellVariant }) {
   };
   const isTodayDate = (d) => toDateStr(d) === toDateStr(today);
   const isSelected = (d) => toDateStr(d) === selectedStr;
+
+  if (loading) return <p role="status" style={{ padding: 24 }}>Opening your plan…</p>;
+  if (!user) return <div style={{ padding: 24 }}>
+    <p role="alert">We couldn’t open your plan.</p>
+    <button style={{ minHeight: 44 }} onClick={() => {
+      setLoading(true);
+      setAttempt(value => value + 1);
+    }}>Try again</button>
+  </div>;
 
   const Shell = shellVariant === "clipboard" ? PlannerV2ShellClipboard : PlannerV2Shell;
   return (
