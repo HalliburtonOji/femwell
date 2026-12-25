@@ -63,6 +63,7 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
   const pending = useRef(new Set());
   const [busy, setBusy] = useState(new Set());
   const [failed, setFailed] = useState(false);
+  const [reportConfirmed, setReportConfirmed] = useState(false);
   useEditorialFonts();
   const [raw, setRaw] = useState([]);
   const [myHash, setMyHash] = useState(null);
@@ -151,6 +152,7 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
     return data;
   }), () => {
     markReported(echo.id, owner);
+    setReportConfirmed(true);
     setRaw(rows => rows.filter(row => row.id !== echo.id));
   });
 
@@ -205,6 +207,10 @@ function OwnerWall({ user, profile, phase = null, lifeStage = null, onShare = nu
         <Rule mt={16} />
       </header>
 
+      {reportConfirmed && <div role="status" style={{ fontFamily: UI, color: T.inkSoft }}>
+        Your report was received. This echo is hidden from your wall.
+        <button type="button" onClick={() => setReportConfirmed(false)} style={{ minHeight: 44, padding: "0 12px" }}>Dismiss</button>
+      </div>}
       {failed && <p role="alert" style={{ fontFamily: UI, color: T.inkSoft }}>
         We couldn’t confirm that change. Tap the same control to try again.
       </p>}

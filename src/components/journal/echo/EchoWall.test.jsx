@@ -59,6 +59,7 @@ it("keeps failed reports retryable and hides only a confirmed report for its own
   expect(hasReported(row.id, user.id)).toBe(false);
   fireEvent.click(button("Report this echo"));
   await waitFor(() => expect(hasReported(row.id, user.id)).toBe(true));
+  expect(screen.getByRole("status")).toHaveTextContent("Your report was received.");
   expect(screen.queryByText(body, { exact: false })).toBeNull();
   api.me.mockResolvedValue(other);
   view.rerender(<EchoWall user={other} />);
