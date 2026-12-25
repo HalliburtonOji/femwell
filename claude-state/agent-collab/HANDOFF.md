@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC65 Focus | Entry, exit and source restoration | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
+| Codex | LC65 Access | Active owned actions and guarded screen state | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
+| Codex | LC65 Performance | Large displays and lower-memory journeys | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
+| Codex | LC65 Review | Director and independent integration | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
 | Codex | LC63 Rooms | Specific chosen topics and relevant next actions | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
 | Codex | LC63 Content | Room collection reads and source context | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
 | Codex | LC63 Reliability | Active return paths and approved choices | 2026-12-25 | ACTIVE on codex/lifestyle-lc63. |
