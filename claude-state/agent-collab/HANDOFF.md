@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC56 Today | Daily log confirmation and cross-tab updates | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC56 Check-ins | Health and life-stage check-in owner | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC56 Streaks | Habit and daily action paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC56 Continuity | Direct navigation and failure recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC56 Review | Independent pixel, account and data checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
 | Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
