@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC58 DAILY RECORDS, MOBILE PERFORMANCE AND PROTECTED READING LIVE
+>
+> - **Done:** Base44 deployed dad2bf7 as index-DeMNKyOX.js on both domains. [LC58 checks](critique/lifestyle-lc58-2026-12-25.md) cover 2,928 distinct tests, Director and review agents, and three-width fixtures. LC56–58 verify daily and offline records, correct medication entries, keep private drafts in memory and protect Good life profiles, direct readers and Tonight.
+> - **Next:** Reconcile the remaining Lifestyle, media, account and hydration journeys and recheck warm returns. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC55 COMMUNITY REPORTING, PRIVATE MESSAGES AND RETURNS LIVE
 >
 > - **Done:** Base44 deployed ffba748 as index-RqaPoVE0.js on both domains. [LC55 checks](critique/lifestyle-lc55-2026-12-25.md) cover 2,771 distinct tests, Director and review agents, and three-width fixtures. Reports, requests and direct messages now confirm actual records. Membership, moderation and owner checks cover private exchanges. The existing jessSupport and createCommunityPost functions were redeployed.
