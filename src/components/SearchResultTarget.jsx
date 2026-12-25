@@ -32,7 +32,7 @@ async function readResult(kind, id, date, owner) {
   const rows = await withTimeout(base44.entities[source.entity].filter({
     user_id: account.id, id,
   }, "-created_date", 2), 5000, source.label);
-  const confirmed = await withTimeout(base44.auth.me(), 3500, "Account");
+  const confirmed = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
   if (confirmed?.id !== account.id) return { status: "account" };
   if (!Array.isArray(rows)) throw new Error("Record unavailable");
   const row = rows[0];

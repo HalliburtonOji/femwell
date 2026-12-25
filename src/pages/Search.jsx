@@ -69,7 +69,7 @@ function useSearchRows(owner, active) {
     }
 
     async function verifyOwner() {
-      const account = await withTimeout(base44.auth.me());
+      const account = await withTimeout(base44.auth.me({ fresh: true }));
       if (account?.id !== owner) throw new Error("Account changed");
     }
 

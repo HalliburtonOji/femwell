@@ -330,7 +330,7 @@ export default function CalendarOverlay() {
   // on every route, before anyone tapped Calendar.
   const freshOwner = async (generation = openGeneration.current, read) => {
     let id = null;
-    try { id = (await withTimeout(base44.auth.me(), CALENDAR_READ_TIMEOUT_MS))?.id || null; } catch { /* anonymous or unavailable */ }
+    try { id = (await withTimeout(base44.auth.me({ fresh: true }), CALENDAR_READ_TIMEOUT_MS))?.id || null; } catch { /* anonymous or unavailable */ }
     if (generation !== openGeneration.current || (read != null && read !== readGeneration.current)) return null;
     if (id && id !== authOwner.current) id = null;
     if (id !== userId) {

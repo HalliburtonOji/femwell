@@ -3,7 +3,7 @@ import { withTimeout } from "@/utils/safeEntity";
 import { communityHash } from "./communityAnon";
 
 export async function checkCommunityOwner(userId) {
-  const account = await withTimeout(base44.auth.me(), 4000, "Account");
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
   if (!userId || account?.id !== userId) throw new Error("Account changed");
 }
 

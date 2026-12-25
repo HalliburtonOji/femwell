@@ -55,6 +55,9 @@ let _meCache = { user: null, ts: 0 };
 const ME_TTL_MS = 30 * 1000;
 function _dedupedMe(realMe) {
   return function dedupedMe(...args) {
+    // A private read must be verified after it settles, independently of the
+    // cached account and requests begun before the data arrived.
+    if (args[0]?.fresh === true) return realMe();
     const now = Date.now();
     if (_meCache.user && now - _meCache.ts < ME_TTL_MS) {
       return Promise.resolve(_meCache.user);

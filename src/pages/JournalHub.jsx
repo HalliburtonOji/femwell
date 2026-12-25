@@ -265,7 +265,7 @@ export default function JournalHub() {
           withTimeout(base44.entities.UserProfile.filter({ user_id: account.id }), 5000, "Profile"),
         ]);
         if (cancelled) return;
-        const verified = await withTimeout(base44.auth.me(), 3500, "Account");
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
         if (cancelled || verified?.id !== account.id) return;
         setUser(account);
         const validEntries = Array.isArray(data.value);
