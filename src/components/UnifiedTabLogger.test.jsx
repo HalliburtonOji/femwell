@@ -25,6 +25,7 @@ vi.mock("@/api/base44Client", () => ({ base44: {
     JournalEntries: { filter: api.filter, create: api.journal },
     PersonalTasks: { filter: api.filter, create: api.task },
     HabitLogs: { filter: api.filter },
+    CycleEvents: { filter: api.filter, create: api.create },
   },
   functions: { invoke: vi.fn(async () => ({})) },
 } }));
@@ -238,6 +239,19 @@ it("does not create after an unavailable day lookup or send the saved pulse", as
   } finally {
     window.removeEventListener("femwell:checkin-saved", pulse);
   }
+});
+
+it("records a start only when explicitly selected, with the chosen flow", async () => {
+  const entry = { id: "daily", user_id: "owner", date: new Date().toISOString().slice(0, 10) };
+  api.readCheckin.mockResolvedValue([entry]);
+  api.updateCheckin.mockImplementation(async (_id, patch) => Object.assign(entry, patch));
+  act(() => openLogger());
+  await act(async () => click("Light"));
+  expect(api.create).not.toHaveBeenCalled();
+  await act(async () => click("Period started today"));
+  expect(api.create).toHaveBeenCalledExactlyOnceWith({
+    user_id: "owner", date: entry.date, type: "PeriodStart", flow_level: "light",
+  });
 });
 
 it("serialises rapid taps into one daily row and confirms each change before the pulse", async () => {

@@ -149,23 +149,23 @@ function writeCheckin(ownerId, patch, pulse = true) {
   return request;
 }
 
-async function writeCycleEvent(flow, ownerId) {
+async function writeCycleEvent(type, ownerId, flow) {
   try {
     await checkOwner(ownerId);
-    const eventMap = {
-      "Spotting":  "spotting",
-      "Light":     "period_start",
-      "Medium":    "period_ongoing",
-      "Heavy":     "period_ongoing",
-      "No period": "no_period",
-    };
-    const event_type = eventMap[flow] || "period_ongoing";
     const date = todayISO();
-    const row = await base44.entities.CycleEvents.create({
-      user_id: ownerId, date, event_type, created_at: nowISO(), updated_at: nowISO(),
-    });
+    const query = { user_id: ownerId, date, type };
+    const rows = await withTimeout(base44.entities.CycleEvents.filter(query, "-created_date", 2));
+    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
+      !row?.id || row.user_id !== ownerId || row.date !== date || row.type !== type
+    )) throw new Error("Cycle entry unavailable");
     await checkOwner(ownerId);
-    return row?.id && row.user_id === ownerId && row.date === date && row.event_type === event_type &&
+    if (rows.length === 1) return true;
+    const flow_level = ["Light", "Medium", "Heavy"].includes(flow) ? flow.toLowerCase() : undefined;
+    const row = await withTimeout(base44.entities.CycleEvents.create({
+      ...query, ...(flow_level && type === "PeriodStart" ? { flow_level } : {}),
+    }));
+    await checkOwner(ownerId);
+    return !!row?.id && row.user_id === ownerId && row.date === date && row.type === type &&
       !row.error && row.success !== false && row.ok !== false;
   } catch { return false; }
 }
@@ -506,9 +506,9 @@ function CheckinCard({ showToast, ownerId }) {
     setPeriodFlow(next);
     const period_flow = next && next !== "No period" && next !== "Spotting" ? next.toLowerCase() : next || null;
     save({ period_flow });
-    if (next) {
-      writeCycleEvent(next, ownerId).then(saved => {
-        if (saved) showToast(`${opt} logged`);
+    if (next === "Spotting") {
+      writeCycleEvent("Spotting", ownerId).then(saved => {
+        if (!saved) showToast("We couldn’t confirm the spotting entry.", false);
       });
     }
   };
@@ -517,6 +517,12 @@ function CheckinCard({ showToast, ownerId }) {
     if (next.has(opt)) next.delete(opt); else next.add(opt);
     save({ period_events: Array.from(next) });
     setPeriodEvents(next);
+    if (next.has(opt)) {
+      const type = opt === "Period started today" ? "PeriodStart" : "PeriodEnd";
+      writeCycleEvent(type, ownerId, periodFlow).then(saved => {
+        if (!saved) showToast("We couldn’t confirm the period entry.", false);
+      });
+    }
   };
   const tapDischarge = (opt) => {
     const next = discharge === opt ? "" : opt;
