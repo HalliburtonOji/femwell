@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { base44 } from "@/api/base44Client";
-import { confirmAdult } from "@/components/safety/ageAssurance";
+import { ageKey, confirmAdult, isAdultConfirmed, revokeAdult } from "@/components/safety/ageAssurance";
 import JournalDialog from "@/components/journal/JournalDialog";
 import JournalHub from "@/pages/JournalHub";
 import { CommunitySafetyContext } from "./CommunitySafetyContext";
@@ -37,7 +37,7 @@ beforeEach(() => {
 
 it("returns from the live Journal sharing gate to the exact chooser action without reading peer settings", async () => {
   render(<MemoryRouter initialEntries={["/Journal?entry=entry"]}><JournalHub /></MemoryRouter>);
-  const share = await screen.findByRole("button", { name: "Share or seal…" });
+  const share = await screen.findByRole("button", { name: "Share or seal…" }, { timeout: 5000 });
   fireEvent.click(share);
   const opener = screen.getByRole("button", { name: /Share one line/ });
   opener.focus();
@@ -85,7 +85,7 @@ it("keeps the age check above the journal editor and returns focus on Escape", a
 });
 
 it("keeps the nested recovery above the journal editor and restores its opener on Back", async () => {
-  confirmAdult();
+  confirmAdult("first");
   read.mockRejectedValueOnce(new Error("Offline"));
   render(<NestedJournal />);
   const opener = screen.getByRole("button", { name: "Share one line" });
@@ -137,13 +137,99 @@ it("leaves the private entry available and makes no peer reads before age confir
   expect(read).toHaveBeenCalledWith({ user_id: "first" }, "-created_date", 1);
 });
 
+it("requires a new declaration for each owner without adopting the old device-wide value", async () => {
+  const legacy = JSON.stringify({ ok: true, at: new Date().toISOString() });
+  localStorage.setItem("fw_age_18_v1", legacy);
+  const page = ownerId => <PeerBoundary ownerId={ownerId}><Room /></PeerBoundary>;
+  const { rerender } = render(page("first"));
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  expect(await screen.findByText("first · filtered")).toBeVisible();
+  expect(isAdultConfirmed("first")).toBe(true);
+  expect(isAdultConfirmed("second")).toBe(false);
+  expect(localStorage.getItem("fw_age_18_v1")).toBe(legacy);
+  base44.auth.me.mockResolvedValue({ id: "second" });
+  rerender(page("second"));
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  expect(screen.queryByText("first · filtered")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("stays closed when an account changes before the declaration is written", async () => {
+  base44.auth.me.mockResolvedValue({ id: "other" });
+  render(<PeerBoundary ownerId="first"><Room /></PeerBoundary>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("confirm your account");
+  expect(localStorage.getItem(ageKey("first"))).toBeNull();
+  expect(localStorage.getItem(ageKey("other"))).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("does not accept an affirmation without a known owner, even if an account is signed in", async () => {
+  render(<PeerBoundary><Room /></PeerBoundary>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("confirm your account");
+  expect(isAdultConfirmed("first")).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("drops a pending confirmation when the user backs out", async () => {
+  let finish;
+  base44.auth.me.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<Journal />);
+  fireEvent.click(screen.getByRole("button", { name: "Open the wall" }));
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+  await act(async () => finish({ id: "first" }));
+  expect(isAdultConfirmed("first")).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each(["blocked", "ignored"])("keeps the gate closed on a %s write and accepts a verified retry", async mode => {
+  const save = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    if (mode === "blocked") throw new Error("Storage unavailable");
+  });
+  try {
+    render(<PeerBoundary ownerId="first"><Room /></PeerBoundary>);
+    fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("save your confirmation");
+    expect(read).not.toHaveBeenCalled();
+    expect(isAdultConfirmed("first")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+    expect(await screen.findByText("first · filtered")).toBeVisible();
+  } finally {
+    save.mockRestore();
+  }
+});
+
+it("closes an open room on same-tab revocation and leaves the other owner's receipt alone", async () => {
+  confirmAdult("first");
+  confirmAdult("second");
+  render(<PeerBoundary ownerId="first"><Room /></PeerBoundary>);
+  expect(await screen.findByText("first · filtered")).toBeVisible();
+  act(() => revokeAdult("first"));
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  expect(screen.queryByText("first · filtered")).toBeNull();
+  expect(isAdultConfirmed("second")).toBe(true);
+});
+
+it("rejects a copied or malformed declaration at an otherwise valid account key", () => {
+  confirmAdult("second");
+  localStorage.setItem(ageKey("first"), localStorage.getItem(ageKey("second")));
+  expect(isAdultConfirmed("first")).toBe(false);
+  localStorage.setItem(ageKey("first"), JSON.stringify({ ownerId:"first", ok:true, at:"invalid" }));
+  expect(isAdultConfirmed("first")).toBe(false);
+  expect(confirmAdult()).toBe(false);
+  expect(isAdultConfirmed()).toBe(false);
+});
+
 it.each([
   [{ ...prefs, user_id: "another" }],
   [{ ...prefs, blocked_hashes: [null] }],
   [{ ...prefs, error: "offline" }],
   [{ ...prefs, success: false }],
 ])("withholds every peer child on unverified preferences, then retries", async row => {
-  confirmAdult();
+  confirmAdult("first");
   read.mockResolvedValueOnce([row]);
   const child = vi.fn(({ blocked }) => <p>{blocked.has("hidden") ? "filtered" : "open"}</p>);
   render(<PeerBoundary ownerId="first" onDecline={vi.fn()}>{child}</PeerBoundary>);
@@ -156,7 +242,7 @@ it.each([
 });
 
 it("requires a fresh account after a delayed read and allows an empty settings result", async () => {
-  confirmAdult();
+  confirmAdult("first");
   base44.auth.me.mockResolvedValueOnce({ id: "first" }).mockResolvedValueOnce({ id: "another" });
   render(<PeerBoundary ownerId="first" onDecline={vi.fn()}><Room /></PeerBoundary>);
   expect(await screen.findByRole("alert")).toBeVisible();
@@ -167,7 +253,7 @@ it("requires a fresh account after a delayed read and allows an empty settings r
 });
 
 it("drops a late refresh from the former account when the owner changes", async () => {
-  confirmAdult();
+  confirmAdult("first");
   const page = ownerId => <PeerBoundary ownerId={ownerId} onDecline={vi.fn()}><Room /></PeerBoundary>;
   const { rerender } = render(page("first"));
   const first = await screen.findByText("first · filtered");
@@ -178,6 +264,8 @@ it("drops a late refresh from the former account when the owner changes", async 
   base44.auth.me.mockResolvedValue({ id: "second" });
   read.mockResolvedValue([{ ...prefs, user_id: "second", blocked_hashes: [] }]);
   rerender(page("second"));
+  expect(screen.getByRole("dialog", { name: /Adults only/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
   expect(await screen.findByText("second · open")).toBeVisible();
   await act(async () => { finish([prefs]); });
   expect(screen.getByText("second · open")).toBeVisible();

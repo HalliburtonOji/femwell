@@ -1,39 +1,21 @@
-// CommunityHub — the REAL /Community page reimagined in the HUB style, mirroring
-// the live NutritionHub: a rich circular-centerpiece header (CommunityEmbraceRing) +
-// a segmented label rail + a scroll-snap Hero Card Slider of SurfaceCards, each
-// showing a compact REAL-DATA preview and opening the FULL existing surface in a
-// bottom HubSheet — or deep-linking into the proven /Community route for dense flows.
-//
-// This is PRODUCTION code wired to live Base44 entities. It NEVER rewrites a feature's
-// write path: every write reuses the same proven service-role functions Community.jsx
-// calls (answerQotd, createCommunityPost, reactCommunity, …) or hands off to the real
-// surface (EchoWall renders directly; rooms/circles/clubs/library/games deep-link to
-// the real /Community page which keeps anonymity hashing + crisis routing + moderation
-// intact). The home previews are READ-ONLY and guarded (.catch) — never crash, honest
-// empty states, no fabricated data.
-//
-// Safety/anonymity rails preserved 1:1:
-//   · 18+ AgeGate wraps the whole page (same as Community.jsx)
-//   · every text input runs the shared crisisCheck → CrisisSheet (UK NHS/Samaritans)
-//   · QOTD direct-answer posts through answerQotd (created_by = service; device hash)
-//   · presence is the k-anon bucketed presenceLine (never an identifying count)
-//   · NO scoreboards / leaderboards / vanity counts; no emoji; cream/plum; Ephesis +
-//     Cormorant via the Editorial constants; Lucide/SVG only.
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronLeft, ChevronRight, Send, Waves, MessageCircle, Users, HeartHandshake,
   BookOpen, Dices, Heart, Briefcase, Sparkles, Stethoscope, HelpCircle, Phone,
-  ShieldAlert, Lock, Check,
+  ShieldAlert, Lock, Check, X,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
+import { withTimeout } from "@/utils/safeEntity";
+import { useAuth } from "@/lib/AuthContext";
 import {
   T, UI, SERIF, Eyebrow, Rule, Script, Hand, Heart as BrandHeart, InkFilter, EditorialFooter,
-  useEditorialFonts, PAPER_BG, useEscape,
+  useEditorialFonts, PAPER_BG,
 } from "@/components/journal/Editorial";
-import AgeGate from "@/components/safety/AgeGate";
-import { HubSheet, SurfaceCard } from "@/components/nutrition/hub/HubShell";
+import PeerBoundary from "@/components/community/PeerBoundary";
+import JournalDialog from "@/components/journal/JournalDialog";
+import { SurfaceCard } from "@/components/nutrition/hub/HubShell";
 import { CommunityEmbraceRing } from "@/components/hub/Centerpieces";
 import { VineMotifV2, FlowerGlyph, floraKeyframes, cwOf } from "@/components/brand/flora";
 import JumpToButton from "@/components/layout/JumpToButton";
@@ -43,19 +25,21 @@ import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { CommunityInner } from "./Community";
 import {
-  communityHash, answeredQotd, markQotd,
+  answeredQotd, markQotd, hasReported,
 } from "@/components/community/communityAnon";
 import {
   MASTHEAD, UK_RESOURCES, FOOTER_LINE, PRESENCE_WINDOW_HRS,
   qotdForDay, presenceLine, crisisCheck,
 } from "@/components/community/communityConfig";
-import { updateMembership } from "@/components/community/communityRooms";
+import { checkCommunityOwner, updateMembership } from "@/components/community/communityRooms";
+import { submitDailyAnswer } from "@/components/community/dailyAnswer";
 import { CIRCLES, CIRCLE_KEYS, suggestedCircles, isJoined, markJoined } from "@/components/community/circlesConfig";
-import { SEED_PICK, clubReached, setClubReached } from "@/components/community/bookClubConfig";
+import { loadBookClubPick, setClubReached } from "@/components/community/bookClubConfig";
+import { useClubCheckpoint } from "@/components/community/useClubCheckpoint";
 import { createPageUrl } from "@/utils";
 
 const COL = 430;     // phone column (matches NutritionHub)
-const CARD_W = 365;  // ~85vw — next card peeks at the right edge
+const CARD_W = 365;
 const GAP = 14;
 const PLUM = "#241a26"; // the single permitted dark surface (matches Community.jsx)
 const HANDFAM = '"Cormorant Garamond","Fraunces",Georgia,serif';
@@ -82,6 +66,76 @@ const SURFACES = [
 
 // ?tab=/?surface= → surface id, so a deep link lands on the matching card.
 const idForParam = (p) => SURFACES.find((s) => s.id === p)?.id || null;
+const OPEN_ROOMS = ["lounge", "love", "money", "style", "lighter", "health"];
+
+function readFilter(key) {
+  const raw = localStorage.getItem(key);
+  if (!raw) return [];
+  const values = JSON.parse(raw);
+  if (!Array.isArray(values) || values.some(value => typeof value !== "string" || !value.trim())) {
+    throw new Error("Community settings unavailable");
+  }
+  return values;
+}
+
+function publicLines(rows, blocked) {
+  const hidden = new Set(readFilter("fw_cm_hidden_authors"));
+  const muted = readFilter("fw_cm_muted_words").map(word => word.toLowerCase());
+  return rows.filter(row => row?.id && row.hidden === false && !row.circle && !row.club &&
+    !row.private && !row.is_private && (!row.visibility || row.visibility === "public") &&
+    !["removed", "held", "declined", "blocked", "private"].includes(row.status) &&
+    (!row.expires_at || Date.parse(row.expires_at) > Date.now()) &&
+    typeof row.author_hash === "string" && row.author_hash.trim() &&
+    !blocked.has(row.author_hash) && !hidden.has(row.author_hash) &&
+    typeof row.body === "string" && row.body.trim() &&
+    !muted.some(word => row.body.toLowerCase().includes(word)));
+}
+
+function usePeerRead(ownerId, refresh, read, enabled = true) {
+  const [data, setData] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    setData(null);
+    async function load() {
+      let result;
+      try {
+        result = await read();
+      } catch {
+        result = false;
+      }
+      if (!active) return;
+      try {
+        await checkCommunityOwner(ownerId);
+        if (active) setData(result);
+      } catch {
+        if (active) refresh();
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [ownerId, refresh, read, enabled, attempt]);
+  return [data, () => setAttempt(n => n + 1)];
+}
+
+function HubDialog({ title, eyebrow, onClose, restoreFocus, busy, children }) {
+  return (
+    <JournalDialog title={title} onClose={onClose} restoreFocus={restoreFocus} busy={busy}
+      style={{ maxWidth: 640, padding: 0 }}>
+      <div style={{ background: T.dusk, color: T.paper, padding: "16px 18px", display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ flex: 1 }}>
+          {eyebrow && <Eyebrow color={T.wax}>{eyebrow}</Eyebrow>}
+          <Script size={30} color={T.paper} carve={false}>{title}</Script>
+        </div>
+        <button aria-label="Close" disabled={busy} onClick={onClose} style={{ ...navBtn(false), flexShrink: 0 }}>
+          <X size={18} aria-hidden />
+        </button>
+      </div>
+      <div style={{ padding: "16px 18px" }}>{children}</div>
+    </JournalDialog>
+  );
+}
 
 // ── the season / belonging line, keyed to life stage (count-free; mirrors Community) ─
 const SEASONS = {
@@ -109,12 +163,9 @@ const inputStyle = {
   lineHeight: 1.5, color: T.ink, outline: "none", boxSizing: "border-box",
 };
 
-// ── crisis sheet (UK resources) — copied 1:1 from Community.jsx so the rail is identical ─
-function CrisisSheet({ onClose }) {
-  useEscape(onClose);
+function CrisisSheet({ onClose, restoreFocus }) {
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(36,26,38,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div role="dialog" aria-modal="true" aria-label="Support resources" onClick={(e) => e.stopPropagation()} style={{ background: T.paperHi, width: "100%", maxWidth: 480, borderRadius: "16px 16px 0 0", padding: "24px 22px 30px" }}>
+    <JournalDialog title="Support resources" onClose={onClose} restoreFocus={restoreFocus}>
         <div style={{ background: PLUM, borderRadius: 12, padding: "18px 18px 20px", marginBottom: 16 }}>
           <ShieldAlert size={22} style={{ color: T.blush, marginBottom: 8 }} />
           <Hand size={20} color="#F5E6D3" carve={false}>This reads as heavy — and a room of strangers isn{"’"}t the right shape for it. These people are there now, any time.</Hand>
@@ -129,42 +180,51 @@ function CrisisSheet({ onClose }) {
           </div>
         ))}
         <button onClick={onClose} style={{ ...primaryBtn, width: "100%", justifyContent: "center", marginTop: 8 }}>Close</button>
-      </div>
-    </div>
+    </JournalDialog>
   );
 }
 
-// ── QOTD sheet — the FULL question flow, reusing the proven answerQotd write path +
-// the same crisisCheck + per-device "answered" flag (markQotd/answeredQotd). On answer
-// it reads back today's room (QotdResponse) read-only/guarded. Identical write logic to
-// Community.jsx's QotdCard — not a reimplementation of the backend.
-function QotdSheet({ user, onCrisis }) {
-  const qotd = useMemo(() => qotdForDay(), []);
-  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day, user?.id));
+function QotdSheet({ ownerId, qotd, answers, retry, onCrisis, answered, onAnswered, refresh, busy, setBusy }) {
   const [draft, setDraft] = useState("");
-  const [answers, setAnswers] = useState(null);
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(false);
-
-  const loadAnswers = useCallback(async () => {
-    const rows = await base44.entities.QotdResponse.filter({ prompt_day: qotd.day, hidden: false }, "-created_date", 30).catch(() => []);
-    setAnswers(Array.isArray(rows) ? rows : []);
-  }, [qotd.day]);
-  useEffect(() => { if (answered) loadAnswers(); }, [answered, loadAnswers]);
+  const sending = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    if (!text || sending.current) return;
     if (crisisCheck(text).intercept) { onCrisis(); return; }
-    setBusy(true); setErr(false);
+    sending.current = true;
+    setBusy(true);
+    setErr(false);
     try {
-      const wh = await communityHash(user?.id);
-      const r = await base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text });
-      const d = r?.data ?? r;
-      if (d?.intercept) { onCrisis(); return; }
-      markQotd(qotd.day, user?.id); setAnswered(true); setDraft("");
-    } catch (e) { console.error("qotd failed:", e); setErr(true); }
-    finally { setBusy(false); }
+      const data = await submitDailyAnswer(ownerId, qotd, text);
+      if (!active.current) return;
+      if (data?.intercept) { onCrisis(); return; }
+      if (data?.ok !== true || (!data.response?.id && data.already !== true)) {
+        throw new Error("Answer unconfirmed");
+      }
+      await checkCommunityOwner(ownerId);
+      if (!active.current) return;
+      markQotd(qotd.day, ownerId);
+      onAnswered();
+      setDraft("");
+    } catch {
+      if (!active.current) return;
+      try {
+        await checkCommunityOwner(ownerId);
+        if (active.current) setErr(true);
+      } catch {
+        if (active.current) refresh();
+      }
+    } finally {
+      sending.current = false;
+      if (active.current) setBusy(false);
+    }
   };
 
   return (
@@ -173,8 +233,8 @@ function QotdSheet({ user, onCrisis }) {
       <Script size={28} style={{ marginBottom: 14 }}>{qotd.text}</Script>
       {!answered ? (
         <>
-          <textarea value={draft} onChange={(e) => { setDraft(e.target.value); if (err) setErr(false); }} maxLength={280} placeholder="A line is plenty…" style={{ ...inputStyle, minHeight: 64, fontSize: 16 }} />
-          {err && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>Couldn{"’"}t share that just now — try again in a moment.</div>}
+          <textarea aria-label="Your answer" disabled={busy} value={draft} onChange={(e) => { setDraft(e.target.value); if (err) setErr(false); }} maxLength={280} placeholder="A line is plenty…" style={{ ...inputStyle, minHeight: 64, fontSize: 16 }} />
+          {err && <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>We couldn’t confirm your answer. Your words are still here.</div>}
           <button onClick={send} disabled={!draft.trim() || busy} style={{ ...primaryBtn, marginTop: 10, opacity: (!draft.trim() || busy) ? 0.5 : 1 }}>
             <Send size={13} /> {busy ? "Sharing…" : "Share, then see the room"}
           </button>
@@ -183,7 +243,8 @@ function QotdSheet({ user, onCrisis }) {
         <>
           <Hand size={17} color={T.muted} style={{ marginBottom: 10 }}>You answered. Here{"’"}s the room today —</Hand>
           {answers === null && <Hand size={16} color={T.muted}>Gathering today{"’"}s answers…</Hand>}
-          {answers && answers.length === 0 && <Hand size={16} color={T.muted}>You{"’"}re the first today. Lovely.</Hand>}
+          {answers === false && <div role="alert">We couldn’t open today’s answers. <button onClick={retry}>Try again</button></div>}
+          {answers && answers.length === 0 && <Hand size={16} color={T.muted}>No visible answers just now.</Hand>}
           {answers && answers.map((a) => (
             <div key={a.id} style={{ borderTop: `1px solid ${T.paperDeep}`, padding: "8px 0" }}>
               <Hand size={17} color={T.inkSoft}>{a.body}</Hand>
@@ -198,37 +259,28 @@ function QotdSheet({ user, onCrisis }) {
 // ── per-card rich preview — built ONLY from real data the hub loaded (guarded), with
 // honest empty states. The card's primary button opens the full surface (sheet or the
 // real /Community deep-link). No mock figures, no counts shown as scores.
-function CardPreview({ surface, posts, qotdPreview, presence, season, profile, userId }) {
+function CardPreview({ surface, posts, qotdPreview, presence, season, profile, userId, answers, answered, refresh, retryPosts }) {
   switch (surface.id) {
-    case "qotd": return <QotdPreview qotd={qotdPreview} userId={userId} />;
+    case "qotd": return <QotdPreview qotd={qotdPreview} answers={answers} mine={answered} />;
     case "echo": return <EchoPreview />;
-    case "circles": return <CirclesPreview profile={profile} userId={userId} />;
-    case "library": return <LibraryPreview />;
+    case "circles": return <CirclesPreview profile={profile} userId={userId} refresh={refresh} />;
+    case "library": return <LibraryPreview userId={userId} refresh={refresh} />;
     case "lighter": return <LighterPreview />;
     case "talk": return <TalkPreview />;
-    default: return <RoomPreview surface={surface} posts={posts} presence={presence} season={season} />;
+    default:
+      if (posts === null) return <p role="status">Opening this room…</p>;
+      if (posts === false) return <div role="alert">Room previews couldn’t load. <button onClick={retryPosts}>Try again</button></div>;
+      return <RoomPreview surface={surface} posts={posts} presence={presence} season={season} />;
   }
 }
 
 // QOTD card preview — today's prompt + REAL room state: whether you've answered, a
 // k-anon sense of how many have, and one anonymous answer to draw you in. Read-only +
 // guarded; the full answer flow stays in the sheet (proven answerQotd write path).
-function QotdPreview({ qotd, userId }) {
-  const day = qotd?.day || qotdForDay().day;
-  const [answers, setAnswers] = useState(null);   // null = loading
-  const [mine, setMine] = useState(() => { try { return answeredQotd(day, userId); } catch { return false; } });
-  useEffect(() => {
-    let alive = true;
-    setMine(() => { try { return answeredQotd(day, userId); } catch { return false; } });
-    base44.entities.QotdResponse.filter({ prompt_day: day, hidden: false }, "-created_date", 30)
-      .then((rows) => { if (alive) setAnswers(Array.isArray(rows) ? rows.filter(Boolean) : []); })
-      .catch(() => { if (alive) setAnswers([]); });
-    return () => { alive = false; };
-  }, [day, userId]);
-
-  const count = answers?.length || 0;
-  const sample = answers && answers.length ? answers[0] : null;
-  const presence = count >= 3 ? `${count} sisters answered today` : count > 0 ? "a few have answered" : "no one yet — be the first";
+function QotdPreview({ qotd, answers, mine }) {
+  const sample = mine && answers?.[0];
+  const presence = !mine ? "" : answers === false ? "Answers couldn’t load. Open the question to retry." :
+    answers === null ? "Gathering answers…" : presenceLine(new Set(answers.map(row => row.author_hash)).size);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
@@ -259,7 +311,7 @@ function QotdPreview({ qotd, userId }) {
       )}
 
       <div style={{ marginTop: "auto", paddingTop: 4, fontFamily: UI, fontSize: 12, color: T.muted, fontWeight: 600, letterSpacing: 0.2 }}>
-        {answers === null ? "…" : (mine ? `You're in · ${presence}` : presence)}
+        {mine ? presence : "Answer to see the room."}
       </div>
     </div>
   );
@@ -271,8 +323,8 @@ function RoomPreview({ surface, posts, presence, season }) {
   const roomPosts = (posts || []).filter((p) => p && p.room === surface.id);
   const feed = roomPosts.slice(0, 3);
   // theme chips — real domain counts in this room (browse-by-theme at a glance)
-  const domainCounts = {};
-  roomPosts.forEach((p) => { const d = (p.domain || "").trim(); if (d) domainCounts[d] = (domainCounts[d] || 0) + 1; });
+  const domainCounts = Object.create(null);
+  roomPosts.forEach((p) => { const d = typeof p.domain === "string" ? p.domain.trim() : ""; if (d) domainCounts[d] = (domainCounts[d] || 0) + 1; });
   const themes = Object.entries(domainCounts).sort((a, b) => b[1] - a[1]).slice(0, 4);
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
@@ -323,9 +375,10 @@ function EchoPreview() {
 
 // Circles preview — REAL: the circles suggested for your season/interests + how many
 // you're already in, drawn straight from the curated circle set + device-local joins.
-function CirclesPreview({ profile, userId }) {
+function CirclesPreview({ profile, userId, refresh }) {
   const [, setTick] = useState(0);
   const [busy, setBusy] = useState(false);
+  const joinInFlight = useRef(false);
   const [joinError, setJoinError] = useState(false);
   const suggested = suggestedCircles(profile);                 // from life_stage + interests
   const joinedKeys = CIRCLE_KEYS.filter((k) => isJoined(k, userId));
@@ -334,16 +387,20 @@ function CirclesPreview({ profile, userId }) {
   const fill = CIRCLES.filter((c) => !lead.some((s) => s.key === c.key) && !isJoined(c.key, userId));
   const show = [...lead, ...fill].slice(0, 3);
   const joinNow = async circle => {
-    if (!userId || circle.sensitive || busy) return;
+    if (!userId || circle.sensitive || joinInFlight.current) return;
+    joinInFlight.current = true;
     setBusy(true);
     setJoinError(false);
     try {
       await updateMembership(userId, "circle", circle.key, true, false);
       markJoined(circle.key, userId);
+      if (!isJoined(circle.key, userId)) throw new Error("Membership not stored");
       setTick(value => value + 1);
     } catch {
-      setJoinError(true);
+      try { await checkCommunityOwner(userId); setJoinError(true); }
+      catch { refresh(); }
     } finally {
+      joinInFlight.current = false;
       setBusy(false);
     }
   };
@@ -364,7 +421,7 @@ function CirclesPreview({ profile, userId }) {
               ) : null}
               {c.sensitive ? <Lock size={10} style={{ color: T.muted }} /> : null}
               {!c.sensitive ? (
-                <button disabled={!userId || busy} onClick={() => joinNow(c)} style={{
+                <button aria-label={"Join " + c.name} disabled={!userId || busy} onClick={() => joinNow(c)} style={{
                   marginLeft: "auto", flexShrink: 0, fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase",
                   color: T.paper, background: T.ink, border: "none", borderRadius: 999, padding: "3px 11px", cursor: "pointer",
                 }}>Join</button>
@@ -383,29 +440,56 @@ function CirclesPreview({ profile, userId }) {
 
 // Library preview — REAL: this season's actual Book Club pick + your spoiler-safe progress,
 // and a one-tap "mark my checkpoint" to advance it (device-local, latecomer/spoiler-safe).
-function LibraryPreview() {
-  const [reached, setReached] = useState(() => { try { return clubReached(SEED_PICK.pick_key); } catch { return -1; } });
-  const total = SEED_PICK.checkpoints?.length || 4;
-  const progress = reached < 0 ? "Not started — lurking counts" : reached >= total - 1 ? "You've reached the end" : `Checkpoint ${reached + 1} of ${total}`;
-  const nextLabel = SEED_PICK.checkpoints?.[reached + 1]?.label;
-  const markNext = () => { const n = reached + 1; try { setClubReached(SEED_PICK.pick_key, n); } catch { /* ignore */ } setReached(n); };
+function LibraryPreview({ userId, refresh }) {
+  const read = useCallback(() => withTimeout(loadBookClubPick(), 8000, "Book club"), []);
+  const [pick, retry] = usePeerRead(userId, refresh, read);
+  if (pick === false) return <div role="alert">The book club couldn’t load. <button onClick={retry}>Try again</button></div>;
+  if (!pick) return <p role="status">Finding this season’s read…</p>;
+  return <BookProgress key={pick.pick_key} pick={pick} userId={userId} refresh={refresh} />;
+}
+
+function BookProgress({ pick, userId, refresh }) {
+  const reached = useClubCheckpoint(pick.pick_key, userId);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (reached === null) return <p role="status">Checking your reading progress…</p>;
+  const total = pick.checkpoints.length;
+  const completed = pick.checkpoints.filter(cp => cp.index <= reached).length;
+  const progress = !total ? "No checkpoints listed yet" : !completed ? "Not started" :
+    completed === total ? "You've reached the end" : `Checkpoint ${completed} of ${total}`;
+  const next = pick.checkpoints.find(cp => cp.index > reached);
+  const markNext = async () => {
+    if (busy || !next) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await checkCommunityOwner(userId);
+      const confirmed = setClubReached(pick.pick_key, next.index, userId);
+      if (confirmed < next.index) setFailed(true);
+    } catch {
+      refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
       <Hand size={15} color={T.muted} style={{ marginBottom: 12 }}>Read together — at our own pace, spoiler-safe. A Jess-hosted book club, plus readers{"’"} corners for whatever you{"’"}re reading.</Hand>
       <div style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "13px 14px" }}>
         <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase", color: T.gold, marginBottom: 5 }}>This season{"’"}s read · Jess hosts</div>
-        <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontSize: 19, color: T.ink, lineHeight: 1.2 }}>{SEED_PICK.title}</div>
-        <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, marginTop: 2 }}>{SEED_PICK.author} · {SEED_PICK.cadence}</div>
+        <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontSize: 19, color: T.ink, lineHeight: 1.2 }}>{pick.title}</div>
+        <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, marginTop: 2 }}>{pick.author} · {pick.cadence}</div>
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 10 }}>
           <BookOpen size={13} style={{ color: T.gold }} />
           <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: reached >= 0 ? T.ink : T.muted }}>{progress}</span>
         </div>
-        {reached < total - 1 ? (
-          <button onClick={markNext} style={{
+        {failed && <p role="alert">We couldn’t confirm your checkpoint. Try again.</p>}
+        {next ? (
+          <button onClick={markNext} disabled={busy} style={{
             marginTop: 11, display: "inline-flex", alignItems: "center", gap: 7, background: T.ink, color: T.paper, border: "none",
             borderRadius: 10, padding: "9px 13px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase",
           }}>
-            <Check size={13} /> {reached < 0 ? "Start — mark “" : "Reached “"}{(nextLabel || `checkpoint ${reached + 2}`).slice(0, 26)}{"”"}
+            <Check size={13} /> {!completed ? "Start — mark “" : "Reached “"}{next.label}{"”"}
           </button>
         ) : null}
       </div>
@@ -456,128 +540,172 @@ function navBtn(disabled) {
   };
 }
 
-function CommunityHubInner() {
+function CommunityHubInner({ ownerId, blocked, refresh, user }) {
   useEditorialFonts();
   const navigate = useNavigate();
-
-  const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [lifeStage, setLifeStage] = useState(null);
-  const [posts, setPosts] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  const [active, setActive] = useState(0);          // slider index
-  const [openSheet, setOpenSheet] = useState(null); // surface id rendered in a HubSheet (echo/qotd)
-  const [showEcho, setShowEcho] = useState(false);  // in-place echo composer (no redirect to Journal)
-  const [echoTick, setEchoTick] = useState(0);      // remount the wall after a post so the new (cooling) echo shows
-  const [openRoom, setOpenRoom] = useState(null);   // room key rendered IN-SHEET via CommunityInner (no bounce to classic)
+  const location = useLocation();
+  const restored = location.state?.hubReturn?.ownerId === ownerId ? location.state.hubReturn : null;
+  const params = new URLSearchParams(location.search);
+  const direct = idForParam(params.get("surface") || params.get("tab"));
+  const initialId = restored?.id || direct;
+  const initialIndex = Math.max(0, SURFACES.findIndex(s => s.id === initialId));
+  const initial = restored ? null : SURFACES.find(s => s.id === direct);
+  const [active, setActive] = useState(initialIndex);
+  const [openSheet, setOpenSheet] = useState(initial?.open && initial.open !== "room" ? initial.id : null);
+  const [openRoom, setOpenRoom] = useState(initial?.open === "room" ? initial.id : null);
+  const [showEcho, setShowEcho] = useState(false);
+  const [echoTick, setEchoTick] = useState(0);
   const [hubMenuOpen, setHubMenuOpen] = useState(false);
   const [crisis, setCrisis] = useState(false);
-
+  const [busy, setBusy] = useState(false);
   const trackRef = useRef(null);
+  const menuButton = useRef(null);
+  const crisisOpener = useRef(null);
+  const settingsChanged = useRef(false);
+  const opener = useRef(null);
+  const echoOpener = useRef(null);
   const last = SURFACES.length - 1;
   const qotd = useMemo(() => qotdForDay(), []);
+  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day, ownerId));
+  const loadProfile = useCallback(async () => {
+    const rows = await withTimeout(readProfileRows(ownerId), 6000, "Community profile");
+    if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== ownerId)) throw new Error("Profile unavailable");
+    return pickProfile(rows) || {};
+  }, [ownerId]);
+  const [profile, retryProfile] = usePeerRead(ownerId, refresh, loadProfile);
+  const lifeStage = profile?.life_stage || null;
   const season = lifeStage ? SEASONS[lifeStage] : null;
-
-  // ── deep-link: ?surface=/?tab= opens the matching card (and its sheet if local) ──
-  useEffect(() => {
+  const loadPosts = useCallback(async () => {
+    const rows = await withTimeout(base44.entities.CommunityPost.filter({
+      hidden: false, room: { $in: OPEN_ROOMS },
+    }, "-created_date", 200), 6500, "Community previews");
+    if (!Array.isArray(rows)) throw new Error("Community unavailable");
+    return rows.filter(row => OPEN_ROOMS.includes(row?.room));
+  }, []);
+  const [feed, retryPosts] = usePeerRead(ownerId, refresh, loadPosts);
+  const posts = useMemo(() => {
+    if (!Array.isArray(feed)) return feed;
     try {
-      const sp = new URLSearchParams(window.location.search);
-      const id = idForParam(sp.get("surface") || sp.get("tab"));
-      if (id) {
-        const idx = SURFACES.findIndex((s) => s.id === id);
-        if (idx >= 0) setActive(idx);
-        const meta = SURFACES.find((s) => s.id === id);
-        if (meta?.open) setOpenSheet(id);
-      }
-    } catch { /* ignore */ }
-  }, []);
-
-  // ── init: auth + profile/life stage + the feed (all guarded) ─────────────────
-  useEffect(() => { base44.auth.me().then(setUser).catch(() => setUser(null)); }, []);
-  useEffect(() => {
-    // filter({}) with NO user_id read the newest profile ACROSS ALL USERS — see Community.jsx.
-    // (runs once `user` resolves — it can't be scoped to her before we know who she is)
-    if (!user?.id) return;
-    base44.entities.UserProfile.filter({ user_id: user.id })
-      .then((r) => { const p = pickProfile(r); setProfile(p); setLifeStage(p?.life_stage || null); })
-      .catch(() => { setProfile(null); setLifeStage(null); });
-  }, [user?.id]);
-  useEffect(() => {
-    base44.entities.CommunityPost.filter({ hidden: false }, "-created_date", 200)
-      .then((rows) => setPosts(Array.isArray(rows) ? rows : []))
-      .catch((e) => { console.error("community feed failed:", e); setPosts([]); })
-      .finally(() => setLoading(false));
-  }, []);
-
-  // k-anon ambient presence — distinct author_hashes active in the window (bucketed line).
+      return publicLines(feed, blocked).filter(row => !hasReported(row.id, ownerId, "post"));
+    } catch {
+      return false;
+    }
+  }, [feed, blocked, ownerId, openRoom]);
+  const loadAnswers = useCallback(async () => {
+    const rows = await withTimeout(base44.entities.QotdResponse.filter({
+      prompt_day: qotd.day, hidden: false,
+    }, "-created_date", 30), 6000, "Answers");
+    if (!Array.isArray(rows)) throw new Error("Answers unavailable");
+    return publicLines(rows, blocked).filter(row => row.prompt_day === qotd.day);
+  }, [qotd.day, blocked]);
+  const [answers, retryAnswers] = usePeerRead(ownerId, refresh, loadAnswers, answered);
   const presence = useMemo(() => {
+    if (!Array.isArray(posts)) return "";
     const cutoff = Date.now() - PRESENCE_WINDOW_HRS * 3600e3;
-    const activeHashes = new Set(
-      (posts || [])
-        .filter((p) => p && new Date(p.created_date || 0).getTime() >= cutoff)
-        .map((p) => p.author_hash)
-    );
-    return presenceLine(activeHashes.size);
+    return presenceLine(new Set(posts.filter(row => Date.parse(row.created_date) >= cutoff).map(row => row.author_hash)).size);
   }, [posts]);
 
-  // ── slider: keep active index in sync with scroll-snap swipes ────────────────
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    const card = track?.children[initialIndex];
+    if (!card) return;
+    track.scrollLeft = card.offsetLeft - 18;
+    if (restored) {
+      const target = restored.fromFeed ? document.querySelector("[data-hub-feed]") :
+        restored.fromMenu ? document.querySelector('.fw-community-hub [aria-label="Jump to"]') : card.querySelector("button:last-child");
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          target?.focus({ preventScroll: true });
+          window.scrollTo(0, restored.scroll);
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [initialIndex, restored]);
+
   useEffect(() => {
-    const el = trackRef.current;
-    if (!el) return;
-    let t;
+    const track = trackRef.current;
+    if (!track) return;
+    let timer;
     const onScroll = () => {
-      clearTimeout(t);
-      t = setTimeout(() => {
-        const i = Math.round(el.scrollLeft / (CARD_W + GAP));
-        setActive(Math.max(0, Math.min(last, i)));
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const width = track.firstElementChild?.offsetWidth || CARD_W;
+        setActive(Math.max(0, Math.min(last, Math.round(track.scrollLeft / (width + GAP)))));
       }, 80);
     };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => { el.removeEventListener("scroll", onScroll); clearTimeout(t); };
-  }, [last, loading]);
+    track.addEventListener("scroll", onScroll, { passive: true });
+    return () => { track.removeEventListener("scroll", onScroll); clearTimeout(timer); };
+  }, [last]);
 
-  const goTo = (i) => {
-    const idx = Math.max(0, Math.min(last, i));
-    setActive(idx);
-    trackRef.current?.scrollTo({ left: idx * (CARD_W + GAP), behavior: "smooth" });
+  const goTo = index => {
+    const next = Math.max(0, Math.min(last, index));
+    const track = trackRef.current;
+    const card = track?.children[next];
+    setActive(next);
+    if (card) track.scrollTo({
+      left: card.offsetLeft - 18,
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  };
+  const remember = (id, target, fromFeed = false) => {
+    navigate(location, {
+      replace: true, preventScrollReset: true,
+      state: { ...location.state, hubReturn: {
+        ownerId, id, scroll: window.scrollY, fromFeed, fromMenu: !target || target === menuButton.current,
+      } },
+    });
+  };
+  const restoreFocus = () => {
+    const target = opener.current;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else document.querySelector('.fw-community-hub [aria-label="Jump to"]')?.focus({ preventScroll: true });
+  };
+  const closeRoom = () => {
+    setOpenRoom(null);
+    if (settingsChanged.current) {
+      remember(idForParam(openRoom) || SURFACES[active].id, opener.current);
+      refresh();
+    } else {
+      retryPosts();
+    }
+  };
+  const openSurface = (surface, target = document.activeElement) => {
+    opener.current = target;
+    setActive(SURFACES.indexOf(surface));
+    if (surface.open === "room") setOpenRoom(surface.id);
+    else if (surface.open) setOpenSheet(surface.id);
+    else {
+      remember(surface.id, target);
+      navigate(createPageUrl("Journal" + surface.nav));
+    }
   };
 
-  // open a surface — local sheets (echo/qotd) render in a HubSheet; everything else
-  // deep-links into the proven /Community route (or the Journal for Talk It Out) so the
-  // real writes / anonymity hashing / crisis routing / moderation all stay intact.
-  const openSurface = (s) => {
-    if (s.open === "room") { setOpenRoom(s.id); return; }   // the real room, IN the hub (no bounce)
-    if (s.open) { setOpenSheet(s.id); return; }
-    if (s.journal) { navigate(createPageUrl("Journal" + s.nav)); return; }
-    navigate(createPageUrl("CommunityClassic" + (s.nav || "")));
+  const onHubSelect = id => {
+    const target = menuButton.current;
+    if (id === "witness" || id === "twin") {
+      remember(SURFACES[active].id, target);
+      navigate(createPageUrl("Journal?open=" + id));
+      return;
+    }
+    const meta = SURFACES.find(s => s.id === id);
+    if (meta) openSurface(meta, target);
+    else {
+      opener.current = target;
+      setOpenRoom(id);
+    }
   };
-
-  // the central "Jump to" switcher reuses the existing CommunityHubSheet, routed to the
-  // matching card (local sheet) or the real /Community deep-link.
-  const onHubSelect = (id) => {
-    if (id === "witness") { navigate(createPageUrl("Journal?open=witness")); return; }
-    if (id === "twin") { navigate(createPageUrl("Journal?open=twin")); return; }
-    const meta = SURFACES.find((s) => s.id === id);
-    if (meta) { openSurface(meta); return; }
-    // surfaces the hub menu lists that aren't slider cards (clubs/games) → render in-sheet too
-    setOpenRoom(id);
-  };
-
-  const openMeta = openSheet ? SURFACES.find((s) => s.id === openSheet) : null;
-
-  if (loading) {
-    return (
-      <div style={{ ...PAPER_BG, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <InkFilter />
-        <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
-          style={{ borderColor: T.paperDeep, borderTopColor: T.gold }} />
-      </div>
-    );
-  }
+  const openMeta = openSheet ? SURFACES.find(s => s.id === openSheet) : null;
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative" }}>
+    <div className="fw-community-hub" style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative" }}>
+      <style>{`
+        .fw-community-hub button { min-height:44px; min-width:44px; }
+        .fw-community-hub button:focus-visible { outline:3px solid ${T.crimson}; outline-offset:-3px; }
+        .fw-community-hub .hub-surface-card { max-width:calc(100% - 0px); overflow-wrap:anywhere; }
+        .fw-community-hub .commhub-track { position:relative; }
+        .fw-community-hub .commhub-track::-webkit-scrollbar { display:none; }
+      `}</style>
       <InkFilter />
       {/* botanical page texture — one low-opacity vine per fold (Community char = sage/meadow), clipped */}
       <div aria-hidden style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
@@ -589,7 +717,7 @@ function CommunityHubInner() {
       <div style={{ maxWidth: COL, margin: "0 auto", position: "relative", zIndex: 1 }}>
 
         {/* ── HUB header — rich Community summary + the embrace centerpiece ──── */}
-        <JumpToButton pinned onClick={() => setHubMenuOpen(true)} />
+        <JumpToButton pinned onClick={event => { menuButton.current = event.currentTarget; setHubMenuOpen(true); }} />
         <header style={{ padding: "20px 18px 4px" }}>
           {/* spacer reserving the pinned Jump-to's zone (it floats top-left, follows scroll) */}
           <div style={{ minHeight: 34, marginBottom: 14 }} />
@@ -609,6 +737,7 @@ function CommunityHubInner() {
 
           <Hand size={17} color={T.inkSoft} style={{ marginBottom: 12, textAlign: "center" }}>{MASTHEAD.subtitle}</Hand>
 
+          {profile === false && <div role="alert">Your profile couldn’t load. <button onClick={retryProfile}>Try again</button></div>}
           {/* ambient presence + count-free season belonging line */}
           <div style={{ textAlign: "center", marginBottom: 16 }}>
             <div style={{ fontFamily: UI, fontSize: 12.5, color: T.muted, fontWeight: 600, lineHeight: 1.5 }}>{presence}</div>
@@ -629,7 +758,7 @@ function CommunityHubInner() {
             <div style={{ borderTop: "1px solid rgba(244,239,227,0.18)", paddingTop: 12 }}>
               <div style={{ fontFamily: UI, fontSize: 12, letterSpacing: 1.2, color: T.wax, textTransform: "uppercase", fontWeight: 700, marginBottom: 5 }}>Question of the day</div>
               <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontSize: 19, lineHeight: 1.35, color: T.paper, marginBottom: 12 }}>{qotd.text}</div>
-              <button onClick={() => setOpenSheet("qotd")} style={{
+              <button onClick={event => openSurface(SURFACES[0], event.currentTarget)} style={{
                 display: "inline-flex", alignItems: "center", gap: 8, background: T.gold, color: PLUM, border: "none",
                 borderRadius: 12, padding: "11px 16px", fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.5,
                 textTransform: "uppercase", cursor: "pointer",
@@ -644,7 +773,7 @@ function CommunityHubInner() {
             <Lock size={14} style={{ color: T.gold, marginTop: 2, flexShrink: 0 }} />
             <div>
               <div style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.5, fontWeight: 600 }}>Anonymous, 18+ — no handles, no DMs, no likes or leaderboards.</div>
-              <button onClick={() => setCrisis(true)} style={{ background: "transparent", border: "none", padding: "4px 0 0", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.crimson }}>
+              <button onClick={event => { crisisOpener.current = event.currentTarget; setCrisis(true); }} style={{ background: "transparent", border: "none", padding: "4px 0 0", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.crimson }}>
                 <Phone size={12} /> In crisis? Tap for support, any time.
               </button>
             </div>
@@ -660,7 +789,7 @@ function CommunityHubInner() {
           {/* segmented label rail */}
           <div style={{ display: "flex", gap: 7, overflowX: "auto", padding: "0 18px 12px", WebkitOverflowScrolling: "touch", scrollbarWidth: "none" }}>
             {SURFACES.map((s, i) => (
-              <button key={s.id} onClick={() => goTo(i)} style={{
+              <button key={s.id} aria-pressed={i === active} onClick={() => goTo(i)} style={{
                 flex: "none", background: i === active ? T.ink : "transparent", color: i === active ? T.paper : T.muted,
                 border: `1px solid ${i === active ? T.ink : T.paperDeep}`, borderRadius: 999, padding: "5px 12px",
                 fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase", cursor: "pointer",
@@ -673,19 +802,17 @@ function CommunityHubInner() {
             display: "flex", gap: GAP, overflowX: "auto", scrollSnapType: "x mandatory",
             padding: "0 18px 4px", scrollbarWidth: "none", WebkitOverflowScrolling: "touch",
           }}>
-            <style>{`.commhub-track::-webkit-scrollbar{display:none}`}</style>
-
             {SURFACES.map((s) => (
               <SurfaceCard
                 key={s.id}
-                cardW={CARD_W}
+                cardW={Math.min(CARD_W, window.innerWidth - 36)}
                 label={s.label}
                 accent={T.gold}
-                onOpen={() => openSurface(s)}
-                primaryLabel={s.open ? `Open ${s.label}` : "Open the room"}
+                onOpen={() => openSurface(s, trackRef.current?.children[SURFACES.indexOf(s)]?.querySelector("button:last-child"))}
+                primaryLabel={`Open ${s.label}`}
                 primaryIcon={s.Icon}
               >
-                <CardPreview userId={user?.id} surface={s} posts={posts} qotdPreview={qotd} presence={presence} season={season} profile={profile} />
+                <CardPreview userId={ownerId} surface={s} posts={posts} qotdPreview={qotd} presence={presence} season={season} profile={profile} answers={answers} answered={answered} refresh={refresh} retryPosts={retryPosts} />
               </SurfaceCard>
             ))}
 
@@ -698,12 +825,11 @@ function CommunityHubInner() {
             <button onClick={() => goTo(active - 1)} disabled={active === 0} aria-label="Previous surface" style={navBtn(active === 0)}>
               <ChevronLeft size={18} />
             </button>
-            <div style={{ display: "flex", gap: 7 }}>
+            <div style={{ display: "flex", overflowX: "auto", minWidth: 0 }}>
               {SURFACES.map((s, i) => (
-                <button key={s.id} onClick={() => goTo(i)} aria-label={s.label} style={{
-                  width: i === active ? 18 : 7, height: 7, borderRadius: 999, border: "none", padding: 0,
-                  background: i === active ? T.crimson : T.paperDeep, cursor: "pointer", transition: "width .2s",
-                }} />
+                <button key={s.id} onClick={() => goTo(i)} aria-label={"Go to " + s.label} style={{ border: "none", background: "transparent", display: "grid", placeItems: "center" }}>
+                  <span aria-hidden style={{ width: i === active ? 18 : 7, height: 7, borderRadius: 999, background: i === active ? T.crimson : T.paperDeep }} />
+                </button>
               ))}
             </div>
             <button onClick={() => goTo(active + 1)} disabled={active === last} aria-label="Next surface" style={navBtn(active === last)}>
@@ -714,7 +840,10 @@ function CommunityHubInner() {
 
         {/* legacy Posts feed — kept reachable: the Lounge IS the live posts feed */}
         <div style={{ textAlign: "center", padding: "20px 24px 0" }}>
-          <button onClick={() => navigate(createPageUrl("CommunityClassic?room=lounge"))} style={{
+          <button data-hub-feed onClick={event => {
+            remember(SURFACES[active].id, event.currentTarget, true);
+            navigate(createPageUrl("CommunityClassic?room=lounge"));
+          }} style={{
             display: "inline-flex", alignItems: "center", gap: 7, background: "transparent",
             border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "9px 16px",
             fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.inkSoft, cursor: "pointer",
@@ -735,9 +864,9 @@ function CommunityHubInner() {
 
         {/* ── the bottom sheet — the FULL real surface (Echo Wall) or the QOTD flow ── */}
         {openMeta && openMeta.open === "echo" && (
-          <HubSheet title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} onClose={() => setOpenSheet(null)}>
-            <EchoWall key={echoTick} user={user} profile={profile} lifeStage={lifeStage} onShare={() => setShowEcho(true)} />
-          </HubSheet>
+          <HubDialog title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} restoreFocus={restoreFocus} busy={busy} onClose={() => setOpenSheet(null)}>
+            <EchoWall key={echoTick} user={user} profile={profile} lifeStage={lifeStage} blockedAuthors={blocked} onShare={() => { echoOpener.current = document.activeElement; setShowEcho(true); }} />
+          </HubDialog>
         )}
         {/* In-place echo composer — post an echo RIGHT HERE on Community (real guarded
             postEcho write); no redirect to the Journal. Remount the wall on success. */}
@@ -747,27 +876,32 @@ function CommunityHubInner() {
             phase={(() => { try { return profile?.last_period_start_date ? computeCycleDay(profile).phase : null; } catch { return null; } })()}
             lifeStage={lifeStage}
             onClose={() => setShowEcho(false)}
+            restoreFocus={() => echoOpener.current?.focus({ preventScroll: true })}
             onShared={() => setEchoTick((t) => t + 1)}
           />
         )}
         {openMeta && openMeta.open === "qotd" && (
-          <HubSheet title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} onClose={() => setOpenSheet(null)}>
-            <QotdSheet key={user?.id} user={user} onCrisis={() => { setOpenSheet(null); setCrisis(true); }} />
-          </HubSheet>
+          <HubDialog title={openMeta.sheetTitle} eyebrow={openMeta.eyebrow} restoreFocus={restoreFocus} busy={busy} onClose={() => setOpenSheet(null)}>
+            <QotdSheet ownerId={ownerId} qotd={qotd} answers={answers} retry={retryAnswers} answered={answered}
+              onAnswered={() => setAnswered(true)} refresh={refresh} busy={busy} setBusy={setBusy}
+              onCrisis={() => { crisisOpener.current = document.activeElement; setCrisis(true); }} />
+          </HubDialog>
         )}
         {/* ── ROOMS render IN the hub (the real room via CommunityInner) — no bounce to
               the classic feed. All posts/writes/crisis/anonymity run inside CommunityInner. ── */}
         {openRoom && (
-          <HubSheet
+          <HubDialog
+            restoreFocus={restoreFocus}
             title={(SURFACES.find((s) => s.id === openRoom)?.sheetTitle) || "community"}
             eyebrow={(SURFACES.find((s) => s.id === openRoom)?.eyebrow) || "in your circle"}
-            onClose={() => setOpenRoom(null)}
+            onClose={closeRoom}
           >
-            <CommunityInner ownerId={user?.id} initialView={openRoom} embedded />
-          </HubSheet>
+            <CommunityInner ownerId={ownerId} initialView={openRoom} embedded onEmbeddedClose={closeRoom}
+              onSafetyRefresh={() => { settingsChanged.current = true; }} />
+          </HubDialog>
         )}
 
-        {crisis && <CrisisSheet onClose={() => setCrisis(false)} />}
+        {crisis && <CrisisSheet onClose={() => setCrisis(false)} restoreFocus={() => crisisOpener.current?.focus({ preventScroll: true })} />}
       </div>
     </div>
   );
@@ -775,9 +909,10 @@ function CommunityHubInner() {
 
 export default function CommunityHub() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   return (
-    <AgeGate surfaceName="the Community" onDecline={() => navigate("/Today")}>
-      <CommunityHubInner />
-    </AgeGate>
+    <PeerBoundary ownerId={user?.id} surfaceName="the Community" onDecline={() => navigate("/Today")}>
+      {safety => <CommunityHubInner key={safety.ownerId} {...safety} user={user} />}
+    </PeerBoundary>
   );
 }

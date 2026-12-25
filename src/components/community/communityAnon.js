@@ -57,7 +57,7 @@ export function unmarkReacted(targetId, kind) { const s = readSet(REACTED_KEY); 
 
 // Older markers have no owner, type or confirmed receipt. Never infer those fields.
 function reportKey(userId, type) {
-  if (!userId || !["post", "comment"].includes(type)) return null;
+  if (!userId || !["post", "comment", "buddy"].includes(type)) return null;
   return JSON.stringify([REPORTED_KEY, userId, type]);
 }
 export function hasReported(targetId, userId, type) {

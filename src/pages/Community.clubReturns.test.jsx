@@ -4,6 +4,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import PlannerSourceLink from "@/components/planner-v2/PlannerSourceLink";
 import { CommunityInner, BookClubView } from "./Community";
+import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
+import { setClubReached } from "@/components/community/bookClubConfig";
 
 const api = vi.hoisted(() => ({ picks:vi.fn(), checkpoints:vi.fn(), notes:vi.fn(), empty:vi.fn(), invoke:vi.fn() }));
 vi.mock("@/api/base44Client",()=>({base44:{auth:{me:async()=>({id:"test-owner"})},functions:{invoke:api.invoke},entities:new Proxy({}, {get:(_,name)=>({filter:name==="BookClubPick"?api.picks:name==="ClubCheckpoint"?api.checkpoints:name==="ClubNote"?api.notes:api.empty})})}}));
@@ -49,27 +51,32 @@ it("opens the existing Games Room from Delight's exact Community link", async()=
   render(<MemoryRouter initialEntries={["/Community?view=games"]}><CommunityInner/></MemoryRouter>);
   expect(await screen.findByText("The Games Room")).toBeVisible();
 });
+const openClub = key => <MemoryRouter>
+  <CommunitySafetyContext.Provider value={{ready:true,blocked:new Set(),ownerId:"test-owner"}}>
+    <BookClubView requestedPickKey={key} user={{id:"test-owner"}} />
+  </CommunitySafetyContext.Provider>
+</MemoryRouter>;
 it("pick changes never carry another checkpoint's draft or notes into reused index zero",async()=>{
-  localStorage.setItem("fw_club_past-a","0"); localStorage.setItem("fw_club_past-b","0");
-  const mounted=render(<MemoryRouter><BookClubView requestedPickKey="past-a"/></MemoryRouter>);
+  setClubReached("past-a",0,"test-owner"); setClubReached("past-b",0,"test-owner");
+  const mounted=render(openClub("past-a"));
   await screen.findByText("Book past-a");
   fireEvent.change(screen.getByPlaceholderText("A few words — lurking counts too."),{target:{value:"Draft for A only"}});
-  mounted.rerender(<MemoryRouter><BookClubView requestedPickKey="past-b"/></MemoryRouter>);
+  mounted.rerender(openClub("past-b"));
   await screen.findByText("Book past-b");
   expect(screen.getByPlaceholderText("A few words — lurking counts too.")).toHaveValue("");
   expect(screen.queryByText("Prompt past-a")).not.toBeInTheDocument();
   expect(api.invoke).not.toHaveBeenCalled();
 });
 it("an unlocked thread names a failed read, keeps its draft, and retries without inventing an empty conversation",async()=>{
-  localStorage.setItem("fw_club_past-a","0");
+  setClubReached("past-a",0,"test-owner");
   api.notes.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([]);
-  render(<MemoryRouter><BookClubView requestedPickKey="past-a"/></MemoryRouter>);
+  render(openClub("past-a"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't open this part");
-  expect(screen.queryByText(/No one's spoken here yet/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/No visible notes here yet/)).not.toBeInTheDocument();
   const draft=screen.getByPlaceholderText("A few words — lurking counts too.");
   fireEvent.change(draft,{target:{value:"A private draft to keep"}});
   fireEvent.click(screen.getByRole("button",{name:"Try this part again"}));
-  expect(await screen.findByText(/No one's spoken here yet/)).toBeVisible();
+  expect(await screen.findByText(/No visible notes here yet/)).toBeVisible();
   expect(draft).toHaveValue("A private draft to keep");
   expect(api.notes).toHaveBeenCalledTimes(2);
   expect(api.invoke).not.toHaveBeenCalled();

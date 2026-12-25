@@ -45,10 +45,15 @@ export async function readConnectionPrefs(userId) {
   const rows = await withTimeout(base44.entities.ConnectionPref.filter(
     { user_id: userId }, "-created_date", 1,
   ), 6000, "Connection preferences");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-    !row?.id || row.user_id !== userId || (row.blocked_hashes != null && !Array.isArray(row.blocked_hashes)))) {
+  const failed = value => value?.error || value?.failed || value?.ok === false ||
+    value?.success === false || value?.partial || value?.partialFailure || value?.readError || value?.syncError;
+  if (!Array.isArray(rows) || failed(rows) || rows.length > 1 || rows.some(row =>
+    failed(row) || typeof row?.id !== "string" || !row.id.trim() || row.user_id !== userId ||
+    (row.blocked_hashes != null && (!Array.isArray(row.blocked_hashes) ||
+      row.blocked_hashes.some(hash => typeof hash !== "string" || !hash.trim()))))) {
     throw new Error("Preferences unavailable");
   }
+  await checkCommunityOwner(userId);
   return rows[0] || null;
 }
 

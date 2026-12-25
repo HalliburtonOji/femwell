@@ -246,8 +246,8 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
 
   // the club — ALREADY BUILT, finally surfaced. Her checkpoint is self-attested + device-local
   // (clubReached), so the conversation is gated by her own position: it structurally cannot spoil.
-  const reached = useClubCheckpoint(club?.pick_key, userId) ?? -1;
-  const nextCp = club?.checkpoints?.find(cp => cp.index > reached) || club?.checkpoints?.at(-1) || null;
+  const reached = useClubCheckpoint(club?.pick_key, userId);
+  const nextCp = reached === null ? null : club?.checkpoints?.find(cp => cp.index > reached) || club?.checkpoints?.at(-1) || null;
 
   const summary = pos
     ? (pick?.complete
@@ -436,8 +436,9 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
           <Body size={16} style={{ margin: "0 0 12px", color: C.slate }}>{clean(club.host_intro)}</Body>
           {club.trigger_warnings?.length > 0 && <div style={{fontFamily:UI,fontSize:13,color:C.slate,marginBottom:12}}><strong>Worth knowing</strong>{club.trigger_warnings.map(line => <p key={line}>{line}</p>)}</div>}
           </CalmOptional>
-          {nextCp ? <div className={room ? "fw-room-checkpoint" : undefined} style={{ background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 13, padding: "12px 14px" }}>
-            <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: ".16em", textTransform: "uppercase", color: C.gold, marginBottom: 4 }}>{reached < 0 ? "It starts at" : "Your next checkpoint"}</div>
+          {reached === null && club.checkpoints.length > 0 ? <Body size={16}>Open the book club to check your progress.</Body> :
+          nextCp ? <div className={room ? "fw-room-checkpoint" : undefined} style={{ background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 13, padding: "12px 14px" }}>
+            <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: ".16em", textTransform: "uppercase", color: C.gold, marginBottom: 4 }}>{reached < 0 ? "It starts at" : reached >= nextCp.index ? "Your final checkpoint" : "Your next checkpoint"}</div>
             <div style={{ fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: C.ink, lineHeight: 1.3 }}>{nextCp?.label}</div>
             {reached >= nextCp.index ? <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, fontWeight: 500, color: C.slate, lineHeight: 1.5, margin: "6px 0 0" }}>{clean(nextCp.jess_prompt)}</p> : <p style={{fontFamily:UI,fontSize:13,color:C.slate,margin:"8px 0 0"}}>The conversation opens when you reach this part.</p>}
           </div> : <Body size={16}>This book’s checkpoints haven’t been published yet.</Body>}

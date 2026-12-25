@@ -23,7 +23,7 @@ export default function PeerBoundary({ ownerId, onDecline, surfaceName = "the Co
     }
   }
   return (
-    <AgeGate key={ownerId} surfaceName={surfaceName} onDecline={decline} clean={clean}
+    <AgeGate ownerId={ownerId ?? null} surfaceName={surfaceName} onDecline={decline} clean={clean}
       zIndex={nested ? nestedLayer : undefined}>
       <VerifiedPeers ownerId={ownerId} onDecline={decline} nested={nested}>
         {children}

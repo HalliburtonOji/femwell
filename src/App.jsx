@@ -168,7 +168,11 @@ const AuthenticatedApp = () => {
   const briefOwner = authUser?.id;
   const briefDay = new Date().toDateString();
   const onboarding = location.pathname === "/Onboarding";
-  const briefVisible = !onboarding && !["/LifestyleDetail", "/PartnerView"].includes(location.pathname);
+  // A browser-modal brief would intercept gestures on a peer consent dialog.
+  // Keep the day's brief available for the next eligible page.
+  const peerArrival = /^Community|^PenPal/.test(currentPageName) ||
+    (currentPageName.startsWith("Journal") && new URLSearchParams(location.search).has("open"));
+  const briefVisible = !onboarding && !peerArrival && !["/LifestyleDetail", "/PartnerView"].includes(location.pathname);
   useEffect(() => {
     if (isLoadingAuth || authError || onboarding ||
         briefRequest.current?.owner !== briefOwner || briefRequest.current?.day !== briefDay) {
