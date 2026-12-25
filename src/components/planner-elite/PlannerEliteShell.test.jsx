@@ -247,29 +247,47 @@ describe("Planner actual edit and failure lifecycle",()=>{
     await waitFor(()=>expect(screen.queryByDisplayValue("Tea, then the world")).not.toBeInTheDocument());
     expect(screen.getByRole("link",{name:"Open this small joy: Tea, then the world"})).toHaveAttribute("href","/Lifestyle?direction=petal-press&section=good&joy=quiet-kettle");
   },15000);
-  it("retains a failed edit draft and retries without losing precise time, notes or source metadata",async()=>{
-    mock.update.mockRejectedValueOnce(new Error("offline"));const {container}=render(<PlannerEliteShell/>);
-    await screen.findByRole("button",{name:/Read Pride and Prejudice.*Task/});
-    await waitFor(()=>expect(screen.queryAllByText("Opening this day…")).toHaveLength(0));
-    const editors=[...container.querySelectorAll("button")].filter(button=>button.textContent.includes(block.title));
-    expect(editors.map(button=>button.textContent)).toContainEqual(expect.stringContaining("Task"));
-    fireEvent.click(editors.find(button=>button.textContent.includes("Task")));
-    const title=await screen.findByDisplayValue(block.title);const fieldset=title.closest("fieldset");
-    fireEvent.change(title,{target:{value:"One more chapter, please"}});
-    fireEvent.change(within(fieldset).getAllByRole("combobox")[1],{target:{value:"60"}});
-    fireEvent.click(screen.getByRole("button",{name:"Save",exact:true}));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Your draft is still here.");expect(title).toHaveValue("One more chapter, please");
-    const expected=expect.objectContaining({title:"One more chapter, please",time:"09:45",notes:"t:task;d:60;reading note:chapter 4",source:"books",ref:"gutenberg:1342",category:"reading",repeat:"weekly",is_completed:false});
-    expect(mock.update).toHaveBeenLastCalledWith("block",expected);
-    let finish;mock.update.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
-    fireEvent.click(screen.getByRole("button",{name:"Save",exact:true}));expect(title).toBeDisabled();expect(screen.getByRole("button",{name:"Saving…"})).toBeDisabled();
-    expect(screen.getByRole("link",{name:"Open this book",exact:true})).toHaveAttribute("aria-disabled","true");
-    await waitFor(()=>expect(finish).toBeDefined());
-    mock.blocks.mockResolvedValue([{...block,...mock.update.mock.calls.at(-1)[1]}]);
-    await act(async()=>finish({id:"block"}));await waitFor(()=>expect(screen.queryByDisplayValue("One more chapter, please")).not.toBeInTheDocument());
-    expect(mock.update).toHaveBeenLastCalledWith("block",expected);expect(container).toHaveTextContent("One more chapter, please");
-    expect(screen.getByRole("link",{name:"Open this book: One more chapter, please"})).toHaveAttribute("href","/BookReader?gutenberg_id=1342");
-  },15000);
+  it("retains a failed edit draft and retries without losing precise time, notes or source metadata", async () => {
+    mock.update.mockRejectedValueOnce(new Error("offline"));
+    const { container } = render(<PlannerEliteShell />);
+    await screen.findAllByText(block.title, {}, { timeout: 5000 });
+    const editor = [...container.querySelectorAll("button")]
+      .find(button => button.textContent.includes(block.title) && button.textContent.includes("Task"));
+    expect(editor).toBeDefined();
+    fireEvent.click(editor);
+    const sheet = screen.getByRole("dialog", { name: "Edit" });
+    const title = within(sheet).getByDisplayValue(block.title);
+    fireEvent.change(title, { target: { value: "One more chapter, please" } });
+    fireEvent.change(within(sheet).getByRole("combobox", { name: "How long" }), { target: { value: "60" } });
+    const save = within(sheet).getByRole("button", { name: "Save", exact: true });
+    await act(async () => { fireEvent.click(save); });
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("Your draft is still here.");
+    expect(title).toHaveValue("One more chapter, please");
+    const expected = expect.objectContaining({
+      title: "One more chapter, please", time: "09:45", notes: "t:task;d:60;reading note:chapter 4",
+      source: "books", ref: "gutenberg:1342", category: "reading", repeat: "weekly", is_completed: false,
+    });
+    expect(mock.update).toHaveBeenLastCalledWith("block", expected);
+
+    let finish;
+    const acknowledgment = new Promise(resolve => { finish = resolve; });
+    mock.update.mockReturnValueOnce(acknowledgment);
+    await act(async () => { fireEvent.click(save); });
+    expect(title).toBeDisabled();
+    expect(save).toBeDisabled();
+    expect(save).toHaveTextContent("Saving…");
+    expect(within(sheet).getByRole("link", { name: "Open this book", exact: true })).toHaveAttribute("aria-disabled", "true");
+    expect(mock.update).toHaveBeenCalledTimes(2);
+    const saved = { ...block, ...mock.update.mock.calls.at(-1)[1] };
+    mock.blocks.mockResolvedValue([saved]);
+    await act(async () => { finish(saved); });
+    expect(sheet).not.toBeInTheDocument();
+    expect(mock.update).toHaveBeenLastCalledWith("block", expected);
+    expect(editor).toHaveTextContent(saved.title);
+    expect(container.querySelector('a[href="/BookReader?gutenberg_id=1342"]')).toHaveAccessibleName(
+      "Open this book: One more chapter, please",
+    );
+  }, 15000);
   it("keeps a block and its exact source available after removal fails",async()=>{
     mock.remove.mockRejectedValue(new Error("offline"));render(<PlannerEliteShell/>);
     await screen.findByRole("button",{name:/Read Pride and Prejudice.*Task/});
