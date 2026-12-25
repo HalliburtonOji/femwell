@@ -21,7 +21,6 @@ vi.mock("@/api/base44Client", () => ({
     }) }),
   },
 }));
-vi.mock("@/components/growth/GrowthLive", () => ({ ResonanceLive: () => null }));
 
 const echoRead = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 
