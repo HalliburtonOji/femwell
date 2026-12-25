@@ -6,6 +6,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Check, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { readExportRows } from "@/utils/readExportRows";
+import { withTimeout } from "@/utils/safeEntity";
+import { C } from "@/components/brand/cleanTokens";
 
 const DATA_ENTITIES = [
   "DailyCheckins", "SymptomLogs", "MealLog", "DrinkLog", "HydrationLog",
@@ -15,25 +18,13 @@ const DATA_ENTITIES = [
   "ContractionSession", "NutritionInsight", "UserProfile",
 ];
 
-const C = {
-  espresso: "#3A2C1A",
-  muted:    "#6B5B4E",
-  sage:     "#3D6B3D",
-  border:   "#E5DCC9",
-  paperHi:  "#F4EFE3",
-};
-
 function fmtDateStamp() {
   return new Date().toISOString().slice(0, 10);
 }
 
 async function fetchAllForUser(userId) {
   const entries = await Promise.all(DATA_ENTITIES.map(async (name) => {
-    const rows = await base44.entities[name].filter({ user_id: userId });
-    if (!Array.isArray(rows) || rows.some(row => row?.user_id !== userId)) {
-      throw new Error("Invalid export data");
-    }
-    return [name, rows];
+    return [name, await readExportRows(name, userId)];
   }));
   return Object.fromEntries(entries);
 }
@@ -119,7 +110,14 @@ export default function DataExportCard({ user }) {
     activeExport.current = account;
     setStatus("preparing");
     try {
+      const checkOwner = async () => {
+        const owner = await withTimeout(base44.auth.me(), 5000, "Account");
+        if (owner?.id !== account.id) throw new Error("Account changed");
+      };
+      await checkOwner();
+      if (activeExport.current !== account) return;
       const data = await fetchAllForUser(account.id);
+      await checkOwner();
       if (activeExport.current !== account) return;
       const stamp = fmtDateStamp();
       const exportPayload = {
@@ -146,19 +144,19 @@ export default function DataExportCard({ user }) {
     <section
       aria-label="Download my data"
       style={{
-        background: C.paperHi, borderRadius: 16, padding: 18,
-        boxShadow: "var(--shadow-sm)", border: `1px solid ${C.border}`,
+        background: C.surface, borderRadius: 16, padding: 18,
+        border: `1px solid ${C.hair}`,
         marginBottom: 16,
       }}
     >
       <header style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <Download size={16} style={{ color: C.espresso }} aria-hidden />
-        <h2 style={{ fontSize: 18, fontWeight: 700, color: C.espresso, margin: 0 }}>
+        <Download size={16} style={{ color: C.ink }} aria-hidden />
+        <h2 style={{ fontSize: 18, fontWeight: 700, color: C.ink, margin: 0 }}>
           Your data
         </h2>
       </header>
-      <p style={{ fontSize: 13, color: C.muted, margin: "0 0 12px", lineHeight: 1.5 }}>
-        Export everything — your journal, logs, symptoms, habits, and more — as a portable file.
+      <p style={{ fontSize: 14, color: C.slate, margin: "0 0 12px", lineHeight: 1.5 }}>
+        Download your journal, logs, habits and profile as a JSON file with an HTML summary.
       </p>
       <button
         type="button"
@@ -168,8 +166,8 @@ export default function DataExportCard({ user }) {
         style={{
           display: "inline-flex", alignItems: "center", gap: 8,
           padding: "10px 18px", borderRadius: 9999, minHeight: 44,
-          background: done ? "#E6F4EA" : "#3A2C1A",
-          color: done ? C.sage : "#FFFFFF",
+          background: done ? "#E6F4EA" : C.ink,
+          color: done ? "#3D6B3D" : "#FFFFFF",
           border: done ? "1px solid #8FAF8F" : "none",
           cursor: preparing ? "not-allowed" : "pointer",
           fontSize: 13, fontWeight: 700,

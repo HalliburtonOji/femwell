@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import DataExportCard from "./DataExportCard";
 
-const api = vi.hoisted(() => ({ filter: vi.fn() }));
+const api = vi.hoisted(() => ({ filter: vi.fn(), me: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({
   base44: {
+    auth: { me: api.me },
     entities: new Proxy({}, {
-      get: (_, name) => ({ filter: query => api.filter(name, query) }),
+      get: (_, name) => ({ filter: (...args) => api.filter(name, ...args) }),
     }),
   },
 }));
@@ -31,6 +32,7 @@ function prepare() {
 
 beforeEach(() => {
   downloads.length = 0;
+  api.me.mockReset().mockResolvedValue(user);
   api.filter.mockReset().mockResolvedValue([]);
   vi.stubGlobal("Blob", window.Blob);
   vi.stubGlobal("URL", class extends URL {
@@ -73,12 +75,35 @@ describe("Data export", () => {
     expect(payload.data.JournalEntries).toEqual([entry]);
     expect(payload.data.DailyCheckins).toEqual([]);
     for (const name of Object.keys(payload.data)) {
-      expect(api.filter).toHaveBeenCalledWith(name, { user_id: user.id });
+      expect(api.filter).toHaveBeenCalledWith(name, { user_id: user.id }, "-created_date", 100, 0);
     }
     const summary = await readText(html);
     expect(summary).toContain("a&amp;b&lt;em&gt;@example.test");
     expect(summary).toContain("JournalEntries");
     expect(summary).not.toContain(entry.body);
+  });
+
+  it("includes later pages and blocks duplicate rows", async () => {
+    const page = Array.from({ length: 100 }, (_, id) => ({ ...entry, id: String(id) }));
+    api.filter.mockImplementation(async (name, query, sort, limit, skip) =>
+      name === "JournalEntries" ? (skip ? [entry] : page) : []);
+    render(<DataExportCard user={user} />);
+    prepare();
+    await screen.findByText(/your export is ready/i);
+    const payload = JSON.parse(await readText(downloads[0]));
+    expect(payload.data.JournalEntries).toEqual([...page, entry]);
+    api.filter.mockImplementation(async name => name === "JournalEntries" ? page : []);
+    prepare();
+    await screen.findByRole("alert");
+    expect(downloads).toHaveLength(2);
+  });
+
+  it("checks the signed-in account again before downloading", async () => {
+    api.me.mockResolvedValueOnce(user).mockResolvedValueOnce({ id: "another-owner" });
+    render(<DataExportCard user={user} />);
+    prepare();
+    await screen.findByRole("alert");
+    expect(downloads).toHaveLength(0);
   });
 
   it("rejects a mixed-owner result even when the first row belongs to the account", async () => {
@@ -98,6 +123,7 @@ describe("Data export", () => {
     api.filter.mockImplementation(name => name === "JournalEntries" ? pending : Promise.resolve([]));
     const { rerender } = render(<DataExportCard user={user} />);
     prepare();
+    await act(async () => {});
     rerender(<DataExportCard user={{ id: "new-owner" }} />);
     await act(async () => { finishRead([entry]); });
     expect(downloads).toHaveLength(0);

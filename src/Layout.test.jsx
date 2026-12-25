@@ -18,13 +18,13 @@ vi.mock("./components/common/ErrorBoundary", () => ({ default: ({ children }) =>
 vi.mock("./components/assistant/AssistantOverlay", () => ({ default: ({ open, initialPrompt, initialDraft }) => open ? <output data-testid="jess-handoff">{JSON.stringify({ initialPrompt, initialDraft })}</output> : null }));
 
 describe("Lifestyle article shell and Jess handoff", () => {
-  it.each(["Today", "TodayClipboardDemo", "Planner", "PlannerLiveTest", "Saved", "WatchListen", "Health", "Pulse", "Nutrition"])("uses the clean ground for %s", page => {
+  it.each(["Today", "TodayClipboardDemo", "Planner", "PlannerLiveTest", "Saved", "WatchListen", "Health", "Pulse", "Nutrition", "Journal", "Garden", "GardenElite", "Profile", "Settings"])("uses the clean ground for %s", page => {
     const { container } = render(<MemoryRouter><Layout currentPageName={page}><p>Today</p></Layout></MemoryRouter>);
     expect(container.querySelector(".min-h-screen")).toHaveStyle({ backgroundColor: "#f5f4f1" });
     expect(screen.getByRole("main")).toHaveAttribute("data-clean-ground", "true");
   });
   it("retains the existing paper treatment on legacy routes", () => {
-    render(<MemoryRouter><Layout currentPageName="Journal"><p>Journal</p></Layout></MemoryRouter>);
+    render(<MemoryRouter><Layout currentPageName="JournalDemo1"><p>Journal</p></Layout></MemoryRouter>);
     expect(screen.getByRole("main")).not.toHaveAttribute("data-clean-ground");
   });
   it.each(["LifestyleDetail", "Saved", "WatchListen", "BookReader", "FictionReader"])("keeps Lifestyle selected on %s", page => {

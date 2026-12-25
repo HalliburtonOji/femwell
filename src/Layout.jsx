@@ -22,6 +22,7 @@ const todayStr = new Date().toISOString().split("T")[0];
 
 export default function Layout({ children, currentPageName }) {
   const cleanPreview = [
+    "Journal", "Garden", "GardenElite", "Profile", "Settings",
     "Today", "TodayClipboardDemo", "Planner", "PlannerElite", "PlannerLiveTest", "Health", "Pulse", "PulseElite", "Nutrition", "NutritionElite",
     "Lifestyle", "LifestyleElite", "LifestyleDetail", "Saved", "WatchListen",
     "BookReader", "FictionReader", "FocusedLifestyleDemo", "CalmLifestyleDemo", "HouseWorldDemo",

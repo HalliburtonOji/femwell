@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import { Link } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { UI } from "@/components/journal/Editorial";
 import { useScrollLock } from "@/utils/useScrollLock";
@@ -93,15 +94,16 @@ export default function ProfileDataModals({ showExport, showDelete, onCloseExpor
             </Dialog.Description>
             {showExport ? (
               <>
-                <a href={`${createPageUrl("Settings")}?section=privacy`} onClick={onCloseExport} style={{ ...mainLink, marginBottom: 9 }}>
+                <Link to={`${createPageUrl("Settings")}?section=privacy`} state={{ fromProfile: true }}
+                  onClick={onCloseExport} style={{ ...mainLink, marginBottom: 9 }}>
                   Open data controls
-                </a>
-                <a href={createPageUrl("DoctorExport")} onClick={onCloseExport} style={{
+                </Link>
+                <Link to={createPageUrl("DoctorExport")} onClick={onCloseExport} style={{
                   display: "block", textAlign: "center", fontFamily: UI, color: "#504252",
                   padding: "9px 12px", marginBottom: 8, textDecoration: "underline", textUnderlineOffset: 3,
                 }}>
                   Open Doctor Export
-                </a>
+                </Link>
               </>
             ) : (
               <a href="mailto:support@femwells.com?subject=FemWell%20data%20deletion%20request" style={{ ...mainLink, background: "#8D303B", marginBottom: 10 }}>
