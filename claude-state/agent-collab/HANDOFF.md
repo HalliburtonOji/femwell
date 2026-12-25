@@ -157,6 +157,14 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC41 Events | Events and tests | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Deals | Deals and tests | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Detail | LifestyleDetail and tests | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Partner | PartnerSync and PartnerView | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Classic | ProgramsHub classic and legacy returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Reports | Community report retries and reliability tests | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Saved | Saved metadata, event and offer return | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
+| Codex | LC41 Integration | Layout, Ideas, mobile and regression checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc41. |
 | Codex | LC40 Community | createCommunityPost report persistence and client acknowledgements | 2026-12-25 | RELEASED. codex/lifestyle-lc40 integrated in fc9d01a. Live on both origins. |
 | Codex | LC40 Explore | Explore and its content controls | 2026-12-25 | RELEASED. codex/lc40-explore integrated in fc9d01a. Live on both origins. |
 | Codex | LC40 Programme | ProgramsEliteShell, ProgramDetail and ProgramDay | 2026-12-25 | RELEASED. codex/lc40-pages integrated in fc9d01a. Live on both origins. |
