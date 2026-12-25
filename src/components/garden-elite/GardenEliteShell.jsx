@@ -1,3 +1,4 @@
+import GardenArt from "@/components/garden-elite/GardenArt";
 // GardenEliteShell — the ELEVATED, FULLY-WIRED /Garden (the flora showcase + the
 // Nurture Companion's home). Elite analogue of Pulse/Programs/Nutrition/Lifestyle:
 // self-loads real entities, oxblood script headings, lush flora (lifecycle · 64-species
@@ -167,7 +168,7 @@ export default function GardenEliteShell() {
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
                         {BOUQUET.slice(0, 6).map((n) => (
                           <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
-                            <SpeciesBloom name={n} size={54} />
+                            <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
                             <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
                           </div>
                         ))}
@@ -177,7 +178,7 @@ export default function GardenEliteShell() {
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
                         {BOUQUET.slice(6).map((n) => (
                           <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
-                            <SpeciesBloom name={n} size={54} />
+                            <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
                             <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
                           </div>
                         ))}
@@ -246,7 +247,7 @@ function SeasonLens({ currentStage }) {
           const on = l.stage === open;
           return (
             <button key={l.stage} aria-pressed={on} onClick={() => setOpen(l.stage)} className="fw-elite-press" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: "8px 2px", background: on ? `${T.crimson}12` : "transparent", border: `1px solid ${on ? T.crimson : "transparent"}`, borderRadius: 12, cursor: "pointer" }}>
-              <LifecycleStage name={l.stage} size={50} />
+              <GardenArt width={50} height={54}><LifecycleStage name={l.stage} size={50} /></GardenArt>
               <span style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, color: on ? T.crimson : T.muted }}>{l.label}</span>
               {l.stage === currentStage && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.crimson }}>· you ·</span>}
             </button>
@@ -293,7 +294,7 @@ function AlmanacBoard({ uid, profile, crim, gold }) {
     <>
     <StackedCard topAccent={gold} bottomAccent={crim}
       top={<Panel label="Today's omen" accent={gold}>
-        <div style={{ display: "flex", justifyContent: "center", margin: "2px 0 8px" }}>{glyph}</div>
+        <div style={{ display: "flex", justifyContent: "center", margin: "2px 0 8px" }}><GardenArt width={38} height={41}>{glyph}</GardenArt></div>
         <Hand size={17} color={T.ink} style={{ display: "block", textAlign: "center", lineHeight: 1.5, padding: "0 6px" }}>“{omen?.line}”</Hand>
         {omen?.nudge && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, textAlign: "center", margin: "8px 0 0", lineHeight: 1.5 }}>{omen.nudge}</p>}
       </Panel>}

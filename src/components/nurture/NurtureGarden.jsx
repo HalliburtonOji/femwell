@@ -1,3 +1,4 @@
+import GardenArt from "@/components/garden-elite/GardenArt";
 // NurtureGarden v2 — the Nurture Companion. The app's HEARTBEAT: a living thing UNIQUE to
 // each user, grown from engagement across the WHOLE app, that she can TEND, CHANGE
 // (rename/reshape) and SHARE (a non-personal card). State, not score. Never dies; a gap is
@@ -444,7 +445,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
         <Eyebrow color={T.muted}>{phase ? `${companion.name} · ${PHASE_LABEL[phase]} phase` : companion.name}</Eyebrow>
       </div>
 
-      <Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={resting && !returning} bright={justTended} size={compact ? 118 : 190} />
+      <GardenArt width={compact ? 118 : 190}><Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={resting && !returning} bright={justTended} size={compact ? 118 : 190} /></GardenArt>
 
       <Script size={compact ? 24 : 32} color={T.ink} style={{ marginTop: compact ? 8 : 14 }}>{stateName}</Script>
       <Hand size={compact ? 15 : 17} color={T.muted} style={{ marginTop: 6, maxWidth: 360, lineHeight: 1.5 }}>{stateLine}</Hand>
@@ -587,7 +588,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                   return (
                     <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
                       style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} />
+                      <GardenArt width={88}><Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} /></GardenArt>
                       <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
                       <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted }}>{ch.active_days} {ch.active_days === 1 ? "day" : "days"}</span>
                     </button>
@@ -617,7 +618,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                   return (
                     <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
                       style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} />
+                      <GardenArt width={88}><Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} /></GardenArt>
                       <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
                     </button>
                   );
@@ -685,7 +686,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                         const sIdx = Math.max(0, STAGES.findIndex((s) => s.key === m.stage_key));
                         return (
                           <div key={m.author_hash} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 78 }}>
-                            <Bloom form={form} stageIdx={sIdx >= 0 ? sIdx : 3} color={seasonColor(m.season)} accent={m.accent} resting={false} bright={false} size={70} />
+                            <GardenArt width={70}><Bloom form={form} stageIdx={sIdx >= 0 ? sIdx : 3} color={seasonColor(m.season)} accent={m.accent} resting={false} bright={false} size={70} /></GardenArt>
                             {m.display_name ? <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted, marginTop: 1, textAlign: "center", lineHeight: 1.2 }}>{m.display_name}</span> : null}
                           </div>
                         );

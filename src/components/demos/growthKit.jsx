@@ -463,7 +463,7 @@ export function GrowthStack({ children, top = 18 }) {
 }
 
 // The growth legend — what each garden stage MEANS (the bible §10.1 mapping).
-export function StageLegend() {
+export function StageLegend({ Art = null }) {
   const items = [
     { stage: "seed", label: "Seed", sub: "today's intention / a new quest" },
     { stage: "sprout", label: "Sprout", sub: "an intention you're carrying" },
@@ -478,7 +478,7 @@ export function StageLegend() {
         <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 4 }}>
           {items.map((it) => (
             <div key={it.stage} style={{ flex: "0 0 104px", textAlign: "center" }}>
-              <div style={{ height: 64, display: "grid", placeItems: "center" }}><GrowGlyph stage={it.stage} size={it.stage === "orchard" ? 78 : 54} flower="poppy" accent={T.blush} color={T.sage} /></div>
+              <div style={{ height: 64, display: "grid", placeItems: "center" }}>{Art ? <Art width={it.stage === "orchard" ? 78 : 54} height={64}><GrowGlyph stage={it.stage} size={it.stage === "orchard" ? 78 : 54} flower="poppy" accent={T.blush} color={T.sage} /></Art> : <GrowGlyph stage={it.stage} size={it.stage === "orchard" ? 78 : 54} flower="poppy" accent={T.blush} color={T.sage} />}</div>
               <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: T.gold, marginTop: 4 }}>{it.label}</div>
               <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, lineHeight: 1.3 }}>{it.sub}</div>
             </div>

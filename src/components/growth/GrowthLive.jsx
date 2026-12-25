@@ -1,3 +1,4 @@
+import GardenArt from "@/components/garden-elite/GardenArt";
 // ─────────────────────────────────────────────────────────────────────────────
 // GrowthLive.jsx — the REAL-ENTITY-WIRED growth features (Phase 0), baked into
 // existing pages additively. Approved by Halli (2026-06-21): build live.
@@ -290,7 +291,7 @@ export function GoalsLive({ userId, goals, setGoals }) {
               eyebrow={`${g.type === "long" ? "Long-term · a perennial" : "This season · an annual"}${g.domain ? " · " + g.domain : ""}`} flower={g.flower || "sunflower"} title={g.title} line={null} idx={`goal-${g.id}`}
               action={<FwCardCTA accent={g.accent || T.gold} onClick={() => tend(g)} icon={Check}>{g.next_action ? `Tend: ${g.next_action}` : "Tend this"}</FwCardCTA>}>
               <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "2px 0 10px" }}>
-                <GrowGlyph stage={g.stage || "seed"} size={56} flower={g.flower || "sunflower"} accent={g.accent || T.gold} color={T.sage} />
+                <GardenArt width={56} height={Math.round(56 * 1.05)}><GrowGlyph stage={g.stage || "seed"} size={56} flower={g.flower || "sunflower"} accent={g.accent || T.gold} color={T.sage} /></GardenArt>
                 <div>
                   <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: g.accent || T.gold }}>{STAGE_LABEL[g.stage] || "Seed"}</div>
                   <div style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft }}>{g.progress_note || "newly planted"}</div>
@@ -341,7 +342,7 @@ export function BucketLive({ userId, items, setItems }) {
           : <FwCard key={b.id} accent={b.accent || "#E08A6A"} Icon={MapPin} eyebrow={`Bucket list${b.domain ? " · " + b.domain : ""}`} flower={b.flower || "marigold"} title={b.title} line={b.why || null} idx={`bucket-${b.id}`}
               action={<FwCardCTA accent={b.accent || "#E08A6A"} onClick={() => setOpenId(b.id)} icon={Compass}>See the path</FwCardCTA>}>
               <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "2px 0 10px" }}>
-                <GrowGlyph stage={b.stage || "seed"} size={58} flower={b.flower || "marigold"} accent={b.accent || "#E08A6A"} color="#8FAF8F" />
+                <GardenArt width={58} height={Math.round(58 * 1.05)}><GrowGlyph stage={b.stage || "seed"} size={58} flower={b.flower || "marigold"} accent={b.accent || "#E08A6A"} color="#8FAF8F" /></GardenArt>
                 <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: b.accent || "#E08A6A" }}>{STAGE_LABEL[b.stage] || "Seed"}</div>
               </div>
               {openId === b.id && <GardenSheet onClose={() => setOpenId(null)} eyebrow={`Bucket list${b.domain ? " · " + b.domain : ""}`} title={b.title}>
@@ -393,7 +394,7 @@ export function GardenGrowth() {
         <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.16em", textTransform: "uppercase", color: T.gold }}>Your whole life, growing</div>
         <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 16, color: T.muted, margin: "6px auto 0", maxWidth: 360, lineHeight: 1.5 }}>Intentions are seeds, short goals bloom, long goals and big-life quests grow into trees. The stage is the meaning — and rest is a season, never a failure.</p>
       </div>
-      <StageLegend />
+      <StageLegend Art={GardenArt} />
       {loading && <p role="status">Opening your goals and quests…</p>}
       {failed.length > 0 && <div role="alert">Couldn’t load your {failed.join(" and ")}. <button disabled={loading} onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
       {!loading && !failed.includes("goals") && <GoalsLive userId={id} goals={goals} setGoals={setGoals} />}
