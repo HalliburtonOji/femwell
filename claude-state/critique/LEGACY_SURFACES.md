@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC48
+
+[Lower-end mobile loading and shared rooms](lifestyle-lc48-2026-12-25.md) records the latest changes. Deferred tool downloads, protected room changes, a bounded Community feed and lighter Garden and Profile rendering are live. Verify the media, notification and offline queue batch, then continue with Sky, privacy and consent.
+
 ## 25 December · LC47
 
 [Reading, Saved and media continuity](lifestyle-lc47-2026-12-25.md) records the latest changes. Stories, saved shelves and playback restore the selected item and return position. Owner-scoped storage protects shared devices. Measure deferred rooms, Morning Brief and Community on lower-end mobile profiles.
