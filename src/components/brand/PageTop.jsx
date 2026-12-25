@@ -167,6 +167,7 @@ export function FwFloraHero({
   // interactive bloom that answers the hero chips is the richer experience for her, not a
   // consolation prize. Revert = delete this one prop at the call site.
   photo,
+  compactScene = false,
 }) {
   const cw = cwOf(colorway);
   const photoMode = useMemo(() => (photo ? heroMediaMode() : null), [photo]);
@@ -185,9 +186,14 @@ export function FwFloraHero({
   // one page (e.g. a hidden + a visible) never collide (collision → faint fills).
   const rawUid = useId();
   const uid = "h" + rawUid.replace(/[^a-zA-Z0-9]/g, "");
-  const sceneHtml = useMemo(() => (FLORA_SCENE_DEFS + FLORA_SCENE)
+  const sceneHtml = useMemo(() => compactScene ? null : (FLORA_SCENE_DEFS + FLORA_SCENE)
     .replace(/id="([\w-]+)"/g, `id="$1-${uid}"`)
-    .replace(/url\(#([\w-]+)\)/g, `url(#$1-${uid})`), [uid]);
+    .replace(/url\(#([\w-]+)\)/g, `url(#$1-${uid})`), [uid, compactScene]);
+  const sceneImage = useMemo(() => {
+    if (!compactScene) return null;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${FLORA_STAGE.w} ${FLORA_STAGE.h}">${FLORA_SCENE_DEFS}${FLORA_SCENE}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }, [compactScene]);
   const creatureKind = creature || "butterfly";
   const cSize = creatureKind === "ladybird" ? 26 : creatureKind === "dragonfly" ? 46 : creatureKind === "butterfly" ? 38 : 40;
   const cCol = creatureKind === "bee" ? T.gold : creatureKind === "ladybird" ? T.crimson : creatureKind === "butterfly" ? "#8E6E8E" : cw.petal;
@@ -207,9 +213,10 @@ export function FwFloraHero({
         {/* BACK plane — distant suggestion heads, lifted toward the paper (garden only) */}
         <FwGardenPlanes def={gardenDef} cw={cw} idx={idx} uid={uid} plane="back" />
         {/* the realistic bough + dusk-meadow scene (static SVG) */}
-        <svg viewBox={`0 0 ${FLORA_STAGE.w} ${FLORA_STAGE.h}`} aria-hidden
-          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible", zIndex: 1 }}
-          dangerouslySetInnerHTML={{ __html: sceneHtml }} />
+        {sceneImage ? <img alt="" src={sceneImage} decoding="async" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 1 }} />
+          : <svg viewBox={`0 0 ${FLORA_STAGE.w} ${FLORA_STAGE.h}`} aria-hidden
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible", zIndex: 1 }}
+            dangerouslySetInnerHTML={{ __html: sceneHtml }} />}
         {/* MID plane — the companion species that make it a border, not a bough */}
         <FwGardenPlanes def={gardenDef} cw={cw} idx={idx} uid={uid} plane="mid" />
         {/* the BIG two-tone blooms distributed along the bough — open ONE → MANY */}
