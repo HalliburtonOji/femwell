@@ -174,6 +174,7 @@ describe("Ideas-only reader margin preview", () => {
   });
 
   it("keeps the exact long-title book, chapter context and full prose through note save and close without another download", async () => {
+    api.me.mockResolvedValue({ id: "reader" });
     const title = "Little Women; Or, Meg, Jo, Beth, and Amy";
     api.invoke.mockResolvedValueOnce({ data: { title, author: "Louisa May Alcott", text: fullText, source_url: "https://www.gutenberg.org/ebooks/37106" } });
     open(37106, false, true);
@@ -198,7 +199,7 @@ describe("Ideas-only reader margin preview", () => {
     expect(within(dialog).getByText("A line, a character, a feeling — what’s stayed with you?")).toBeVisible();
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Your note" }), { target: { value: "A kept line, from this exact edition." } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Keep my note" }));
-    expect(localStorage.getItem("fw_read_reflect_37106_1")).toBe("A kept line, from this exact edition.");
+    expect(localStorage.getItem("fw_chapter_note_v2:reader:37106:1")).toBe("A kept line, from this exact edition.");
     expect(within(dialog).getByRole("status")).toHaveTextContent("Kept on this device.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Close", exact: true }));
     expect(screen.queryByRole("dialog")).toBeNull();

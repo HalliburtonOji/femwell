@@ -17,7 +17,7 @@ import CrisisSheetLite from "./CrisisSheetLite";
 import { UK_RESOURCES } from "@/pages/communityShared";
 import { warningFor } from "./chapterWarnings";
 import BooksStoryFocus from "../lifestyle-elite/BooksStoryFocus";
-const key="fw_read_reflect_514_2";
+const key="fw_chapter_note_v2:owner:514:2";
 const note=()=>screen.getByPlaceholderText("A line is plenty — for yourself, or leave it blank.");
 const keep=()=>screen.getByRole("button",{name:"Keep this for me"});
 beforeEach(()=>{
@@ -27,8 +27,49 @@ beforeEach(()=>{
   mocked.prediction.mockResolvedValue({ok:true});
 });
 afterEach(()=>vi.restoreAllMocks());
+it("keeps saved and unsent words private when the same chapter and inline Books change account", async () => {
+  const legacyKey = "fw_read_reflect_514_2";
+  localStorage.setItem(legacyKey, "Unassigned words");
+  const page = userId => <MemoryRouter>
+    <BooksStoryFocus userId={userId} />
+    <ChapterEndCard userId={userId} bookId="514" chapterIndex={2} anytime />
+  </MemoryRouter>;
+  const mounted = render(page("alice"));
+  await screen.findByText("Our book");
+  expect(note()).toHaveValue("");
+  expect(screen.queryByText("“Unassigned words”")).toBeNull();
+  fireEvent.change(note(), { target: { value: "Alice’s note" } });
+  fireEvent.click(keep());
+  expect(screen.getByText("“Alice’s note”")).toBeVisible();
+  fireEvent.change(note(), { target: { value: "Alice’s unsent draft" } });
+  mounted.rerender(page("bob"));
+  expect(note()).toHaveValue("");
+  expect(screen.queryByText("“Alice’s note”")).toBeNull();
+  expect(screen.queryByText("What you wrote")).toBeNull();
+  fireEvent.change(note(), { target: { value: "Bob’s note" } });
+  fireEvent.click(keep());
+  expect(screen.getByText("“Bob’s note”")).toBeVisible();
+  mounted.rerender(page("alice"));
+  expect(note()).toHaveValue("Alice’s note");
+  expect(screen.getByText("“Alice’s note”")).toBeVisible();
+  expect(screen.queryByText("“Bob’s note”")).toBeNull();
+  expect(localStorage.getItem(legacyKey)).toBe("Unassigned words");
+});
+it("leaves an accountless draft in the editor without reading or writing legacy keys", async () => {
+  localStorage.setItem("fw_read_reflect_514_2", "Old note");
+  render(<MemoryRouter><BooksStoryFocus/><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  await screen.findByText("Our book");
+  expect(note()).toHaveValue("");
+  expect(screen.queryByText("“Old note”")).toBeNull();
+  fireEvent.change(note(), { target: { value: "Draft for now" } });
+  fireEvent.click(keep());
+  expect(screen.getByRole("alert")).toHaveTextContent(/Sign in/);
+  expect(note()).toHaveValue("Draft for now");
+  expect(localStorage.length).toBe(1);
+  expect(localStorage.getItem("fw_read_reflect_514_2")).toBe("Old note");
+});
 it("clean note preserves its exact source and authored prompt, traps focus, acknowledges failure/retry and returns to its opener",async()=>{
-  function Host(){const [open,setOpen]=useState(false);return <><button onClick={()=>setOpen(true)}>Reflect</button>{open&&<ChapterEndCard cleanPreview bookId="514" chapterIndex={2} anytime sourceContext="Little Women · III. THE LAURENCE BOY" onClose={()=>setOpen(false)}/>}</>;}
+  function Host(){const [open,setOpen]=useState(false);return <><button onClick={()=>setOpen(true)}>Reflect</button>{open&&<ChapterEndCard userId="owner" cleanPreview bookId="514" chapterIndex={2} anytime sourceContext="Little Women · III. THE LAURENCE BOY" onClose={()=>setOpen(false)}/>}</>;}
   render(<Host/>); const opener=screen.getByRole("button",{name:"Reflect"}); opener.focus();fireEvent.click(opener);
   const input=screen.getByRole("textbox",{name:"Your note"});expect(input).toHaveFocus();
   expect(screen.getByText("Little Women · III. THE LAURENCE BOY")).toBeVisible();expect(screen.getByText("What stayed with you?")).toBeVisible();
@@ -44,7 +85,7 @@ it("clean note preserves its exact source and authored prompt, traps focus, ackn
 });
 it("clean note replacement keeps focus in actual support and returns to the original Reflect control after closing",async()=>{
   mocked.crisis.mockReturnValue({intercept:true});
-  function Host(){const [sheet,setSheet]=useState(null);return <><button onClick={()=>setSheet("note")}>Reflect</button>{sheet==="note"&&<ChapterEndCard cleanPreview bookId="514" chapterIndex={2} anytime onClose={()=>setSheet(null)} onCrisis={()=>setSheet("support")}/>}{sheet==="support"&&<CrisisSheetLite cleanPreview onClose={()=>setSheet(null)}/>}</>;}
+  function Host(){const [sheet,setSheet]=useState(null);return <><button onClick={()=>setSheet("note")}>Reflect</button>{sheet==="note"&&<ChapterEndCard userId="owner" cleanPreview bookId="514" chapterIndex={2} anytime onClose={()=>setSheet(null)} onCrisis={()=>setSheet("support")}/>}{sheet==="support"&&<CrisisSheetLite cleanPreview onClose={()=>setSheet(null)}/>}</>;}
   render(<Host/>);const opener=screen.getByRole("button",{name:"Reflect"});opener.focus();fireEvent.click(opener);
   fireEvent.change(screen.getByRole("textbox",{name:"Your note"}),{target:{value:"Intercepted words"}});fireEvent.click(screen.getByRole("button",{name:"Keep my note"}));
   await act(async()=>{});expect(screen.getByRole("button",{name:"Close"})).toHaveFocus();
@@ -66,27 +107,27 @@ it("clean chapter-end keeps the hunch, full reveal, cohort and exact discussion 
   await waitFor(()=>expect(mocked.prediction).toHaveBeenCalledWith("514",2,"They meet again.","owner"));
   expect(screen.getByRole("link",{name:"Discuss this in the Book Club"})).toHaveAttribute("href","/Community?view=bookclub&pick=exact");expect(screen.getByRole("button",{name:"Add to the room"})).toBeVisible();
 });
-it("confirmed private save uses the exact legacy key, reopens full text and tells mounted Books without sending note text",async()=>{
+it("confirmed private save uses the exact account key, reopens full text and tells mounted Books without sending note text",async()=>{
   localStorage.setItem(key,"Older note");
   const event=vi.fn(); window.addEventListener("fw_read_reflection_saved",event);
-  const mounted=render(<MemoryRouter><BooksStoryFocus/><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  const mounted=render(<MemoryRouter><BooksStoryFocus userId="owner"/><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   await screen.findByText("Our book");
   fireEvent.change(note(),{target:{value:"  The sentence I want to remember.  "}}); fireEvent.click(keep());
   expect(within(screen.getByRole("dialog")).getByRole("status")).toHaveTextContent("Kept on this device.");
   expect(localStorage.getItem(key)).toBe("The sentence I want to remember.");
-  expect(event).toHaveBeenCalledOnce(); expect(event.mock.calls[0][0].detail).toEqual({bookId:"514",chapterIndex:2});
+  expect(event).toHaveBeenCalledOnce(); expect(event.mock.calls[0][0].detail).toEqual({userId:"owner",bookId:"514",chapterIndex:2});
   expect(screen.getByText("“The sentence I want to remember.”")).toBeVisible();
   expect(screen.getByText("a reading note you kept on this device")).toBeVisible();
   expect(mocked.room).not.toHaveBeenCalled(); expect(mocked.prediction).not.toHaveBeenCalled();
   mounted.unmount(); window.removeEventListener("fw_read_reflection_saved",event);
-  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   expect(note()).toHaveValue("The sentence I want to remember.");
 });
 it("a rejected local write preserves draft and prior value, offers the same control to retry and emits no false confirmation",()=>{
   localStorage.setItem(key,"Prior saved words");
   const set=vi.spyOn(Storage.prototype,"setItem").mockImplementationOnce(()=>{throw new DOMException("Full","QuotaExceededError");});
   const event=vi.fn(); window.addEventListener("fw_read_reflection_saved",event);
-  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   fireEvent.change(note(),{target:{value:"My new words"}}); fireEvent.click(keep());
   expect(screen.getByRole("alert")).toHaveTextContent("Couldn't keep"); expect(screen.queryByRole("status")).not.toBeInTheDocument();
   expect(note()).toHaveValue("My new words"); expect(localStorage.getItem(key)).toBe("Prior saved words"); expect(event).not.toHaveBeenCalled();
@@ -95,14 +136,14 @@ it("a rejected local write preserves draft and prior value, offers the same cont
   window.removeEventListener("fw_read_reflection_saved",event);
 });
 it("mismatched read-back never reports success or updates mounted note consumer",()=>{
-  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   vi.spyOn(Storage.prototype,"getItem").mockReturnValue("Different value");
   fireEvent.change(note(),{target:{value:"Actual draft"}}); fireEvent.click(keep());
   expect(screen.getByRole("alert")).toBeVisible(); expect(screen.queryByRole("status")).not.toBeInTheDocument(); expect(note()).toHaveValue("Actual draft");
 });
 it("blank and intercepted text never writes, and edits clear old success",()=>{
   const write=vi.spyOn(Storage.prototype,"setItem"), crisis=vi.fn();
-  render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime onCrisis={crisis}/></MemoryRouter>);
+  render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime onCrisis={crisis}/></MemoryRouter>);
   expect(keep()).toBeDisabled(); expect(write).not.toHaveBeenCalled();
   fireEvent.change(note(),{target:{value:"A thought"}}); mocked.crisis.mockReturnValueOnce({intercept:true}); fireEvent.click(keep());
   expect(crisis).toHaveBeenCalledOnce(); expect(write).not.toHaveBeenCalled();
@@ -110,15 +151,15 @@ it("blank and intercepted text never writes, and edits clear old success",()=>{
   fireEvent.change(note(),{target:{value:"An edit"}}); expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 it("changing the exact book or chapter opens its own note, never saving the previous draft there",()=>{
-  localStorage.setItem("fw_read_reflect_105_0","Existing other note");
-  const mounted=render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  localStorage.setItem("fw_chapter_note_v2:owner:105:0","Existing other note");
+  const mounted=render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   fireEvent.change(note(),{target:{value:"Unsent A draft"}});
-  mounted.rerender(<MemoryRouter><ChapterEndCard bookId="105" chapterIndex={0} anytime/></MemoryRouter>);
+  mounted.rerender(<MemoryRouter><ChapterEndCard userId="owner" bookId="105" chapterIndex={0} anytime/></MemoryRouter>);
   expect(note()).toHaveValue("Existing other note"); fireEvent.click(keep());
-  expect(localStorage.getItem(key)).toBeNull(); expect(localStorage.getItem("fw_read_reflect_105_0")).toBe("Existing other note");
+  expect(localStorage.getItem(key)).toBeNull(); expect(localStorage.getItem("fw_chapter_note_v2:owner:105:0")).toBe("Existing other note");
 });
 it("quick reflection performs no hidden aggregate requests; chapter-end still preserves both reads and prediction",async()=>{
-  const mounted=render(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
+  const mounted=render(<MemoryRouter><ChapterEndCard userId="owner" bookId="514" chapterIndex={2} anytime/></MemoryRouter>);
   expect(mocked.cohort).not.toHaveBeenCalled(); expect(mocked.aggregate).not.toHaveBeenCalled();
   expect(screen.queryByRole("button",{name:"Add my hunch"})).not.toBeInTheDocument();
   mounted.rerender(<MemoryRouter><ChapterEndCard bookId="514" chapterIndex={2}/></MemoryRouter>);

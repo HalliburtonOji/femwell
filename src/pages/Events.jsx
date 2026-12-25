@@ -215,16 +215,24 @@ function EventsPage({ owner, eventId }) {
   }, [items, eventId, platform, topic, price, onlineOnly]);
 
   useLayoutEffect(() => {
-    if (!items) return;
+    if (!items || (owner && !saved && !accountError)) return;
     const entry = returning.current;
-    returning.current = null;
-    if (entry?.owner === owner && entry?.discuss && document.activeElement === document.body) {
+    if (entry?.owner !== owner || !entry?.discuss) return;
+    // The account message can change the list height after the public catalogue settles.
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      if (document.activeElement !== document.body) return;
       actions.current?.querySelector("a")?.focus({ preventScroll: true });
       if (window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
-    } else if (eventId || attempt > 0) {
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items, owner, saved, accountError]);
+
+  useLayoutEffect(() => {
+    if (items && !returning.current && (eventId || attempt > 0)) {
       heading.current?.focus({ preventScroll: true });
     }
-  }, [items, eventId, owner, attempt]);
+  }, [items, eventId, attempt]);
 
   function updateFilter(name, value) {
     const next = new URLSearchParams(params);

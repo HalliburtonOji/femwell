@@ -77,9 +77,13 @@ describe("Events", () => {
     expect(screen.getByText(talk.title)).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "Discuss in Community" }));
     await screen.findByText("Community");
+    let settle;
+    store.filter.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
     await act(() => router.navigate(-1));
     await screen.findByText(talk.title);
-    expect(screen.getByRole("link", { name: "Discuss in Community" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: "Discuss in Community" })).not.toHaveFocus();
+    await act(() => settle([]));
+    await waitFor(() => expect(screen.getByRole("link", { name: "Discuss in Community" })).toHaveFocus());
     expect(button("Paid")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByLabelText("Ticket source")).toHaveValue("Time Out");
     expect(screen.getByLabelText("Topic")).toHaveValue("culture");

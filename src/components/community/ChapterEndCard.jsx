@@ -23,6 +23,7 @@ import { Link } from "react-router-dom";
 import { X, Send, BookOpen, Users } from "lucide-react";
 import { crisisCheck } from "@/components/community/communityConfig";
 import { promptFor } from "@/components/community/chapterPrompts";
+import { keepChapterNote, readChapterNote } from "./readingNotes";
 import {
   recordPrediction, hasPredicted,
   cohortReachedCount, predictionAggregate,
@@ -37,21 +38,6 @@ const LEGACY_RULE = "rgba(58,44,26,0.16)";
 const LEGACY_GOLD = "#A8893F";   // canonical brand gold (BRAND_IDENTITY §2)
 const SERIF = '"Cormorant Garamond","Fraunces",Georgia,serif';
 const LEGACY_UI = '"Inter",system-ui,sans-serif';
-
-// device-local solo reflection (optional save) — never an entity, fully private.
-const soloKey = (bookId, chapterIndex) => `fw_read_reflect_${bookId}_${chapterIndex}`;
-function readSolo(bookId, chapterIndex) {
-  try { return localStorage.getItem(soloKey(bookId, chapterIndex)) || ""; } catch { return ""; }
-}
-function writeSolo(bookId, chapterIndex, text) {
-  try {
-    const key = soloKey(bookId, chapterIndex);
-    localStorage.setItem(key, text);
-    if (localStorage.getItem(key) !== text) return false;
-    window.dispatchEvent(new CustomEvent("fw_read_reflection_saved", { detail: { bookId, chapterIndex } }));
-    return true;
-  } catch { return false; }
-}
 
 function ChapterEndCardContent({
   bookId,
@@ -82,7 +68,7 @@ function ChapterEndCardContent({
   const dialogRef = useRef(null);
   const fieldId = useId();
   const prompt = overridePrompt ? { prompt: overridePrompt } : promptFor(bookId, chapterIndex);
-  const [reflection, setReflection] = useState(() => readSolo(bookId, chapterIndex));
+  const [reflection, setReflection] = useState(() => readChapterNote(userId, bookId, chapterIndex));
   const [savedNote, setSavedNote] = useState("");
   const [saveError, setSaveError] = useState("");
   const [guess, setGuess] = useState("");
@@ -133,7 +119,11 @@ function ChapterEndCardContent({
     if (!text) return;
     if (crisisCheck(text).intercept) { onCrisis && onCrisis(); return; }
     setSavedNote(""); setSaveError("");
-    if (!writeSolo(bookId, chapterIndex, text)) {
+    if (!userId) {
+      setSaveError("Sign in to keep a note on this device. Your words are still here.");
+      return;
+    }
+    if (!keepChapterNote(userId, bookId, chapterIndex, text)) {
       setSaveError("Couldn't keep that here. Your words are still above; try again.");
       return;
     }
@@ -352,7 +342,6 @@ function ChapterEndCardContent({
 }
 
 export default function ChapterEndCard(props) {
-  // A different source/chapter starts from its own saved text, never the previous
-  // chapter's unsaved draft. Existing keys and full reflections are preserved.
-  return <ChapterEndCardContent key={`${props.bookId}:${props.chapterIndex}`} {...props} />;
+  // An account or chapter change also clears unsent drafts and pending acknowledgements.
+  return <ChapterEndCardContent key={JSON.stringify([props.userId, props.bookId, props.chapterIndex])} {...props} />;
 }
