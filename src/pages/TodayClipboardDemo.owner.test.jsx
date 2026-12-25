@@ -2,6 +2,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
+import { format } from "date-fns";
 import TodayClipboardDemo from "./TodayClipboardDemo";
 import { nutritionToday } from "@/utils/nutritionSummary";
 
@@ -25,7 +26,7 @@ vi.mock("@/components/brand/OmenAlmanac", () => ({ OmenAlmanac: () => null }));
 const view = active => <MemoryRouter initialEntries={["/Today"]}>
   <TodayClipboardDemo routeActive={active} />
 </MemoryRouter>;
-const day = new Date().toISOString().slice(0, 10);
+const day = format(new Date(), "yyyy-MM-dd");
 const record = (user_id, fields = {}) => ({ id: "row:" + user_id, user_id, ...fields });
 const ready = async () => screen.findByRole("button", { name: "Open your cycle calendar" });
 beforeEach(() => {

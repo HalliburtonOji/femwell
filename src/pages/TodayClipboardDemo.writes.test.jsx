@@ -2,6 +2,7 @@ import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { format } from "date-fns";
 import TodayClipboardDemo from "./TodayClipboardDemo";
 
 const fixture = vi.hoisted(() => ({
@@ -16,7 +17,7 @@ vi.mock("@/api/base44Client", () => ({
     auth: { me: fixture.me },
     functions: { invoke: vi.fn() },
     entities: new Proxy({}, { get: (_, entity) => ({
-      filter: query => fixture.filter(entity, query),
+      filter: (...args) => fixture.filter(entity, ...args),
       list: () => [],
       create: payload => fixture.create(entity, payload),
       update: (id, payload) => fixture.update(entity, id, payload),
@@ -24,7 +25,7 @@ vi.mock("@/api/base44Client", () => ({
   },
 }));
 
-const day = new Date().toISOString().slice(0, 10);
+const day = format(new Date(), "yyyy-MM-dd");
 const click = (name, target = screen) => fireEvent.click(target.getByRole("button", { name }));
 const show = async () => {
   render(<MemoryRouter initialEntries={["/Today"]}><TodayClipboardDemo /></MemoryRouter>);
@@ -38,8 +39,9 @@ beforeEach(() => {
   fixture.rows = {};
   fixture.me.mockResolvedValue({ id: "owner" });
   fixture.garden.mockResolvedValue(true);
-  fixture.filter.mockImplementation(async (entity, query) => (fixture.rows[entity] || []).filter(row =>
-    Object.entries(query).every(([field, value]) => row[field] === value)));
+  fixture.filter.mockImplementation(async (entity, query, sort, limit, skip = 0) => (fixture.rows[entity] || [])
+    .filter(row => Object.entries(query).every(([field, value]) => row[field] === value))
+    .slice(skip, limit ? skip + limit : undefined));
   fixture.create.mockImplementation(async (entity, data) => {
     const rows = fixture.rows[entity] ||= [];
     const record = { ...data, id: entity + rows.length };
@@ -150,6 +152,74 @@ it("never increments water on a rejected receipt", async () => {
   click("Add a glass");
   await screen.findByText("2 of 6 glasses");
   expect(fixture.rows.HydrationLog).toHaveLength(2);
+  expect(screen.getByText(/Minus adjusts this display only/)).toBeVisible();
+  click("One fewer");
+  expect(screen.getByText("1 of 6 glasses")).toBeVisible();
+  expect(fixture.rows.HydrationLog).toHaveLength(2);
+  expect(fixture.create).toHaveBeenCalledTimes(2);
+});
+
+const fullPage = () => Array.from({ length: 50 }, (_, index) => ({
+  id: "block" + index, user_id: "owner", date: day, title: "Block " + index, is_completed: true,
+}));
+
+it("finds the first unfinished timed block across pages before untimed blocks", async () => {
+  const blocks = fullPage();
+  blocks[0].is_completed = false;
+  fixture.rows.PlannerItems = [
+    ...blocks,
+    { ...blocks[0], id: "later", title: "Later", time: "10:20" },
+    { ...blocks[0], id: "early", title: "Early", time: "18:00", start_time: "9:35" },
+  ];
+  await show();
+  expect(screen.getByText("Next: Early")).toBeVisible();
+  expect(screen.getByText(/09:35 ·/)).toBeVisible();
+  click("Mark it done");
+  await screen.findByText("Next: Later");
+  expect(fixture.update).toHaveBeenCalledExactlyOnceWith("PlannerItems", "early", { is_completed: true });
+});
+
+it("never declares a partial day complete and retries the missing page", async () => {
+  fixture.rows.PlannerItems = [...fullPage(), {
+    id: "old", user_id: "owner", date: day, title: "Earlier block", is_completed: false,
+  }];
+  const read = fixture.filter.getMockImplementation();
+  let offline = true;
+  fixture.filter.mockImplementation(async (...args) => {
+    if (offline && args[0] === "PlannerItems" && args[4] > 0) throw new Error("Offline");
+    return read(...args);
+  });
+  await show();
+  expect(screen.getByText("Schedule unavailable")).toBeVisible();
+  expect(screen.queryByText("Today’s plan is complete")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Mark it done" })).toBeNull();
+  offline = false;
+  click("Try again");
+  await screen.findByText("Next: Earlier block");
+});
+
+it("rejects overlapping pages instead of reporting completion from repeated rows", async () => {
+  const blocks = fullPage();
+  fixture.rows.PlannerItems = [...blocks, blocks[0]];
+  await show();
+  expect(screen.getByText("Schedule unavailable")).toBeVisible();
+  expect(screen.queryByText("Today’s plan is complete")).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+});
+
+it.each(["MealLog", "HydrationLog"])("shows retry instead of a false empty state when %s fails", async entity => {
+  const read = fixture.filter.getMockImplementation();
+  let offline = true;
+  fixture.filter.mockImplementation(async (...args) => {
+    if (offline && args[0] === entity) throw new Error("Offline");
+    return read(...args);
+  });
+  await show();
+  expect(screen.getByText("Nutrition unavailable")).toBeVisible();
+  expect(screen.queryByText(/Nothing logged yet/)).toBeNull();
+  offline = false;
+  click("Try again");
+  await screen.findByText("Nothing logged yet today");
 });
 
 it("completes the exact selected planner row before tending and advances to the next one", async () => {

@@ -25,6 +25,7 @@ import {
   PHASE_COLORS, PHASE_LABEL,
 } from "@/components/journal/Editorial";
 import { base44 } from "@/api/base44Client";
+import { format } from "date-fns";
 import { useAuth } from "@/lib/AuthContext";
 import { ownedRows, settingsAccount } from "@/components/profile/profileData";
 import { isReviewedEditorial } from "@/lib/editorialRelease";
@@ -84,7 +85,7 @@ const PHASE_SEGMENTS = [
   { key: "ovulatory", from: 14, to: 16 }, { key: "luteal", from: 17, to: 28 },
 ];
 
-function todayKey() { try { return new Date().toISOString().slice(0, 10); } catch { return ""; } }
+function todayKey() { return format(new Date(), "yyyy-MM-dd"); }
 function reduceMotion() { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } }
 
 // ── cycle phase ring (encircles the bloom) — the centrepiece ───────────────────────────────────
@@ -144,7 +145,9 @@ function buildDayParagraph({ name, tod, phase, day, season, nut, journalCount, l
   const open = tod === "morning" ? `Here's your day${who}.` : tod === "evening" ? `How today went${who}.` : `Where you are today${who}:`;
   const cyc = day ? ` You're in your ${ph} phase — ${season} — day ${day}.` : ` We'll find your rhythm together.`;
   let food;
-  if (nut?.hasData) {
+  if (!nut) {
+    food = " Your nutrition log is unavailable. Try again to refresh it.";
+  } else if (nut.hasData) {
     const macro = nut.keyMacro && nut.keyMacro.value ? `, ${nut.keyMacro.label.toLowerCase()} ${nut.keyMacro.value}${nut.keyMacro.unit}` : "";
     food = ` You've logged ${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} (~${nut.kcal} kcal${macro}).`;
   } else {
@@ -250,7 +253,8 @@ function buildHealthInsight({ phase, cycleDay, season, symptoms, hasCycle }) {
   };
 }
 function buildNutritionInsight(nut, phase) {
-  if (!nut?.hasData) return { hook: "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
+  if (!nut) return { hook: "Nutrition unavailable", line: "Try again to check today’s meals and water.", inset: null };
+  if (!nut.hasData) return { hook: "Nothing logged yet today", line: "A warm, iron-friendly breakfast is a kind start — porridge with seeds and berries lands well.", inset: null };
   const glasses = Math.round((nut.hydrationMl || 0) / 250);
   const m = nut.keyMacro;
   const head = `${nut.mealCount} ${nut.mealCount === 1 ? "meal" : "meals"} · ~${nut.kcal} kcal${m && m.value ? ` · ${m.label.toLowerCase()} ${m.value}${m.unit}` : ""}`;
@@ -269,11 +273,22 @@ function buildJournalInsight(journal, phase) {
   const recency = jd === 0 ? "You wrote today — thank you." : jd === 1 ? "Last line yesterday." : `It's been ${jd} days since you wrote.`;
   return { hook: `${journal.count} ${journal.count === 1 ? "entry" : "entries"} so far`, line: `${recency} A prompt for today: “${prompt}”`, inset: journal.lastText ? { eyebrow: "Your last line", quote: clip(journal.lastText, 80) } : null };
 }
+function scheduleTime(row) {
+  for (const value of [row.start_time, row.time]) {
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(String(value || "").trim());
+    if (match) return match[1].padStart(2, "0") + ":" + match[2] + (match[3] ? ":" + match[3] : "");
+  }
+  return "";
+}
 function buildScheduleInsight(planItems, planFocus) {
-  const next = (planItems || []).find((it) => !it.is_completed);
-  if (!next && planItems?.length) return { hook: "Today’s plan is complete", line: "Your completed items are in Planner.", inset: null, next: null };
+  if (!planItems) return { hook: "Schedule unavailable", line: "Try again to check today’s blocks.", inset: null, next: null };
+  const next = planItems.find((it) => it.is_completed !== true);
+  if (!next && planItems.length) return { hook: "Today’s plan is complete", line: "Your completed items are in Planner.", inset: null, next: null };
   if (!next && !planFocus) return { hook: "Your day, open and unplanned", line: "Nothing scheduled yet — add today's first thing, or let it stay soft.", inset: null, next: null };
-  if (next) return { hook: `Next: ${clip(next.title, 40)}`, line: (next.time ? `${next.time} · ` : "") + (planFocus ? `Today's focus: ${clip(planFocus, 46)}` : "Keep it kind — you don't need all of it."), inset: null, next };
+  if (next) {
+    const time = scheduleTime(next);
+    return { hook: `Next: ${clip(next.title, 40)}`, line: (time ? `${time} · ` : "") + (planFocus ? `Today's focus: ${clip(planFocus, 46)}` : "Keep it kind — you don't need all of it."), inset: null, next };
+  }
   return { hook: clip(planFocus, 46), line: "Today's focus — keep it kind.", inset: null, next: null };
 }
 function buildPulseInsight(weekly, insights) {
@@ -366,14 +381,33 @@ function TodayBoard({ ownerId, routeActive }) {
         return null;
       }
     };
-    const owned = async (entity, fields, sort, limit) => {
-      const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit);
+    const owned = async (entity, fields, sort, limit, skip) => {
+      const rows = await base44.entities[entity].filter({ ...query, ...fields }, sort, limit, skip);
       const result = ownedRows(rows, ownerId);
       if (result.length !== rows.length || result.some(row =>
         Object.entries(fields).some(([key, value]) => row[key] !== value))) {
         throw new Error("Unverified " + entity);
       }
       return result;
+    };
+    const readSchedule = async () => {
+      const size = 50;
+      const items = new Map();
+      for (let skip = 0; skip < 500; skip += size) {
+        if (!alive || failures.includes("schedule")) throw new Error("Schedule closed");
+        const page = await owned("PlannerItems", { date: day }, "-created_date", size, skip);
+        if (page.length > size) throw new Error("Incomplete schedule");
+        for (const row of page) {
+          if (items.has(row.id) || typeof row.title !== "string" || !row.title.trim()) {
+            throw new Error("Unverified schedule");
+          }
+          items.set(row.id, { row, time: scheduleTime(row) || "24:00" });
+        }
+        if (page.length < size) {
+          return [...items.values()].sort((a, b) => a.time.localeCompare(b.time)).map(item => item.row);
+        }
+      }
+      throw new Error("Incomplete schedule");
     };
     const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
       if (!row?.id || row.is_active === false ||
@@ -411,7 +445,7 @@ function TodayBoard({ ownerId, routeActive }) {
           read("journal", () => owned("JournalEntries", {}, "-created_date", 80)),
           read("symptoms", () => owned("SymptomLogs", {}, "-date", 40)),
           read("plan", () => owned("DailyPlan", { day_key: day }, null, 1)),
-          read("schedule", () => owned("PlannerItems", { date: day }, "-created_date", 12)),
+          read("schedule", readSchedule),
         ]);
         const extras = Promise.all([
           read("weekly insights", () => owned("WeeklyInsights", {}, "-week_start", 1)),
@@ -438,7 +472,9 @@ function TodayBoard({ ownerId, routeActive }) {
         try { setCompanion(getCompanion(ownerId)); } catch { setCompanion(null); }
         try { setCeremony(!localStorage.getItem(SEEN_KEY + ":" + ownerId)); } catch { /* local storage unavailable */ }
 
-        const snapshot = await nutritionToday(ownerId, prof, day, { rows: { meals, hydration } });
+        const snapshot = meals && hydration
+          ? await nutritionToday(ownerId, prof, day, { rows: { meals, hydration } })
+          : null;
         if (!alive) return;
         setNut(snapshot);
         const last = entries?.[0];
@@ -448,7 +484,7 @@ function TodayBoard({ ownerId, routeActive }) {
         setSymptoms(recent || []);
         setContent({
           plan: plans?.[0],
-          planItems: (items || []).filter(row => row.title),
+          planItems: items,
         });
         setLoadError(failures.length ? "Some details couldn’t load." : "");
 
@@ -683,7 +719,7 @@ function TodayBoard({ ownerId, routeActive }) {
   const bookHref = content.book?.gutenberg_id ? `/BookReader?gutenberg_id=${content.book.gutenberg_id}` : "/Lifestyle?tab=books";
   // Device-wide reading offsets cannot establish ownership. Use the account’s current shelf.
   const continueRead = content.continueRead;
-  const planItems = content.planItems || [];
+  const planItems = content.planItems;
   const planFocus = content.plan?.focus_for_today || null;
   const weekly = content.weekly;
   const insightCards = content.insights || [];
@@ -727,8 +763,9 @@ function TodayBoard({ ownerId, routeActive }) {
     // NUTRITION — today's intake snapshot + a targeted nudge
     (() => {
       const accent = T.sage;
-      const action = (nut?.hasData && hydGlasses < 6) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses }
-        : { type: "sheet", sheet: "meal", Icon: nut?.hasData ? Salad : Coffee, label: nut?.hasData ? "Log a meal" : "Log breakfast" };
+      const action = !nut ? { type: "deeplink", Icon: Salad, label: "View meals and water", href: "/Nutrition" }
+        : (nut.hasData && hydGlasses < 6) ? { type: "water", Icon: Droplet, label: "+ a glass", startGlasses: hydGlasses }
+        : { type: "sheet", sheet: "meal", Icon: nut.hasData ? Salad : Coffee, label: nut.hasData ? "Log a meal" : "Log breakfast" };
       return { key: "nutrition", section: "Nutrition", accent, Icon: Salad, tag: "Nutrition", flower: "sunflower", open: { href: "/Nutrition", label: "Open Nutrition" }, ...nutI, action };
     })(),
     // SCHEDULE — the actual next thing on today's plan, with an inline check-off
@@ -824,7 +861,8 @@ function TodayBoard({ ownerId, routeActive }) {
   const SUGGESTIONS = (() => {
     const out = [];
     // nutrition — real (nothing logged / hydration gap / iron nudge)
-    if (!nut?.hasData) out.push({ Icon: Coffee, accent: T.sage, text: "Nothing logged yet — a warm, iron-friendly breakfast is a kind start.", href: "/Nutrition" });
+    if (!nut) out.push({ Icon: Salad, accent: T.sage, text: "Check your meals and water in Nutrition.", href: "/Nutrition" });
+    else if (!nut.hasData) out.push({ Icon: Coffee, accent: T.sage, text: "Nothing logged yet — a warm, iron-friendly breakfast is a kind start.", href: "/Nutrition" });
     else if ((nut.hydrationMl || 0) < 1000) out.push({ Icon: Droplet, accent: T.sage, text: `${Math.round((nut.hydrationMl || 0) / 250)} of 6 glasses so far — a little more water would round out today.`, href: "/Nutrition" });
     else out.push({ Icon: Leaf, accent: T.sage, text: "A few seeds or greens would lift today's iron — a 10-minute recipe is waiting.", href: "/Nutrition" });
     // journal recency — real
@@ -1602,6 +1640,9 @@ function WaterAction({ action, accent, uid }) {
       <span style={{ flex: 1, textAlign: "center", fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink }}><Droplet size={16} style={{ verticalAlign: "-3px", color: accent }} /> {glasses} of 6 glasses</span>
       <button onClick={add} aria-label="Add a glass" disabled={busy || glasses >= 8} style={{ width: 44, height: 44, borderRadius: 12, border: "none", background: accent, color: "#fff", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 }}><Plus size={20} strokeWidth={2.5} /></button>
     </div>
+    <p style={{ fontFamily: UI, fontSize: 13, lineHeight: 1.5, color: T.ink, margin: "6px 0 0" }}>
+      Minus adjusts this display only. Saved drinks stay in Nutrition.
+    </p>
     <SaveFeedback status={status} /></>
   );
 }
