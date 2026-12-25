@@ -1,15 +1,16 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { base44 } from "@/api/base44Client";
 import { differenceInDays, parseISO, subMonths, format } from "date-fns";
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
   ReferenceLine,
 } from "recharts";
-import { getLatestPrediction, computeAdaptivePrediction, computeFertilityStatus } from "@/lib/adaptivePrediction";
+import { getLatestPrediction } from "@/lib/adaptivePrediction";
 
 const card = {
-  backgroundColor: "var(--surface)", border: "1px solid var(--border)",
-  borderRadius: 20, boxShadow: "var(--shadow-sm)", padding: 20, marginBottom: 16,
+  backgroundColor: C.surface, border: `1px solid ${C.hair}`,
+  borderRadius: 20, boxShadow: CLEAN_SHADOW, padding: 20, marginBottom: 16,
 };
 const sLabel = {
   fontSize: "0.6rem", fontWeight: 600, textTransform: "uppercase",
@@ -17,9 +18,7 @@ const sLabel = {
 
 // ── PCOS insights ─────────────────────────────────────────────────────────────
 function PCOSInsights({ userId, cycleEvents }) {
-  const periodStarts = cycleEvents
-    .filter(e => e.type === "PeriodStart")
-    .map(e => e.date).sort();
+  const periodStarts = periodStartDates(cycleEvents);
 
   const last3Months = subMonths(new Date(), 3).toISOString().split("T")[0];
   const recentStarts = periodStarts.filter(d => d >= last3Months);
@@ -55,24 +54,13 @@ function PCOSInsights({ userId, cycleEvents }) {
 }
 
 // ── PMDD severity chart ───────────────────────────────────────────────────────
-function PMDDChart({ userId, cycleEvents }) {
-  const [scores, setScores] = useState([]);
-
-  useEffect(() => {
-    const cutoff = subMonths(new Date(), 3).toISOString().split("T")[0];
-    base44.entities.SymptomLogs.filter({ user_id: userId })
-      .then(logs => {
-        const pmddLogs = logs.filter(l => l.symptom_type === "PMDD Severity" && l.date >= cutoff);
-        const periodStarts = cycleEvents.filter(e => e.type === "PeriodStart").map(e => e.date).sort();
-        const data = pmddLogs.map(l => {
-          const past = periodStarts.filter(d => d <= l.date);
-          const lastStart = past[past.length - 1];
-          const cDay = lastStart ? differenceInDays(parseISO(l.date), parseISO(lastStart)) + 1 : null;
-          return { label: format(parseISO(l.date), "MMM d"), severity: l.severity, cycleDay: cDay };
-        }).sort((a, b) => a.label.localeCompare(b.label));
-        setScores(data);
-      }).catch(() => {});
-  }, [userId]);
+function PMDDChart({ symptomLogs }) {
+  const scores = useMemo(() => {
+    const cutoff = format(subMonths(new Date(), 3), "yyyy-MM-dd");
+    return symptomLogs.filter(row => row.symptom_type === "PMDD Severity" && row.date >= cutoff)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map(row => ({ label: format(parseISO(row.date), "MMM d"), severity: row.severity }));
+  }, [symptomLogs]);
 
   if (scores.length < 3) return null;
 
@@ -96,20 +84,14 @@ function PMDDChart({ userId, cycleEvents }) {
 }
 
 // ── Perimenopause score ───────────────────────────────────────────────────────
-function PerimenopauseScore({ userId }) {
-  const [score, setScore] = useState(null);
-
-  useEffect(() => {
-    const cutoff = subMonths(new Date(), 1).toISOString().split("T")[0];
-    const PERI_TYPES = ["Hot Flash", "Night Sweats", "Brain Fog", "Joint Pain"];
-    base44.entities.SymptomLogs.filter({ user_id: userId })
-      .then(logs => {
-        const peri = logs.filter(l => PERI_TYPES.some(t => l.symptom_type?.includes(t)) && l.date >= cutoff);
-        if (!peri.length) return;
-        const avg = peri.reduce((s, l) => s + (l.severity || 0), 0) / peri.length;
-        setScore(Math.round(avg * 10) / 10);
-      }).catch(() => {});
-  }, [userId]);
+function PerimenopauseScore({ symptomLogs }) {
+  const score = useMemo(() => {
+    const cutoff = format(subMonths(new Date(), 1), "yyyy-MM-dd");
+    const types = ["Hot Flash", "Night Sweats", "Brain Fog", "Joint Pain"];
+    const recent = symptomLogs.filter(row => row.date >= cutoff && types.some(type => row.symptom_type?.includes(type)));
+    if (!recent.length) return null;
+    return Math.round(recent.reduce((sum, row) => sum + (row.severity || 0), 0) / recent.length * 10) / 10;
+  }, [symptomLogs]);
 
   if (score === null) return null;
 
@@ -128,7 +110,8 @@ function EndoPainInsight({ userId, cycleEvents }) {
 
   useEffect(() => {
     const cutoff = subMonths(new Date(), 3).toISOString().split("T")[0];
-    const periodStarts = cycleEvents.filter(e => e.type === "PeriodStart").map(e => e.date).sort();
+    const periodStarts = periodStartDates(cycleEvents);
+    if (!userId || !periodStarts.length) return;
     base44.entities.PainMap.filter({ user_id: userId }).then(logs => {
       const recent = logs.filter(l => l.date >= cutoff);
       if (recent.length < 5) return;
@@ -146,7 +129,7 @@ function EndoPainInsight({ userId, cycleEvents }) {
       avgs.sort((a, b) => b.avg - a.avg);
       setInsight({ worst: avgs[0], count: recent.length, cycles: periodStarts.length });
     }).catch(() => {});
-  }, [userId]);
+  }, [userId, cycleEvents]);
 
   if (!insight) return null;
 
@@ -162,25 +145,22 @@ function EndoPainInsight({ userId, cycleEvents }) {
 }
 
 // ── Fertility chart ───────────────────────────────────────────────────────────
-function FertilityPulseChart({ userId, profile }) {
+function FertilityPulseChart({ userId, prediction }) {
   const [bbtData, setBbtData] = useState([]);
-  const [prediction, setPrediction] = useState(null);
-
   useEffect(() => {
     if (!userId) return;
+    let active = true;
     const cutoff = subMonths(new Date(), 3).toISOString().split("T")[0];
-    Promise.all([
-      base44.entities.FertileWindowLog.filter({ user_id: userId }),
-      getLatestPrediction(userId),
-    ]).then(([logs, pred]) => {
+    base44.entities.FertileWindowLog.filter({ user_id: userId }).then(logs => {
+      if (!active) return;
       const filtered = logs.filter(l => l.date >= cutoff && l.bbt_celsius).sort((a, b) => a.date.localeCompare(b.date));
       setBbtData(filtered.map(l => ({
         label: format(parseISO(l.date), "MMM d"),
         bbt: l.bbt_celsius,
         date: l.date,
       })));
-      setPrediction(pred);
     }).catch(() => {});
+    return () => { active = false; };
   }, [userId]);
 
   if (bbtData.length < 3) return null;
@@ -220,18 +200,8 @@ function FertilityPulseChart({ userId, profile }) {
 }
 
 // ── Cycle patterns card ───────────────────────────────────────────────────────
-function CyclePatternsCard({ userId, profile, cycleEvents }) {
-  const [prediction, setPrediction] = useState(null);
-
-  useEffect(() => {
-    if (!userId) return;
-    getLatestPrediction(userId).then(pred => {
-      if (pred) { setPrediction(pred); return; }
-      computeAdaptivePrediction(userId, profile?.cycle_avg_length || 28).then(setPrediction).catch(() => {});
-    });
-  }, [userId]);
-
-  const periodStarts = cycleEvents.filter(e => e.type === "PeriodStart").map(e => e.date).sort();
+function CyclePatternsCard({ profile, cycleEvents, prediction }) {
+  const periodStarts = periodStartDates(cycleEvents);
   const lengths = [];
   for (let i = 1; i < periodStarts.length; i++) {
     const l = differenceInDays(parseISO(periodStarts[i]), parseISO(periodStarts[i - 1]));
@@ -283,8 +253,14 @@ function CyclePatternsCard({ userId, profile, cycleEvents }) {
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────
-export default function ConditionPulseCards({ userId, profile, checkins, cycleEvents }) {
-  const flags = profile?.condition_flags || [];
+export function periodStartDates(events) {
+  return [...new Set(events.filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
+    .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parseISO(date).getTime())))].sort();
+}
+
+export default function ConditionPulseCards({ userId, profile, cycleEvents = [], symptomLogs = [] }) {
+  const [prediction, setPrediction] = useState(null);
+  const flags = profile?.condition_flags || profile?.conditions || [];
   const lifeStage = profile?.life_stage || "none";
   const hasPCOS = flags.includes("pcos");
   const hasEndo = flags.includes("endometriosis");
@@ -292,16 +268,28 @@ export default function ConditionPulseCards({ userId, profile, checkins, cycleEv
   const hasPeri = flags.includes("perimenopause") || lifeStage === "menopause";
   const isTTC = lifeStage === "ttc";
 
-  if (!hasPCOS && !hasEndo && !hasPMDD && !hasPeri && !isTTC) return null;
+  const visible = hasPCOS || hasEndo || hasPMDD || hasPeri || isTTC;
+  useEffect(() => {
+    if (!visible || !userId) return;
+    let active = true;
+    setPrediction(null);
+    // Reading a chart should never trigger a delete-and-recreate of predictions.
+    getLatestPrediction(userId).then(value => {
+      if (active && value?.user_id === userId) setPrediction(value);
+    });
+    return () => { active = false; };
+  }, [visible, userId]);
+
+  if (!visible) return null;
 
   return (
     <div>
-      <CyclePatternsCard userId={userId} profile={profile} cycleEvents={cycleEvents} />
+      <CyclePatternsCard profile={profile} cycleEvents={cycleEvents} prediction={prediction} />
       {hasPCOS && <PCOSInsights userId={userId} cycleEvents={cycleEvents} />}
       {hasEndo && <EndoPainInsight userId={userId} cycleEvents={cycleEvents} />}
-      {hasPMDD && <PMDDChart userId={userId} cycleEvents={cycleEvents} />}
-      {hasPeri && <PerimenopauseScore userId={userId} />}
-      {isTTC && <FertilityPulseChart userId={userId} profile={profile} />}
+      {hasPMDD && <PMDDChart symptomLogs={symptomLogs} />}
+      {hasPeri && <PerimenopauseScore symptomLogs={symptomLogs} />}
+      {isTTC && <FertilityPulseChart userId={userId} prediction={prediction} />}
     </div>
   );
 }

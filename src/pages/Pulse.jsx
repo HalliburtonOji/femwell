@@ -331,7 +331,7 @@ export default function Pulse() {
             <ConditionPulseCards
               userId={user.id}
               profile={profile}
-              checkins={checkins}
+              symptomLogs={symptomLogs}
               cycleEvents={cycleEvents}
             />
           </div>

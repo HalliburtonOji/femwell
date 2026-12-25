@@ -24,7 +24,9 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
-import { T, SERIF, UI, PAPER_BG } from "@/components/journal/Editorial";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import { withTimeout } from "@/utils/safeEntity";
+import { T, SERIF, UI } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
@@ -33,7 +35,7 @@ import { getCurrentCyclePhase, phaseLabel } from "@/utils/cyclePhase";
 import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
 import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import {
-  OXBLOOD, lbl, subCard, focusPill, Panel, StackedCard, BoardBody, TopChrome,
+  lbl, subCard, focusPill, Panel, StackedCard, BoardBody, TopChrome,
   JumpSheet, SliderArrows, makeCalendarOverlay,
 } from "@/components/brand/SliderKit";
 // REAL Pulse feature components — mounted as-is, fed real data (nothing stripped)
@@ -42,7 +44,7 @@ import AIHealthSummaryCard from "@/components/trends/AIHealthSummaryCard";
 import PredictiveAnalysisCard from "@/components/trends/PredictiveAnalysisCard";
 import PeriodCountdownCard from "@/components/pulse/PeriodCountdownCard";
 import PatternInsightCards from "@/components/pulse/PatternInsightCards";
-import ConditionPulseCards from "@/components/conditions/ConditionPulseCards";
+import ConditionPulseCards, { periodStartDates } from "@/components/conditions/ConditionPulseCards";
 import WearableWeekCard from "@/components/pulse/WearableWeekCard";
 import ContentActionBar from "@/components/common/ContentActionBar";
 
@@ -62,7 +64,7 @@ const PHASE_BLOOM = {
   ovulatory: { bloom: "sunflower", cw: "gold", hue: "#D4AF37" },
   luteal: { bloom: "dahlia", cw: "plum", hue: "#8E6E8E" },
 };
-const phaseMeta = (key) => PHASE_BLOOM[key] || PHASE_BLOOM.follicular;
+const phaseMeta = key => PHASE_BLOOM[key] || { bloom: "cosmos", cw: "plum", hue: C.slate };
 
 // cycle-phase analytics (ported verbatim from live Pulse — keeps the over-time charts identical)
 const PHASES = [
@@ -78,10 +80,14 @@ const CHECKIN_METRICS = [
 ];
 function getPhase(day) { if (!day || day <= 0) return null; if (day <= 5) return "Menstrual"; if (day <= 13) return "Follicular"; if (day <= 16) return "Ovulatory"; return "Luteal"; }
 function getDayOfCycle(dateStr, starts) {
+  if (!starts.length) return null;
   const date = parseISO(dateStr);
-  const past = starts.map((d) => parseISO(d)).filter((d) => d <= date).sort((a, b) => b - a);
-  if (!past.length) return null;
-  return differenceInDays(date, past[0]) + 1;
+  // Dates are sorted once. Use the nearest previous start without allocating
+  // and sorting a new array for each observation and phase.
+  for (let i = starts.length - 1; i >= 0; i--) {
+    if (starts[i] <= dateStr) return differenceInDays(date, parseISO(starts[i])) + 1;
+  }
+  return null;
 }
 const BOARDS = [
   { t: "This week", sub: "Read back gently" },
@@ -94,6 +100,8 @@ export default function PulseEliteShell() {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [cycleEvents, setCycleEvents] = useState([]);
   const [checkins, setCheckins] = useState([]);
   const [symptomLogs, setSymptomLogs] = useState([]);
@@ -116,20 +124,25 @@ export default function PulseEliteShell() {
     let alive = true;
     (async () => {
       try {
-        const u = await base44.auth.me(); if (!alive) return; setUser(u);
-        const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-        if (alive) setProfile(pickProfile(profs));   // not [0] — see utils/userProfile
-        const [events, ckins, slogs, hlogs, journalEntries, mealLogs, wiRecords] = await Promise.all([
-          base44.entities.CycleEvents.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.SymptomLogs.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.HabitLogs.filter({ user_id: u.id }, "-date", 250).catch(() => []),
-          base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 30).catch(() => []),
-          base44.entities.MealLog.filter({ user_id: u.id }, "-logged_at", 100).catch(() => []),
-          base44.entities.WeeklyInsights.filter({ user_id: u.id }, "-week_start", 12).catch(() => []),
-        ]);
+        const u = await withTimeout(base44.auth.me(), 3500, "Account");
         if (!alive) return;
-        const wCutoff = format(subDays(new Date(), 7), "yyyy-MM-dd");
+        if (!u?.id) throw new Error("No account");
+        const sources = [
+          ["UserProfile"], ["CycleEvents"], ["DailyCheckins"], ["SymptomLogs"],
+          ["HabitLogs", "-date", 250], ["JournalEntries", "-created_date", 30],
+          ["MealLog", "-logged_at", 100], ["WeeklyInsights", "-week_start", 12],
+        ];
+        const results = await Promise.allSettled(sources.map(async ([name, ...args]) => {
+          const rows = await withTimeout(base44.entities[name].filter({ user_id: u.id }, ...args), 7000, name);
+          if (!Array.isArray(rows)) throw new Error("Unavailable");
+          return rows.filter(row => row?.user_id === u.id);
+        }));
+        if (!alive) return;
+        const [profs, events, ckins, slogs, hlogs, journalEntries, mealLogs, wiRecords] = results.map(result => result.value || []);
+        setUser(u);
+        setFailed(results.some(result => result.status === "rejected"));
+        setProfile(pickProfile(profs));
+        const wCutoff = format(subDays(new Date(), 6), "yyyy-MM-dd");
         setWeekStats({
           journalCount: journalEntries.filter((e) => (e.session_date || e.created_date?.split("T")[0] || "") >= wCutoff).length,
           habitCount: hlogs.filter((h) => h.date >= wCutoff && h.completed === true).length,
@@ -143,52 +156,67 @@ export default function PulseEliteShell() {
         setSymptomTypes([...new Set(slogs.map((s) => s.symptom_type).filter(Boolean))]);
         setHabitLogs(hlogs);
         setHabitNames([...new Set(hlogs.map((h) => h.habit_type || h.habit_name).filter(Boolean))]);
-      } catch (err) {
-        console.error("Pulse elite init failed:", err);
+      } catch {
+        if (alive) setFailed(true);
       } finally {
         if (alive) setLoading(false);
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [attempt]);
 
   const firstName = useMemo(() => {
     const n = profile?.display_name || user?.full_name || "";
     return n ? String(n).trim().split(/\s+/)[0] : "";
   }, [profile, user]);
-  const phaseKey = useMemo(() => { try { return getCurrentCyclePhase(profile); } catch { return null; } }, [profile]);
+  const phaseKey = useMemo(() => {
+    if (!profile?.last_period_start_date || !Number.isFinite(parseISO(profile.last_period_start_date).getTime())) return null;
+    return getCurrentCyclePhase(profile);
+  }, [profile]);
   const ph = phaseMeta(phaseKey);
 
-  const periodStarts = useMemo(() => cycleEvents.filter((e) => e.event_type === "period_start").map((e) => e.date).sort(), [cycleEvents]);
-  const cutoffDate = useMemo(() => subMonths(new Date(), timeRange).toISOString().split("T")[0], [timeRange]);
+  const periodStarts = useMemo(() => periodStartDates(cycleEvents), [cycleEvents]);
+  const cutoffDate = useMemo(() => format(subMonths(new Date(), timeRange), "yyyy-MM-dd"), [timeRange]);
   const hasCycleData = periodStarts.length > 0;
 
-  const phaseData = useMemo(() => PHASES.map((phase) => {
-    const values = [];
-    if (dataSource === "checkins") {
-      checkins.filter((c) => c.date >= cutoffDate && c[selectedMetric] != null).forEach((c) => {
-        const day = getDayOfCycle(c.date, periodStarts); if (day && getPhase(day) === phase.key) values.push(c[selectedMetric]);
-      });
-    } else {
-      symptomLogs.filter((s) => s.date >= cutoffDate && s.symptom_type === selectedMetric && s.severity != null).forEach((s) => {
-        const day = getDayOfCycle(s.date, periodStarts); if (day && getPhase(day) === phase.key) values.push(s.severity);
-      });
+  // Use the same filtered observations for both charts. The previous phase
+  // calculation walked the complete history four times on each metric change.
+  const observations = useMemo(() => {
+    const rows = dataSource === "checkins" ? checkins : symptomLogs;
+    const selected = [];
+    for (const row of rows) {
+      if (row.date < cutoffDate || !Number.isFinite(parseISO(row.date).getTime())) continue;
+      if (dataSource === "symptoms" && row.symptom_type !== selectedMetric) continue;
+      const raw = dataSource === "checkins" ? row[selectedMetric] : row.severity;
+      if (raw == null || raw === "" || !Number.isFinite(Number(raw))) continue;
+      selected.push({ date: row.date, value: Number(raw) });
     }
-    const avg = values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
-    return { phase: phase.label, avg: parseFloat(avg.toFixed(1)), count: values.length, color: phase.color };
-  }), [checkins, symptomLogs, dataSource, selectedMetric, cutoffDate, periodStarts]);
-  const hasPhaseData = phaseData.some((d) => d.count > 0);
+    return selected;
+  }, [checkins, symptomLogs, dataSource, selectedMetric, cutoffDate]);
+
+  const phaseData = useMemo(() => {
+    const groups = new Map(PHASES.map(phase => [phase.key, { total: 0, count: 0 }]));
+    for (const row of observations) {
+      const group = groups.get(getPhase(getDayOfCycle(row.date, periodStarts)));
+      if (group) {
+        group.total += row.value;
+        group.count++;
+      }
+    }
+    return PHASES.map(phase => {
+      const { total, count } = groups.get(phase.key);
+      return { phase: phase.label, avg: count ? Number((total / count).toFixed(1)) : 0, count, color: phase.color };
+    });
+  }, [observations, periodStarts]);
+  const hasPhaseData = phaseData.some(d => d.count > 0);
 
   const timeSeriesData = useMemo(() => {
     const byDate = {};
-    const source = dataSource === "checkins"
-      ? checkins.filter((c) => c.date >= cutoffDate && c[selectedMetric] != null).map((c) => ({ date: c.date, val: c[selectedMetric] }))
-      : symptomLogs.filter((s) => s.date >= cutoffDate && s.symptom_type === selectedMetric && s.severity != null).map((s) => ({ date: s.date, val: s.severity }));
-    source.forEach(({ date, val }) => { (byDate[date] = byDate[date] || []).push(val); });
+    for (const { date, value } of observations) (byDate[date] ||= []).push(value);
     return Object.entries(byDate).sort(([a], [b]) => a.localeCompare(b)).map(([date, vals]) => ({
-      label: format(parseISO(date), "MMM d"), value: parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)),
+      label: format(parseISO(date), "MMM d"), value: Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)),
     }));
-  }, [checkins, symptomLogs, dataSource, selectedMetric, cutoffDate]);
+  }, [observations]);
 
   const patternInsight = useMemo(() => {
     const withData = phaseData.filter((d) => d.count > 0);
@@ -200,13 +228,14 @@ export default function PulseEliteShell() {
 
   const habitData = useMemo(() => habitNames.map((name) => {
     const logsInRange = habitLogs.filter((h) => (h.habit_type === name || h.habit_name === name) && h.date >= cutoffDate);
-    const completedDays = logsInRange.filter((h) => h.completed).length;
+    const completedDays = new Set(logsInRange.filter(h => h.completed || h.is_completed).map(h => h.date)).size;
     const uniqueDates = [...new Set(logsInRange.map((h) => h.date))].length;
     return { name: name.length > 18 ? name.slice(0, 18) + "…" : name, pct: uniqueDates > 0 ? Math.round((completedDays / uniqueDates) * 100) : 0 };
   }), [habitNames, habitLogs, cutoffDate]);
 
   const sleepMood = useMemo(() => checkins
-    .filter((c) => c.date >= cutoffDate && c.sleep_quality != null && c.mood != null)
+    .filter(c => c.date >= cutoffDate && c.sleep_quality != null && c.mood != null && Number.isFinite(parseISO(c.date).getTime()))
+    .sort((a, b) => a.date.localeCompare(b.date))
     .map((c) => ({ label: format(parseISO(c.date), "MMM d"), sleep: c.sleep_quality, mood: c.mood, energy: c.energy }))
     .slice(-30), [checkins, cutoffDate]);
 
@@ -233,19 +262,27 @@ export default function PulseEliteShell() {
   }
 
   if (loading) return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
-      <div style={{ width: 30, height: 30, borderRadius: 99, border: `2px solid ${T.paperDeep}`, borderTopColor: T.gold, animation: "spin 1s linear infinite" }} />
+    <div style={{ ...CLEAN_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
+      <div style={{ width: 30, height: 30, borderRadius: 99, border: `2px solid ${C.hair}`, borderTopColor: T.gold, animation: "spin 1s linear infinite" }} />
       <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
-      <style>{floraKeyframes}{ELITE_MOTION}</style>
+    <div className="fw-clean fw-pulse" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
+      <style>{floraKeyframes}{ELITE_MOTION}{CLEAN_CSS}{`
+        .fw-pulse button { min-height: 44px; }
+        .fw-pulse button:focus-visible { outline: 3px solid #51444e; outline-offset: 2px; }
+        .fw-pulse .fw-clipboard-track section { background: ${C.surface}; border-color: ${C.hair}; }
+        .fw-pulse .recharts-wrapper { max-width: 100%; }
+      `}</style>
+      {failed && <div role="alert" style={{ padding: "16px 18px", color: C.ink }}>
+        Some Pulse details couldn’t load. <button onClick={() => { setLoading(true); setAttempt(n => n + 1); }}>Try again</button>
+      </div>}
       <TopChrome onJump={() => setJumpOpen(true)} onCalendar={() => setCalOpen(true)} />
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
-        <FwFloraHero title={firstName ? `${firstName}'s pulse` : "Your pulse"} colorway={ph.cw} bloom={ph.bloom} flankL="chamomile" flankR="sunflower" titleColor={OXBLOOD} creature="butterfly"
+        <FwFloraHero title={firstName ? `${firstName}'s pulse` : "Your pulse"} colorway={ph.cw} bloom={ph.bloom} flankL="chamomile" flankR="sunflower" titleColor={C.ink} creature="butterfly"
           line="Your week, read back gently — patterns, not scores. Slide sideways for the deeper trends." />
         <div style={{ display: "flex", justifyContent: "center", marginTop: -6, marginBottom: 2 }}>
           <Bouquet items={[{ form: ph.bloom, colorway: ph.cw }, { form: "fern", colorway: "sage" }, { form: "cosmos", colorway: "plum" }]} size={150} animate idx="pulse-bq" />
@@ -256,9 +293,9 @@ export default function PulseEliteShell() {
         </div>
 
         <SummaryCard eyebrow="This week, at a glance" accent={gold} rows={[
-          { Icon: Heart, label: "Mood", text: `${weekStats.journalCount} reflections · ${weekCheckins.length} check-ins this week`, onClick: () => jumpTo(0) },
-          { Icon: Moon, label: "Rest", text: weekly?.ai_suggestion ? "A gentle suggestion is ready from Jess" : "Sleep & mood tracked — see the trend", onClick: () => jumpTo(0) },
-          { Icon: CalendarDays, label: "Ahead", text: hasCycleData ? "Your period prediction is in This week" : "Log your period to unlock predictions", onClick: () => jumpTo(0) },
+          { Icon: Heart, label: "Mood", text: failed ? "Some entries are unavailable" : `${weekStats.journalCount} reflections · ${weekCheckins.length} check-ins this week`, onClick: () => jumpTo(0) },
+          { Icon: Moon, label: "Rest", text: weekly?.ai_suggestion ? "A gentle suggestion is ready from Jess" : sleepMood.length ? "Sleep & mood tracked — see the trend" : "See your weekly overview", onClick: () => jumpTo(0) },
+          { Icon: CalendarDays, label: "Ahead", text: hasCycleData ? "Review your cycle in This week" : failed ? "Cycle details may be unavailable" : "Log your period to unlock predictions", onClick: () => jumpTo(0) },
         ]} />
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
@@ -270,7 +307,7 @@ export default function PulseEliteShell() {
         <div style={{ display: "flex", gap: 8, marginTop: 14, alignItems: "center", justifyContent: "center" }}>
           <span style={{ ...lbl, marginRight: 2 }}>Over</span>
           {[3, 6].map((m) => (
-            <button key={m} onClick={() => setTimeRange(m)} className="fw-elite-press" style={{ cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700, padding: "7px 16px", borderRadius: 999, border: `1px solid ${timeRange === m ? T.ink : T.paperDeep}`, background: timeRange === m ? T.ink : "transparent", color: timeRange === m ? T.paperHi : T.muted }}>{m} months</button>
+            <button key={m} aria-pressed={timeRange === m} onClick={() => setTimeRange(m)} className="fw-elite-press" style={{ cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700, padding: "7px 16px", borderRadius: 999, border: `1px solid ${timeRange === m ? T.ink : C.hair}`, background: timeRange === m ? T.ink : "transparent", color: timeRange === m ? C.surface : T.muted }}>{m} months</button>
           ))}
         </div>
 
@@ -279,7 +316,7 @@ export default function PulseEliteShell() {
           <ClipboardSlider hint="Slide your pulse →" accent={gold}>
 
             {/* ── BOARD 1 — THIS WEEK ─────────────────────────────────────── */}
-            <Clipboard title="This week" sub="PREDICTIONS · SUMMARY · REFLECT" accent={plum} flower="cosmos" idx="cb-week" titleColor={OXBLOOD}>
+            <Clipboard title="This week" sub="PREDICTIONS · SUMMARY · REFLECT" accent={plum} flower="cosmos" idx="cb-week" titleColor={C.ink}>
               <BoardBody>
                 <StackedCard topAccent={crim} bottomAccent={gold}
                   top={[
@@ -298,12 +335,12 @@ export default function PulseEliteShell() {
             </Clipboard>
 
             {/* ── BOARD 2 — PATTERNS ──────────────────────────────────────── */}
-            <Clipboard title="Patterns" sub="WHAT YOUR BODY REPEATS" accent={sage} flower="clover" idx="cb-pat" titleColor={OXBLOOD}>
+            <Clipboard title="Patterns" sub="WHAT YOUR BODY REPEATS" accent={sage} flower="clover" idx="cb-pat" titleColor={C.ink}>
               <BoardBody>
                 <StackedCard topAccent={plum} bottomAccent={sage}
                   top={[
                     <Panel key="patterns" label="Pattern insights" Icon={TrendingUp} accent={plum}><PatternInsightCards userId={user?.id} /></Panel>,
-                    <Panel key="conditions" label="Condition pulse" Icon={Heart} accent={crim}><ConditionPulseCards conditions={profile?.conditions || []} profile={profile} /></Panel>,
+                    <Panel key="conditions" label="Condition pulse" Icon={Heart} accent={crim}><ConditionPulseCards userId={user?.id} profile={profile} cycleEvents={cycleEvents} symptomLogs={symptomLogs} /></Panel>,
                   ]}
                   bottom={[
                     <Panel key="wearable" label="Wearable week" Icon={Watch} accent={sage}><WearableWeekCard userId={user?.id} /></Panel>,
@@ -313,7 +350,7 @@ export default function PulseEliteShell() {
             </Clipboard>
 
             {/* ── BOARD 3 — OVER TIME ─────────────────────────────────────── */}
-            <Clipboard title="Over time" sub="A METRIC ACROSS YOUR CYCLE" accent={gold} flower="sunflower" idx="cb-time" titleColor={OXBLOOD}>
+            <Clipboard title="Over time" sub="A METRIC ACROSS YOUR CYCLE" accent={gold} flower="sunflower" idx="cb-time" titleColor={C.ink}>
               <BoardBody>
                 <StackedCard topAccent={gold} bottomAccent={sage}
                   top={[
@@ -358,7 +395,7 @@ function WeeklyLens({ weekly, navigate }) {
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
         {[["Find a book", "Lifestyle"], ["Browse lifestyle", "Lifestyle"], ["Log today", "Today"]].map(([l, p]) => (
-          <button key={l} onClick={() => navigate(createPageUrl(p))} className="fw-elite-press" style={{ background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.ink }}>{l}</button>
+          <button key={l} onClick={() => navigate(createPageUrl(p))} className="fw-elite-press" style={{ background: C.ground, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "7px 12px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 600, color: T.ink }}>{l}</button>
         ))}
       </div>
     </div>
@@ -403,12 +440,12 @@ function MetricControls({ dataSource, setDataSource, setSelectedMetric, metricLi
         <button onClick={() => { if (symptomTypes.length) { setDataSource("symptoms"); setSelectedMetric(symptomTypes[0]); } }} disabled={!symptomTypes.length} style={{ ...toggleBtn(dataSource === "symptoms"), opacity: symptomTypes.length ? 1 : 0.5 }}>Symptoms</button>
       </div>
       <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 3 }}>
-        {metricList.map((m) => <button key={m.id} onClick={() => setSelectedMetric(m.id)} style={{ flexShrink: 0, cursor: "pointer", fontFamily: UI, fontSize: 11, fontWeight: 600, textTransform: "capitalize", padding: "6px 11px", borderRadius: 999, border: "none", background: selectedMetric === m.id ? cwOf("plum").petal : T.paperDeep, color: selectedMetric === m.id ? "#fff" : T.muted }}>{m.label}</button>)}
+        {metricList.map((m) => <button key={m.id} aria-pressed={selectedMetric === m.id} onClick={() => setSelectedMetric(m.id)} style={{ flexShrink: 0, cursor: "pointer", fontFamily: UI, fontSize: 11, fontWeight: 600, textTransform: "capitalize", padding: "6px 11px", borderRadius: 999, border: "none", background: selectedMetric === m.id ? cwOf("plum").petal : C.hair, color: selectedMetric === m.id ? "#fff" : T.muted }}>{m.label}</button>)}
       </div>
     </div>
   );
 }
-const toggleBtn = (on) => ({ flex: 1, cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, padding: "8px 0", borderRadius: 10, border: `1px solid ${on ? T.ink : T.paperDeep}`, background: on ? T.ink : "transparent", color: on ? T.paperHi : T.muted });
+const toggleBtn = (on) => ({ flex: 1, cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, padding: "8px 0", borderRadius: 10, border: `1px solid ${on ? T.ink : C.hair}`, background: on ? T.ink : "transparent", color: on ? C.surface : T.muted });
 
 function PhaseChart({ phaseData, hasPhaseData, hasCycleData, timeRange, patternInsight, currentLabel }) {
   if (!hasCycleData) return <Empty title="No cycle data yet" line="Log your period in Today → Track to see phase correlations." />;
@@ -459,7 +496,7 @@ function HabitLens({ habitData, timeRange }) {
         {habitData.map((h) => (
           <div key={h.name}>
             <div style={{ display: "flex", justifyContent: "space-between", fontFamily: UI, fontSize: 12, marginBottom: 3 }}><span style={{ color: T.ink, fontWeight: 600, textTransform: "capitalize" }}>{h.name}</span><span style={{ color: cwOf("sage").petal, fontWeight: 700 }}>{h.pct}%</span></div>
-            <div style={{ height: 7, borderRadius: 99, background: T.paperDeep, overflow: "hidden" }}><div style={{ width: `${h.pct}%`, height: "100%", background: cwOf("sage").petal }} /></div>
+            <div style={{ height: 7, borderRadius: 99, background: C.hair, overflow: "hidden" }}><div style={{ width: `${h.pct}%`, height: "100%", background: cwOf("sage").petal }} /></div>
           </div>
         ))}
       </div>
@@ -498,7 +535,7 @@ function SkinHairLens({ navigate }) {
 }
 function Empty({ title, line }) {
   return (
-    <div style={{ ...subCard(T.paperDeep), textAlign: "center", padding: "22px 16px" }}>
+    <div style={{ ...subCard(C.hair), textAlign: "center", padding: "22px 16px" }}>
       <Stethoscope size={20} color={T.muted} style={{ margin: "0 auto 8px", display: "block" }} />
       <p style={{ fontFamily: SERIF, fontSize: 15, fontWeight: 600, color: T.ink, margin: "0 0 3px" }}>{title}</p>
       <p style={{ fontFamily: SERIF, fontSize: 13.5, color: T.muted, margin: 0, lineHeight: 1.5 }}>{line}</p>

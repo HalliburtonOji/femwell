@@ -22,7 +22,11 @@ import { base44 } from "@/api/base44Client";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import JumpToButton from "@/components/layout/JumpToButton";
 // Brand-P2 lush layer (BRAND_IDENTITY §3 heart · §4 botanicals · §5.3 Cycle/Health = phase-hue).
-import { T, PAPER_BG, Heart as BrandHeart } from "@/components/journal/Editorial";
+import * as Dialog from "@radix-ui/react-dialog";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { pickProfile } from "@/utils/userProfile";
+import { withTimeout } from "@/utils/safeEntity";
+import { T, Heart as BrandHeart } from "@/components/journal/Editorial";
 import { VineMotifV2, FlowerGlyph, CardFrame, floraKeyframes, cwOf } from "@/components/brand/flora";
 // Canonical signature top (BRAND_IDENTITY §6.8) — the flora hero every page opens with.
 import { FwFloraHero } from "@/components/brand/PageTop";
@@ -229,7 +233,27 @@ const BotanicalDivider = memo(function BotanicalDivider() {
 // ════════════════════════════════════════════════════════════════════════════
 // ROSEBUD READING PROGRESS — opens as the user scrolls
 // ════════════════════════════════════════════════════════════════════════════
-const RosebudProgress = memo(function RosebudProgress({ scrollPct }) {
+const RosebudProgress = memo(function RosebudProgress({ letterRef, letterIndex }) {
+  const [scrollPct, setScrollPct] = useState(0);
+  useEffect(() => {
+    let frame;
+    const update = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const rect = letterRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const progress = (window.innerHeight - rect.top) / (rect.height + window.innerHeight);
+        setScrollPct(Math.round(Math.max(0, Math.min(1, progress)) * 100));
+      });
+    };
+    window.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", update);
+    };
+  }, [letterRef, letterIndex]);
   const openness = Math.max(0, Math.min(1, scrollPct / 100));
   const fullyBloomed = openness >= 0.96;
   return (
@@ -751,7 +775,7 @@ const NEWS_BY_TAB = {
 // JESS OBSERVATION CARD (top of each letter)
 // ════════════════════════════════════════════════════════════════════════════
 function getJessObservations(letterId, profile, recentSymptoms, cycle, phase) {
-  const cycleDay = cycle?.cycleDay || cycle?.dayInCycle;
+  const cycleDay = phase ? cycle.cycleDay : null;
   const topSymptom = (recentSymptoms || [])[0]?.symptom_name || (recentSymptoms || [])[0]?.symptom_type;
   const obs = {
     cycle: [
@@ -876,6 +900,26 @@ function Term({ word, definition }) {
   );
 }
 
+function HealthSheet({ children, onClose }) {
+  const opener = useRef(document.activeElement);
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="hc-no-print" style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(25,21,16,.42)" }} />
+      <Dialog.Content className="hc-no-print fw-health-sheet" aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          opener.current?.focus({ preventScroll: true });
+        }} style={{
+        position: "fixed", zIndex: 101, bottom: 0, insetInline: 0, margin: "auto", maxWidth: 540,
+        background: C.surface, borderRadius: "22px 22px 0 0", maxHeight: "85dvh", overflowY: "auto",
+        padding: "20px 16px max(28px, env(safe-area-inset-bottom))", boxShadow: CLEAN_SHADOW,
+      }}>
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 export default function Health() {
   const [letterIndex, setLetterIndex] = useState(0);
   const [showLibrary, setShowLibrary] = useState(false);
@@ -884,7 +928,10 @@ export default function Health() {
   const currentLetter = LETTERS[letterIndex] || LETTERS[0];
   const [expanded, setExpanded] = useState({});
   const [profile, setProfile] = useState(null);
-  const [scrollPct, setScrollPct] = useState(0);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadStatus, setLoadStatus] = useState("loading");
+  const [noteError, setNoteError] = useState("");
+  const savingNote = useRef(false);
   // ── Real entity data wired into Story tab + dynamic salutation/postscript ──
   const [recentSymptoms, setRecentSymptoms] = useState([]);
   const [recentCheckins, setRecentCheckins] = useState([]);
@@ -915,38 +962,45 @@ export default function Health() {
     catch { /* private mode */ }
   }, [gpQuestions]);
 
-  // ─── Fetch profile + cycle data + recent logs ───
+  // Preserve the available parts of a letter when one of its sources fails.
   useEffect(() => {
     let cancelled = false;
+    setLoadStatus("loading");
     (async () => {
       try {
-        const u = await base44.auth.me();
-        const [profiles, sx, chk, hb, hy] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.SymptomLogs.filter({ user_id: u.id }, "-date", 30).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id }, "-date", 30).catch(() => []),
-          base44.entities.HabitLogs.filter({ user_id: u.id }, "-date", 90).catch(() => []),
-          base44.entities.HydrationLog.filter({ user_id: u.id }, "-day_key", 30).catch(() => []),
-        ]);
+        const user = await withTimeout(base44.auth.me(), 3500, "Account");
         if (cancelled) return;
-        const prof = profiles?.[0] || u || null;
-        setProfile(prof);
-        // Seed in-memory health notes from profile (if the field exists)
-        setHealthNotes(Array.isArray(prof?.health_notes) ? prof.health_notes : []);
-        setRecentSymptoms(Array.isArray(sx) ? sx : []);
-        setRecentCheckins(Array.isArray(chk) ? chk : []);
-        setHabits(Array.isArray(hb) ? hb : []);
-        setHydration(Array.isArray(hy) ? hy : []);
-      } catch (err) {
-        if (!cancelled) setProfile(null);
+        if (!user?.id) throw new Error("No account");
+        const owner = { user_id: user.id };
+        const sources = [
+          ["UserProfile"], ["SymptomLogs", "-date", 30], ["DailyCheckins", "-date", 30],
+          ["HabitLogs", "-date", 90], ["HydrationLog", "-day_key", 30],
+        ];
+        const results = await Promise.allSettled(sources.map(async ([entity, ...args]) => {
+          const rows = await withTimeout(base44.entities[entity].filter(owner, ...args), 6000, entity);
+          if (!Array.isArray(rows)) throw new Error("Unavailable");
+          return rows.filter(row => row?.user_id === user.id);
+        }));
+        if (cancelled) return;
+        const [profiles, symptoms, checkins, recentHabits, drinks] = results.map(result => result.value || []);
+        const primary = pickProfile(profiles);
+        setProfile(primary || { full_name: user.full_name });
+        setHealthNotes(Array.isArray(primary?.health_notes) ? primary.health_notes : []);
+        setRecentSymptoms(symptoms);
+        setRecentCheckins(checkins);
+        setHabits(recentHabits);
+        setHydration(drinks);
+        setLoadStatus(results.some(result => result.status === "rejected") ? "partial" : "ready");
+      } catch {
+        if (!cancelled) setLoadStatus("partial");
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [loadAttempt]);
 
   const cycle = useCycleDay(profile);
-  const phase = cycle?.phase || "follicular";
-  const stage = profile?.life_stage || "reproductive";
+  const phase = Number.isFinite(cycle?.cycleDay) ? cycle.phase : null;
+  const stage = profile?.life_stage;
   // Brand-P2 phase flora for this letter (vines + masthead bloom).
   const phaseHue = PHASE_HUE[phase] || T.gold;
   const phaseCw = cwOf(PHASE_CW[phase] || "sage");
@@ -1011,33 +1065,6 @@ export default function Health() {
     document.head.appendChild(l1);
   }, []);
 
-  // ─── Scroll progress for rosebud — rAF-throttled.                ───
-  // Scroll fires hundreds of times per frame; bare setState was the      //
-  // single biggest source of mid-scroll jank. We now coalesce all events //
-  // into the next animation frame so we recompute at most once per paint.//
-  useEffect(() => {
-    let ticking = false;
-    const handler = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        const el = letterRef.current;
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          const vh = window.innerHeight || document.documentElement.clientHeight;
-          const total = el.offsetHeight + vh;
-          const seen = vh - rect.top;
-          const pct = Math.max(0, Math.min(100, (seen / total) * 100));
-          setScrollPct(pct);
-        }
-        ticking = false;
-      });
-    };
-    window.addEventListener("scroll", handler, { passive: true });
-    handler();
-    return () => window.removeEventListener("scroll", handler);
-  }, []);
-
   // ─── Sections start collapsed on every tab change. The reader chooses
   // what to open — the letter reads as scannable summaries first. ───
   useEffect(() => {
@@ -1069,13 +1096,13 @@ export default function Health() {
   const name = profile?.preferred_name || profile?.display_name || profile?.full_name?.split?.(" ")?.[0] || "friend";
   const today = new Date();
   const formattedDate = today.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const stageLbl = LIFE_STAGE_LABEL[stage] || "Reproductive";
-  const phaseLbl = PHASE_LABEL[phase] || "Follicular";
+  const stageLbl = LIFE_STAGE_LABEL[stage] || (loadStatus === "partial" ? "Life stage unavailable" : "Life stage not set");
+  const phaseLbl = PHASE_LABEL[phase] || (loadStatus === "partial" ? "Cycle unavailable" : "Cycle not set");
 
-  const baseOpener = OPENERS[activeTab]?.[phase] || OPENERS.overview.follicular;
+  const baseOpener = OPENERS[activeTab]?.[phase] || `Here’s your letter on ${currentLetter.title.toLowerCase()}.`;
 
   // ── Data-aware opener (Feature 2) — appended to phase opener when data exists ──
-  const cycleDay = cycle?.cycleDay || cycle?.dayInCycle;
+  const cycleDay = phase ? cycle.cycleDay : null;
   const topSymptomName = useMemo(() => {
     if (!recentSymptoms?.length) return null;
     const counts = recentSymptoms.reduce((acc, x) => {
@@ -1184,15 +1211,35 @@ export default function Health() {
   const saveNote = useCallback(async (text, sectionTitle) => {
     if (!text || typeof text !== "string") return;
     const note = { text, sectionTitle, letterTitle: tab.label, savedAt: new Date().toISOString() };
-    setHealthNotes((prev) => [...prev, note]);
-    showToast("Saved to your health notes");
-    // Persist to UserProfile if we have one — fire and forget; UI is optimistic.
+    if (savingNote.current) return;
+    if (!profile?.id || !profile.user_id) {
+      setNoteError("Your profile is unavailable. Open Health again before saving a note.");
+      return;
+    }
+    savingNote.current = true;
+    setNoteError("");
     try {
-      if (profile?.id) {
-        const merged = [...(Array.isArray(profile.health_notes) ? profile.health_notes : []), note];
-        await base44.entities.UserProfile.update(profile.id, { health_notes: merged });
+      const owner = { id: profile.id, user_id: profile.user_id };
+      const read = async () => {
+        const rows = await withTimeout(base44.entities.UserProfile.filter(owner), 5000, "Health notes");
+        const row = rows.find(r => r.id === owner.id && r.user_id === owner.user_id);
+        if (!row) throw new Error("Profile unavailable");
+        return Array.isArray(row.health_notes) ? row.health_notes : [];
+      };
+      if ((await base44.auth.me())?.id !== owner.user_id) throw new Error("Account changed");
+      const notes = await read();
+      if (!notes.some(item => item.text === text && item.sectionTitle === sectionTitle)) {
+        await withTimeout(base44.entities.UserProfile.update(owner.id, { health_notes: [...notes, note] }), 6000, "Save note");
       }
-    } catch (_) { /* schema may not include health_notes yet — silent fail */ }
+      const confirmed = await read();
+      if (!confirmed.some(item => item.text === text && item.sectionTitle === sectionTitle)) throw new Error("Note unavailable");
+      setHealthNotes(confirmed);
+      showToast("Saved to your health notes");
+    } catch {
+      setNoteError("We couldn’t confirm your note. Check your notes before trying again.");
+    } finally {
+      savingNote.current = false;
+    }
   }, [tab.label, profile, showToast]);
 
   // ── Hand the GP list off to /DoctorExport and navigate there.
@@ -1221,9 +1268,9 @@ export default function Health() {
 
   return (
     <div
-      className="health-page"
+      className="health-page fw-clean"
       style={{
-        ...PAPER_BG, minHeight: "100vh", paddingBottom: 80,
+        ...CLEAN_BG, minHeight: "100vh", paddingBottom: 80,
         touchAction: "manipulation", position: "relative",
         // `overflow-x: clip` trims the few px of horizontal AABB bleed from the letter's
         // rotate(-0.3deg) tilt (and keeps the page-texture vines tidy). Unlike `hidden`,
@@ -1235,6 +1282,9 @@ export default function Health() {
       {/* Page-wide perf CSS — kill the 300ms tap delay + tap highlight,  */}
       {/* plus the @media print rules so users can save a clean PDF.      */}
       <style>{`
+        ${CLEAN_CSS}
+        .health-page button, .fw-health-sheet button { min-height: 44px; min-width: 44px; }
+        .health-page :focus-visible, .fw-health-sheet :focus-visible { outline: 3px solid #51444e; outline-offset: 2px; }
         .health-page * { -webkit-tap-highlight-color: transparent; }
         .health-page button,
         .health-page a { touch-action: manipulation; }
@@ -1290,8 +1340,8 @@ export default function Health() {
       <div className="hc-no-print" style={{ position: "sticky", top: 0, zIndex: 11 }}>
         {/* Row 1 — current letter title + bold gold All letters CTA (cream, on-brand — no dark slab) */}
         <div style={{
-          background: T.paperHi,
-          borderBottom: `1px solid ${T.paperDeep}`,
+          background: C.surface,
+          borderBottom: `1px solid ${C.hair}`,
           padding: "10px 16px",
           display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12,
         }}>
@@ -1315,8 +1365,8 @@ export default function Health() {
             aria-label="Print or save this letter as PDF"
             title="Print or save as PDF"
             style={{
-              background: T.paper,
-              border: `1px solid ${T.paperDeep}`,
+              background: C.ground,
+              border: `1px solid ${C.hair}`,
               borderRadius: 8, width: 36, height: 36,
               display: "flex", alignItems: "center", justifyContent: "center",
               cursor: "pointer", flexShrink: 0,
@@ -1332,15 +1382,15 @@ export default function Health() {
         </div>
         {/* Row 2 — phase / day / life stage strip (cream, phase-tinted) */}
         <div style={{
-          background: T.paper,
-          borderBottom: `1px solid ${T.paperDeep}`,
+          background: C.ground,
+          borderBottom: `1px solid ${C.hair}`,
           padding: "5px 16px",
           display: "flex", alignItems: "center", justifyContent: "space-between",
         }}>
           <span style={{
             fontSize: 12, color: T.muted, letterSpacing: 0.5,
           }}>
-            <span style={{ color: phaseHue, fontWeight: 700 }}>{phaseLbl}</span>{cycle?.cycleDay ? ` · Day ${cycle.cycleDay}` : ""} · {stageLbl}
+            <span style={{ color: phaseHue, fontWeight: 700 }}>{phaseLbl}</span>{cycleDay ? ` · Day ${cycleDay}` : ""} · {stageLbl}
           </span>
         </div>
         {/* Row 3 — cream scrollable letter strip (the working version).   */}
@@ -1348,7 +1398,7 @@ export default function Health() {
         {/* calls goToLetter(i) directly so taps land. Active letter gets  */}
         {/* a gold underline + Cormorant 700, idle letters fade to mauve.  */}
         <div style={{
-          background: "var(--surface)",
+          background: C.surface,
           borderBottom: "1px solid rgba(11,8,5,0.10)",
           display: "flex",
           overflowX: "auto",
@@ -1371,7 +1421,7 @@ export default function Health() {
                   borderBottom: on ? "2px solid #A8893F" : "2px solid transparent",
                   fontSize: 16,
                   fontWeight: on ? 700 : 500,
-                  color: on ? "#0B0805" : "rgba(11,8,5,0.45)",
+                  color: on ? C.ink : C.slate,
                   whiteSpace: "nowrap",
                   transition: "all 0.15s",
                   display: "inline-flex", alignItems: "center", gap: 6,
@@ -1386,6 +1436,10 @@ export default function Health() {
         </div>
       </div>
 
+      {loadStatus === "partial" && <div role="alert" style={{ padding: "12px 18px", color: C.ink }}>
+        Some health details couldn’t load. <button onClick={() => setLoadAttempt(n => n + 1)}>Try again</button>
+      </div>}
+      {noteError && <p role="alert" style={{ padding: "12px 18px", color: C.ink }}>{noteError}</p>}
       {/* ─── Letter history strip (Feature 5) ─── */}
       <div className="hc-no-print" style={{ position: "relative", zIndex: 1 }}>
         <LetterHistoryStrip currentPhase={phaseLbl} />
@@ -1420,45 +1474,14 @@ export default function Health() {
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           style={{
-          background: "var(--surface)",
+          background: C.surface,
           maxWidth: 680, margin: "0 auto",
-          padding: "52px 56px 64px",
-          borderRadius: 2,
-          transform: "rotate(-0.3deg)",
+          padding: "32px clamp(20px, 7vw, 48px) 44px",
+          borderRadius: 22,
           position: "relative",
-          // Promote to its own compositing layer so the article doesn't repaint
-          // on every parent state change.
-          willChange: "transform",
-          // 3 shadow layers (was 5) — same look, half the paint cost.
-          boxShadow: [
-            "4px 4px 0 -1px #EAE0C8",
-            "0 12px 40px rgba(11,8,5,0.16)",
-            "inset 0 1px 0 rgba(255,255,255,0.8)",
-          ].join(", "),
+          boxShadow: CLEAN_SHADOW,
+          border: `1px solid ${C.hair}`,
         }}>
-          {/* Inner warm gradient overlay (visual texture only) */}
-          <div aria-hidden="true" style={{
-            position: "absolute", inset: 0, pointerEvents: "none",
-            background: "transparent",
-            borderRadius: 2,
-          }} />
-
-          {/* Paper noise overlay — restored as a STATIC tiling SVG data-  */}
-          {/* URI. Browser rasterises this once and tiles the image; there */}
-          {/* is no live feTurbulence pass on scroll/repaint. Same look as */}
-          {/* the old live filter, ~0% mobile paint cost.                  */}
-          <div aria-hidden="true" style={{
-            position: "absolute", inset: 0,
-            borderRadius: 2,
-            backgroundImage: "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='200' height='200' filter='url(%23n)' opacity='0.18'/></svg>\")",
-            backgroundRepeat: "repeat",
-            backgroundSize: "200px 200px",
-            mixBlendMode: "multiply",
-            pointerEvents: "none",
-            opacity: 0.45,
-            zIndex: 0,
-          }} />
-
           {/* ── Letterhead ── */}
           <div style={{ borderBottom: "1px solid rgba(11,8,5,0.12)", paddingBottom: 24, marginBottom: 32, position: "relative" }}>
             <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
@@ -1594,6 +1617,7 @@ export default function Health() {
               profile={profile}
               cycle={cycle}
               phase={phase}
+              loadStatus={loadStatus}
               recentCheckins={recentCheckins}
               recentSymptoms={recentSymptoms}
               habits={habits}
@@ -1682,7 +1706,7 @@ export default function Health() {
       {/* ─── Dot indicators ─── */}
       <div className="hc-no-print" style={{
         display: "flex", alignItems: "center", justifyContent: "center",
-        gap: 0, padding: "16px 12px 20px", background: "var(--ivory)",
+        gap: 0, padding: "16px 12px 20px", background: C.ground,
       }}>
         {LETTERS.map((L, i) => (
           <button
@@ -1705,22 +1729,9 @@ export default function Health() {
         ))}
       </div>
 
+      <div className="hc-no-print"><RosebudProgress letterRef={letterRef} letterIndex={letterIndex} /></div>
       {/* ─── Library overlay ─── */}
-      {showLibrary && (
-        <div
-          onClick={() => setShowLibrary(false)}
-          style={{
-            position: "fixed", inset: 0, background: "rgba(11,8,5,0.7)",
-            zIndex: 100, display: "flex", alignItems: "flex-end",
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: "var(--surface)", width: "100%", borderRadius: "18px 18px 0 0",
-              padding: "20px 16px 36px", maxHeight: "82vh", overflowY: "auto",
-            }}
-          >
+      {showLibrary && <HealthSheet onClose={() => setShowLibrary(false)}>
             {/* Header — shared eyebrow "Your Health" + big "Jump to" (matches the other hub sheets) */}
             <div style={{
               display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -1732,9 +1743,9 @@ export default function Health() {
                   fontSize: 12, fontWeight: 700, letterSpacing: 1.5,
                   textTransform: "uppercase", color: "#2E261B", marginBottom: 2,
                 }}>Your Health</div>
-                <div style={{
+                <Dialog.Title style={{ margin: 0,
                   fontSize: 22, fontWeight: 700, color: "#0B0805",
-                }}>Jump to</div>
+                }}>Jump to</Dialog.Title>
               </div>
               <button
                 onClick={() => setShowLibrary(false)}
@@ -1768,58 +1779,25 @@ export default function Health() {
                       marginBottom: 3, lineHeight: 1.2,
                     }}>{L.title}</div>
                     <div style={{
-                      fontSize: 12, color: on ? "rgba(236,231,218,0.55)" : "#2E261B",
+                      fontSize: 12, color: on ? C.surface : C.slate,
                       lineHeight: 1.4,
                     }}>{L.subtitle}</div>
                   </button>
                 );
               })}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Rosebud scroll progress ── ── */}
-      <div className="hc-no-print"><RosebudProgress scrollPct={scrollPct} /></div>
-
-      {/* ── Bottom not-medical-advice strip ── */}
-      <div className="hc-no-print" style={{
-        background: "#0B0805", color: "rgba(236,231,218,0.6)",
-        padding: "12px 20px", textAlign: "center",
-        fontSize: 12, letterSpacing: 0.5,
-      }}>
-        This content is for informational purposes only and does not constitute medical advice. Always consult a qualified healthcare professional for personalised health decisions.
-      </div>
-
+      </HealthSheet>}
       {/* ─── GP question builder bottom sheet ─── */}
-      {gpSheetOpen && (
-        <div
-          className="hc-no-print"
-          onClick={() => setGpSheetOpen(false)}
-          style={{
-            position: "fixed", inset: 0, background: "rgba(11,8,5,0.7)",
-            zIndex: 100, display: "flex", alignItems: "flex-end",
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              background: "#ECE7DA", width: "100%",
-              borderRadius: "16px 16px 0 0",
-              padding: "24px 18px 28px",
-              maxHeight: "85vh", overflowY: "auto",
-              paddingBottom: "calc(28px + env(safe-area-inset-bottom, 0))",
-            }}
-          >
+      {gpSheetOpen && <HealthSheet onClose={() => setGpSheetOpen(false)}>
             <div style={{
               display: "flex", justifyContent: "space-between", alignItems: "center",
               marginBottom: 14, paddingBottom: 12,
               borderBottom: "1px solid rgba(11,8,5,0.12)",
             }}>
               <div>
-                <div style={{
+                <Dialog.Title style={{ margin: 0,
                   fontSize: 22, fontWeight: 700, color: "#0B0805",
-                }}>Your GP question list</div>
+                }}>Your GP question list</Dialog.Title>
                 <div style={{
                   fontSize: 12, color: "#2E261B", marginTop: 2,
                 }}>
@@ -1917,10 +1895,7 @@ export default function Health() {
                 }}
               >Send to GP Export →</button>
             )}
-          </div>
-        </div>
-      )}
-
+      </HealthSheet>}
       {/* ─── Toast ─── */}
       {toast && (
         <div
@@ -1951,8 +1926,10 @@ const LetterSection = memo(function LetterSection({ section, isExpanded, onToggl
   // it elapses without a touchend (or cancel), call onSaveNote with the
   // paragraph text. Tap-and-release short of 500ms does nothing.
   const lpTimer = useRef(null);
+  useEffect(() => () => clearTimeout(lpTimer.current), []);
   const startLongPress = (e, text) => {
     if (!onSaveNote) return;
+    clearTimeout(lpTimer.current);
     if (lpTimer.current) clearTimeout(lpTimer.current);
     lpTimer.current = setTimeout(() => {
       onSaveNote(text, section.title);
@@ -2151,7 +2128,7 @@ const LetterHistoryStrip = memo(function LetterHistoryStrip({ currentPhase }) {
   const phases = ["Menstrual", "Follicular", "Ovulatory", "Luteal"];
   return (
     <div style={{
-      background: "var(--ivory)",
+      background: C.ground,
       borderBottom: "1px solid rgba(11,8,5,0.08)",
       padding: "10px 16px",
       display: "flex", alignItems: "center", gap: 8,
@@ -2263,14 +2240,14 @@ const TILE_LABEL = {
   letterSpacing: 1.5, textTransform: "uppercase",
   color: "#2E261B", marginBottom: 12,
 };
-function StoryDashboard({ profile, cycle, phase, recentCheckins, recentSymptoms, habits, hydration }) {
-  const cycleDay = cycle?.cycleDay || cycle?.dayInCycle || 1;
+function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, recentSymptoms, habits, hydration }) {
+  const cycleDay = phase ? cycle.cycleDay : null;
   const cycleLen = cycle?.cycleLen || cycle?.cycleLength || 28;
   const periodLen = profile?.period_length || profile?.menstrual_length || 5;
   // Build 27-day phase strip centred on today
   const dots = [];
   const startDay = Math.max(1, cycleDay - 13);
-  for (let i = 0; i < 27; i++) {
+  for (let i = 0; cycleDay && i < 27; i++) {
     const d = ((startDay + i - 1) % cycleLen) + 1;
     let p;
     if (d <= periodLen) p = "menstrual";
@@ -2363,14 +2340,15 @@ function StoryDashboard({ profile, cycle, phase, recentCheckins, recentSymptoms,
         }
       `}</style>
 
-      {/* 1. Cycle calendar — phase label above grid, pulsing today, legend below */}
+      {/* 1. Cycle calendar */}
+      {cycleDay && phase ? (
       <div style={TILE}>
         <div style={TILE_LABEL}>Your cycle</div>
         <div style={{
           fontSize: 17, fontWeight: 700, color: "#0B0805", marginBottom: 12,
           letterSpacing: 0.2,
         }}>
-          {phaseLabels[phase] || "Follicular"} — Day {cycleDay}
+          {phaseLabels[phase]} — Day {cycleDay}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(9, 1fr)", gap: 8, justifyItems: "center", alignItems: "center" }}>
           {dots.map((d, i) => (
@@ -2419,6 +2397,11 @@ function StoryDashboard({ profile, cycle, phase, recentCheckins, recentSymptoms,
           {cycleLen}-day cycle · the pulsing dot is today
         </div>
       </div>
+
+      ) : <div style={TILE}>
+        <div style={TILE_LABEL}>Your cycle</div>
+        <p>{loadStatus === "partial" ? "Cycle details unavailable." : loadStatus === "loading" ? "Opening your cycle details…" : "No cycle dates yet."}</p>
+      </div>}
 
       {/* 2. Mood + Energy sparkline — axis labels, thicker lines, soft fill */}
       <div style={TILE}>
