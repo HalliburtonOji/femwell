@@ -24,6 +24,14 @@ beforeEach(() => {
 });
 
 describe("an expected owner's saved collection", () => {
+  it.each([{ partial: true }, { failed: true }, { success: false }, { ok: false }])("rejects incomplete authority %o", async failure => {
+    mock.filter.mockResolvedValueOnce(Object.assign([], failure));
+    await expect(saveItem({ itemType: "LIFESTYLE", itemId: row("a").item_id, expectedOwnerId: "a" })).rejects.toThrow();
+    expect(mock.create).not.toHaveBeenCalled();
+    mock.me.mockResolvedValueOnce({ id: "a", ...failure });
+    await expect(removeSavedItem("LIFESTYLE", row("a").item_id, "a")).rejects.toThrow();
+    expect(mock.remove).not.toHaveBeenCalled();
+  });
   it("refuses a stale mounted owner before it touches the current account", async () => {
     mock.owner = "b";
     await expect(removeSavedItem("LIFESTYLE", row("a").item_id, "a")).rejects.toThrow("account changed");

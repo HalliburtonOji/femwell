@@ -199,6 +199,16 @@ it('stops mutation when the account changes during the exact source authority re
  expect(save).toHaveAttribute('aria-pressed','false');
 });
 
+it('rejects a partial save even when the response repeats the expected fields',async()=>{
+ profileLookup=()=>[{id:'profile',user_id:'owner',saved_item_ids:['earlier']}];
+ const save=await openFictionDetails();
+ api.update.mockResolvedValue({id:'profile',user_id:'owner',saved_item_ids:['earlier','audit-fiction'],partial:true});
+ fireEvent.click(save);
+ await screen.findByText("Couldn't update your keeps — try again");
+ expect(save).toHaveAttribute('aria-pressed','false');
+ expect(screen.queryByText('Kept for later')).toBeNull();
+});
+
 it('accepts a minimal write response only after its exact owned read-back',async()=>{
  let written=false;profileLookup=()=>[{id:'profile',user_id:'owner',saved_item_ids:written?['existing','audit-fiction']:['existing']}];
  const save=await openFictionDetails();

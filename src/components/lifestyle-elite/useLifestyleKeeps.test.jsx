@@ -61,6 +61,18 @@ describe("complete, owner-scoped Lifestyle keeps", () => {
     await waitFor(() => expect(result.current.archiveKeeps[0]._lifestyleItem).toEqual(item()));
     expect(api.source).toHaveBeenCalledTimes(1); expect(api.saved).toHaveBeenCalledTimes(1);
   });
+  it("retains exact keeps on a partial empty page and rejects unrelated removal acknowledgements", async () => {
+    const props = initial();
+    const { result, rerender } = renderHook(useLifestyleKeeps, { initialProps: props });
+    await waitFor(() => expect(result.current.archiveKeeps).toHaveLength(1));
+    api.saved.mockResolvedValueOnce(Object.assign([], { partial: true }));
+    rerender({ ...props, revision: 1 });
+    await waitFor(() => expect(result.current.keepsError).toMatch(/couldn’t load/));
+    act(() => window.dispatchEvent(new CustomEvent("fw_sky_lesson_saved", {
+      detail: { ownerId: "owner", itemId: "different", removedSavedRecordIds: ["record"] },
+    })));
+    expect(result.current.archiveKeeps[0]?.id).toBe("record");
+  });
   it("retains confirmed same-owner keeps on failure, then accepts a complete empty retry", async () => {
     const props = initial(); const { result, rerender } = renderHook(useLifestyleKeeps, { initialProps: props });
     await waitFor(() => expect(result.current.archiveKeeps).toHaveLength(1));
