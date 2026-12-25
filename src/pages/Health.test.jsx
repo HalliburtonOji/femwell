@@ -49,6 +49,26 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Health and GP drafts", () => {
+  it("opens no private sources for an anonymous viewer", () => {
+    api.account = null;
+    render(show());
+    expect(screen.getByRole("status")).toHaveTextContent("Sign in to open Health");
+    expect(api.auth.me).not.toHaveBeenCalled();
+    for (const entity of Object.values(api.entities)) expect(entity.filter).not.toHaveBeenCalled();
+  });
+
+  it("opens the verified GP list and cycle while a hydration read remains pending", async () => {
+    let finish;
+    api.entities.HydrationLog.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    sessionStorage.setItem("gp_questions:first", JSON.stringify([note]));
+    render(show());
+    await ready();
+    expect(screen.getByText("Opening your hydration log…")).toBeVisible();
+    expect(openList().getByText(/Private words/)).toBeVisible();
+    await act(async () => finish([]));
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves a one-off symptom without describing same-day entries as a pattern", async () => {
     const date = format(new Date(), "yyyy-MM-dd");
     api.entities.SymptomLogs.filter.mockResolvedValue([
@@ -184,6 +204,9 @@ describe("Health and GP drafts", () => {
     expect(screen.queryByText(/0.0L/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No drinks logged this week yet.")).toBeVisible();
+    expect(api.entities.HydrationLog.filter).toHaveBeenCalledTimes(2);
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+    expect(api.entities.DailyCheckins.filter).toHaveBeenCalledTimes(1);
   });
 
   it("retains an unconfirmed health note in the owner’s tab until the profile readback succeeds", async () => {
