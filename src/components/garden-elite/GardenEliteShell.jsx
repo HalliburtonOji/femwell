@@ -16,7 +16,7 @@ import GardenArt from "@/components/garden-elite/GardenArt";
 //     entity persist; cross-device source of truth).
 //   • Almanac "press to your journal" → JournalEntries.create (the live journal path).
 // One-line revert: pages.config "Garden" → Garden.
-import { useState, useRef, useMemo, memo } from "react";
+import { useState, useRef, useMemo, memo, lazy, Suspense } from "react";
 import { saveGardenRecord } from "./gardenRecords";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { useCycleDay } from "@/hooks/useCycleDay";
@@ -37,7 +37,7 @@ import { OXBLOOD, subCard, focusPill, Panel, StackedCard, BoardBody, TopChrome, 
 import { tendedToday } from "@/components/nurture/companion";
 import NurtureGarden from "@/components/nurture/NurtureGarden";
 import BloomprintCard from "@/components/nurture/BloomprintCard";
-import { GardenGrowth } from "@/components/growth/GrowthLive";
+const GardenGrowth = lazy(() => import("@/components/growth/GrowthLive").then(module => ({ default: module.GardenGrowth })));
 // THE OMEN ENGINE (§10.2–10.5, AGREED canon) — makes the almanac board signal-driven + real.
 import { useOmen } from "@/components/brand/OmenAlmanac";
 import { buildOmenSignals } from "@/components/brand/floraOmen";
@@ -213,7 +213,11 @@ export default function GardenEliteShell() {
           {uid && <>
             <div style={{ marginBottom: 14 }}><BloomprintCard garden={garden} userId={uid} /></div>
             <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />
-            <div style={{ marginTop: 8 }}><GardenGrowth /></div>
+            <div style={{ marginTop: 8 }}>
+              <Suspense fallback={<p role="status">Opening your goals and quests…</p>}>
+                <GardenGrowth />
+              </Suspense>
+            </div>
           </>}
         </div>
 
@@ -229,7 +233,7 @@ export default function GardenEliteShell() {
 // ── BOARD 1 top lens — the lifecycle, tap a stage to reveal its meaning ──
 const GardenHero = memo(function GardenHero() {
   return <>
-        <FwFloraHero title="Your garden" titleColor={OXBLOOD} bloom="peony" colorway="gold" flankL="iris" flankR="sunflower" creature="butterfly"
+        <FwFloraHero compactScene title="Your garden" titleColor={OXBLOOD} bloom="peony" colorway="gold" flankL="iris" flankR="sunflower" creature="butterfly"
           line="A living thing, unique to you — grown from everything you already do, and it never dies." idx="garden-hero" />
         <div data-garden-static style={{ display: "flex", justifyContent: "center", marginTop: -4, marginBottom: 2 }}>
           <Bouquet items={[{ form: "rose", colorway: "crimson" }, { form: "fern", colorway: "sage" }, { form: "cosmos", colorway: "gold" }]} size={150} idx="garden-bq" />
