@@ -346,6 +346,7 @@ function ExploreLibrary({ owner }) {
   const [pending, setPending] = useState(new Set());
   const [saveError, setSaveError] = useState("");
   const [failures, setFailures] = useState([]);
+  const [accountError, setAccountError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const filterButton = useRef(null);
@@ -374,6 +375,15 @@ function ExploreLibrary({ owner }) {
         reads.map(async read => withTimeout(read())),
       );
       if (cancelled) return;
+      // Bookmark verification can finish before a slower profile or entitlement read.
+      // Check the account once more before publishing any part of this batch.
+      const current = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
+      if (cancelled) return;
+      if (current?.id !== owner) {
+        setAccountError(true);
+        return;
+      }
+      setAccountError(false);
       const failed = [];
       if (Array.isArray(library.value) && library.value.every(item => item?.id)) setContent(library.value);
       else failed.push("sessions");
@@ -530,6 +540,15 @@ function ExploreLibrary({ owner }) {
       filterButton.current?.focus({ preventScroll: true });
     }
   }, [showFilters]);
+
+  if (accountError) return (
+    <div className="fw-clean min-h-screen p-5" style={{ ...CLEAN_BG, color: C.ink, fontFamily: UI }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS}</style>
+      <p role="alert">We couldn’t verify your account. Please try again.</p>
+      <button className="min-h-11 px-4 rounded-xl mt-4" style={{ background: C.ink, color: C.surface }}
+        onClick={() => setAttempt(value => value + 1)}>Retry</button>
+    </div>
+  );
 
   return (
     <div ref={root} onClickCapture={rememberResult} className="fw-clean fw-explore min-h-screen"

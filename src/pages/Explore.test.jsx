@@ -9,7 +9,7 @@ import Explore from "./Explore";
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({
-  base44: { entities: {
+  base44: { auth: { me: vi.fn() }, entities: {
     ContentItems: { list: vi.fn() },
     Entitlements: { filter: vi.fn() },
     UserProfile: { filter: vi.fn() },
@@ -43,6 +43,7 @@ function button(name) {
 beforeEach(() => {
   vi.resetAllMocks();
   useAuth.mockReturnValue({ user: { id: "owner" }, isAuthenticated: true });
+  base44.auth.me.mockResolvedValue({ id: "owner" });
   base44.entities.ContentItems.list.mockResolvedValue([item, paid]);
   base44.entities.Entitlements.filter.mockResolvedValue([]);
   base44.entities.UserProfile.filter.mockResolvedValue([]);
@@ -98,6 +99,26 @@ describe("Explore", () => {
     renderExplore("/Explore?type=WORKOUT");
     expect(await screen.findByRole("alert")).toHaveTextContent("access, phase suggestions");
     expect(screen.getByRole("link", { name: "Calm run · Locked" })).toBeVisible();
+  });
+
+  it("checks the account again after late entitlements settle, before showing saved results", async () => {
+    let finishPlans;
+    base44.entities.Entitlements.filter.mockReturnValue(new Promise(resolve => { finishPlans = resolve; }));
+    loadExploreBookmarks.mockImplementation(async () => {
+      const verified = await base44.auth.me({ fresh: true });
+      if (verified.id !== "owner") throw new Error("Account changed");
+      return new Set([item.id]);
+    });
+    renderExplore("/Explore?type=Saved");
+    await waitFor(() => expect(base44.auth.me).toHaveBeenCalledTimes(1));
+    base44.auth.me.mockResolvedValueOnce({ id: "other" });
+    await act(() => finishPlans([{ user_id: "owner", plan: "pro" }]));
+    expect(base44.auth.me).toHaveBeenNthCalledWith(2, { fresh: true });
+    expect(screen.getByRole("alert")).toHaveTextContent("account");
+    expect(screen.queryByText("Calm walk")).toBeNull();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    fireEvent.click(button("Retry"));
+    expect(await screen.findByText("Calm walk")).toBeVisible();
   });
 
   it("keeps failed removals visible, then removes only the confirmed bookmark", async () => {
