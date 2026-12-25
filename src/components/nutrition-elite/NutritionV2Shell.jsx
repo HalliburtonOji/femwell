@@ -26,11 +26,14 @@ import {
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { format, startOfWeek } from "date-fns";
-import { T, SERIF, UI, PAPER_BG, SHEET_BG } from "@/components/journal/Editorial";
+import { T as editorial, SERIF, UI } from "@/components/journal/Editorial";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { pickProfile } from "@/utils/userProfile";
+import * as Dialog from "@radix-ui/react-dialog";
 import { FwFloraHero } from "@/components/brand/PageTop";
-import { SummaryCard, HeroPromoteRail, ExpandableCard, FwCard, FwCardCTA, FW_OXBLOOD } from "@/components/brand/Card";
+import { FwCard, FW_OXBLOOD } from "@/components/brand/Card";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
-import { cwOf, floraKeyframes, Bouquet, Pollinator, FlowerGlyph, SprigDivider } from "@/components/brand/flora";
+import { cwOf, floraKeyframes, Pollinator, FlowerGlyph, SprigDivider } from "@/components/brand/flora";
 import { QuickRow } from "@/components/brand/QuickRow";
 import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
 import DayDetailSheet from "@/components/planner/DayDetailSheet";
@@ -48,11 +51,30 @@ import {
 } from "@/data/recipeLibrary";
 import { NUTRITION_MYTHS } from "@/data/nutritionMyths";
 import {
-  OXBLOOD, lbl, subCard, focusPill, Pill, Panel, StackedCard, BoardBody, TopChrome, SheetShell,
-  JumpSheet, SliderArrows, makeCalendarOverlay, Deck,
+  OXBLOOD, lbl, subCard, focusPill, Pill, Panel, StackedCard, BoardBody, TopChrome,
+  SliderArrows, makeCalendarOverlay, Deck,
 } from "@/components/brand/SliderKit";
 
 const CalendarOverlay = makeCalendarOverlay(MonthlyCalendarCard, DayDetailSheet);
+
+const T = { ...editorial, paper: C.sunk, paperHi: C.surface, paperDeep: C.hair, ink: C.ink, muted: C.slate };
+const NUTRITION_CSS = `
+#main-content > div.fw-nutrition { background-image: none !important; }
+.fw-nutrition .fw-clipboard-track section, .fw-nutrition[role="dialog"] { overflow-wrap: anywhere; }
+.fw-nutrition .fw-clipboard-track button[aria-label*="board"], .fw-nutrition .fw-clipboard-track button[aria-label*="lens"] { min-width: 44px; }
+.fw-nutrition button[aria-label="Remove"], .fw-nutrition button[aria-label^="Remove "] { min-width: 44px; }
+.fw-nutrition .fw-clipboard-track section button:focus-visible { outline-offset: -2px; }
+.fw-nutrition .fw-clipboard-track section [style*="background: rgb(236, 231, 218)"] { background: ${C.sunk} !important; }
+.fw-nutrition .fw-clipboard-track section { background: ${C.surface} !important; border-color: ${C.hair} !important; box-shadow: ${CLEAN_SHADOW} !important; }
+.fw-nutrition .fw-clipboard-track button, .fw-nutrition .fw-topchrome, .fw-nutrition[role="dialog"] button, .fw-nutrition .fw-elite-press { min-height: 44px; }
+.fw-nutrition .fw-hero-ctl button { flex: 1 1 0 !important; min-width: 0; }
+.fw-nutrition input:not([type="checkbox"]):not([type="file"]), .fw-nutrition textarea { font-size: 16px !important; }
+.fw-nutrition :is(button,input,textarea,select,a):focus-visible { outline: 2px solid ${C.ink}; outline-offset: 2px; }
+.fw-nutrition .fw-v2-swipe + div button { min-width: 44px; min-height: 44px; background-clip: content-box !important; padding: 18px 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .fw-nutrition *, .fw-nutrition *::before, .fw-nutrition *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+`;
 
 // ── tasteful, reduced-motion-safe motion ─────────────────────────────────────
 const ELITE_MOTION = `
@@ -291,6 +313,61 @@ function nutritionJessSummary(seed, ctx) {
 // ── V2 · the top sliding row — UNIFORM-HEIGHT panels (no dead space). Slide 1 = Today-at-a-glance +
 // Add-to-today · Slide 2 = the detailed Jess card (with an upward-sliding inner sheet for the deep read).
 const SWIPE_H = 380;
+// Keep the rail’s geometry stable and mount each heavy board on first approach.
+function KitchenBoard({ children }) {
+  const ref = useRef(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!window.IntersectionObserver) {
+      setReady(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setReady(true);
+        observer.disconnect();
+      }
+    }, { root: ref.current.closest(".fw-clipboard-track"), rootMargin: "0px 110px" });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={ref}>{ready ? <BoardBody>{children}</BoardBody> : <BoardBody />}</div>;
+}
+
+function KitchenDialog({ title, eyebrowText, onClose, children, fullPage = false }) {
+  const opener = useRef(document.activeElement);
+  return <Dialog.Root open onOpenChange={open => !open && onClose()}>
+    <Dialog.Portal>
+      <Dialog.Overlay style={{ position: "fixed", inset: 0, background: "rgba(25,21,16,.32)", zIndex: 9992 }} />
+      <Dialog.Content className="fw-clean fw-nutrition" aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          if (opener.current?.isConnected) opener.current.focus();
+        }}
+        style={{
+          position: "fixed", inset: fullPage ? 0 : "auto 0 0", zIndex: 9993, margin: "auto",
+          maxWidth: fullPage ? undefined : 480, maxHeight: fullPage ? undefined : "88dvh",
+          overflowY: "auto", overscrollBehavior: "contain", background: fullPage ? C.ground : C.surface,
+          borderRadius: fullPage ? 0 : "24px 24px 0 0", boxShadow: CLEAN_SHADOW,
+          padding: "0 18px max(24px, env(safe-area-inset-bottom))",
+        }}>
+        <div style={{ maxWidth: 480, margin: "auto" }}>
+          <div style={{ position: "sticky", top: 0, zIndex: 2, background: fullPage ? C.ground : C.surface,
+            display: "flex", alignItems: "center", gap: 10, padding: "18px 0 12px" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ color: C.slate, fontSize: 13 }}>{eyebrowText}</span>
+              <Dialog.Title style={{ margin: 0, fontSize: 24, overflowWrap: "anywhere" }}>{title}</Dialog.Title>
+            </div>
+            <button aria-label={"Close " + title.toLowerCase()} onClick={onClose}
+              style={{ width: 44, borderRadius: 24, color: C.ink, background: C.sunk }}><X size={18} /></button>
+          </div>
+          {children}
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 function JessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen, onClose }) {
   // open-state is LIFTED to the parent (stable across the page's frequent re-renders) so the sheet is reliable
   return (
@@ -308,11 +385,11 @@ function JessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen,
         </div>
       </div>
       {/* upward-sliding inner sheet — slides up WITHIN the card so it holds much more without growing it */}
-      <div style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
+      <div inert={!open} aria-hidden={!open} style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "15px 20px 10px", borderBottom: `1px solid ${T.paperDeep}` }}>
           <Leaf size={15} color={accent} />
           <span style={{ flex: 1, fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: FW_OXBLOOD }}>Jess's full read</span>
-          <button onClick={onClose} aria-label="Close" className="fw-elite-press" style={{ width: 30, height: 30, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
+          <button onClick={onClose} aria-label="Close Jess’s full read" className="fw-elite-press" style={{ width: 44, height: 30, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "13px 20px 18px", display: "flex", flexDirection: "column", gap: 15 }}>{sheetSections.map((s) => (
           <div key={s.title}>
@@ -329,7 +406,7 @@ function JessGlanceSwipe({ accent, glancePanel, jessPanel }) {
   const [idx, setIdx] = useState(0);
   const ref = useRef(null);
   const onScroll = () => { const el = ref.current; if (!el) return; setIdx(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); };
-  const go = (i) => { const el = ref.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" }); };
+  const go = (i) => { const el = ref.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); };
   return (
     <div>
       <div ref={ref} onScroll={onScroll} className="fw-v2-swipe" style={{ display: "flex", alignItems: "stretch", overflowX: "auto", scrollSnapType: "x mandatory", gap: 12, WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
@@ -380,7 +457,7 @@ export default function NutritionV2Shell() {
 
   // overlays
   const [loggerOpen, setLoggerOpen] = useState(false);
-  const [loggerView, setLoggerView] = useState(null); // null=home · "photo"=open straight to Snap
+  const [loggerView, setLoggerView] = useState(null);
   const openLogger = (view) => { setLoggerView(view || null); setLoggerOpen(true); };
   const [calOpen, setCalOpen] = useState(false);
   const [plannerOpen, setPlannerOpen] = useState(false); // full-screen meal-generator overlay
@@ -461,7 +538,7 @@ export default function NutritionV2Shell() {
 
   // ── cycle phase + derived targets ──────────────────────────────────────────
   const phaseKey = useMemo(() => getCurrentCyclePhase(profile), [profile]);
-  const ph = phaseMeta(phaseKey || "follicular");
+  const ph = phaseKey ? phaseMeta(phaseKey) : { ...phaseMeta("follicular"), note: "Add cycle dates to see your phase here." };
   const cycleDay = useMemo(() => {
     if (!profile?.last_period_start_date) return null;
     const len = profile.cycle_avg_length || 28;
@@ -488,116 +565,176 @@ export default function NutritionV2Shell() {
   }, [dayMealRows]);
 
   // ── loaders (real, guarded) ────────────────────────────────────────────────
-  const loadSummary = useCallback(async (u, key) => {
-    if (!u) return;
-    const [meals, hydration] = await Promise.all([
-      base44.entities.MealLog.filter({ user_id: u.id, day_key: key }).catch(() => []),
-      base44.entities.HydrationLog.filter({ user_id: u.id, day_key: key }).catch(() => []),
-    ]);
-    const safe = (meals || []).filter(Boolean);
-    const kcal = dayNutrition(safe, { floor: true }).kcal;
-    const hydrationMl = (hydration || []).filter(Boolean).reduce((s, l) => s + (l.amount_ml || 0), 0);
-    const ordered = [...safe].sort((a, b) => (a.logged_at || "").localeCompare(b.logged_at || ""));
-    setSummary({ kcal: Math.round(kcal), meals: safe.length, hydrationMl });
-    setDayMealRows(ordered);
-    setDayMeals(ordered.filter((m) => m.raw_text).map((m) => ({
-      id: m.id, slot: m.meal_type || "meal", title: m.raw_text, kcal: Math.round(dayNutrition([m], { floor: true }).kcal),
-    })));
-  }, []);
-
-  const loadRecents = useCallback(async (u) => {
-    if (!u) return;
-    const rows = await base44.entities.MealLog.filter({ user_id: u.id }, "-created_date", 12).catch(() => []);
-    const seen = new Set(); const out = [];
-    for (const m of (rows || []).filter(Boolean)) {
-      const text = (m.raw_text || "").trim(); const k = text.toLowerCase();
-      if (!text || seen.has(k)) continue; seen.add(k);
-      out.push({ id: m.id, name: text, kcal: getMealSummary(m).summary?.calories || 0 });
-      if (out.length >= 6) break;
+  // Keep each source independent. A failed refresh retains its last confirmed
+  // data, and an older response cannot replace a newer read.
+  const requests = useRef({});
+  const [failed, setFailed] = useState([]);
+  const read = useCallback(async (name, query, apply) => {
+    const request = Symbol(name);
+    requests.current[name] = request;
+    try {
+      const rows = await withTimeout(query(), 6500, name);
+      if (!Array.isArray(rows)) throw new Error("Couldn’t load " + name);
+      if (requests.current[name] !== request) return;
+      apply(rows.filter(Boolean));
+      setFailed(previous => previous.filter(key => key !== name));
+    } catch {
+      if (requests.current[name] === request) {
+        setFailed(previous => previous.includes(name) ? previous : [...previous, name]);
+      }
     }
-    setRecents(out);
   }, []);
 
-  const loadWeek = useCallback(async (u) => {
-    if (!u) return;
-    const rows = await base44.entities.MealLog.filter({ user_id: u.id }, "-day_key", 250).catch(() => []);
-    const safe = (rows || []).filter(Boolean); const out = [];
-    for (let i = 6; i >= 0; i--) {
-      const dt = new Date(); dt.setDate(dt.getDate() - i);
-      const key = format(dt, "yyyy-MM-dd");
-      const meals = safe.filter((m) => m.day_key === key);
-      out.push({ key, kcal: meals.length ? Math.round(dayNutrition(meals, { floor: true }).kcal) : 0, days: meals.length > 0 });
-    }
-    setWeekKcal(out);
-  }, []);
+  const loadMeals = useCallback(async u => {
+    const end = todayKey();
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const day = new Date();
+      day.setDate(day.getDate() - 6 + i);
+      return format(day, "yyyy-MM-dd");
+    });
+    await read("meals", async () => {
+      const query = { user_id: u.id, day_key: { $gte: days[0], $lte: end } };
+      const rows = await base44.entities.MealLog.filter(query, "-day_key", 250);
+      if (rows.length < 250) return rows;
+      // A busy week may exceed the history window. Keep every current-day
+      // meal available even when the window cuts through today's entries.
+      const today = await base44.entities.MealLog.filter({ user_id: u.id, day_key: end });
+      return [...today, ...rows.filter(row => row?.day_key !== end)];
+    }, rows => {
+      const owned = rows.filter(row => row.user_id === u.id && days.includes(row.day_key));
+      const ordered = owned.filter(row => row.day_key === end)
+        .sort((a, b) => (a.logged_at || "").localeCompare(b.logged_at || ""));
+      const kcal = Math.round(dayNutrition(ordered, { floor: true }).kcal);
+      setSummary(s => ({ ...s, kcal, meals: ordered.length }));
+      setDayMealRows(ordered);
+      setDayMeals(ordered.filter(m => m.raw_text).map(m => ({
+        id: m.id, slot: m.meal_type || "meal", title: m.raw_text,
+        kcal: Math.round(dayNutrition([m], { floor: true }).kcal),
+      })));
+      setWeekKcal(days.map(key => {
+        const meals = owned.filter(row => row.day_key === key);
+        return { key, kcal: meals.length ? Math.round(dayNutrition(meals, { floor: true }).kcal) : 0, days: meals.length > 0 };
+      }));
+    });
+  }, [read]);
 
-  const loadKitchen = useCallback(async (u) => {
-    if (!u) return;
+  const loadWater = useCallback(u => {
+    const key = todayKey();
+    return read("water", () => base44.entities.HydrationLog.filter({ user_id: u.id, day_key: key }), rows => {
+      const hydrationMl = rows.filter(row => row.user_id === u.id && row.day_key === key)
+        .reduce((sum, row) => sum + (Number(row.amount_ml) || 0), 0);
+      setSummary(s => ({ ...s, hydrationMl }));
+    });
+  }, [read]);
+
+  const loadRecents = useCallback(u =>
+    read("recents", () => base44.entities.MealLog.filter({ user_id: u.id }, "-created_date", 12), rows => {
+      const seen = new Set();
+      const out = [];
+      for (const m of rows) {
+        if (m.user_id !== u.id) continue;
+        const text = (m.raw_text || "").trim();
+        const key = text.toLowerCase();
+        if (!text || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ id: m.id, name: text, kcal: getMealSummary(m).summary?.calories || 0 });
+        if (out.length >= 6) break;
+      }
+      setRecents(out);
+    }), [read]);
+
+  const loadKitchen = useCallback((u, only) => {
     const weekStart = format(startOfWeek(new Date(), { weekStartsOn: 1 }), "yyyy-MM-dd");
-    const [plans, shopping, recipes] = await Promise.all([
-      // newest-first across ALL weeks → powers both the active plan and the look-back history
-      base44.entities.MealPlans.filter({ user_id: u.id }, "-created_date", 24).catch(() => []),
-      base44.entities.ShoppingList.filter({ user_id: u.id, week_start: weekStart }).catch(() => []),
-      base44.entities.MealTemplates.filter({ user_id: u.id }, "-created_date", 50).catch(() => []),
-    ]);
-    const allPlans = (plans || []).filter(Boolean);
-    setPlanHistory(allPlans);
-    // active plan = newest for THIS week (keep week semantics), else newest overall as a gentle fallback
-    setMealPlan(allPlans.find((p) => p.week_start === weekStart) || allPlans[0] || null);
-    setShopItems((shopping || []).filter(Boolean));
-    // MealTemplates schema = { title, items:[{name, quantity_text, ...}], default_meal_type } —
-    // there is NO recipe_json/category/rating. A "saved recipe" = a MealTemplates row with a title.
-    const saved = (recipes || []).filter((r) => r && r.title).map((r) => ({
-      id: r.id, title: r.title, items: Array.isArray(r.items) ? r.items : [],
-    }));
-    setSavedRecipes(saved);
-  }, []);
+    const tasks = [];
+    if (!only || only.includes("saved weeks")) tasks.push(read("saved weeks",
+      () => base44.entities.MealPlans.filter({ user_id: u.id }, "-created_date", 24), rows => {
+        const plans = rows.filter(p => p.user_id === u.id);
+        setPlanHistory(plans);
+        setMealPlan(plans.find(p => p.week_start === weekStart) || plans[0] || null);
+      }));
+    if (!only || only.includes("shopping")) tasks.push(read("shopping",
+      () => base44.entities.ShoppingList.filter({ user_id: u.id, week_start: weekStart }),
+      rows => setShopItems(rows.filter(row => row.user_id === u.id && row.week_start === weekStart))));
+    if (!only || only.includes("recipes")) tasks.push(read("recipes",
+      () => base44.entities.MealTemplates.filter({ user_id: u.id }, "-created_date", 50),
+      rows => setSavedRecipes(rows.filter(r => r.user_id === u.id && r.title).map(r => ({
+        id: r.id, title: r.title, items: Array.isArray(r.items) ? r.items : [],
+      })))));
+    return Promise.all(tasks);
+  }, [read]);
 
-  const loadPantry = useCallback(async (u) => {
-    if (!u) return;
-    const rows = await base44.entities.PantryItem.filter({ user_id: u.id }, "-created_date", 60).catch(() => []);
-    setPantry((rows || []).filter(Boolean));
-  }, []);
+  const loadPantry = useCallback(u => read("pantry",
+    () => base44.entities.PantryItem.filter({ user_id: u.id }, "-created_date", 60),
+    rows => setPantry(rows.filter(row => row.user_id === u.id))), [read]);
 
-  const loadInsights = useCallback(async (u) => {
-    if (!u) return;
-    try {
-      const wi = await base44.entities.WeeklyInsights.filter({ user_id: u.id }, "-created_date", 1).catch(() => []);
-      const row = (wi || []).filter(Boolean)[0];
-      const body = row?.summary || row?.body || row?.text || row?.nutrition_summary;
-      if (body) { setInsightText(body); return; }
-    } catch { /* ignore */ }
-    try {
-      const ni = await base44.entities.NutritionInsight.filter({ user_id: u.id }, "-created_date", 1).catch(() => []);
-      const row = (ni || []).filter(Boolean)[0];
-      const body = row?.summary || row?.body || row?.text;
-      if (body) setInsightText(body);
-    } catch { /* ignore */ }
-  }, []);
+  const loadInsights = useCallback(u => read("insights", async () => {
+    const weekly = await base44.entities.WeeklyInsights.filter({ user_id: u.id }, "-created_date", 1);
+    const row = weekly.find(r => r?.user_id === u.id);
+    if (row?.summary || row?.body || row?.text || row?.nutrition_summary) return [row];
+    return base44.entities.NutritionInsight.filter({ user_id: u.id }, "-created_date", 1);
+  }, rows => {
+    const row = rows.find(r => r.user_id === u.id);
+    setInsightText(row?.summary || row?.body || row?.text || row?.nutrition_summary || null);
+  }), [read]);
 
-  // ── init ───────────────────────────────────────────────────────────────────
+  const loadData = useCallback((u, only) => {
+    const tasks = [loadKitchen(u, only)];
+    const add = (name, action) => {
+      if (!only || only.includes(name)) tasks.push(action());
+    };
+    add("profile", () => read("profile", () => base44.entities.UserProfile.filter({ user_id: u.id }),
+      rows => setProfile(pickProfile(rows.filter(row => row.user_id === u.id)))));
+    add("preferences", () => read("preferences", () => base44.entities.NutritionProfile.filter({ user_id: u.id }),
+      rows => setNutritionProfile(rows.find(row => row.user_id === u.id) || null)));
+    add("measurements", () => read("measurements", () => base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1),
+      rows => setBodyMetrics(rows.find(row => row.user_id === u.id) || null)));
+    add("meals", () => loadMeals(u));
+    add("water", () => loadWater(u));
+    add("recents", () => loadRecents(u));
+    add("insights", () => loadInsights(u));
+    add("pantry", () => loadPantry(u));
+    return Promise.all(tasks);
+  }, [read, loadMeals, loadWater, loadRecents, loadKitchen, loadInsights, loadPantry]);
+
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    if (!user) {
+      setLoading(true);
+      setAttempt(value => value + 1);
+      return;
+    }
+    setRetrying(true);
+    await loadData(user, failed);
+    setRetrying(false);
+  };
+
   useEffect(() => {
-    let alive = true; let unsubHydration; let unsubMeals;
+    let alive = true;
+    let unsubHydration;
+    let unsubMeals;
     (async () => {
       try {
-        const u = await base44.auth.me(); if (!alive) return; setUser(u);
-        const [profiles, nutProfiles, metrics] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1).catch(() => []),
-        ]);
+        const u = await withTimeout(base44.auth.me(), 5000, "Account");
+        if (!alive || !u?.id) return;
+        setUser(u);
+        await loadData(u);
         if (!alive) return;
-        setProfile((profiles || []).filter(Boolean)[0] || null);
-        setNutritionProfile((nutProfiles || []).filter(Boolean)[0] || null);
-        setBodyMetrics((metrics || []).filter(Boolean)[0] || null);
-        await Promise.all([loadSummary(u, todayKey()), loadRecents(u), loadWeek(u), loadKitchen(u), loadInsights(u), loadPantry(u)]);
-        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadSummary(u, todayKey())); } catch { /* no-op */ }
-        try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadSummary(u, todayKey()); loadRecents(u); }); } catch { /* no-op */ }
-      } catch { /* unauth / offline — render gracefully */ }
-      if (alive) setLoading(false);
+        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadWater(u)); } catch { /* manual refresh available */ }
+        try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadMeals(u); loadRecents(u); }); } catch { /* manual refresh available */ }
+      } catch {
+        if (alive) setUser(null);
+      } finally {
+        if (alive) setLoading(false);
+      }
     })();
-    return () => { alive = false; unsubHydration?.(); unsubMeals?.(); };
-  }, [loadSummary, loadRecents, loadWeek, loadKitchen, loadInsights, loadPantry]);
+    return () => {
+      alive = false;
+      requests.current = {};
+      unsubHydration?.();
+      unsubMeals?.();
+    };
+  }, [attempt, loadData, loadMeals, loadRecents, loadWater]);
 
   // ── writers (all persist, optimistic + rollback) ───────────────────────────
   const reLog = useCallback(async (name, mealType) => {
@@ -605,33 +742,34 @@ export default function NutritionV2Shell() {
     const slot = mealType || inferMealTypeFromTime();
     const est = mealEstimate(text, slot);
     const ai_analysis = est ? { summary: { calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g, fiber_g: est.fiber_g, iron_mg: est.iron_mg, folate_ug: est.folate_ug, calcium_mg: est.calcium_mg }, estimated: true } : undefined;
-    const temp = { id: "tmp" + Date.now(), slot, title: text, kcal: est ? est.kcal : 0 };
-    setDayMeals((l) => [...l, temp]);
-    if (est) setSummary((s) => ({ ...s, kcal: Math.round((s.kcal || 0) + est.kcal), meals: (s.meals || 0) + 1 }));
-    flash(est ? `Added — about ${est.kcal} kcal` : "Added to today");
     try {
       await withTimeout(base44.entities.MealLog.create({ user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: slot, method: "text", raw_text: text, ai_analysis }), 6000, "save");
-      loadSummary(user, todayKey()); loadRecents(user);
-    } catch { setDayMeals((l) => l.filter((m) => m.id !== temp.id)); loadSummary(user, todayKey()); flash("Couldn't add — try again"); }
-  }, [user, loadSummary, loadRecents]);
+      loadMeals(user); loadRecents(user);
+      flash(est && !numbersOff ? `Added — about ${est.kcal} kcal` : "Added to today");
+    } catch { flash("Couldn’t add — check your meals before trying again"); }
+  }, [user, loadMeals, loadRecents, numbersOff]);
 
   const removeMeal = useCallback(async (meal) => {
     if (!user || !meal?.id) return;
-    setDayMeals((l) => l.filter((m) => m.id !== meal.id));
-    setDayMealRows((r) => r.filter((x) => x.id !== meal.id));
-    setSummary((s) => ({ ...s, kcal: Math.max(0, Math.round((s.kcal || 0) - (meal.kcal || 0))), meals: Math.max(0, (s.meals || 0) - 1) }));
-    flash("Removed from today");
-    try { await withTimeout(base44.entities.MealLog.delete(meal.id), 6000, "remove"); loadSummary(user, todayKey()); loadRecents(user); }
-    catch { loadSummary(user, todayKey()); flash("Couldn't remove — try again"); }
-  }, [user, loadSummary, loadRecents]);
+    try {
+      await withTimeout(base44.entities.MealLog.delete(meal.id), 6000, "remove");
+      await loadMeals(user);
+      loadRecents(user);
+      flash("Removed from today");
+    } catch { flash("Couldn’t remove — try again"); }
+  }, [user, loadMeals, loadRecents]);
 
+  const waterBusy = useRef(false);
   const addWater = useCallback(async (ml) => {
-    if (!user || !ml) return;
-    setSummary((s) => ({ ...s, hydrationMl: (s.hydrationMl || 0) + ml }));
-    flash(`+${ml} ml water`);
-    try { await withTimeout(base44.entities.HydrationLog.create({ user_id: user.id, day_key: todayKey(), amount_ml: ml, logged_at: nowISO(), source: "quick" }), 6000, "save"); loadSummary(user, todayKey()); }
-    catch { loadSummary(user, todayKey()); flash("Couldn't add water — try again"); }
-  }, [user, loadSummary]);
+    if (!user || !ml || waterBusy.current) return;
+    waterBusy.current = true;
+    try {
+      await withTimeout(base44.entities.HydrationLog.create({ user_id: user.id, day_key: todayKey(), amount_ml: ml, logged_at: nowISO(), source: "quick" }), 6000, "save");
+      await loadWater(user);
+      flash(`+${ml} ml water`);
+    } catch { flash("Couldn’t add water — check your log before trying again"); }
+    finally { waterBusy.current = false; }
+  }, [user, loadWater]);
 
   const toggleShop = useCallback(async (item) => {
     if (!user || !item?.id) return;
@@ -692,41 +830,42 @@ export default function NutritionV2Shell() {
     const ings = recipe.ingredients || [];
     flash(`Adding ${ings.length} items to your shopping list…`);
     try {
-      await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
+      const added = await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
         user_id: user.id, week_start, ingredient_name: ing.name, quantity_text: ing.quantity_text || "",
         category: shoppingCategoryFor(ing.name), is_checked: false, source: "manual",
       }), 6000, "save").catch(() => null)));
-      loadKitchen(user); flash(`Added to your shopping list`);
-    } catch { flash("Couldn't add all — try again"); loadKitchen(user); }
+      loadKitchen(user, ["shopping"]);
+      flash(added.every(Boolean) ? "Added to your shopping list" : "Some items couldn’t be added. Check your list.");
+    } catch { flash("Couldn't add all — try again"); loadKitchen(user, ["shopping"]); }
   }, [user, loadKitchen, thisMonday]);
 
   // ── Recipe → log for dinner (MealLog.create, method "template") ─────────────
   const logRecipe = useCallback(async (recipe) => {
     if (!user || !recipe) return;
-    flash(`Logged ${recipe.title} for dinner`);
     try {
       await withTimeout(base44.entities.MealLog.create({
         user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: "dinner", method: "template",
         raw_text: recipe.title,
         ai_analysis: { summary: { calories: recipe.rough_kcal, protein_g: recipe.rough_protein_g }, estimated: true },
       }), 6000, "save");
-      loadSummary(user, todayKey()); loadRecents(user);
+      loadMeals(user); loadRecents(user);
+      flash(`Logged ${recipe.title} for dinner`);
     } catch { flash("Couldn't log — try again"); }
-  }, [user, loadSummary, loadRecents]);
+  }, [user, loadMeals, loadRecents]);
 
   // ── Save recipe (MealTemplates.create — title + items[]) ────────────────────
   const saveRecipe = useCallback(async (recipe) => {
     if (!user || !recipe) return;
     const already = (savedRecipes || []).some((r) => r.title === recipe.title);
     if (already) { flash("Already in your saved recipes"); return; }
-    flash(`Saved ${recipe.title}`);
     try {
       await withTimeout(base44.entities.MealTemplates.create({
         user_id: user.id, title: recipe.title,
         items: (recipe.ingredients || []).map((ing) => ({ name: ing.name, quantity_text: ing.quantity_text || "" })),
         default_meal_type: "dinner",
       }), 6000, "save");
-      loadKitchen(user);
+      loadKitchen(user, ["recipes"]);
+      flash(`Saved ${recipe.title}`);
     } catch { flash("Couldn't save — try again"); }
   }, [user, savedRecipes, loadKitchen]);
 
@@ -793,6 +932,10 @@ export default function NutritionV2Shell() {
       await loadKitchen(user);
       flash("Your varied week is ready — 4 meals a day, made for you");
     } catch {
+      if (planAllergens.length || planDietary.length) {
+        flash("Couldn’t build a week with your preferences. Please try again.");
+        return;
+      }
       // FALLBACK — deterministic but FULL & VARIED 4-meal week (never break the page, never "same 4 meals")
       try {
         const stage = profile?.life_stage || profile?.stage;
@@ -805,7 +948,7 @@ export default function NutritionV2Shell() {
           breakfast: [FALLBACK_BREAKFASTS[(i + seed) % FALLBACK_BREAKFASTS.length]],
           snack: [FALLBACK_SNACKS[(i + seed + 2) % FALLBACK_SNACKS.length]],
         }));
-        await base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, is_active: true, created_at: nowISO() }).catch(() => {});
+        await base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, is_active: true, created_at: nowISO() });
         await loadKitchen(user);
         flash("Your week is ready");
       } catch { flash("Couldn't build the plan — try again"); }
@@ -828,12 +971,12 @@ export default function NutritionV2Shell() {
     if (ings.length === 0) { setBusy(false); flash("Nothing to add from this plan"); return; }
     flash(`Building a list from your plan (${ings.length} items)…`);
     try {
-      await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
+      const added = await Promise.all(ings.map((ing) => withTimeout(base44.entities.ShoppingList.create({
         user_id: user.id, week_start, ingredient_name: ing.name, quantity_text: ing.quantity_text || "",
         category: shoppingCategoryFor(ing.name), is_checked: false, source: "meal_plan", meal_plan_id: mealPlan?.id || "",
       }), 6000, "save").catch(() => null)));
-      await loadKitchen(user); flash("Shopping list built from your plan");
-    } catch { flash("Couldn't build the list — try again"); loadKitchen(user); }
+      await loadKitchen(user, ["shopping"]); flash(added.every(Boolean) ? "Shopping list built from your plan" : "Some items couldn’t be added. Check your list.");
+    } catch { flash("Couldn't build the list — try again"); loadKitchen(user, ["shopping"]); }
     finally { setBusy(false); }
   }, [user, busy, mealPlan, loadKitchen, thisMonday]);
 
@@ -882,27 +1025,29 @@ export default function NutritionV2Shell() {
     flash("Adding to your shopping list…");
     try {
       await withTimeout(base44.entities.ShoppingList.create({ user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category: shoppingCategoryFor(name), is_checked: false, source: "manual" }), 6000, "save");
-      loadKitchen(user); flash("Added to your shopping list");
+      loadKitchen(user, ["shopping"]); flash("Added to your shopping list");
     } catch { flash("Couldn't add — try again"); }
   }, [user, addRecipeToShopping, loadKitchen, thisMonday]);
 
   // ── Log a whole day's plan for today — writes 4 MealLog rows (real; persists) ──
   const logPlanDay = useCallback(async (dayIdx) => {
-    if (!user || !mealPlan) return;
+    if (!user || !mealPlan || busy) return;
     const days = (mealPlan.plan_days || []).filter(Boolean);
     const day = days.find((d) => d.day === dayIdx) || days[dayIdx];
     if (!day) return;
     const meals = SLOT_META.map(([slot]) => ({ slot, name: cellName(day[slot]) })).filter((m) => m.name);
     if (!meals.length) { flash("Nothing to log for this day"); return; }
+    setBusy(true);
     flash(`Logging ${meals.length} meals for today…`);
     try {
-      await Promise.all(meals.map((m) => { const est = mealEstimate(m.name, m.slot); return withTimeout(base44.entities.MealLog.create({
+      const logged = await Promise.all(meals.map((m) => { const est = mealEstimate(m.name, m.slot); return withTimeout(base44.entities.MealLog.create({
         user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: m.slot, method: "template", raw_text: m.name,
         ai_analysis: { summary: { calories: est.kcal, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g, fiber_g: est.fiber_g, iron_mg: est.iron_mg }, estimated: true },
       }), 6000, "log").catch(() => null); }));
-      loadSummary(user, todayKey()); loadRecents(user); flash("Today's plan, logged");
+      loadMeals(user); loadRecents(user); flash(logged.every(Boolean) ? "Today's plan, logged" : "Some meals couldn’t be logged. Check your day.");
     } catch { flash("Couldn't log all — try again"); }
-  }, [user, mealPlan, loadSummary, loadRecents]);
+    finally { setBusy(false); }
+  }, [user, mealPlan, busy, loadMeals, loadRecents]);
 
   // ── +2: "Same as yesterday" — re-log yesterday's real MealLog rows (creates real rows; persists) ──
   const logYesterday = useCallback(async () => {
@@ -911,33 +1056,32 @@ export default function NutritionV2Shell() {
     const y = new Date(); y.setDate(y.getDate() - 1);
     const key = format(y, "yyyy-MM-dd");
     try {
-      const rows = await base44.entities.MealLog.filter({ user_id: user.id, day_key: key }).catch(() => []);
-      const meals = (rows || []).filter((r) => r && r.raw_text);
+      const rows = await withTimeout(base44.entities.MealLog.filter({ user_id: user.id, day_key: key }), 6000, "Yesterday");
+      const meals = (rows || []).filter((r) => r?.user_id === user.id && r.day_key === key && r.raw_text);
       if (meals.length === 0) { flash("Nothing logged yesterday to copy"); setBusy(false); return; }
       flash(`Copying ${meals.length} meal${meals.length === 1 ? "" : "s"} from yesterday…`);
-      await Promise.all(meals.map((m) => withTimeout(base44.entities.MealLog.create({
+      const copied = await Promise.all(meals.map((m) => withTimeout(base44.entities.MealLog.create({
         user_id: user.id, day_key: todayKey(), logged_at: nowISO(), meal_type: m.meal_type || "meal",
         method: "text", raw_text: m.raw_text, ai_analysis: m.ai_analysis,
       }), 6000, "save").catch(() => null)));
-      await loadSummary(user, todayKey()); loadRecents(user);
-      flash("Yesterday, brought forward");
+      await loadMeals(user); loadRecents(user);
+      flash(copied.every(Boolean) ? "Yesterday, brought forward" : "Some meals couldn’t be copied. Check your log.");
     } catch { flash("Couldn't copy — try again"); }
     finally { setBusy(false); }
-  }, [user, busy, loadSummary, loadRecents]);
+  }, [user, busy, loadMeals, loadRecents]);
 
   // ── +2: "Share to the table" — a real persisting write to JournalEntries (tagged), reload-surviving ──
   const shareToTable = useCallback(async (text) => {
     if (!user) return;
     const body = (text || dinner?.name || "Tonight's plate").toString().slice(0, 280);
-    setSharedCount((n) => { const v = n + 1; lsSet("fw_nutri_shared_count", String(v)); return v; });
-    flash("Shared to the table 💛");
     try {
       await withTimeout(base44.entities.JournalEntries.create({
         user_id: user.id, session_date: todayKey(), text: body,
         tags: ["kitchen-table", "shared-plate"], prompt: "Shared to the kitchen table", card_type: "free", card_color: "cream",
       }), 6000, "save");
-    } catch { /* optimistic count stays; the warmth landed */ }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      setSharedCount(n => { const next = n + 1; lsSet("fw_nutri_shared_count", String(next)); return next; });
+      flash("Shared to the table");
+    } catch { flash("Couldn’t share — try again"); }
   }, [user]);
 
   // recipes for the lens: filter pills, then "cook what's in" (pantry overlap), then pin a generated one
@@ -954,7 +1098,7 @@ export default function NutritionV2Shell() {
 
   const jumpTo = (idx) => {
     setJumpOpen(false);
-    sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    sliderRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
     const track = sliderRef.current?.querySelector(".fw-clipboard-track"); if (!track) return;
     const boards = [...track.children].filter((c) => c.offsetWidth > 40);
     const child = boards[idx]; if (child) track.scrollLeft = child.offsetLeft - track.offsetLeft;
@@ -974,9 +1118,16 @@ export default function NutritionV2Shell() {
   const rawFirst = (user?.full_name || "").split(" ")[0] || "";
   const firstName = (/\d/.test(rawFirst) || rawFirst.length > 16) ? "" : (rawFirst ? rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1) : "");
 
+  if (!loading && !user) {
+    return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 24 }}>
+      <p role="alert">Your kitchen couldn’t open.</p>
+      <button onClick={retry}>Try again</button>
+    </div>;
+  }
+
   if (loading) {
     return (
-      <div style={{ ...PAPER_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
+      <div style={{ ...CLEAN_BG, minHeight: "100vh", display: "grid", placeItems: "center" }}>
         <div style={{ display: "grid", placeItems: "center", gap: 12, color: T.muted }}>
           <Loader size={26} color={cwOf("sage").petal} style={{ animation: "spin 1s linear infinite" }} />
           <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
@@ -987,11 +1138,15 @@ export default function NutritionV2Shell() {
   }
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
-      <style>{floraKeyframes}{ELITE_MOTION}</style>
+    <div className="fw-clean fw-nutrition" style={{ ...CLEAN_BG, minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(96px + env(safe-area-inset-bottom))" }}>
+      <style>{floraKeyframes}{ELITE_MOTION}{CLEAN_CSS}{NUTRITION_CSS}</style>
       <TopChrome onJump={() => setJumpOpen(true)} onCalendar={() => setCalOpen(true)} />
 
-      <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
+      <div style={{ maxWidth: 430, margin: "0 auto", padding: "54px 16px 0" }} className="fw-elite-in">
+        {failed.length > 0 && <div role="alert" style={{ padding: 14, background: C.surface, borderRadius: 16, color: C.ink }}>
+          <p>Couldn’t refresh your {failed.join(", ")}. Check your connection and try again.</p>
+          <button disabled={retrying} onClick={retry}>{retrying ? "Checking…" : "Try again"}</button>
+        </div>}
         {/* FLORAL HERO with TAP-TO-BLOOM — the small cards below it ARE the controller (same flower, different bloom stage) */}
         {(() => {
           const HERO_CARDS = [
@@ -1043,6 +1198,13 @@ export default function NutritionV2Shell() {
             { Icon: ListChecks, cw: "sage", label: "Macros", text: `Protein ${macroSums.protein}/${proteinTarget}g · fibre ${macroSums.fibre}/${fibreTarget}g · iron ${macroSums.iron}/${ironTarget}mg`, onClick: () => jumpTo(0) },
             { Icon: Droplet, cw: "sky", label: "Water", text: `${glasses} of ${glassesTarget} glasses today`, onClick: () => jumpTo(0) },
           ];
+          const mealsUnavailable = failed.includes("meals");
+          const waterUnavailable = failed.includes("water");
+          if (mealsUnavailable) {
+            glanceRows[0].text = "Meals unavailable";
+            glanceRows[1].text = "Try again above";
+          }
+          if (waterUnavailable) glanceRows[2].text = "Water unavailable";
           const cravingLine = phaseKey === "menstrual" ? "Chocolate around your period is your body chasing magnesium — a couple of squares is a perfectly sensible answer." : "Sweet cravings are usually tiredness; fruit with yoghurt holds you longer than sweets alone.";
           return (
             <div style={{ marginTop: 18 }}>
@@ -1064,16 +1226,16 @@ export default function NutritionV2Shell() {
                   </FwCard>
                 }
                 jessPanel={
-                  <JessCard accent={sage} eyebrow={jess.eyebrow} digest={jess.body}
+                  <JessCard accent={sage} eyebrow={jess.eyebrow} digest={mealsUnavailable || waterUnavailable ? "Let’s check your logs again before looking at today." : jess.body}
                     open={jessSheetOpen} onOpen={() => setJessSheetOpen(true)} onClose={() => setJessSheetOpen(false)}
                     chips={[
-                      { Icon: CalendarDays, cw: "sage", label: "Plan", text: hasPlan ? `${distinctDinners > 1 ? `${distinctDinners} different dinners` : "a plan"} this week — tap below to open it` : "No plan yet — I can sort the week for you" },
-                      { Icon: Flame, cw: "gold", label: "Today", text: numbersOff ? "Balance over numbers — you're doing lovely" : `${summary.kcal}/${calorieTarget} kcal · ${glasses}/${glassesTarget} glasses water` },
+                      { Icon: CalendarDays, cw: "sage", label: "Plan", text: failed.includes("saved weeks") ? "Saved weeks unavailable" : hasPlan ? `${distinctDinners > 1 ? `${distinctDinners} different dinners` : "a plan"} this week — tap below to open it` : "No plan yet — I can sort the week for you" },
+                      { Icon: Flame, cw: "gold", label: "Today", text: mealsUnavailable || waterUnavailable ? "Logs unavailable" : numbersOff ? "Balance over numbers — you're doing lovely" : `${summary.kcal}/${calorieTarget} kcal · ${glasses}/${glassesTarget} glasses water` },
                       { Icon: Sprout, cw: "plum", label: phaseKey ? phaseLabel(phaseKey) : stageLabel(profile), text: ph.note },
                       { Icon: ChefHat, cw: "crimson", label: "Tonight", text: dinner.name },
                     ]}
                     sheetSections={[
-                      { Icon: Sprout, cw: "plum", title: `Your ${phaseLabel(phaseKey || "follicular").toLowerCase()} phase`, body: <>Your appetite, energy and cravings shift across the month — that's biology, not a lack of willpower. {phaseKey === "luteal" ? "Right now, steady carbs and a little magnesium (dark chocolate counts) soften the dip, and slightly bigger portions are completely normal." : phaseKey === "menstrual" ? "Right now, iron-rich and warming foods tend to settle best — lentils, red meat if you eat it, and a warm bowl over a cold salad." : "Right now, fresh and bright food tends to match your rising energy — lean into colour and protein."} Nothing here is a rule; it's just what tends to feel good.</> },
+                      { Icon: Sprout, cw: "plum", title: phaseKey ? `Your ${phaseLabel(phaseKey).toLowerCase()} phase` : "Your cycle", body: !phaseKey ? ph.note : <>Your appetite, energy and cravings shift across the month — that's biology, not a lack of willpower. {phaseKey === "luteal" ? "Right now, steady carbs and a little magnesium (dark chocolate counts) soften the dip, and slightly bigger portions are completely normal." : phaseKey === "menstrual" ? "Right now, iron-rich and warming foods tend to settle best — lentils, red meat if you eat it, and a warm bowl over a cold salad." : "Right now, fresh and bright food tends to match your rising energy — lean into colour and protein."} Nothing here is a rule; it's just what tends to feel good.</> },
                       { Icon: HeartHandshake, cw: "sage", title: "Cravings, and how to ride them", body: <>A craving is your body asking for a top-up, not a failing. <b>Salty</b> often means you need a drink first. {cravingLine} And sometimes a craving is just wanting something nice — also allowed. The trick isn't willpower, it's not arriving ravenous.</> },
                       { Icon: ChefHat, cw: "crimson", title: "What to cook", body: <>Tonight I'd reach for <b>{dinner.name}</b>. {dinner.why || "A warm, balanced plate that fits where you are this week."}</>, action: <button onClick={() => jumpTo(1)} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: "#fff", background: cwOf("crimson").petal, border: "none", borderRadius: 999, padding: "8px 14px", cursor: "pointer" }}><ChefHat size={13} /> Browse cook videos</button> },
                     ]}
@@ -1102,21 +1264,21 @@ export default function NutritionV2Shell() {
               <BoardBody>
                 <StackedCard topAccent={gold} bottomAccent={sage}
                   top={[
-                    <Panel key="plate" label="Your plate" Icon={Salad} accent={gold}><PlateLens kcal={summary.kcal} target={calorieTarget} kcalLeft={kcalLeft} macros={macroSums} proteinTarget={proteinTarget} fibreTarget={fibreTarget} ironTarget={ironTarget} basis={targets.derived ? targets.basis : null} numbersOff={numbersOff} /></Panel>,
-                    <Panel key="logged" label="Logged today" Icon={ListChecks} accent={gold}><LoggedLens meals={dayMeals} onRemove={removeMeal} onLog={() => openLogger()} /></Panel>,
-                    <Panel key="methods" label="Quick log" Icon={UtensilsCrossed} accent={gold}><MethodsLens onLog={() => openLogger()} onSnap={() => openLogger("photo")} /></Panel>,
+                    <Panel key="plate" label="Your plate" Icon={Salad} accent={gold}>{failed.includes("meals") ? <p>Meals unavailable. Try again above.</p> : <PlateLens kcal={summary.kcal} target={calorieTarget} kcalLeft={kcalLeft} macros={macroSums} proteinTarget={proteinTarget} fibreTarget={fibreTarget} ironTarget={ironTarget} basis={targets.derived ? targets.basis : null} numbersOff={numbersOff} />}</Panel>,
+                    <Panel key="logged" label="Logged today" Icon={ListChecks} accent={gold}>{failed.includes("meals") ? <p>Meals unavailable. Try again above.</p> : <LoggedLens numbersOff={numbersOff} meals={dayMeals} onRemove={removeMeal} onLog={() => openLogger()} />}</Panel>,
+                    <Panel key="methods" label="Quick log" Icon={UtensilsCrossed} accent={gold}><MethodsLens onLog={openLogger} onSnap={() => openLogger("photo")} /></Panel>,
                   ]}
                   bottom={[
-                    <Panel key="water" label="Water" Icon={Droplet} accent={sky}><WaterLens glasses={glasses} target={glassesTarget} onAdd={addWater} /></Panel>,
-                    <Panel key="recents" label="Recents" Icon={Repeat} accent={sage}><RecentsLens recents={recents} onReLog={reLog} onLog={() => openLogger()} onSameYesterday={logYesterday} busy={busy} /></Panel>,
-                    <Panel key="plan" label="My plan" Icon={Target} accent={sage}><MyPlanLens proteinTarget={proteinTarget} carbsTarget={carbsTarget} fatTarget={fatTarget} fibreTarget={fibreTarget} ironTarget={ironTarget} glassesTarget={glassesTarget} profile={profile} basis={targets.basis} /></Panel>,
+                    <Panel key="water" label="Water" Icon={Droplet} accent={sky}>{failed.includes("water") ? <p>Water unavailable. Try again above.</p> : <WaterLens glasses={glasses} target={glassesTarget} onAdd={addWater} />}</Panel>,
+                    <Panel key="recents" label="Recents" Icon={Repeat} accent={sage}>{failed.includes("recents") ? <p>Recents unavailable. Try again above.</p> : <RecentsLens recents={recents} onReLog={reLog} onLog={() => openLogger()} onSameYesterday={logYesterday} busy={busy} />}</Panel>,
+                    <Panel key="plan" label="My plan" Icon={Target} accent={sage}><MyPlanLens numbersOff={numbersOff} proteinTarget={proteinTarget} carbsTarget={carbsTarget} fatTarget={fatTarget} fibreTarget={fibreTarget} ironTarget={ironTarget} glassesTarget={glassesTarget} profile={profile} basis={targets.basis} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
 
             {/* ── BOARD 2 — COOK TONIGHT (recipes + cook videos + pantry) ──── */}
             <Clipboard title="Cook tonight" sub="RECIPES · COOK VIDEOS · PANTRY" accent={sage} flower="iris" idx="cb-cook" titleColor={OXBLOOD}>
-              <BoardBody>
+              <KitchenBoard>
                 <RecipesBoard
                   recipes={recipeList} filter={recipeFilter} onFilter={setRecipeFilter}
                   cookInOnly={cookInOnly} onCookIn={() => setCookInOnly((v) => !v)} hasPantry={pantryNames.length > 0}
@@ -1124,12 +1286,12 @@ export default function NutritionV2Shell() {
                   onAddShopping={addRecipeToShopping} onLog={logRecipe} onSave={saveRecipe} savedTitles={(savedRecipes || []).map((r) => r.title)}
                   pantry={pantry} pantryInput={pantryInput} setPantryInput={setPantryInput} onAddPantry={addPantry} onRemovePantry={removePantry}
                 />
-              </BoardBody>
+              </KitchenBoard>
             </Clipboard>
 
             {/* ── BOARD 3 — PLAN & EXPLORE ────────────────────────────────── */}
             <Clipboard title="Plan & explore" sub="WEEK · SHOP · PROGRESS · INSIGHTS" accent={sage} flower="rose" idx="cb-plan" titleColor={OXBLOOD}>
-              <BoardBody>
+              <KitchenBoard>
                 <StackedCard topAccent={sage} bottomAccent={cwOf("plum").petal}
                   top={[
                     <Panel key="setup" label="Plan your week" Icon={Sparkles} accent={gold}><PlanOpenerLens
@@ -1137,20 +1299,20 @@ export default function NutritionV2Shell() {
                       hasPlan={(mealPlan?.plan_days || []).filter(Boolean).length > 0}
                       distinctDinners={new Set((mealPlan?.plan_days || []).map((d) => cellName(d?.dinner)).filter(Boolean)).size}
                       onOpen={openPlanner} /></Panel>,
-                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}><MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={() => reLog(dinner.name, "dinner")} onOpen={() => setCalOpen(true)} onGenerate={openPlanner} busy={busy} /></Panel>,
-                    <Panel key="saved" label="Saved recipes" Icon={BookOpen} accent={sage}><SavedRecipesLens recipes={savedRecipes} onReLog={reLog} onExplore={() => jumpTo(1)} /></Panel>,
+                    <Panel key="plan" label="Meal plan" Icon={CalendarDays} accent={sage}>{failed.includes("saved weeks") ? <p>Saved weeks unavailable. Try again above.</p> : <MealPlanLens mealPlan={mealPlan} dinner={dinner} planResult={planResult} onLog={() => reLog(dinner.name, "dinner")} onOpen={() => setCalOpen(true)} onGenerate={openPlanner} busy={busy} />}</Panel>,
+                    <Panel key="saved" label="Saved recipes" Icon={BookOpen} accent={sage}>{failed.includes("recipes") ? <p>Recipes unavailable. Try again above.</p> : <SavedRecipesLens recipes={savedRecipes} onReLog={reLog} onExplore={() => jumpTo(1)} />}</Panel>,
                   ]}
                   bottom={[
-                    <Panel key="shop" label="Shopping list" Icon={ShoppingBasket} accent={cwOf("plum").petal}><ShoppingLens items={shopItems} onToggle={toggleShop} onAdd={addShopItem} onRemove={removeShop} onBuildFromPlan={buildShoppingFromPlan} hasPlan={(mealPlan?.plan_days || []).filter(Boolean).length > 0} busy={busy} /></Panel>,
-                    <Panel key="progress" label="Progress" Icon={TrendingUp} accent={cwOf("plum").petal}><ProgressLens weekKcal={weekKcal} phaseKey={phaseKey} phase={ph} /></Panel>,
+                    <Panel key="shop" label="Shopping list" Icon={ShoppingBasket} accent={cwOf("plum").petal}>{failed.includes("shopping") ? <p>Shopping list unavailable. Try again above.</p> : <ShoppingLens items={shopItems} onToggle={toggleShop} onAdd={addShopItem} onRemove={removeShop} onBuildFromPlan={buildShoppingFromPlan} hasPlan={(mealPlan?.plan_days || []).filter(Boolean).length > 0} busy={busy} />}</Panel>,
+                    <Panel key="progress" label="Progress" Icon={TrendingUp} accent={cwOf("plum").petal}>{failed.includes("meals") ? <p>Meals unavailable. Try again above.</p> : <ProgressLens numbersOff={numbersOff} weekKcal={weekKcal} phaseKey={phaseKey} phase={ph} />}</Panel>,
                     <Panel key="insights" label="Insights" Icon={Sparkles} accent={cwOf("plum").petal}><InsightsLens jess={insightText || jessLine(profile)} nudges={stageNudges(profile)} stage={stageLabel(profile)} /></Panel>,
                   ]} />
-              </BoardBody>
+              </KitchenBoard>
             </Clipboard>
 
             {/* ── BOARD 4 — FOR YOUR BODY (+2 · condition watch-lists · GLP-1 · feeding · intuitive) ── */}
             <Clipboard title="For your body" sub="WATCH-LIST · GLP-1 · FEEDING · INTUITIVE" accent={cwOf("plum").petal} flower="foxglove" idx="cb-body" titleColor={OXBLOOD}>
-              <BoardBody>
+              <KitchenBoard>
                 <StackedCard topAccent={cwOf("plum").petal} bottomAccent={sage}
                   top={[
                     <Panel key="cond" label="Your nutrient watch-list" Icon={ShieldCheck} accent={cwOf("plum").petal}><ConditionLens condition={condition} onSelect={setConditionP} onPlan={() => jumpTo(2)} /></Panel>,
@@ -1161,22 +1323,22 @@ export default function NutritionV2Shell() {
                     <Panel key="intuitive" label="How hungry, how full?" Icon={HeartPulse} accent={cwOf("blush").petal}><IntuitiveLens value={fullness} onSet={setFullnessP} /></Panel>,
                     <Panel key="nevergrade" label="We never grade food" Icon={ShieldCheck} accent={sage}><NeverGradeLens /></Panel>,
                   ]} />
-              </BoardBody>
+              </KitchenBoard>
             </Clipboard>
 
             {/* ── BOARD 5 — THE KITCHEN TABLE (joyful, whole-life) ─────────── */}
             <Clipboard title="The kitchen table" sub="DINNER TONIGHT · 30 PLANTS · JOY" accent={cwOf("blush").petal} flower="dahlia" idx="cb-table" titleColor={OXBLOOD}>
-              <BoardBody>
+              <KitchenBoard>
                 <StackedCard topAccent={cwOf("blush").petal} bottomAccent={sage}
                   top={[
                     <Panel key="dinner" label="What's for dinner tonight?" Icon={ChefHat} accent={cwOf("blush").petal}><DinnerPromptLens onLog={() => openLogger()} onShare={shareToTable} sharedCount={sharedCount} /></Panel>,
-                    <Panel key="plants" label="30 plants this week" Icon={Sprout} accent={sage}><PlantsLens plants={plantsToday} onLog={() => openLogger()} /></Panel>,
+                    <Panel key="plants" label="30 plants this week" Icon={Sprout} accent={sage}>{failed.includes("meals") ? <p>Meals unavailable. Try again above.</p> : <PlantsLens plants={plantsToday} onLog={() => openLogger()} />}</Panel>,
                   ]}
                   bottom={[
                     <Panel key="myths" label="Myth vs fact" Icon={ShieldCheck} accent={cwOf("plum").petal}><MythsLens /></Panel>,
                     <Panel key="comfort" label="Joy & comfort" Icon={HeartHandshake} accent={cwOf("blush").petal}><ComfortLens /></Panel>,
                   ]} />
-              </BoardBody>
+              </KitchenBoard>
             </Clipboard>
 
           </ClipboardSlider>
@@ -1199,7 +1361,14 @@ export default function NutritionV2Shell() {
         <p style={{ textAlign: "center", fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "6px auto 0", maxWidth: 300, lineHeight: 1.55 }}>One nourishing thing is plenty. A guide for your day, never a cap.</p>
       </div>
 
-      {jumpOpen && <JumpSheet boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
+      {jumpOpen && <KitchenDialog title="Jump to" eyebrowText="Nutrition" onClose={() => setJumpOpen(false)}>
+        <div style={{ display: "grid", gap: 8 }}>
+          {BOARDS.map((board, index) => <button key={board.t} onClick={() => jumpTo(index)}
+            style={{ textAlign: "left", padding: 14, borderRadius: 14, background: C.sunk, color: C.ink }}>
+            <strong>{board.t}</strong><br /><span style={{ color: C.slate }}>{board.sub}</span>
+          </button>)}
+        </div>
+      </KitchenDialog>}
       {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
       {plannerOpen && (
         <GeneratorOverlay
@@ -1217,9 +1386,9 @@ export default function NutritionV2Shell() {
         />
       )}
       {loggerOpen && user && (
-        <SheetShell title={loggerView === "photo" ? "Snap your meal" : loggerView === "say" ? "Say your meal" : "Add a meal"} eyebrowText={loggerView === "photo" ? "Photo → we'll estimate it" : loggerView === "say" ? "Speak it → we'll log it" : "Snap · say · scan · search · recent"} accent={T.crimson} onClose={() => { setLoggerOpen(false); setLoggerView(null); }}>
-          <UnifiedLogger user={user} profile={profile} initialView={loggerView} onLogged={() => { loadSummary(user, todayKey()); loadRecents(user); setLoggerOpen(false); setLoggerView(null); flash("Added to today"); }} />
-        </SheetShell>
+        <KitchenDialog title={loggerView === "photo" ? "Snap your meal" : loggerView === "say" ? "Say your meal" : "Add a meal"} eyebrowText={loggerView === "photo" ? "Photo → we'll estimate it" : loggerView === "say" ? "Speak it → we'll log it" : "Snap · say · scan · search · recent"} onClose={() => { setLoggerOpen(false); setLoggerView(null); }}>
+          <UnifiedLogger user={user} profile={profile} initialView={loggerView} numbersOff={numbersOff} onLogged={() => { loadMeals(user); loadRecents(user); setLoggerOpen(false); setLoggerView(null); flash("Added to today"); }} />
+        </KitchenDialog>
       )}
       {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
@@ -1291,7 +1460,7 @@ function PlateLens({ kcal, target, kcalLeft, macros, proteinTarget, fibreTarget,
     </div>
   );
 }
-function LoggedLens({ meals, onRemove, onLog }) {
+function LoggedLens({ numbersOff, meals, onRemove, onLog }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       {meals.length === 0 && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "2px 0 10px", lineHeight: 1.45 }}>Nothing logged yet — tap below to add your first.</p>}
@@ -1299,7 +1468,7 @@ function LoggedLens({ meals, onRemove, onLog }) {
         <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(cwOf("gold").petal), padding: "9px 11px" }}>
           {m.slot && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: cwOf("gold").petal, width: 62, flexShrink: 0 }}>{m.slot}</span>}
           <span style={{ flex: 1, minWidth: 0, fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.25 }}>{m.title}</span>
-          {m.kcal > 0 && <span style={{ fontFamily: UI, fontSize: 12, color: T.muted, flexShrink: 0 }}>{m.kcal} kcal</span>}
+          {!numbersOff && m.kcal > 0 && <span style={{ fontFamily: UI, fontSize: 12, color: T.muted, flexShrink: 0 }}>{m.kcal} kcal</span>}
           <button onClick={() => onRemove(m)} aria-label="Remove" className="fw-elite-press" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, flexShrink: 0 }}><X size={15} /></button>
         </div>
       ))}</div>
@@ -1321,7 +1490,7 @@ function MethodsLens({ onLog, onSnap }) {
       <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, margin: "0 0 10px", lineHeight: 1.45 }}>Pick the easiest way right now — a photo is quickest.</p>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>{METHODS.map((m) => {
         const c = cwOf(m.cw).petal;
-        const handle = m.id === "snap" ? onSnap : onLog;
+        const handle = m.id === "snap" ? onSnap : () => onLog(m.id);
         return (
           <button key={m.id} onClick={handle} className="fw-elite-press" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, padding: "11px 4px", borderRadius: 12, background: `${c}10`, border: `1px solid ${c}44`, cursor: "pointer" }}>
             <m.Icon size={17} color={c} /><span style={{ fontFamily: UI, fontSize: 11, fontWeight: 700, color: T.ink, textAlign: "center", lineHeight: 1.1 }}>{m.label}</span><span style={{ fontFamily: UI, fontSize: 9, color: T.muted, textAlign: "center", lineHeight: 1 }}>{m.sub}</span>
@@ -1376,6 +1545,7 @@ const PLAN_ROWS = (p) => [
   { label: "Water", v: `${p.glassesTarget} glasses`, cw: "sky", Icon: Droplet },
 ];
 function MyPlanLens(p) {
+  if (p.numbersOff) return <p>Protein, fibre, iron and water. Follow your appetite and use your plan as a guide.</p>;
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>{PLAN_ROWS(p).map((t) => (
@@ -1605,13 +1775,13 @@ function Sparkbars({ data }) {
     </div>
   );
 }
-function ProgressLens({ weekKcal, phaseKey, phase }) {
+function ProgressLens({ numbersOff, weekKcal, phaseKey, phase }) {
   const logged = (weekKcal || []).filter((d) => d.days).length;
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       <div style={{ ...lbl, color: cwOf("gold").petal, marginBottom: 4 }}>This week</div>
       <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, margin: "0 0 4px", lineHeight: 1.4 }}>You logged on {logged} of 7 days — no scores here, just the pattern.</p>
-      <Sparkbars data={weekKcal || []} />
+      {!numbersOff && <Sparkbars data={weekKcal || []} />}
       <div style={{ ...subCard(cwOf("plum").petal), marginTop: 12 }}>
         <div style={{ ...lbl, color: cwOf("plum").petal, marginBottom: 3 }}>Cycle lens</div>
         <p style={{ fontFamily: SERIF, fontSize: 14, color: T.ink, margin: 0, lineHeight: 1.45 }}>{phaseKey ? `Across your ${phaseLabel(phaseKey).toLowerCase()} days — ${phase.note}` : "Add your cycle dates to see how your plate shifts across phases."}</p>
@@ -1978,16 +2148,7 @@ function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy }) {
   const recipe = findRecipeFor(meal.name);
   const m = planMacros(meal.name, meal.slot);
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 9995, background: "rgba(11,8,5,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center" }} className="fw-elite-in">
-      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, maxHeight: "90vh", overflowY: "auto", background: T.paperHi, borderRadius: "22px 22px 0 0", borderTop: `3px solid ${c}`, padding: "16px 18px calc(26px + env(safe-area-inset-bottom))" }}>
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 10 }}>
-          <span style={{ width: 46, height: 46, borderRadius: 12, flexShrink: 0, background: `${c}16`, display: "grid", placeItems: "center" }}><FlowerGlyph variant={meta.flora} size={34} color={c} idx="ms" /></span>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", color: c }}>{meta.label}</div>
-            <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 21, fontWeight: 600, color: OXBLOOD, lineHeight: 1.15 }}>{meal.name}</div>
-          </div>
-          <button onClick={onClose} aria-label="Close" className="fw-elite-press" style={{ width: 32, height: 32, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center", flexShrink: 0 }}><X size={16} /></button>
-        </div>
+    <KitchenDialog title={meal.name} eyebrowText={meta.label} onClose={onClose}>
         <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, margin: "0 0 12px", lineHeight: 1.5 }}>{meta.line}</p>
         <div style={{ display: "flex", alignItems: "center", gap: 8, background: `${cwOf("gold").petal}0D`, border: `1px solid ${cwOf("gold").petal}`, borderRadius: 12, padding: "9px 12px", marginBottom: 12 }}>
           <Flame size={15} color={cwOf("gold").petal} style={{ flexShrink: 0 }} />
@@ -2011,8 +2172,7 @@ function MealSheet({ meal, numbersOff, onClose, onLog, onSwap, onShop, busy }) {
           <Pill Icon={RefreshCw} cw="gold" onClick={busy ? undefined : () => onSwap(meal)}>Swap</Pill>
           <Pill Icon={ShoppingBasket} cw="plum" onClick={() => onShop(meal)}>Add to shopping</Pill>
         </div>
-      </div>
-    </div>
+    </KitchenDialog>
   );
 }
 
@@ -2030,16 +2190,7 @@ function GeneratorOverlay({ onClose, setup, mealPlan, planResult, history, activ
   const doSwap = (meal) => { const nn = onSwapMeal(meal.dayIdx, meal.slot); if (nn) setOpenMeal((mm) => (mm ? { ...mm, name: nn } : mm)); };
   const doShop = (meal) => { onShopMeal(meal.name); };
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 9992, backgroundColor: T.paper, ...SHEET_BG, overflowY: "auto" }}>
-      <div style={{ maxWidth: 480, margin: "0 auto", padding: "0 16px calc(40px + env(safe-area-inset-bottom))" }} className="fw-elite-in">
-        <div style={{ position: "sticky", top: 0, zIndex: 2, backgroundColor: T.paper, display: "flex", alignItems: "center", gap: 10, padding: "16px 0 12px", borderBottom: `1px solid ${T.paperDeep}` }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: "0.14em", textTransform: "uppercase", color: gold }}>Plan &amp; cook</div>
-            <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 23, fontWeight: 600, color: OXBLOOD }}>Plan your week</div>
-          </div>
-          <button onClick={onClose} aria-label="Close" className="fw-elite-press" style={{ width: 34, height: 34, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center", flexShrink: 0 }}><X size={17} /></button>
-        </div>
-
+    <KitchenDialog title="Plan your week" eyebrowText="Plan & cook" onClose={onClose} fullPage>
         <Section>Tell me what would help</Section>
         <div style={card}><div style={{ display: "flex", flexDirection: "column", minHeight: 10 }}><PlanSetupLens {...setup} busy={busy} /></div></div>
 
@@ -2065,9 +2216,8 @@ function GeneratorOverlay({ onClose, setup, mealPlan, planResult, history, activ
         <Section>Saved weeks</Section>
         <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "0 2px 9px", lineHeight: 1.45 }}>Every week you generate is kept here — tap one to bring it back.</p>
         <SavedPlansLens history={history} activeId={activeId} onUse={onUsePlan} />
-      </div>
       {openMeal && <MealSheet meal={openMeal} numbersOff={numbersOff} onClose={() => setOpenMeal(null)} onLog={doLog} onSwap={doSwap} onShop={doShop} busy={busy} />}
-    </div>
+    </KitchenDialog>
   );
 }
 

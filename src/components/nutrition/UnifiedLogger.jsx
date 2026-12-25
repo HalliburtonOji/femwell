@@ -25,6 +25,7 @@ import {
   Plus, Loader2, Check, ArrowLeft, Leaf,
 } from "lucide-react";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
+import { format } from "date-fns";
 import { withTimeout } from "@/utils/safeEntity";
 import { inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { offMicrosFromNutriments } from "@/utils/foodModel";
@@ -183,13 +184,13 @@ function BackBar({ onBack, title }) {
 }
 
 // ── the editable draft — the core confirmable pattern ──────────────────────────
-function EditableDraft({ draft, onChange, onConfirm, saving, mealType, onMealType }) {
+function EditableDraft({ numbersOff, draft, onChange, onConfirm, saving, mealType, onMealType }) {
   const field = (label, key, suffix) => (
     <div style={{ flex: 1 }}>
       <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 4 }}>{label}</div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 3 }}>
         <input
-          type="number" inputMode="numeric" min="0"
+          aria-label={label} type="number" inputMode="numeric" min="0"
           value={draft[key] ?? ""}
           onChange={(e) => onChange({ ...draft, [key]: e.target.value === "" ? "" : Math.max(0, Number(e.target.value)) })}
           style={{ width: "100%", padding: "8px 10px", borderRadius: 10, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.ink, fontSize: 14, fontFamily: UI, outline: "none", boxSizing: "border-box" }}
@@ -207,7 +208,7 @@ function EditableDraft({ draft, onChange, onConfirm, saving, mealType, onMealTyp
       <input
         value={draft.name}
         onChange={(e) => onChange({ ...draft, name: e.target.value })}
-        placeholder="Name this food"
+        aria-label="What it is" placeholder="Name this food"
         style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.ink, fontSize: 15, fontFamily: SERIF, outline: "none", boxSizing: "border-box", marginBottom: 12 }}
       />
 
@@ -215,18 +216,20 @@ function EditableDraft({ draft, onChange, onConfirm, saving, mealType, onMealTyp
       <input
         value={draft.portion ?? ""}
         onChange={(e) => onChange({ ...draft, portion: e.target.value })}
-        placeholder="e.g. 1 bowl, 150g, 1 serving"
+        aria-label="Portion" placeholder={numbersOff ? "e.g. a bowl" : "e.g. 1 bowl, 150g, 1 serving"}
         style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.ink, fontSize: 14, fontFamily: UI, outline: "none", boxSizing: "border-box", marginBottom: 12 }}
       />
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-        {field("Calories", "kcal", "kcal")}
-        {field("Protein", "protein_g", "g")}
-      </div>
-      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-        {field("Carbs", "carbs_g", "g")}
-        {field("Fat", "fat_g", "g")}
-      </div>
+      {!numbersOff && <>
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          {field("Calories", "kcal", "kcal")}
+          {field("Protein", "protein_g", "g")}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+          {field("Carbs", "carbs_g", "g")}
+          {field("Fat", "fat_g", "g")}
+        </div>
+      </>}
 
       <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 6 }}>When</div>
       <div style={{ display: "flex", gap: 6, marginBottom: 16, flexWrap: "wrap" }}>
@@ -260,15 +263,17 @@ function EditableDraft({ draft, onChange, onConfirm, saving, mealType, onMealTyp
   );
 }
 
-export default function UnifiedLogger({ user, profile, onLogged, initialView }) {
+export default function UnifiedLogger({ user, profile, onLogged, initialView, numbersOff = false }) {
   // view: home | search | scan | say | type | photo | draft | done
-  const [view, setView] = useState(initialView || "home");
+  const [view, setView] = useState(["recents", "favourites"].includes(initialView) ? "home" : initialView || "home");
   const [mealType, setMealType] = useState(() => inferMealTypeFromTime());
 
   // recents + favourites (real)
   const [recents, setRecents] = useState([]);
   const [favourites, setFavourites] = useState([]);
   const [loadingChips, setLoadingChips] = useState(true);
+  const [chipsError, setChipsError] = useState(false);
+  const [chipsAttempt, setChipsAttempt] = useState(0);
 
   // search
   const [query, setQuery] = useState("");
@@ -304,14 +309,18 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
     let alive = true;
     (async () => {
       if (!user) { setLoadingChips(false); return; }
-      // pull a wider window (60) so MEMORY can rank by how often + how recently a
-      // food turns up, not just the newest single log. Guarded + .catch → [].
-      const [rows, tmpl] = await Promise.all([
-        base44.entities.MealLog.filter({ user_id: user.id }, "-created_date", 60).catch(() => []),
-        base44.entities.MealTemplates.filter({ user_id: user.id }).catch(() => []),
+      // Keep the full recency window for learned favourites and preserve
+      // the available source when just one independent read fails.
+      setLoadingChips(true);
+      const [logs, templates] = await Promise.allSettled([
+        withTimeout(base44.entities.MealLog.filter({ user_id: user.id }, "-created_date", 60), 6000, "Recent meals"),
+        withTimeout(base44.entities.MealTemplates.filter({ user_id: user.id }), 6000, "Favourites"),
       ]);
       if (!alive) return;
-      const mealRows = (rows || []).filter(Boolean);
+      const owned = result => Array.isArray(result.value) ? result.value.filter(row => row?.user_id === user.id) : [];
+      const mealRows = owned(logs);
+      const tmpl = owned(templates);
+      setChipsError(!Array.isArray(logs.value) || !Array.isArray(templates.value));
 
       // RECENTS, ranked by memory: most-logged (recency-weighted) go-tos lead. Keep the
       // freshest underlying row per food so one-tap re-log carries meal_type + ai_analysis.
@@ -334,7 +343,13 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
       setLoadingChips(false);
     })();
     return () => { alive = false; };
-  }, [user]);
+  }, [user, chipsAttempt]);
+
+  useEffect(() => {
+    if (loadingChips || view !== "home" || !["recents", "favourites"].includes(initialView)) return;
+    const target = document.getElementById("ul-" + initialView);
+    target?.focus();
+  }, [initialView, loadingChips, view]);
 
   // clean up camera + speech on unmount / view change away
   useEffect(() => {
@@ -348,7 +363,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
   // raw_text is the human description; ai_analysis carries macros when we have them
   // (from OFF or a confirmed draft) so the rest of the app reads them via getMealSummary.
   const createMeal = useCallback(async ({ rawText, type, analysis }) => {
-    const dayKey = new Date().toISOString().slice(0, 10);
+    const dayKey = format(new Date(), "yyyy-MM-dd");
     const payload = {
       user_id: user.id,
       day_key: dayKey,
@@ -472,7 +487,6 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
-      // eslint-disable-next-line no-undef
       const detector = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
       let stopped = false;
       const stop = () => {
@@ -697,7 +711,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
       <div>
         <Eyebrow>How would you like to log?</Eyebrow>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 20 }}>
-          <MethodButton Icon={History} label="Recents" onClick={() => document.getElementById("ul-recents")?.scrollIntoView({ behavior: "smooth" })} />
+          <MethodButton Icon={History} label="Recents" onClick={() => document.getElementById("ul-recents")?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })} />
           <MethodButton Icon={Search} label="Search" onClick={() => setView("search")} />
           <MethodButton Icon={ScanBarcode} label="Scan" onClick={() => setView("scan")} />
           <MethodButton Icon={Mic} label="Say it" note={speechSupported ? null : "not on this device"} disabled={!speechSupported} onClick={() => { setView("say"); startListening(); }} />
@@ -707,7 +721,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
 
         {/* Favourites */}
         {favourites.length > 0 && (
-          <div style={{ marginBottom: 18 }}>
+          <div id="ul-favourites" tabIndex={-1} style={{ marginBottom: 18 }}>
             <Eyebrow>Favourites — one tap to log</Eyebrow>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
               {favourites.map((f) => {
@@ -729,11 +743,15 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
         )}
 
         {/* Recents */}
-        <div id="ul-recents">
+        <div id="ul-recents" tabIndex={-1}>
           <Eyebrow>Recents — one tap to re-add</Eyebrow>
+          {chipsError && <div role="alert">
+            Some favourites or recent meals couldn’t load.
+            <button disabled={loadingChips} onClick={() => setChipsAttempt(value => value + 1)}>Try again</button>
+          </div>}
           {loadingChips ? (
             <div style={{ fontFamily: UI, fontSize: 12, color: T.muted }}>Loading your recents…</div>
-          ) : recents.length === 0 ? (
+          ) : recents.length === 0 && chipsError ? null : recents.length === 0 ? (
             <div style={{ fontFamily: SERIF, fontSize: 13, color: T.muted, fontStyle: "italic" }}>
               Nothing logged yet — your go-to meals will gather here for one-tap re-adding.
             </div>
@@ -800,7 +818,7 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontFamily: SERIF, fontSize: 14, fontWeight: 600, color: T.ink, lineHeight: 1.2 }}>{r.name}</div>
                   <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, marginTop: 2 }}>
-                    per 100g · {r.kcal} kcal · {r.protein_g}g protein
+                    {numbersOff ? "Check the portion before logging" : <>per 100g · {r.kcal} kcal · {r.protein_g}g protein</>}
                   </div>
                 </div>
                 <Plus size={15} color={T.crimson} />
@@ -1010,10 +1028,11 @@ export default function UnifiedLogger({ user, profile, onLogged, initialView }) 
         <BackBar onBack={goHome} title="Check & confirm" />
         {draft.lowConfidence && (
           <div style={{ ...sheetCard, padding: "10px 12px", marginBottom: 10, fontFamily: SERIF, fontSize: 12.5, color: T.muted, fontStyle: "italic" }}>
-            Rough estimate from the photo — please check the numbers below.
+            Rough estimate from the photo — please check the details below.
           </div>
         )}
         <EditableDraft
+          numbersOff={numbersOff}
           draft={draft}
           onChange={setDraft}
           onConfirm={confirmDraft}
