@@ -233,6 +233,25 @@ describe("Settings exports and saved choices", () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it("opens timed reminders directly and restores the notifications link on Back", async () => {
+    open("notifications");
+    fireEvent.click(await screen.findByRole("link", { name: "Set reminder times" }));
+    const reminders = await screen.findByRole("region", { name: "Reminders" });
+    await waitFor(() => expect(reminders).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Back to notifications" }));
+    expect(await screen.findByRole("link", { name: "Set reminder times" })).toHaveFocus();
+    expect(api.entities.NotificationLog.filter).not.toHaveBeenCalled();
+  });
+
+  it("retains saved notification preferences from older JSON records", async () => {
+    api.entities.UserProfile.filter.mockResolvedValue([{
+      ...profile, notification_preferences: JSON.stringify({ daily_checkin_reminder: false, marketing_emails: false }),
+    }]);
+    open("notifications");
+    expect(await screen.findByRole("switch", { name: "Daily check-in reminder" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: "Marketing emails" })).toHaveAttribute("aria-checked", "false");
+  });
+
   it("keeps notification changes editable after failure and confirms a successful retry", async () => {
     api.entities.UserProfile.update.mockRejectedValueOnce(new Error("Offline"));
     api.entities.UserProfile.update.mockImplementationOnce(async (_, patch) => {

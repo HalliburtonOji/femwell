@@ -51,21 +51,25 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
 Deno.serve(async (req) => {
   const base44 = createClientFromRequest(req);
   const user = await base44.auth.me().catch(() => null);
-  if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!user?.id || user.error || user.failed || user.partial || user.ok === false || user.success === false) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
 
   let body: any = {};
   try { body = await req.json(); }
   catch { return Response.json({ error: 'Bad JSON' }, { status: 400 }); }
+  if (body?.user_id !== user.id) return Response.json({ error: 'Account unavailable' }, { status: 403 });
 
   const product = String(body?.product || '');
-  const meta = PRODUCT_META[product];
+  const meta = Object.hasOwn(PRODUCT_META, product) ? PRODUCT_META[product] : null;
   if (!meta) {
     return Response.json({ error: 'Invalid product' }, { status: 400 });
   }
 
   const sb = base44.asServiceRole;
   const now = new Date().toISOString();
-  const origin = req.headers.get('origin') || '';
+  const requestOrigin = req.headers.get('origin');
+  const origin = requestOrigin === 'https://fem-well.base44.app' ? requestOrigin : 'https://femwells.com';
   const thankYouUrl = `${origin}/OneShotThankYou?product=${encodeURIComponent(product)}`;
 
   const priceId = Deno.env.get(meta.envVar);
@@ -86,14 +90,18 @@ Deno.serve(async (req) => {
       }), 15000, 'stripe');
     } catch (err: any) {
       return Response.json({
-        error: err?.message || 'Failed to log interest',
+        error: 'Failed to log interest',
       }, { status: 500 });
+    }
+    if (!row?.id || row.user_id !== user.id || row.product !== product || row.status !== 'simulated' ||
+        row.price_pence !== meta.price_pence || row.error || row.failed || row.partial || row.ok === false || row.success === false) {
+      return Response.json({ error: 'Interest could not be confirmed' }, { status: 503 });
     }
     return Response.json({
       simulated: true,
       message: 'Coming soon — your interest has been logged.',
       purchase_id: row?.id || null,
-      thank_you_url: `${thankYouUrl}&simulated=1`,
+      thank_you_url: `${thankYouUrl}&simulated=1&purchase_id=${encodeURIComponent(row.id)}`,
     });
   }
 
@@ -112,7 +120,7 @@ Deno.serve(async (req) => {
       mode: 'payment',
       line_items: [{ price: priceId, quantity: 1 }],
       success_url: `${thankYouUrl}&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/Horoscope`,
+      cancel_url: `${origin}/Lifestyle?section=sky`,
       metadata: {
         user_id: user.id,
         user_email: user.email,
@@ -123,7 +131,7 @@ Deno.serve(async (req) => {
     }), 15000, 'stripe');
   } catch (err: any) {
     return Response.json({
-      error: err?.message || 'Stripe checkout creation failed',
+      error: 'Stripe checkout creation failed',
     }, { status: 502 });
   }
 
@@ -137,15 +145,13 @@ Deno.serve(async (req) => {
       status: 'pending_payment',
       created_at: now,
     }), 15000, 'stripe');
-  } catch (err: any) {
-    // The Stripe session was created — let the user proceed; the webhook
-    // will reconcile via the session_id metadata even without a row.
-    return Response.json({
-      simulated: false,
-      checkout_url: session.url,
-      purchase_id: null,
-      warning: `OneShotPurchases.create failed: ${err?.message || 'unknown'}`,
-    });
+  } catch {
+    return Response.json({ error: 'Checkout could not be confirmed' }, { status: 503 });
+  }
+  if (!row?.id || row.user_id !== user.id || row.product !== product || row.price_pence !== meta.price_pence ||
+      row.stripe_session_id !== session.id || row.status !== 'pending_payment' ||
+      row.error || row.failed || row.partial || row.ok === false || row.success === false) {
+    return Response.json({ error: 'Checkout could not be confirmed' }, { status: 503 });
   }
 
   return Response.json({

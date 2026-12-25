@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DayOffLive, IntentionLive } from "./GrowthLive";
+import { DayOffLive, GardenGrowth, IntentionLive } from "./GrowthLive";
 import { DAYOFF_ACTIVITIES } from "@/components/demos/growthKit";
 
 const api = vi.hoisted(() => ({
@@ -9,6 +9,9 @@ const api = vi.hoisted(() => ({
   entities: {
     Intention: { filter: vi.fn(), create: vi.fn(), update: vi.fn() },
     PersonalTasks: { filter: vi.fn(), create: vi.fn() },
+    Goal: { filter: vi.fn() },
+    BucketItem: { filter: vi.fn() },
+    HabitLogs: { filter: vi.fn() },
   },
 }));
 vi.mock("@/api/base44Client", () => ({ base44: api }));
@@ -28,6 +31,25 @@ beforeEach(() => {
   Intention.filter.mockResolvedValue([]);
   Intention.create.mockResolvedValue(row);
   PersonalTasks.filter.mockResolvedValue([]);
+});
+
+describe("Garden growth", () => {
+  it("reuses the Garden owner and verifies the account after both private reads, before checking missions", async () => {
+    api.entities.Goal.filter.mockResolvedValue([{ id: "goal", user_id: "a", title: "My private goal" }]);
+    api.entities.BucketItem.filter.mockResolvedValue([]);
+    api.entities.HabitLogs.filter.mockResolvedValue([]);
+    api.auth.me.mockResolvedValue({ id: "b" });
+    render(<GardenGrowth ownerId="a" />);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(api.auth.me).toHaveBeenCalledTimes(1);
+    expect(api.auth.me).toHaveBeenCalledWith({ fresh: true });
+    expect(api.entities.HabitLogs.filter).not.toHaveBeenCalled();
+    expect(screen.queryByText("My private goal")).toBeNull();
+    api.auth.me.mockResolvedValue({ id: "a" });
+    fireEvent.click(retry);
+    await screen.findByRole("button", { name: "Add a goal" });
+    await waitFor(() => expect(api.entities.HabitLogs.filter).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe("Today’s intention", () => {

@@ -18,6 +18,32 @@ vi.mock("@/hooks/useCycleDay", () => ({ useCycleDay: () => ({ phase: "unknown" }
 vi.mock("@/utils/userProfile", () => ({ displayFirstName: () => "Jess" }));
 import MorningBriefSheet from "./MorningBriefSheet";
 
+it("loads the ordered full schedule and owner meal only when the glance opens", async () => {
+  api.plansFilter.mockResolvedValue([
+    row("owner-A", { id: "evening", title: "Dinner", time: "19:00" }),
+    row("owner-A", { id: "morning", title: "Breakfast", start_time: "08:00" }),
+  ]);
+  api.mealsFilter.mockResolvedValue([{ id: "meal", user_id: "owner-A", day_key: date(), meal_type: "breakfast" }]);
+  render(<MorningBriefSheet user={{ id: "owner-A" }} profile={{}} onDismiss={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Mood: Good" })).toBeEnabled());
+  expect(api.plansFilter).not.toHaveBeenCalled();
+  expect(api.mealsFilter).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(/Today, at a glance/));
+  await screen.findByText("Breakfast · 08:00");
+  expect(api.plansFilter).toHaveBeenCalledWith({ user_id: "owner-A", date: date() }, "-created_date", 50, 0);
+  expect(screen.getByText("breakfast logged")).toBeInTheDocument();
+});
+
+it("withdraws an unverified glance and retries without showing a foreign item", async () => {
+  api.plansFilter.mockResolvedValueOnce([row("other", { title: "Private appointment" })]);
+  render(<MorningBriefSheet user={{ id: "owner-A" }} profile={{}} onDismiss={vi.fn()} />);
+  fireEvent.click(screen.getByText(/Today, at a glance/));
+  await screen.findByText(/Today’s details couldn’t load/);
+  expect(screen.queryByText(/Private appointment/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Nothing in today’s notes yet.")).toBeInTheDocument();
+});
+
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });

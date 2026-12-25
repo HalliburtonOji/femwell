@@ -16,7 +16,7 @@ import GardenArt from "@/components/garden-elite/GardenArt";
 //     entity persist; cross-device source of truth).
 //   • Almanac "press to your journal" → JournalEntries.create (the live journal path).
 // One-line revert: pages.config "Garden" → Garden.
-import { useState, useRef, useMemo, memo, lazy, Suspense } from "react";
+import { useState, useRef, useCallback, useMemo, memo, lazy, Suspense } from "react";
 import { saveGardenRecord } from "./gardenRecords";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { useCycleDay } from "@/hooks/useCycleDay";
@@ -67,7 +67,6 @@ const BOUQUET = ["rose", "sunflower", "hibiscus", "iris", "lily", "peony", "dahl
 
 export default function GardenEliteShell() {
   useEditorialFonts();
-  const navigate = useNavigate();
   const garden = useGardenIdentity();
   const { user, profile, companion, milestones, failed, loading, retry } = garden;
   const uid = user?.id;
@@ -80,12 +79,12 @@ export default function GardenEliteShell() {
   const sliderRef = useRef(null);
   const tender = useRef(null);
   const shareOpener = useRef(null);
-  const openTending = event => {
+  const openTending = useCallback(event => {
     tender.current = event.currentTarget;
     setTendOpen(true);
-  };
+  }, []);
   const tendedT = uid && tendedToday(uid);
-  const gold = T.gold, sage = cwOf("sage").petal, crim = T.crimson;
+  const sage = cwOf("sage").petal, crim = T.crimson;
   const compName = companion?.name?.trim() || "your companion";
   const milestoneCount = milestones.length;
 
@@ -137,69 +136,8 @@ export default function GardenEliteShell() {
           <button onClick={event => { shareOpener.current = event.currentTarget; setShareOpen(true); }} disabled={!uid || loading} className="fw-elite-press" style={focusPill("#51444e")}><Share2 size={16} /> Share</button>
         </div>
 
-        {/* THE LIVING ECOSYSTEM — the elite spine (3 StackedCard boards) */}
-        <div ref={sliderRef} style={{ marginTop: 16, position: "relative" }}>
-          <SliderArrows sliderRef={sliderRef} />
-          <ClipboardSlider hint="Slide through your garden →" accent={sage}>
-
-            {/* BOARD 1 — THIS SEASON (lifecycle) */}
-            <Clipboard title="This season" sub="THE FOUR STAGES OF A FLOWER" accent={crim} flower="poppy" idx="cb-season" titleColor={OXBLOOD}>
-              <BoardBody>
-                <StackedCard topAccent={crim} bottomAccent={sage}
-                  top={<SeasonLens currentStage={currentStage} key={currentStage || "none"} />}
-                  bottom={[
-                    <Panel key="comp" label="Your companion" accent={sage}>
-                      <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55, margin: 0 }}>{compName === "your companion" ? "Your companion grows from your real self-care — the acts are the tending." : `${compName} grows from your real self-care — journalling, meals & water, check-ins, your cycle, your plans. The acts are the tending.`}</p>
-                      <button onClick={openTending} disabled={!uid || loading || failed.includes("companion")} className="fw-elite-press" style={{ ...focusPill(crim), marginTop: 12 }}><Feather size={15} /> Leave a line</button>
-                    </Panel>,
-                    <Panel key="rest" label="Rest is a stage" accent={sage}>
-                      <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, lineHeight: 1.6, margin: 0 }}>Rest is a stage, not a failure — the garden never draws nothing. A bud on old wood is still the rose.</p>
-                    </Panel>,
-                  ]} />
-              </BoardBody>
-            </Clipboard>
-
-            {/* BOARD 2 — YOUR SPECIES (64-library) */}
-            <Clipboard title="Your species" sub="64 RECOGNISABLE FLOWERS — A REAL GARDEN" accent={sage} flower="sunflower" idx="cb-species" titleColor={OXBLOOD}>
-              <BoardBody>
-                <StackedCard topAccent={sage} bottomAccent={gold}
-                  top={[
-                    <Panel key="b1" label="A bouquet from your garden" accent={sage}>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
-                        {BOUQUET.slice(0, 6).map((n) => (
-                          <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
-                            <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
-                            <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </Panel>,
-                    <Panel key="b2" label="…and more" accent={sage}>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
-                        {BOUQUET.slice(6).map((n) => (
-                          <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
-                            <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
-                            <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </Panel>,
-                  ]}
-                  bottom={<Panel label="Why it matters" accent={gold}>
-                    <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55, margin: "0 0 12px" }}>A rose reads as a rose; an iris as an iris. Your garden draws its blooms, companions and chapters from the whole library — colour carries meaning, so no two gardens repeat.</p>
-                    <button onClick={() => navigate(createPageUrl("FloraLabDemo"))} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "8px 14px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink }}>See the full Flora Lab <BookOpen size={14} /></button>
-                  </Panel>} />
-              </BoardBody>
-            </Clipboard>
-
-            {/* BOARD 3 — THE ALMANAC (omen + press-to-journal) */}
-            <Clipboard title="The almanac" sub="A GARDEN THAT SPEAKS — HOPE-ONLY, NEVER A PROMISE" accent={gold} flower="lavender" idx="cb-almanac" titleColor={OXBLOOD}>
-              <BoardBody>
-                <AlmanacBoard uid={uid} profile={profile} crim={crim} gold={gold} />
-              </BoardBody>
-            </Clipboard>
-          </ClipboardSlider>
-        </div>
+        <GardenBoards sliderRef={sliderRef} uid={uid} profile={profile} currentStage={currentStage}
+          compName={compName} canTend={!!uid && !loading && !failed.includes("companion")} openTending={openTending} />
 
         {/* ── PRESERVED: the real live Garden, verbatim — nothing removed ── */}
         <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "34px 0 6px" }}>
@@ -211,24 +149,101 @@ export default function GardenEliteShell() {
           {/* Your Bloomprint — the identity header for your patch (this Garden IS your bloom, up close) */}
           {loading && <p role="status">Opening your garden…</p>}
           {uid && <>
-            <div style={{ marginBottom: 14 }}><BloomprintCard garden={garden} userId={uid} /></div>
-            <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />
-            <div style={{ marginTop: 8 }}>
-              <Suspense fallback={<p role="status">Opening your goals and quests…</p>}>
-                <GardenGrowth />
-              </Suspense>
-            </div>
+            <GardenFeed key={uid} garden={garden} shareOpen={shareOpen} setShareOpen={setShareOpen} shareOpener={shareOpener} />
           </>}
         </div>
 
         <div style={{ marginTop: 40 }}><EditorialFooter /></div>
       </div>
 
-      {tendOpen && <TendPopup save={garden.saveCompanion} opener={tender} onClose={() => setTendOpen(false)} />}
+      {uid && tendOpen && <TendPopup key={uid} save={garden.saveCompanion} opener={tender} onClose={() => setTendOpen(false)} />}
       {jumpOpen && <JumpSheet clean boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
     </div>
   );
 }
+
+// Opening a sheet should leave the off-screen boards and the activity feed alone.
+const GardenBoards = memo(function GardenBoards({ sliderRef, uid, profile, currentStage, compName, canTend, openTending }) {
+  const navigate = useNavigate();
+  const gold = T.gold, sage = cwOf("sage").petal, crim = T.crimson;
+  return (
+    <div ref={sliderRef} style={{ marginTop: 16, position: "relative" }}>
+      <SliderArrows sliderRef={sliderRef} />
+      <ClipboardSlider hint="Slide through your garden →" accent={sage}>
+
+        {/* BOARD 1 — THIS SEASON (lifecycle) */}
+        <Clipboard title="This season" sub="THE FOUR STAGES OF A FLOWER" accent={crim} flower="poppy" idx="cb-season" titleColor={OXBLOOD}>
+          <BoardBody>
+            <StackedCard topAccent={crim} bottomAccent={sage}
+              top={<SeasonLens currentStage={currentStage} key={currentStage || "none"} />}
+              bottom={[
+                <Panel key="comp" label="Your companion" accent={sage}>
+                  <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55, margin: 0 }}>{compName === "your companion" ? "Your companion grows from your real self-care — the acts are the tending." : `${compName} grows from your real self-care — journalling, meals & water, check-ins, your cycle, your plans. The acts are the tending.`}</p>
+                  <button onClick={openTending} disabled={!canTend} className="fw-elite-press" style={{ ...focusPill(crim), marginTop: 12 }}><Feather size={15} /> Leave a line</button>
+                </Panel>,
+                <Panel key="rest" label="Rest is a stage" accent={sage}>
+                  <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, lineHeight: 1.6, margin: 0 }}>Rest is a stage, not a failure — the garden never draws nothing. A bud on old wood is still the rose.</p>
+                </Panel>,
+              ]} />
+          </BoardBody>
+        </Clipboard>
+
+        {/* BOARD 2 — YOUR SPECIES (64-library) */}
+        <Clipboard title="Your species" sub="64 RECOGNISABLE FLOWERS — A REAL GARDEN" accent={sage} flower="sunflower" idx="cb-species" titleColor={OXBLOOD}>
+          <BoardBody>
+            <StackedCard topAccent={sage} bottomAccent={gold}
+              top={[
+                <Panel key="b1" label="A bouquet from your garden" accent={sage}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
+                    {BOUQUET.slice(0, 6).map((n) => (
+                      <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
+                        <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
+                        <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Panel>,
+                <Panel key="b2" label="…and more" accent={sage}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center" }}>
+                    {BOUQUET.slice(6).map((n) => (
+                      <div key={n} style={{ display: "flex", flexDirection: "column", alignItems: "center", width: 58 }}>
+                        <GardenArt width={54} height={58}><SpeciesBloom name={n} size={54} /></GardenArt>
+                        <span style={{ fontFamily: UI, fontSize: 11, color: T.muted, marginTop: 1, textTransform: "capitalize" }}>{n}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Panel>,
+              ]}
+              bottom={<Panel label="Why it matters" accent={gold}>
+                <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55, margin: "0 0 12px" }}>A rose reads as a rose; an iris as an iris. Your garden draws its blooms, companions and chapters from the whole library — colour carries meaning, so no two gardens repeat.</p>
+                <button onClick={() => navigate(createPageUrl("FloraLabDemo"))} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "8px 14px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink }}>See the full Flora Lab <BookOpen size={14} /></button>
+              </Panel>} />
+          </BoardBody>
+        </Clipboard>
+
+        {/* BOARD 3 — THE ALMANAC (omen + press-to-journal) */}
+        <Clipboard title="The almanac" sub="A GARDEN THAT SPEAKS — HOPE-ONLY, NEVER A PROMISE" accent={gold} flower="lavender" idx="cb-almanac" titleColor={OXBLOOD}>
+          <BoardBody>
+            <AlmanacBoard key={uid} uid={uid} profile={profile} crim={crim} gold={gold} />
+          </BoardBody>
+        </Clipboard>
+      </ClipboardSlider>
+    </div>
+  );
+});
+
+const GardenFeed = memo(function GardenFeed({ garden, shareOpen, setShareOpen, shareOpener }) {
+  const uid = garden.user.id;
+  return <>
+    <div style={{ marginBottom: 14 }}><BloomprintCard garden={garden} userId={uid} /></div>
+    <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />
+    <div style={{ marginTop: 8 }}>
+      <Suspense fallback={<p role="status">Opening your goals and quests…</p>}>
+        <GardenGrowth ownerId={uid} />
+      </Suspense>
+    </div>
+  </>;
+});
 
 // ── BOARD 1 top lens — the lifecycle, tap a stage to reveal its meaning ──
 const GardenHero = memo(function GardenHero() {

@@ -31,6 +31,7 @@ import {
 import { base44 } from "@/api/base44Client";
 import { plannerBlockPatch } from "@/components/planner-v2/plannerItems";
 import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { closeLogger, getLoggerState, isCalendarRequest, openLogger, subscribeLoggerState } from "./loggerState";
 import {
   inferMealTypeFromTime,
@@ -481,7 +482,9 @@ async function saveVoiceIntent(intent, session) {
       const log = await confirmWrite(session, "MealLog", {
         user_id, day_key: date, raw_text: title, logged_at: stamp, method: "text", meal_type, portion_size: "medium",
       }, ["day_key", "raw_text"]);
-      base44.functions.invoke("analyzeMeal", { raw_text: title, meal_log_id: log.id }).catch(() => {});
+      requireAiConsent(user_id).then(() =>
+        base44.functions.invoke("analyzeMeal", { user_id, raw_text: title, meal_log_id: log.id })
+      ).catch(() => {});
       return log;
     }
     case "log_water": {
@@ -574,7 +577,19 @@ export function TypeGrid({ onPick, ownerId, onSavingChange }) {
       setVoiceState("processing");
       setInterim("");
       if (!session.active) return;
-      const parsed = await loggerOwner(session).then(() => parseVoiceIntent(text)).catch(() => null);
+      let parsed;
+      try {
+        const owner = await loggerOwner(session);
+        const active = () => session.active && session.owner === owner;
+        await requireAiConsent(owner, active);
+        parsed = await withTimeout(parseVoiceIntent(text), 12000, "Voice");
+        await requireAiConsent(owner, active);
+      } catch {
+        if (!session.active) return;
+        setVoiceState("error");
+        setTranscript("Voice needs AI insights in Settings. You can still pick a type below.");
+        return;
+      }
       if (!session.active) return;
       if (!parsed || parsed.intent === "unknown") {
         setIntent(parsed || null);
@@ -885,6 +900,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           // 2. Background analyzeMeal — never blocks close.
           (async () => {
             try {
+              await requireAiConsent(user_id);
               let excluded = [];
               try {
                 const recent = await base44.entities.MealLog
@@ -902,8 +918,9 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
               const phasePromptAppend = cyclePhase
                 ? ` The user is currently in their ${cyclePhase} phase.` : "";
               const shortInput = raw_text.length <= 8;
-              await checkAccount(user_id);
+              await requireAiConsent(user_id);
               const response = await base44.functions.invoke("analyzeMeal", {
+                user_id,
                 raw_text,
                 wellness_goal: "general wellness",
                 prompt_append: phasePromptAppend,
@@ -966,12 +983,12 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
 
               const updatePayload = { ai_analysis: structured };
               if (overall != null) updatePayload.meal_score = overall;
-              await checkAccount(user_id);
+              await requireAiConsent(user_id);
               await base44.entities.MealLog.update(log.id, updatePayload);
 
               if (structured.insight) {
                 const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
-                await checkAccount(user_id);
+                await requireAiConsent(user_id);
                 await base44.entities.NutritionInsight.create({
                   user_id, meal_log_id: log.id, day_key: logDay,
                   meal_description: raw_text, wellness_goal: "general wellness",
@@ -1191,7 +1208,7 @@ export function DetailForm({ type, ctx, onCancel, onSaved, onSavingChange, owner
           minHeight: 40,
           display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
         }}>
-          {saving ? (fromCalendar ? "Saving…" : "Analysing…") : "Log meal"}
+          {saving ? "Saving…" : "Log meal"}
         </button>
 
         {/* V3 Task 1 + Task 3f: DRINKS row — one-tap log + +1 toast animation. */}

@@ -150,6 +150,7 @@ function SettingsSidebar({ active, onSelect }) {
 function SettingsSave({ user, profile, onProfileChange, patch, onSavingChange }) {
   const [status, setStatus] = useState("");
   const lock = useRef(null);
+  const savedPatch = useRef(null);
   const timer = useRef(null);
   useLayoutEffect(() => () => {
     lock.current = null;
@@ -168,6 +169,7 @@ function SettingsSave({ user, profile, onProfileChange, patch, onSavingChange })
       const saved = await saveSettingsProfile(user, profile, patch, active);
       if (!active()) return;
       onProfileChange(saved);
+      savedPatch.current = JSON.stringify(patch);
       setStatus("saved");
       timer.current = setTimeout(() => setStatus(""), 2200);
     } catch {
@@ -182,7 +184,7 @@ function SettingsSave({ user, profile, onProfileChange, patch, onSavingChange })
 
   return <>
     {status === "failed" && <span role="alert">Couldn’t confirm your changes. Try again.</span>}
-    {status === "saved" && <span role="status"><Check size={16} /> Saved</span>}
+    {status === "saved" && savedPatch.current === JSON.stringify(patch) && <span role="status"><Check size={16} /> Saved</span>}
     <button onClick={save} disabled={status === "saving"} style={primaryBtn}>
       {status === "saving" ? "Saving…" : "Save Changes"}
     </button>
@@ -277,18 +279,45 @@ function AccountSection({ user, profile, onProfileChange }) {
 }
 
 // ── Notifications section ────────────────────────────────────────────────────
+function notificationPrefs(profile) {
+  let value = profile?.notification_preferences;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { value = null; }
+  }
+  const prefs = value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {};
+  for (const [key, fallback] of Object.entries(DEFAULT_NOTIFS)) {
+    if (typeof prefs[key] !== "boolean") prefs[key] = fallback;
+  }
+  return prefs;
+}
+
 function NotificationsSection({ user, profile, onProfileChange }) {
   const [inboxOpen, setInboxOpen] = useState(false);
   const inboxButton = useRef(null);
-  const existing = profile?.notification_preferences || {};
-  const [prefs, setPrefs] = useState({ ...DEFAULT_NOTIFS, ...existing });
+  const reminderLink = useRef(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [saving, setSaving] = useState(false);
+  const [prefs, setPrefs] = useState(() => notificationPrefs(profile));
 
   useEffect(() => {
-    setPrefs({ ...DEFAULT_NOTIFS, ...(profile?.notification_preferences || {}) });
-  }, [profile?.id]);
+    setPrefs(notificationPrefs(profile));
+  }, [profile?.id, user.id]);
+
+  useLayoutEffect(() => {
+    if (location.state?.reminderReturn === user.id) {
+      reminderLink.current?.focus({ preventScroll: true });
+    } else if (location.state?.notificationReturn === user.id) {
+      inboxButton.current?.focus({ preventScroll: true });
+    }
+  }, [location.state, user.id]);
+
+  function rememberLauncher(key) {
+    navigate(location, { replace: true, state: { ...location.state, reminderReturn: null, notificationReturn: null, [key]: user.id } });
+  }
 
   const toggles = [
-    ["daily_checkin_reminder",     "Daily check-in reminder",   "A gentle ping each morning to log how you're feeling."],
+    ["daily_checkin_reminder",     "Daily check-in reminder",   "A reminder to log how you’re feeling."],
     ["cycle_prediction_alerts",    "Cycle prediction alerts",   "Heads-up before your period or fertile window."],
     ["educational_content_weekly", "Weekly educational content", "New articles and programs matched to your phase."],
     ["community_replies",          "Community replies",         "Get notified when someone replies to your posts."],
@@ -299,15 +328,26 @@ function NotificationsSection({ user, profile, onProfileChange }) {
     <SettingsCard
       title="Notifications"
       description="Choose what you want to hear from us."
-      footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={{ notification_preferences: prefs }} />}
+      footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange}
+        onSavingChange={setSaving} patch={{ notification_preferences: prefs }} />}
     >
       <button ref={inboxButton} type="button" onClick={() => setInboxOpen(true)}
         aria-haspopup="dialog" aria-expanded={inboxOpen} style={{ ...primaryBtn, minHeight: 44, marginBottom: 16 }}>
         <Bell size={16} aria-hidden /> View notifications
       </button>
       <NotificationSheet open={inboxOpen} userId={user?.id} opener={inboxButton.current}
+        onNavigate={() => rememberLauncher("notificationReturn")}
         onClose={() => setInboxOpen(false)} />
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <Link ref={reminderLink} to="/Settings?section=privacy&panel=reminders" state={{ ...location.state, fromNotifications: true }}
+        onClick={event => {
+          if (!event.defaultPrevented && !event.button && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+            rememberLauncher("reminderReturn");
+          }
+        }}
+        style={{ color: C.ink, display: "flex", alignItems: "center", gap: 8, minHeight: 44, marginBottom: 8 }}>
+        Set reminder times <ChevronRight size={17} aria-hidden />
+      </Link>
+      <fieldset disabled={saving} style={{ display: "flex", flexDirection: "column", border: 0, padding: 0, minWidth: 0, gap: 2 }}>
         {toggles.map(([key, label, desc]) => (
           <SettingsToggle
             key={key}
@@ -317,7 +357,7 @@ function NotificationsSection({ user, profile, onProfileChange }) {
             onChange={(v) => setPrefs((p) => ({ ...p, [key]: v }))}
           />
         ))}
-      </div>
+      </fieldset>
     </SettingsCard>
   );
 }
@@ -331,7 +371,7 @@ import DataExportCard from "@/components/DataExportCard";
 import RemindersCard from "@/components/RemindersCard";
 import AnalyticsConsentCard from "@/components/compliance/AnalyticsConsentCard";
 
-function PrivacySection({ user, profile, onProfileChange }) {
+function PrivacySection({ user, profile, onProfileChange, focusReminders }) {
   const [saving, setSaving] = useState(false);
   const [prefs, setPrefs] = useState({
     profile_is_public:               !!profile?.profile_is_public,
@@ -386,7 +426,7 @@ function PrivacySection({ user, profile, onProfileChange }) {
       <ConsentSettingsCard user={user} profile={profile} onChange={onProfileChange} />
 
       {/* V3 sprint Task 7 — notification preferences + scheduling. */}
-      <RemindersCard user={user} profile={profile} onProfileChange={onProfileChange} />
+      <RemindersCard user={user} profile={profile} onProfileChange={onProfileChange} focusOnMount={focusReminders} />
 
       {/* Account export with a companion HTML summary. */}
       <DataExportCard user={user} />
@@ -577,10 +617,12 @@ function AccountSettings({ ownerId }) {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const initial = new URLSearchParams(location.search).get("section");
-  const [active, setActive] = useState(
-    SECTIONS.some((s) => s.id === initial) ? initial : "account"
-  );
+  const params = new URLSearchParams(location.search);
+  const section = params.get("section");
+  const focusReminders = section === "reminders" || (section === "privacy" && params.get("panel") === "reminders");
+  const active = focusReminders ? "privacy" : SECTIONS.some(s => s.id === section) ? section : "account";
+  const setActive = id => navigate({ pathname: location.pathname, search: "?section=" + id },
+    { replace: true, state: location.state });
 
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -607,13 +649,13 @@ function AccountSettings({ ownerId }) {
     return () => { current = false; };
   }, [attempt, ownerId]);
 
-  const back = () => location.state?.fromProfile ? navigate(-1) : navigate("/Profile");
+  const back = () => location.state?.fromProfile || location.state?.fromNotifications ? navigate(-1) : navigate("/Profile");
 
   return (
     <div className="min-h-screen pb-28 fw-clean fw-settings" style={CLEAN_BG}>
       <style>{CLEAN_CSS}{SETTINGS_CSS}</style>
       <header className="max-w-4xl mx-auto px-4" style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 54 }}>
-        <button onClick={back} aria-label="Back to Profile" style={{ display: "grid", placeItems: "center", width: 44, borderRadius: 24, background: C.surface, color: C.ink }}>
+        <button onClick={back} aria-label={location.state?.fromNotifications ? "Back to notifications" : "Back to Profile"} style={{ display: "grid", placeItems: "center", width: 44, borderRadius: 24, background: C.surface, color: C.ink }}>
           <ArrowLeft size={18} />
         </button>
         <h1 style={{ fontSize: 28, margin: 0 }}>Settings</h1>
@@ -646,6 +688,7 @@ function AccountSettings({ ownerId }) {
               )}
               {active === "privacy" && (
                 <PrivacySection
+                  focusReminders={focusReminders}
                   user={user}
                   profile={profile}
                   onProfileChange={setProfile}

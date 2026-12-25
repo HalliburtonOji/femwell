@@ -110,8 +110,13 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
 
   useEffect(() => {
     const openDrawer = () => setOpen(true);
+    const onHistory = () => setOpen(false);
     window.addEventListener("open-nav-drawer", openDrawer);
-    return () => window.removeEventListener("open-nav-drawer", openDrawer);
+    window.addEventListener("popstate", onHistory);
+    return () => {
+      window.removeEventListener("open-nav-drawer", openDrawer);
+      window.removeEventListener("popstate", onHistory);
+    };
   }, []);
 
   useLayoutEffect(() => {

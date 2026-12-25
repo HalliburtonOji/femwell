@@ -3,6 +3,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn() }));
+vi.mock('@/lib/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/api/base44Client', () => ({
   base44: {
     auth: { me: sdk.me },
@@ -103,6 +104,38 @@ async function begin(item = episode()) {
 async function event(name) { await act(async () => { audio.dispatchEvent(new Event(name)); await flush(); }); }
 
 describe('latest episode intent and cached metadata', () => {
+  it('releases a static short before AccountResume hides the app after an owner change', async () => {
+    const { default: AccountResume } = await import('@/components/common/AccountResume');
+    const view = render(<AccountResume><Provider><ReaderOfPlayer /></Provider></AccountResume>);
+    const dialog = view.getByRole('dialog', { hidden: true });
+    dialog.showModal = vi.fn(() => { dialog.open = true; });
+    dialog.close = vi.fn(() => { dialog.open = false; });
+    await begin({ ...episode(), save_progress: false });
+    act(() => context.setSleepTimer(5));
+    owner = 'other';
+    await act(async () => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      await flush();
+    });
+    expect(view.getByText('Your account has changed.')).toBeVisible();
+    expect(audio.paused).toBe(true);
+    expect(audio.getAttribute('src')).toBeNull();
+    expect(audio.volume).toBe(1);
+    expect(sdk.create).not.toHaveBeenCalled();
+    expect(sdk.update).not.toHaveBeenCalled();
+  });
+
+  it('cancels a delayed personal source when account invalidation precedes verification', async () => {
+    await mount();
+    const lookup = deferred();
+    sdk.me.mockReturnValueOnce(lookup.promise);
+    const pending = await begin({ ...episode(), user_id: 'owner' });
+    act(() => window.dispatchEvent(new Event('fw_account_changed')));
+    await act(async () => { lookup.resolve({ id: 'owner' }); await pending.promise; });
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(audio.getAttribute('src')).toBeNull();
+  });
+
   it('never loads a personal source before a fresh matching account check', async () => {
     await mount();
     const verification = deferred();

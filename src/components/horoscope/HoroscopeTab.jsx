@@ -78,7 +78,7 @@ export default function HoroscopeTab(props) {
 
   const handleChartSaved = (saved) => {
     setAstro(saved);
-    showToast("Chart saved. Reading the sky…", "success");
+    showToast("Chart saved.", "success");
   };
 
   if (loading) {

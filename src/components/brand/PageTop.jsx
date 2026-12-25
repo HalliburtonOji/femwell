@@ -186,6 +186,9 @@ export function FwFloraHero({
   // one page (e.g. a hidden + a visible) never collide (collision → faint fills).
   const rawUid = useId();
   const uid = "h" + rawUid.replace(/[^a-zA-Z0-9]/g, "");
+  // Five independently opening flowers share one set of petals and gradients.
+  // The first head owns the drawing for precisely this mounted hero.
+  const headId = `fw-hero-head-${uid}`;
   const sceneHtml = useMemo(() => compactScene ? null : (FLORA_SCENE_DEFS + FLORA_SCENE)
     .replace(/id="([\w-]+)"/g, `id="$1-${uid}"`)
     .replace(/url\(#([\w-]+)\)/g, `url(#$1-${uid})`), [uid, compactScene]);
@@ -227,7 +230,9 @@ export function FwFloraHero({
             <div key={`bl${i}`}>
               {/* the open flower head (fades in as it opens) */}
               <div style={{ position: "absolute", left: pctL(b.left), top: pctT(b.top), transform: `translate(-50%,-50%) scale(${b.scale})`, transformOrigin: "center", zIndex: 3, opacity: Math.min(1, lo * 2.2), transition: "opacity .45s ease", pointerEvents: "none" }}>
-                <RichBloomV2 form={heroBloom} color={cw.petal} color2={cw.tip} accent={cw.accent} size={150} soft={false} headOnly animate idx={`${idx}-b${i}-${uid}`} openness={Math.max(0.02, lo)} />
+                <RichBloomV2 form={heroBloom} color={cw.petal} color2={cw.tip} accent={cw.accent} size={150}
+                  soft={false} headOnly animate idx={`${idx}-b${i}-${uid}`} openness={Math.max(0.02, lo)}
+                  defineHead={i === 0 ? headId : undefined} useHead={i > 0 ? headId : undefined} />
               </div>
               {/* the closed bud (fades out as it opens) */}
               <div style={{ position: "absolute", left: pctL(b.left), top: pctT(fy), transform: `translate(-50%,-50%) scale(${b.scale})`, transformOrigin: "center", zIndex: 3, opacity: 1 - Math.min(1, lo * 2.6), transition: "opacity .45s ease", pointerEvents: "none" }}>

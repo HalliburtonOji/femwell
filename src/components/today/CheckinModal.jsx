@@ -1,4 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
 import { base44 } from "@/api/base44Client";
 import SupportMetricSlider from "../lifestages/SupportMetricSlider";
 import { useScrollLock } from "@/utils/useScrollLock";
@@ -111,6 +114,8 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
   // ── Nutrition tab state ────────────────────────────────────────────────────
   const [mealType, setMealType]   = useState("lunch");
   const [mealText, setMealText]   = useState("");
+  const mealPending = useRef(false);
+  const [mealSaving, setMealSaving] = useState(false);
   const [mealSaved, setMealSaved] = useState(false);
   const [mealError, setMealError] = useState(false);
   const [waterError, setWaterError] = useState(false);
@@ -243,19 +248,32 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
 
   // ── Nutrition helpers ──────────────────────────────────────────────────────
   const logMeal = async () => {
-    if (!mealText.trim() || !userId) return;
+    const raw_text = mealText.trim();
+    if (!raw_text || !userId || mealPending.current) return;
+    mealPending.current = true;
+    setMealSaving(true);
+    setMealSaved(false);
     setMealError(false);
     try {
-      const log = await base44.entities.MealLog.create({
+      await settingsAccount(userId);
+      const log = await withTimeout(base44.entities.MealLog.create({
         user_id: userId, day_key: todayDs, logged_at: new Date().toISOString(),
-        meal_type: mealType, method: "text", raw_text: mealText.trim(), portion_size: "medium",
-      });
-      base44.functions.invoke("analyzeMeal", { raw_text: log.raw_text }).catch(() => {});
+        meal_type: mealType, method: "text", raw_text, portion_size: "medium",
+      }), 6000, "Meal");
+      await settingsAccount(userId);
+      if (!log?.id || log.user_id !== userId || log.day_key !== todayDs || log.raw_text !== raw_text ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
+      requireAiConsent(userId).then(() => base44.functions.invoke("analyzeMeal", {
+        user_id: userId, meal_log_id: log.id, raw_text,
+      })).catch(() => {});
       setMealText("");
       setMealSaved(true);
       setTimeout(() => setMealSaved(false), 2500);
     } catch {
       setMealError(true);
+    } finally {
+      mealPending.current = false;
+      setMealSaving(false);
     }
   };
 
@@ -369,7 +387,9 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
 
       <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 50, backgroundColor: "rgba(42,32,53,0.4)", backdropFilter: "blur(4px)" }} />
 
-      <div className="checkin-sheet" style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 51, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
+      <div role="dialog" aria-label="Log your day" className="checkin-sheet"
+        onKeyDown={event => { if (event.key === "Escape" && !saving) onClose(); }}
+        style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 51, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
 
         {/* Header */}
         <div style={{ flexShrink: 0, padding: "12px 20px 0" }}>
@@ -379,7 +399,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               <h2 style={{ fontSize: "18px", color: "var(--plum)", fontWeight: 600, margin: 0 }}>Log your day</h2>
               <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: 4 }}>Tap a section to log.</p>
             </div>
-            <button onClick={onClose} style={{ width: 28, height: 28, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
+            <button autoFocus aria-label="Close log" onClick={onClose} style={{ width: 44, height: 44, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
           </div>
           <div style={{ height: 1, backgroundColor: "var(--border-subtle)" }} />
         </div>
@@ -491,12 +511,12 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
                       </button>
                     ))}
                   </div>
-                  <textarea value={mealText} onChange={e => setMealText(e.target.value)}
+                  <textarea value={mealText} disabled={mealSaving} onChange={e => { setMealSaved(false); setMealText(e.target.value); }}
                     placeholder="e.g. oats with banana and almond milk..."
                     rows={2} style={{ ...inp, resize: "none", marginBottom: 8 }} />
-                  <button onClick={logMeal} disabled={!mealText.trim()}
+                  <button onClick={logMeal} disabled={!mealText.trim() || mealSaving}
                     style={{ padding: "9px 18px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", fontSize: 12, fontWeight: 600, cursor: !mealText.trim() ? "default" : "pointer", opacity: !mealText.trim() ? 0.5 : 1, }}>
-                    {mealSaved ? "Logged" : "Log meal"}
+                    {mealSaving ? "Saving…" : mealSaved ? "Logged" : "Log meal"}
                   </button>
                   {mealError && <p style={{ fontSize: 11, color: "var(--rose-dust)", marginTop: 6 }}>Couldn't log meal. Please try again.</p>}
                 </div>

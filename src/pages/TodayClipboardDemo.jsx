@@ -38,14 +38,14 @@ import { fetchStoryChapters, chapterForDay, chapterForHer } from "@/components/l
 import { exactGutenbergId } from "@/components/lifestyle-elite/finishLifestyle";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
-import { Bloom } from "@/components/nurture/NurtureGarden";
+import { Bloom } from "@/components/nurture/Bloom";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
 import { qotdForDay } from "@/components/community/communityConfig";
 
 import { FORM_LIST, getCompanion, tendedToday, loadCompanionState, readCompanionRow, saveGardenCompanion } from "@/components/nurture/companion";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
-import { changePlannerRow } from "@/components/planner-elite/plannerDay";
+import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
@@ -274,13 +274,6 @@ function buildJournalInsight(journal, phase) {
   const recency = jd === 0 ? "You wrote today — thank you." : jd === 1 ? "Last line yesterday." : `It's been ${jd} days since you wrote.`;
   return { hook: `${journal.count} ${journal.count === 1 ? "entry" : "entries"} so far`, line: `${recency} A prompt for today: “${prompt}”`, inset: journal.lastText ? { eyebrow: "Your last line", quote: clip(journal.lastText, 80) } : null };
 }
-function scheduleTime(row) {
-  for (const value of [row.start_time, row.time]) {
-    const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(String(value || "").trim());
-    if (match) return match[1].padStart(2, "0") + ":" + match[2] + (match[3] ? ":" + match[3] : "");
-  }
-  return "";
-}
 function buildScheduleInsight(planItems, planFocus) {
   if (!planItems) return { hook: "Schedule unavailable", line: "Try again to check today’s blocks.", inset: null, next: null };
   const next = planItems.find((it) => it.is_completed !== true);
@@ -449,25 +442,7 @@ function TodayBoard({ ownerId, routeActive }) {
       }
       return result;
     };
-    const readSchedule = async () => {
-      const size = 50;
-      const items = new Map();
-      for (let skip = 0; skip < 500; skip += size) {
-        if (!alive || failures.includes("schedule")) throw new Error("Schedule closed");
-        const page = await owned("PlannerItems", { date: day }, "-created_date", size, skip);
-        if (page.length > size) throw new Error("Incomplete schedule");
-        for (const row of page) {
-          if (items.has(row.id) || typeof row.title !== "string" || !row.title.trim()) {
-            throw new Error("Unverified schedule");
-          }
-          items.set(row.id, { row, time: scheduleTime(row) || "24:00" });
-        }
-        if (page.length < size) {
-          return [...items.values()].sort((a, b) => a.time.localeCompare(b.time)).map(item => item.row);
-        }
-      }
-      throw new Error("Incomplete schedule");
-    };
+    const readSchedule = () => readDaySchedule(ownerId, day, () => alive && !failures.includes("schedule"));
     const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
       const scope = storyScope(row, ownerId);
       return scope === "public" || scope === "owned";

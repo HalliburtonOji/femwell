@@ -37,8 +37,12 @@ describe("reading recovery while the sky changes",()=>{
     expect(result.current.error).not.toBe("");expect(mock.invoke).not.toHaveBeenCalled();
   });
   it('offers the producer’s new UTC day if generation crosses midnight, without replacing the open day',async()=>{
+    mock.profiles.mockResolvedValue([{id:"profile",user_id:"owner",consent_ai_processing:true}]);
     const generation=pending();mock.readings.mockResolvedValue([]);mock.invoke.mockReturnValue(generation.promise);
-    const {result}=renderHook(()=>useSelectedSkyChart(undefined,null,true));await waitFor(()=>expect(result.current.generatingReading).toBe(true));
+    const {result}=renderHook(()=>useSelectedSkyChart(undefined,null,true));
+    await waitFor(()=>expect(result.current.canRequestReading).toBe(true));
+    act(()=>result.current.requestReading());
+    await waitFor(()=>expect(mock.invoke).toHaveBeenCalled());
     vi.setSystemTime(new Date(2026,9,8,12));await act(async()=>generation.resolve({data:{reading:row('tomorrow')}}));
     expect(result.current.checkedDay).toBe('2026-10-07');expect(result.current.reading).toBeNull();expect(result.current.newDay).toBe('2026-10-08');
     expect(result.current.error).toBe('');expect(result.current.generatingReading).toBe(false);

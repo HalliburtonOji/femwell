@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
+import { decodeSkyPairing, validSkyBirthday } from "@/components/lifestyle-elite/sky/skyCompletion";
+import { ownedPairing, pairingDisclosure, pairingError, pairingLink, pairingLinkDisclosure, readPairing } from "../compatibility";
 import { prettyBirthday } from "@/utils/astrology";
 import SectionWrap from "../SectionWrap";
 import GlossaryTip from "@/components/horoscope/GlossaryTip";
@@ -8,9 +12,9 @@ import GlossaryTip from "@/components/horoscope/GlossaryTip";
 // Compatibility — Section 8.
 //
 // Improvements:
-//   7. Shareable link — "Copy link" button generates ?compat=base64(name|date)
+//   7. Shareable link — "Copy link" button generates a pairing link
 //      and writes it to the clipboard. On load, if ?compat= is present the
-//      form is pre-filled and the reading is auto-run once.
+//      form is pre-filled for review.
 //   9. Glossary tooltip — "synastry" is wrapped in <GlossaryTip>.
 //  Date field uses the same day/month/year drum as BirthDataSheet.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -28,28 +32,6 @@ function daysAgo(iso) {
   if (days === 0) return "today";
   if (days === 1) return "yesterday";
   return `${days} days ago`;
-}
-
-// ── Share link helpers ────────────────────────────────────────────────────────
-function encodeCompatParam(name, birthday) {
-  return btoa(`${name || ""}|${birthday || ""}`);
-}
-
-function decodeCompatParam(raw) {
-  try {
-    const decoded = atob(raw);
-    const [name, birthday] = decoded.split("|");
-    return { name: name || "", birthday: birthday || "" };
-  } catch {
-    return null;
-  }
-}
-
-function buildShareUrl(name, birthday) {
-  const url = new URL(window.location.href);
-  url.searchParams.set("tab", "horoscope");
-  url.searchParams.set("compat", encodeCompatParam(name, birthday));
-  return url.toString();
 }
 
 // ── Mini date picker (day / month / year) ────────────────────────────────────
@@ -131,7 +113,11 @@ function Dim({ label, val }) {
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
-export default function Compatibility({ userId, chart, userProfile }) {
+export default function Compatibility(props) {
+  return <Pairing key={props.userId || "signed-out"} {...props} />;
+}
+
+function Pairing({ userId, chart, userProfile }) {
   const [name, setName] = useState("");
   const [birthday, setBirthday] = useState("");
   const [reading, setReading] = useState(null);
@@ -140,37 +126,44 @@ export default function Compatibility({ userId, chart, userProfile }) {
   const [history, setHistory] = useState([]);
   const [copied, setCopied] = useState(false);
 
-  // Load history
+  const [manualLink, setManualLink] = useState("");
+  const current = useRef(false);
+  const running = useRef(false);
+  const timer = useRef(null);
+
   useEffect(() => {
-    if (!userId) return;
-    let cancelled = false;
-    (async () => {
+    current.current = true;
+    const load = async () => {
       try {
-        const rows = await base44.entities.CompatibilityReading.filter(
+        await settingsAccount(userId);
+        if (!current.current) return;
+        const rows = await withTimeout(base44.entities.CompatibilityReading.filter(
           { user_id: userId }, "-created_date", 3,
-        ).catch(() => []);
-        if (!cancelled) setHistory(Array.isArray(rows) ? rows : []);
-      } catch { /* silent */ }
-    })();
-    return () => { cancelled = true; };
+        ));
+        await settingsAccount(userId);
+        if (current.current && Array.isArray(rows)) setHistory(rows.filter(row => ownedPairing(row, userId)));
+      } catch {
+        if (current.current) setHistory([]);
+      }
+    };
+    if (userId) load();
+    return () => {
+      current.current = false;
+      clearTimeout(timer.current);
+    };
   }, [userId]);
 
-  // Pre-fill from ?compat= URL param and auto-run once
   useEffect(() => {
     const raw = new URLSearchParams(window.location.search).get("compat");
     if (!raw) return;
-    const decoded = decodeCompatParam(raw);
-    if (!decoded) return;
-    if (decoded.name) setName(decoded.name);
-    if (decoded.birthday) setBirthday(decoded.birthday);
-    // Auto-run after a tick so state settles
-    if (decoded.birthday && userId) {
-      setTimeout(() => {
-        runReading(decoded.name, decoded.birthday);
-      }, 300);
+    try {
+      const pair = decodeSkyPairing(raw);
+      setName(pair.name);
+      setBirthday(pair.birthday);
+    } catch {
+      setError("This pairing link couldn’t be opened. Enter the birthday below.");
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]);
+  }, []);
 
   const lastChip = useMemo(() => {
     const top = history[0];
@@ -185,57 +178,54 @@ export default function Compatibility({ userId, chart, userProfile }) {
     return initial(candidate);
   }, [userProfile, chart]);
 
-  const runReading = async (overrideName, overrideBirthday) => {
-    const theName = overrideName !== undefined ? overrideName : name;
-    const theBirthday = overrideBirthday !== undefined ? overrideBirthday : birthday;
+  const runReading = async () => {
+    if (running.current) return;
+    if (!validSkyBirthday(birthday)) {
+      setError("Check the day, month and year.");
+      return;
+    }
     setError("");
-    if (!userId) { setError("Sign in to run a reading."); return; }
-    if (!theBirthday) { setError("Their birthday is needed."); return; }
+    setReading(null);
+    running.current = true;
     setLoading(true);
     try {
-      const res = await base44.functions.invoke("generateCompatibility", {
-        user_id: userId,
-        their_name: theName.trim(),
-        their_birthday: theBirthday,
-      });
-      const row = res?.data?.reading || res?.reading || null;
-      if (!row) {
-        setError(res?.data?.error || res?.error || "Couldn't read this pairing.");
-      } else {
+      const row = await readPairing(userId, { name: name.trim(), birthday }, () => current.current);
+      if (row && current.current) {
         setReading(row);
-        setHistory((prev) => {
-          const filtered = prev.filter((r) => r.id !== row.id);
-          return [row, ...filtered].slice(0, 3);
-        });
+        setHistory(previous => [row, ...previous.filter(item => item.id !== row.id)].slice(0, 3));
       }
-    } catch (e) {
-      setError(e?.message || "Couldn't read this pairing.");
+    } catch (error) {
+      if (current.current) setError(pairingError(error));
     } finally {
-      setLoading(false);
+      if (current.current) {
+        running.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const handleCopyLink = async () => {
-    if (!name && !birthday) return;
-    const url = buildShareUrl(name, birthday);
+    if (!validSkyBirthday(birthday)) return;
+    const url = pairingLink({ name: name.trim(), birthday }, true);
     try {
       await navigator.clipboard.writeText(url);
+      if (!current.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 2200);
+      setError("");
+      setManualLink("");
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Fallback: select a temp input
-      const el = document.createElement("input");
-      el.value = url;
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand("copy");
-      document.body.removeChild(el);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2200);
+      if (current.current) {
+        setError("Couldn’t copy automatically. Select the link below.");
+        setManualLink(url);
+      }
     }
   };
 
   const openHistory = (row) => {
+    setManualLink("");
+    setCopied(false);
     setName(row.their_name || "");
     setBirthday(row.their_birthday || "");
     setReading(row);
@@ -262,11 +252,15 @@ export default function Compatibility({ userId, chart, userProfile }) {
       </div>
 
       {/* Form */}
-      <div style={compatFormStyle}>
+      <fieldset disabled={loading} onChange={() => {
+        setCopied(false);
+        setManualLink("");
+      }} style={{ ...compatFormStyle, border: 0, padding: 0, minWidth: 0 }}>
         <div style={compatFieldStyle}>
           <label style={compatLabelStyle} htmlFor="cp-name">Their name</label>
           <input
             id="cp-name"
+            maxLength={100}
             type="text"
             placeholder="e.g. Sam"
             value={name}
@@ -278,22 +272,24 @@ export default function Compatibility({ userId, chart, userProfile }) {
           <label style={compatLabelStyle}>Their birthday</label>
           <CompatDatePicker value={birthday} onChange={setBirthday} />
         </div>
-      </div>
+      </fieldset>
+      <p style={compatSubStyle}>{pairingDisclosure}</p>
 
       {/* Actions row */}
       <div style={actionsRowStyle}>
         <button
           type="button"
-          onClick={() => runReading()}
+          onClick={runReading}
           disabled={loading || !birthday}
           style={{ ...compatRunBtnStyle, opacity: loading || !birthday ? 0.55 : 1 }}
         >
           {loading ? "Reading…" : "Read us"}
         </button>
-        {(name || birthday) && (
+        {validSkyBirthday(birthday) && (
           <button
             type="button"
             onClick={handleCopyLink}
+            disabled={loading}
             style={copyLinkBtnStyle}
             title="Copy a shareable link to this reading"
           >
@@ -301,6 +297,9 @@ export default function Compatibility({ userId, chart, userProfile }) {
           </button>
         )}
       </div>
+
+      {validSkyBirthday(birthday) && <p style={compatSubStyle}>{pairingLinkDisclosure}</p>}
+      {manualLink && <input aria-label="Pairing link to copy" readOnly value={manualLink} onFocus={event => event.target.select()} style={compatInputStyle} />}
 
       {/* History chips */}
       {history.length > 0 && (
@@ -310,6 +309,7 @@ export default function Compatibility({ userId, chart, userProfile }) {
               key={r.id}
               type="button"
               onClick={() => openHistory(r)}
+              disabled={loading}
               style={{ ...historyChipStyle, ...(reading?.id === r.id ? historyChipActiveStyle : {}) }}
             >
               {(r.their_name || r.their_sun_sign || "Reading")} · {r.score}
@@ -318,7 +318,7 @@ export default function Compatibility({ userId, chart, userProfile }) {
         </div>
       )}
 
-      {error && <p style={compatErrorStyle}>{error}</p>}
+      {error && <p role="alert" style={compatErrorStyle}>{error}</p>}
 
       {reading && (
         <div style={compatResultStyle}>

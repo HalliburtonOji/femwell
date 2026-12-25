@@ -240,6 +240,14 @@ describe('approved main Lifestyle parity',()=>{
     expect(owned.compareDocumentPosition(disclosure)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     view.unmount();
   });
+  it('does not show an older headline in the current glance when today is missing', async () => {
+    mock.readings.mockResolvedValue([{id:'old',user_id:'owner',reading_date:'2020-10-25',headline:'A previous reading'}]);
+    window.history.replaceState({},'', '/Lifestyle?section=sky');
+    render(<Lifestyle/>);
+    await screen.findByRole('navigation',{name:'Lifestyle sections'});
+    expect(mock.readings.mock.calls[0][0]).toEqual({user_id:'owner',reading_date:new Date().toISOString().slice(0,10)});
+    expect(screen.queryByText('A previous reading')).not.toBeInTheDocument();
+  });
   it('reconciles a settled new Sky reading back into the same owner’s glance',async()=>{
     const today=new Date().toISOString().slice(0,10),previous=new Date(Date.now()-86400000).toISOString().slice(0,10);
     mock.readings.mockImplementation(async filter=>[{id:filter.reading_date ? 'new' : 'old',user_id:'owner',reading_date:filter.reading_date ? today : previous,headline:filter.reading_date ? 'The newly produced reading' : 'The previous reading'}]);
@@ -265,12 +273,12 @@ describe('approved main Lifestyle parity',()=>{
     window.history.replaceState({},'', '/Lifestyle?section=books');render(<Lifestyle/>);
     fireEvent.click(await screen.findByText('Chapters & short reads'));
     fireEvent.click(await screen.findByRole('button',{name:'Read straight through from chapter 1 ›'}));
-    expect(screen.getByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 0');
+    expect(await screen.findByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 0');
     fireEvent.click(screen.getByRole('button',{name:'Exit chapter reader'}));
     const chapterIndex=screen.getByText('Chapters & short reads').closest('details');
     if(!chapterIndex.open)fireEvent.click(screen.getByText('Chapters & short reads'));
     fireEvent.click(within(chapterIndex).getByRole('button',{name:'Chapter 2'}));
-    expect(screen.getByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 1');
+    expect(await screen.findByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 1');
     fireEvent.click(screen.getByRole('button',{name:'Exit chapter reader'}));
     fireEvent.click(screen.getByRole('button',{name:/Notes & reflection/}));
     expect(screen.getByRole('button',{name:/Mark.*read/})).toBeVisible();
@@ -290,7 +298,7 @@ describe('approved main Lifestyle parity',()=>{
     expect(within(sheet).getByRole('button',{name:'Read straight through'})).toBeVisible();
     expect(within(sheet).getByRole('button',{name:'Reflect on it'})).toBeVisible();
     fireEvent.click(within(sheet).getByRole('button',{name:'Read straight through'}));
-    expect(screen.getByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 0');
+    expect(await screen.findByRole('dialog',{name:'Actual chapter reader'})).toHaveTextContent('Chapter index: 0');
   });
   it('keeps the chapter detail open and tells the truth when local reading cannot be kept',async()=>{
     mock.chapters.mockResolvedValue([{id:'storage-test-chapter',series_key:'real-run',day_number:1,segment_text:'The full chapter remains here.',published_date:'2020-01-01'}]);

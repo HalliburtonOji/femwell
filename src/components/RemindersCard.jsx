@@ -3,7 +3,7 @@
 // UserProfile.notification_prefs, then asks the notifications utility to
 // (re)schedule.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, Check } from "lucide-react";
 import { saveSettingsProfile } from "@/components/profile/profileData";
 import { readPrefs, scheduleNotifications, validTime } from "@/utils/notifications";
@@ -24,11 +24,21 @@ const ROWS = [
   { key: "cycle",   label: "Cycle prediction alert",          time: null },
 ];
 
-export default function RemindersCard({ user, profile, onProfileChange }) {
+export default function RemindersCard({ user, profile, onProfileChange, focusOnMount }) {
+  const section = useRef(null);
+  const pending = useRef(false);
   const [prefs, setPrefs] = useState(() => readPrefs(profile));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  useEffect(() => {
+    if (!focusOnMount) return;
+    const frame = requestAnimationFrame(() => {
+      section.current?.focus({ preventScroll: true });
+      section.current?.scrollIntoView?.({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusOnMount]);
 
   useEffect(() => {
     setPrefs(readPrefs(profile));
@@ -48,13 +58,14 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
   }
 
   async function save() {
-    if (!user?.id || saving) return;
+    if (!user?.id || pending.current) return;
     setError("");
     setSaved("");
     if (ROWS.some(row => row.time && prefs[`${row.key}_enabled`] && !validTime(prefs[row.time]))) {
       setError("Choose a time for each reminder you’ve turned on.");
       return;
     }
+    pending.current = true;
     setSaving(true);
     try {
       const payload = { notification_prefs: prefs };
@@ -73,17 +84,19 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
     } catch {
       setError("Couldn’t confirm your changes. Try again.");
     } finally {
+      pending.current = false;
       setSaving(false);
     }
   }
 
   return (
     <section
+      ref={section} tabIndex={-1}
       aria-label="Reminders"
       style={{
         background: C.paperHi, borderRadius: 16, padding: 18,
         boxShadow: "var(--shadow-sm)", border: `1px solid ${C.border}`,
-        marginBottom: 16,
+        marginBottom: 16, scrollMarginTop: 72,
       }}
     >
       <header style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
@@ -102,9 +115,9 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
           return (
             <li key={r.key} style={{
               display: "flex", alignItems: "center", justifyContent: "space-between",
-              padding: "10px 0", borderBottom: `1px solid ${C.border}`, gap: 12,
+              padding: "10px 0", borderBottom: `1px solid ${C.border}`, gap: 12, flexWrap: "wrap",
             }}>
-              <span style={{ flex: 1, fontSize: 13, fontWeight: 600, color: C.espresso, }}>
+              <span style={{ flex: "1 1 115px", fontSize: 13, fontWeight: 600, color: C.espresso }}>
                 {r.label}
               </span>
               {r.time && enabled && (
@@ -115,7 +128,7 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
                   onChange={(e) => setTime(r.time, e.target.value)}
                   aria-label={`${r.label} time`}
                   style={{
-                    minHeight: 44, padding: "4px 8px",
+                    minHeight: 44, padding: "4px 8px", width: 112,
                     border: `1px solid ${C.border}`, borderRadius: 8,
                     fontSize: 13,
                     color: C.espresso,
@@ -155,7 +168,7 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
         })}
       </ul>
 
-      <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
+      <footer style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
         {error && <span role="alert" style={{ color: "#8D303B", fontSize: 14 }}>{error}</span>}
         {saved && (
           <span role="status" style={{ fontSize: 14, color: C.sage, display: "inline-flex", alignItems: "center", gap: 4 }}>

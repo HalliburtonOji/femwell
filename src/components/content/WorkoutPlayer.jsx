@@ -1,72 +1,75 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { workoutMedia } from "@/lib/workoutMedia";
 import { Play, ChevronDown, ChevronUp } from "lucide-react";
 import ManualCompleteButton from "../sessions/ManualCompleteButton";
 
-function getYoutubeId(url) {
-  if (!url) return null;
-  const m = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([A-Za-z0-9_-]{11})/);
-  return m ? m[1] : null;
-}
+export function SessionVideo({ media, title }) {
+  const [playing, setPlaying] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const player = useRef(null);
 
-function getVimeoId(url) {
-  if (!url) return null;
-  const m = url.match(/vimeo\.com\/(?:video\/)?(\d+)/);
-  return m ? m[1] : null;
-}
+  useLayoutEffect(() => {
+    if (playing || failed) player.current?.focus({ preventScroll: true });
+  }, [playing, failed]);
 
-export default function WorkoutPlayer({ item, user }) {
-  const [clicked, setClicked] = useState(false);
-  const [modsOpen, setModsOpen] = useState(false);
-
-  const embedUrl = item.embed_url || null;
-  const ytId = getYoutubeId(embedUrl);
-  const thumbUrl = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null;
-
-  let iframeSrc = embedUrl;
-  if (ytId) {
-    iframeSrc = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1&rel=0`;
-  } else {
-    const vimeoId = getVimeoId(embedUrl);
-    if (vimeoId) iframeSrc = `https://player.vimeo.com/video/${vimeoId}?autoplay=1&playsinline=1`;
-  }
-
-  if (!embedUrl) {
+  if (!media) {
     return (
       <div className="rounded-2xl flex items-center justify-center aspect-video"
         style={{ backgroundColor: "var(--ivory-dark)", border: "1px solid var(--border)" }}>
-        <p style={{ color: "var(--mauve)", fontSize: 14 }}>No video available</p>
+        <p role="status" style={{ color: "var(--mauve)", fontSize: 14 }}>No video available</p>
       </div>
     );
   }
 
-  return (
-    <div className="space-y-4">
-      {/* Video */}
-      {!clicked ? (
-        <div className="relative w-full aspect-video rounded-2xl overflow-hidden cursor-pointer"
-          style={{ backgroundColor: "#111" }} onClick={() => setClicked(true)}>
-          {thumbUrl
-            ? <img src={thumbUrl} alt="Video thumbnail" className="w-full h-full object-cover" />
-            : <div className="w-full h-full" style={{ backgroundColor: "#1a0a1a" }} />
-          }
-          <div className="absolute inset-0 flex items-center justify-center"
-            style={{ backgroundColor: "rgba(0,0,0,0.25)" }}>
-            <div className="w-16 h-16 rounded-full flex items-center justify-center"
+  if (!playing) {
+    return (
+      <div>
+        {failed && <p role="alert">We couldn’t play this video. Try again.</p>}
+        <button type="button" ref={player} aria-label={failed ? "Retry video" : "Play video"}
+          className="relative w-full aspect-video rounded-2xl overflow-hidden cursor-pointer"
+          style={{ backgroundColor: "#1a0a1a" }} onClick={() => { setFailed(false); setPlaying(true); }}>
+          <span className="absolute inset-0 flex items-center justify-center">
+            <span className="w-16 h-16 rounded-full flex items-center justify-center"
               style={{ backgroundColor: "rgba(255,255,255,0.92)", boxShadow: "0 4px 20px rgba(0,0,0,0.3)" }}>
               <Play className="w-7 h-7 ml-1" style={{ color: "var(--rose-dust)" }} />
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black">
-          <iframe src={iframeSrc} className="w-full h-full"
-            allow="autoplay; fullscreen; picture-in-picture" allowFullScreen title="Workout" />
-        </div>
-      )}
+            </span>
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  const fail = () => { setPlaying(false); setFailed(true); };
+  if (media.kind === "file") {
+    return (
+      <video ref={player} tabIndex={0} src={media.src} aria-label={title} controls playsInline autoPlay preload="none"
+        className="w-full aspect-video rounded-2xl bg-black" onError={fail} />
+    );
+  }
+
+  const url = new URL(media.src);
+  url.searchParams.set("autoplay", "1");
+  url.searchParams.set("playsinline", "1");
+  if (media.youtubeId) url.searchParams.set("rel", "0");
+  return (
+    <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black" style={{ minHeight: 200 }}>
+      <iframe ref={player} src={url.href} className="w-full h-full"
+        allow="autoplay; fullscreen; picture-in-picture" allowFullScreen title={title} onError={fail} />
+    </div>
+  );
+}
+
+export default function WorkoutPlayer({ item, user }) {
+  const [modsOpen, setModsOpen] = useState(false);
+  const media = workoutMedia(item);
+
+  return (
+    <div className="space-y-4">
+      <SessionVideo key={media?.src} media={media} title={item.title || "Workout"} />
 
       {/* Manual complete */}
-      {user && (
-        <div className="rounded-2xl p-4 flex items-center justify-between"
+      {user && media && (
+        <div className="rounded-2xl p-4 flex flex-wrap gap-2 items-center justify-between"
           style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
           <div>
             <p className="text-sm font-semibold" style={{ color: "var(--plum)" }}>Mark as complete</p>
@@ -88,6 +91,7 @@ export default function WorkoutPlayer({ item, user }) {
       {item.modifications && (
         <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
           <button
+            aria-expanded={modsOpen}
             onClick={() => setModsOpen(o => !o)}
             className="w-full flex items-center justify-between p-3"
             style={{ backgroundColor: "var(--ivory-dark)" }}

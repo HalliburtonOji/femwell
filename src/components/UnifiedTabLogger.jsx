@@ -24,9 +24,10 @@ import {
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { computeStreaks } from "@/utils/habitStreaks";
-import { addToPending, genQueueId } from "@/utils/pendingQueue";
+import { addToPending, genQueueId, getPending, withPendingLock, flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -90,22 +91,55 @@ async function readCheckin(scope) {
   return rows[0] || null;
 }
 
-async function queueCreate(entity, payload) {
-  await checkOwner(payload.user_id);
-  addToPending(genQueueId(), entity, "create", payload);
-  window.dispatchEvent(new CustomEvent("femwell:offline-queued", { detail: { entity } }));
+async function queueCheckin(scope, body, previous) {
+  // The user and day were verified before the original write. An offline
+  // recheck may fail, but a known account switch must stop the producer.
+  try {
+    const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+    if (account?.id !== scope.user_id || account.error || account.ok === false || account.success === false) return false;
+  } catch (error) {
+    if ([401, 403].includes(error?.response?.status || error?.status)) return false;
+  }
+  const baseline = {};
+  const missing = [];
+  if (previous) {
+    for (const field of Object.keys(body)) {
+      if (field === "updated_at") continue;
+      if (Object.hasOwn(previous, field)) baseline[field] = previous[field];
+      else missing.push(field);
+    }
+  }
+  const action = previous ? "update" : "create";
+  const data = previous ? { ...scope, id: previous.id, patch: body, baseline, missing } : { ...scope, ...body };
+  const queued = addToPending(genQueueId(), "DailyCheckins", action, data);
+  if (queued) window.dispatchEvent(new CustomEvent("femwell:offline-queued", { detail: { entity: "DailyCheckins" } }));
+  return queued;
 }
 
 async function saveCheckin(scope, patch, pulse, key) {
   await checkOwner(scope.user_id);
+  const body = { ...patch, updated_at: nowISO() };
+  const queued = getPending().filter(entry => entry?.entityType === "DailyCheckins" &&
+    entry.data?.user_id === scope.user_id && entry.data?.date === scope.date);
+  if (queued.some(entry => entry.action === "create")) {
+    // Don't start a second online create while the first intent waits for replay.
+    if (await queueCheckin(scope, body, null)) return { queued: true };
+    throw new Error("Check-in unavailable");
+  }
   const previous = await readCheckin(scope);
   await checkOwner(scope.user_id);
+  if (queued.some(entry => entry.action === "update")) {
+    // Keep a later tap behind the earlier edit. Otherwise an older retry can
+    // overwrite the newest choice after the connection recovers.
+    if (previous && queued.every(entry => entry.data.id === previous.id) &&
+        await queueCheckin(scope, body, previous)) return { queued: true };
+    throw new Error("Check-in unavailable");
+  }
   if (unconfirmedDays.has(key)) {
     const expectedId = unconfirmedDays.get(key);
     if (!previous || (expectedId && expectedId !== previous.id)) throw new Error("Check-in still unconfirmed");
     unconfirmedDays.delete(key);
   }
-  const body = { ...patch, updated_at: nowISO() };
   let result;
   try {
     if (!previous) unconfirmedDays.set(key, null);
@@ -113,7 +147,10 @@ async function saveCheckin(scope, patch, pulse, key) {
       ? await base44.entities.DailyCheckins.update(previous.id, body)
       : await base44.entities.DailyCheckins.create({ ...scope, ...body });
   } catch (error) {
-    if (!previous) await queueCreate("DailyCheckins", { ...scope, ...body });
+    if (await queueCheckin(scope, body, previous)) {
+      unconfirmedDays.delete(key);
+      return { queued: true };
+    }
     throw error;
   }
   if (!result?.id || result.error || result.success === false || result.ok === false ||
@@ -139,7 +176,7 @@ function writeCheckin(ownerId, patch, pulse = true) {
   // Every tap must read the result of the preceding tap before deciding to
   // create a day. A timeout must never release the underlying write early.
   const previous = checkinWrites.get(key) || Promise.resolve();
-  const request = previous.then(() => saveCheckin(scope, patch, pulse, key)).catch(() => null);
+  const request = previous.then(() => withPendingLock(() => saveCheckin(scope, patch, pulse, key))).catch(() => null);
   checkinWrites.set(key, request);
   request.finally(() => {
     if (checkinWrites.get(key) === request) checkinWrites.delete(key);
@@ -417,6 +454,48 @@ function Toast({ message, visible, success }) {
   );
 }
 
+function PendingCheckins({ ownerId }) {
+  const count = useSyncExternalStore(subscribePending, () => pendingCount(ownerId));
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  const retry = async () => {
+    if (!ownerId || checking) return;
+    setMessage("");
+    setChecking(true);
+    try {
+      const result = await flushPending(base44, ownerId);
+      if (!active.current) return;
+      if (result.failed || pendingCount(ownerId) !== 0) {
+        setMessage("Some entries are still waiting. Check the original day before editing.");
+      } else if (result.flushed > 0) {
+        setMessage("Your queued entries are confirmed.");
+      }
+    } catch {
+      if (active.current) setMessage("We couldn’t confirm your entries. Try again when connected.");
+    } finally {
+      if (active.current) setChecking(false);
+    }
+  };
+  if (!count && count !== null && !message) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 16px", flexWrap: "wrap",
+      color: T.espresso, fontSize: 14, lineHeight: 1.45, background: T.cardBg }}>
+      <span role="status" style={{ flex: 1, minWidth: 150 }}>
+        {checking ? "Checking your entries…" : count === null ? "We couldn’t read offline saves on this device." :
+          count ? message || "Check-ins are waiting to sync." : message}
+      </span>
+      {count !== 0 && <button type="button" disabled={checking} onClick={retry}
+        style={{ minHeight: 44, color: T.espresso, textDecoration: "underline" }}>Retry sync</button>}
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // CARD 1 — Check-in (mood tags + arc dials + sleep + water + period + influences)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -437,7 +516,9 @@ const INFLUENCE_OPTIONS = [
 
 function CheckinCard({ showToast, ownerId }) {
   const save = async patch => {
-    if (!await writeCheckin(ownerId, patch)) showToast("We couldn’t confirm your check-in.", false);
+    const result = await writeCheckin(ownerId, patch);
+    if (!result) showToast("We couldn’t confirm your check-in.", false);
+    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
   };
   const [moodTags, setMoodTags]           = useState(new Set());
   const [energy, setEnergy]               = useState(0);
@@ -669,7 +750,9 @@ const SEX_OPTIONS = [
 
 function BodyCard({ ownerId, showToast }) {
   const save = async patch => {
-    if (!await writeCheckin(ownerId, patch)) showToast("We couldn’t confirm your check-in.", false);
+    const result = await writeCheckin(ownerId, patch);
+    if (!result) showToast("We couldn’t confirm your check-in.", false);
+    else if (result.queued) showToast("Kept on this device. Waiting to sync.", false);
   };
   const [symptoms, setSymptoms]         = useState(new Set());
   const [activity, setActivity]         = useState(new Set());
@@ -861,6 +944,8 @@ function deriveCyclePhase(profile) {
 }
 
 function NourishCard({ showToast, ownerId }) {
+  const analysisRequest = useRef(0);
+  useLayoutEffect(() => () => { analysisRequest.current++; }, [ownerId]);
   // ── Loaded data ───────────────────────────────────────────────────────────
   const [userId, setUserId]             = useState(null);
   const [profile, setProfile]           = useState(null);
@@ -907,12 +992,12 @@ function NourishCard({ showToast, ownerId }) {
         await checkOwner(ownerId);
         if (cancelled) return;
         setUserId(me.id);
-        setProfile(profiles[0] || null);
-        setNutProfile(nutProfiles[0] || null);
+        setProfile(profiles.find(row => row.user_id === ownerId) || null);
+        setNutProfile(nutProfiles.find(row => row.user_id === ownerId) || null);
         setCheckin(checkins.find(row => row.user_id === ownerId && row.date === date) || null);
-        setMeals((mealLogs || []).filter(Boolean));
-        setDrinkLogs((drinks || []).filter(Boolean));
-        setHydrationLogs((hydration || []).filter(Boolean));
+        setMeals((mealLogs || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setDrinkLogs((drinks || []).filter(row => row?.user_id === ownerId && row.day_key === date));
+        setHydrationLogs((hydration || []).filter(row => row?.user_id === ownerId && row.day_key === date));
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };
@@ -948,7 +1033,7 @@ function NourishCard({ showToast, ownerId }) {
   const mirrorHydration = async (newTotalMl) => {
     if (!userId) return;
     const confirmed = await writeCheckin(userId, { hydration_glasses: Math.round(newTotalMl / 250) }, false);
-    if (confirmed) setCheckin(confirmed);
+    if (confirmed && !confirmed.queued) setCheckin(confirmed);
   };
 
   // ── logMeal pipeline (mirrors NutritionTodayTab) ─────────────────────────
@@ -956,6 +1041,9 @@ function NourishCard({ showToast, ownerId }) {
     const trimmed = mealText.trim();
     if (!trimmed || !userId || logging) return;
     setLogging(true);
+    setQuickCheck(null);
+    const request = ++analysisRequest.current;
+    const active = () => request === analysisRequest.current && userId === ownerId;
 
     const resolvedType = userToggledType ? mealType : inferMealTypeFromTime();
     const cyclePhase = deriveCyclePhase(profile);
@@ -964,6 +1052,8 @@ function NourishCard({ showToast, ownerId }) {
 
     let log;
     try {
+      await checkOwner(ownerId);
+      if (!active()) return;
       log = await base44.entities.MealLog.create({
         user_id: userId, day_key: date, logged_at: nowISO(),
         meal_type: resolvedType, method: "text", raw_text: trimmed,
@@ -971,21 +1061,28 @@ function NourishCard({ showToast, ownerId }) {
         portion_size: portionSize,
         cycle_phase_at_log: cyclePhase,
       });
+      await checkOwner(ownerId);
+      if (!active()) return;
+      if (!log?.id || log.user_id !== ownerId || log.day_key !== date || log.raw_text !== trimmed ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
       setMeals(prev => [...prev, log]);
       setMealText("");
       showToast("Meal logged");
     } catch {
-      setLogging(false);
+      if (active()) showToast("We couldn’t confirm your meal. Try again.", false);
       return;
+    } finally {
+      if (active()) setLogging(false);
     }
 
     // Background analyzeMeal — never blocks the user.
     try {
+      await requireAiConsent(userId, active);
       // Dedupe smart-swaps against recent 7 meals.
       let excluded = [];
       try {
         const recent = await base44.entities.MealLog.filter({ user_id: userId }, "-created_date", 7);
-        excluded = (recent || [])
+        excluded = (recent || []).filter(row => row?.user_id === userId)
           .flatMap(m => {
             const a = readAiAnalysis(m);
             const list = [...(a?.smart_swaps || [])];
@@ -996,7 +1093,9 @@ function NourishCard({ showToast, ownerId }) {
       } catch { /* ignore */ }
 
       const phasePromptAppend = cyclePhase ? ` The user is currently in their ${cyclePhase} phase.` : "";
+      await requireAiConsent(userId, active);
       const response = await base44.functions.invoke("analyzeMeal", {
+        user_id: userId,
         raw_text: trimmed,
         energy_level: checkin?.energy,
         digestion_score: checkin?.digestion,
@@ -1008,8 +1107,9 @@ function NourishCard({ showToast, ownerId }) {
         excluded_swaps: excluded,
       });
       const res = response?.data || response;
-      if (!res || typeof res !== "object") { setLogging(false); return; }
-      if (!(res.summary || res.nutritional_summary || res.items)) { setLogging(false); return; }
+      if (!res || typeof res !== "object") return;
+      if (!(res.summary || res.nutritional_summary || res.items)) return;
+      const permitted = await requireAiConsent(userId, active);
 
       const structured = { ...res, summary: res.summary || res.nutritional_summary };
       delete structured.nutritional_summary;
@@ -1062,7 +1162,7 @@ function NourishCard({ showToast, ownerId }) {
       }
 
       // Disclaimer throttle (7-day window per user).
-      const lastShown = profile?.last_disclaimer_shown_at ? new Date(profile.last_disclaimer_shown_at).getTime() : 0;
+      const lastShown = permitted.last_disclaimer_shown_at ? new Date(permitted.last_disclaimer_shown_at).getTime() : 0;
       const withinWindow = lastShown && (Date.now() - lastShown) < DISCLAIMER_WINDOW_MS;
       if (withinWindow) {
         if (structured.tone_safety_note) structured.tone_safety_note = null;
@@ -1070,9 +1170,9 @@ function NourishCard({ showToast, ownerId }) {
           structured.insight = { ...structured.insight, tone_safety_note: null };
         }
       } else if (structured.tone_safety_note || structured.insight?.tone_safety_note) {
-        if (profile?.id) {
+        if (permitted.id) {
           base44.entities.UserProfile
-            .update(profile.id, { last_disclaimer_shown_at: new Date().toISOString() })
+            .update(permitted.id, { last_disclaimer_shown_at: new Date().toISOString() })
             .catch(() => {});
         }
       }
@@ -1081,6 +1181,7 @@ function NourishCard({ showToast, ownerId }) {
       const updatePayload = { ai_analysis: structured };
       if (overall != null) updatePayload.meal_score = overall;
       await base44.entities.MealLog.update(log.id, updatePayload);
+      await requireAiConsent(userId, active);
       setMeals(prev => prev.map(m => m.id === log.id ? { ...m, ...updatePayload } : m));
 
       // Inline Quick Check result.
@@ -1102,7 +1203,6 @@ function NourishCard({ showToast, ownerId }) {
         }).catch(() => {});
       }
     } catch { /* silent */ }
-    setLogging(false);
   };
 
   const deleteMeal = async (id) => {
@@ -1286,7 +1386,7 @@ function NourishCard({ showToast, ownerId }) {
         minHeight: 40, marginBottom: 10,
         display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
       }}>
-        {logging ? "Analysing…" : "Log meal"}
+        {logging ? "Saving…" : "Log meal"}
       </button>
 
       {/* ── Quick Check result ───────────────────────────────────────────── */}
@@ -2640,6 +2740,7 @@ function LoggerSession({ ownerId }) {
                 </div>}
 
                 {/* Content */}
+                {activeTab === "log" && <PendingCheckins ownerId={ownerId} />}
                 {activeTab === "log" ? (
                   <LogTab key={request.sequence} cards={cards} showToast={showToast} ownerId={ownerId} />
                 ) : (

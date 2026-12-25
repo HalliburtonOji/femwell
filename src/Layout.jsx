@@ -1,18 +1,18 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { CalendarDays } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
 import FloatingSidebar from "./components/layout/FloatingSidebar";
 import AssistantOverlay from "./components/assistant/AssistantOverlay";
 import MobileBottomNav from "./components/layout/MobileBottomNav";
-import CheckinModal from "./components/today/CheckinModal";
+import LazyTool from "./components/common/LazyTool";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 
 import { MilestoneEventListener } from "./components/programs/MilestoneCelebrationModal";
 import { PodcastPlayerProvider } from "./components/lifestyle/listen/PodcastPlayerProvider";
 import { PAPER_BG, InkFilter, Heart as BrandHeart } from "./components/journal/Editorial";
 import { C, CLEAN_BG } from "./components/brand/cleanTokens";
-import { useAuth } from "@/lib/AuthContext";
 import { resolveJessHandoff } from "@/components/assistant/jessHandoff";
 import MiniPlayer from "./components/lifestyle/listen/MiniPlayer";
 import ExpandedPlayer from "./components/lifestyle/listen/ExpandedPlayer";
@@ -20,9 +20,19 @@ import ExpandedPlayer from "./components/lifestyle/listen/ExpandedPlayer";
 const HIDE_NAV = ["Onboarding", "ContentPlayer", "CycleSettings"];
 const LITE_NAV = ["ProgramDay", "ProgramDetail"];
 
-const todayStr = new Date().toISOString().split("T")[0];
+async function loadQuickLog(owner) {
+  const [{ default: CheckinModal }] = await Promise.all([
+    import("./components/today/CheckinModal"),
+    settingsAccount(owner),
+  ]);
+  return { default: function QuickLog({ launch }) {
+    return <CheckinModal existing={null} userId={owner} initialTab={launch.tab}
+      onClose={launch.close} onSave={launch.close} />;
+  } };
+}
 
 export default function Layout({ children, currentPageName }) {
+  const { user } = useAuth();
   const cleanPreview = [
     "Journal", "Garden", "GardenElite", "Profile", "Settings", "Search", "Community",
     "Explore", "ContentPlayer", "ProgramsHub", "ProgramsElite", "ProgramDetail", "ProgramDay",
@@ -42,9 +52,7 @@ export default function Layout({ children, currentPageName }) {
   const showNav = !HIDE_NAV.includes(currentPageName) || LITE_NAV.includes(currentPageName);
   const navMode = LITE_NAV.includes(currentPageName) ? "lite" : "full";
 
-  const [showQuickLog, setShowQuickLog] = useState(false);
-  const [quickLogTab, setQuickLogTab] = useState("cycle");
-  const { user } = useAuth();
+  const [quickLog, setQuickLog] = useState(null);
   const [assistant, setAssistant] = useState(null);
 
   useEffect(() => {
@@ -68,14 +76,18 @@ export default function Layout({ children, currentPageName }) {
       window.removeEventListener("fw_close_assistant", closeHandler);
     };
   }, [user?.id]);
-  const [quickLogUserId, setQuickLogUserId] = useState(null);
+  useEffect(() => {
+    setQuickLog(null);
+  }, [currentPageName, user?.id]);
 
   const openQuickLog = (tabId = "cycle") => {
-    setQuickLogTab(tabId);
-    setShowQuickLog(true);
-    if (!quickLogUserId) {
-      base44.auth.me().then(u => { if (u?.id) setQuickLogUserId(u.id); }).catch(() => {});
-    }
+    if (!user?.id) return;
+    const opener = document.activeElement;
+    const close = () => {
+      setQuickLog(null);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    setQuickLog({ tab: tabId, owner: user.id, opener, close });
   };
 
   return (
@@ -188,15 +200,8 @@ export default function Layout({ children, currentPageName }) {
         initialView={assistant?.initialView}
       />
       <MilestoneEventListener />
-      {showQuickLog && (
-        <CheckinModal
-          existing={null}
-          onClose={() => setShowQuickLog(false)}
-          onSave={async () => { setShowQuickLog(false); }}
-          userId={quickLogUserId}
-          dateStr={todayStr}
-          initialTab={quickLogTab}
-        />
+      {quickLog && quickLog.owner === user?.id && (
+        <LazyTool loader={() => loadQuickLog(quickLog.owner)} name="quick log" close={quickLog.close} launch={quickLog} />
       )}
       <MiniPlayer />
       <ExpandedPlayer />

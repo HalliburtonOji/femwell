@@ -182,6 +182,7 @@ it("does not let an old write close a new form", async () => {
 });
 
 it("requires explicit medication status even when the voice parser supplies one", async () => {
+  entities.UserProfile.filter.mockResolvedValue([{ id: "profile", user_id: owner, consent_ai_processing: true }]);
   let speech;
   vi.stubGlobal("SpeechRecognition", class {
     start() { speech = this; }
@@ -198,4 +199,44 @@ it("requires explicit medication status even when the voice parser supplies one"
   click("Save");
   await screen.findByText("Saved");
   expect(entities.MedicationLogs.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ taken: false }));
+});
+
+it("keeps manual meal logging available without sending food details when consent is absent", async () => {
+  open("meal", { scope: "today-calendar", date });
+  change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "A pear");
+  click("Log meal");
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  await waitFor(() => expect(entities.UserProfile.filter).toHaveBeenCalledTimes(2));
+  expect(entities.MealLog.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ raw_text: "A pear", day_key: date }));
+  expect(base44.functions.invoke).not.toHaveBeenCalled();
+});
+
+it("does not send spoken words to the parser without verified AI consent", async () => {
+  let speech;
+  vi.stubGlobal("SpeechRecognition", class { start() { speech = this; } });
+  render(<TypeGrid ownerId={owner} onPick={vi.fn()} />);
+  fireEvent.click(screen.getAllByRole("button")[0]);
+  await act(async () => {
+    speech.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "A private meal" } }] });
+    await speech.onend();
+  });
+  expect(screen.getByText(/Voice needs AI insights/)).toBeVisible();
+  expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+});
+
+it("drops an analysis response after consent is revoked before the write", async () => {
+  const profile = { id: "profile", user_id: owner, consent_ai_processing: true };
+  entities.UserProfile.filter.mockResolvedValue([profile]);
+  base44.functions.invoke.mockImplementation(async () => {
+    entities.UserProfile.filter.mockResolvedValue([{ ...profile, consent_ai_processing: false }]);
+    return { data: { summary: { calories: 100 } } };
+  });
+  open("meal", { scope: "today-calendar", date });
+  change(screen.getByPlaceholderText("What did you eat? Describe naturally…"), "Fruit");
+  click("Log meal");
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  await waitFor(() => expect(base44.functions.invoke).toHaveBeenCalledExactlyOnceWith("analyzeMeal",
+    expect.objectContaining({ user_id: owner, raw_text: "Fruit", meal_log_id: "new" })));
+  await waitFor(() => expect(entities.UserProfile.filter).toHaveBeenCalledTimes(4));
+  expect(entities.MealLog.update).not.toHaveBeenCalled();
 });

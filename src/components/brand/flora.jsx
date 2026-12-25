@@ -123,7 +123,7 @@ const CUPPED = new Set(["peony", "camellia", "ranunculus", "marigold"]);
 const FORM_BELL = "foxglove", FORM_FERN = "fern", FORM_SUN = "sunflower", FORM_SNOWDROP = "snowdrop", FORM_TULIP = "tulip",
   FORM_ROSE = "rose", FORM_HIBISCUS = "hibiscus", FORM_LILY = "lily", FORM_MAGNOLIA = "magnolia";
 
-export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E", size = 150, animate = true, soft = true, idx = 0, form = "peony", openness = 1, headOnly = false }) {
+export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E", size = 150, animate = true, soft = true, idx = 0, form = "peony", openness = 1, headOnly = false, defineHead, useHead }) {
   const cx = PETAL_BLOOM_CX, cy = PETAL_BLOOM_CY;
   const _pale = lum(color) > 0.62, _d = _pale ? 0.26 : 0.13, _k = _pale ? 0.42 : 0.3;
   const lightest = color2 || lighten(color, 0.52), light = lighten(color, 0.34), mid = lighten(color, 0.14), deep = color, deeper = darken(color, _d), darkest = darken(color, _k);
@@ -360,7 +360,8 @@ export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E"
       </g>
     );
   };
-  const head = formKey === FORM_BELL ? bellHead() : formKey === FORM_FERN ? fernHead()
+  const shared = headOnly && useHead;
+  const head = shared ? <use href={`#${useHead}`} /> : formKey === FORM_BELL ? bellHead() : formKey === FORM_FERN ? fernHead()
     : formKey === FORM_SUN ? sunHead() : formKey === FORM_SNOWDROP ? snowdropHead()
     : formKey === FORM_TULIP ? tulipHead() : formKey === FORM_ROSE ? roseHead()
     : formKey === FORM_HIBISCUS ? hibiscusHead() : formKey === FORM_LILY ? lilyHead()
@@ -375,7 +376,7 @@ export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E"
         </svg>
       )}
       <svg viewBox="0 0 100 105" width={size} height={Math.round(size * 1.05)} aria-hidden style={{ position: "relative", overflow: "visible" }}>
-        <defs>
+        {!shared && <defs>
           {/* petals — 4-stop, lit tip → shadowed throat */}
           <linearGradient id={`pO-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={light} /><stop offset="24%" stopColor={mid} /><stop offset="70%" stopColor={deep} /><stop offset="100%" stopColor={deeper} /></linearGradient>
           <linearGradient id={`pM-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={lightest} /><stop offset="30%" stopColor={light} /><stop offset="72%" stopColor={mid} /><stop offset="100%" stopColor={deep} /></linearGradient>
@@ -391,7 +392,7 @@ export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E"
           <linearGradient id={`snowM-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={lighten(lightest, 0.2)} /><stop offset="100%" stopColor={light} /></linearGradient>
           <linearGradient id={`st-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8FAF8F" /><stop offset="100%" stopColor="#5F7E5F" /></linearGradient>
           <linearGradient id={`lf-${gid}`} x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#A6C6A6" /><stop offset="55%" stopColor="#82A282" /><stop offset="100%" stopColor="#5F7E5F" /></linearGradient>
-        </defs>
+        </defs>}
         {!headOnly && <>
           <circle cx={cx} cy={cy} r="36" fill={`url(#gl-${gid})`} />
           <path d={`M48.4 97 C 47.9 84 49.4 70 49 60 L 51 60 C 51.4 70 52 84 51.5 97 Z`} fill={`url(#st-${gid})`} />
@@ -406,7 +407,7 @@ export function RichBloomV2({ color = T.blush, color2 = null, accent = "#CBA24E"
         </>}
         <g style={{ transform: `scale(${openness})`, transformBox: "fill-box", transformOrigin: "center", transition: "transform .55s cubic-bezier(.34,1.25,.4,1)" }}>
           <g style={animate ? { transformBox: "fill-box", transformOrigin: "center", willChange: "transform", animation: `fwcBreath 6s ease-in-out infinite`, animationDelay: delay } : undefined}>
-            {head}
+            {defineHead ? <g id={defineHead}>{head}</g> : head}
           </g>
         </g>
       </svg>
@@ -625,10 +626,10 @@ export function CornerSprig({ variant = "sprig", color = T.gold, size = 74, opac
 }
 
 // a delicate single corner ornament positioned in a card corner (absolute; pass into a relative card)
-export function CardCorner({ variant = "sprig", color = T.gold, size = 52, opacity = 0.5, corner = "tr" }) {
+export const CardCorner = React.memo(function CardCorner({ variant = "sprig", color = T.gold, size = 52, opacity = 0.5, corner = "tr" }) {
   const pos = { ...(corner.includes("t") ? { top: 0 } : { bottom: 0 }), ...(corner.includes("l") ? { left: 0 } : { right: 0 }) };
   return <div className="fw-corner" style={{ position: "absolute", pointerEvents: "none", zIndex: 0, ...pos }}><CornerSprig variant={variant} color={color} corner={corner} size={size} opacity={opacity} /></div>;
-}
+});
 
 // ── CardFrame — the canonical "framed card" treatment (the Today bar): the §4.2 corner element in
 // ALL FOUR corners, visible per the lush tone dial. Overlay it INSIDE a position:relative;
@@ -655,10 +656,11 @@ export const FLOWER_VARIANTS = [
   "primrose", "bluebell", "violet", "anemone", "ranunculus", "marigold", "chrysanthemum",
   "snowdrop", "tulip", "magnolia", "cosmos", "daffodil", "clover", "hellebore", "chamomile",
 ];
-export function FlowerGlyph({ variant = "camellia", size = 52, color = T.crimson, color2 = null, accent = "#2E261B", idx = 0 }) {
-  const gid = `fg-${variant}-${idx}`;
+export const FlowerGlyph = React.memo(function FlowerGlyph({ variant = "camellia", size = 52, color = T.crimson, color2 = null, accent = "#2E261B", idx = 0 }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
+  const gid = `fg-${variant}-${idx}-${uid}`;
   const cx = 20, cy = 20;
-  const hi = color2 || lighten(color, 0.42), lit = lighten(color, 0.24), dk = darken(color, 0.12), dkr = darken(color, 0.28);
+  const hi = color2 || lighten(color, 0.42), dk = darken(color, 0.12), dkr = darken(color, 0.28);
   const fill = `url(#fgr-${gid})`;
   const grad = (
     <>
@@ -674,8 +676,11 @@ export function FlowerGlyph({ variant = "camellia", size = 52, color = T.crimson
   const lfill = `url(#fgl-${gid})`;
   const ctr = (r = 3, c) => <><circle cx={cx} cy={cy} r={r} fill={c || `url(#fgc-${gid})`} /><circle cx={cx - r * 0.4} cy={cy - r * 0.4} r={r * 0.4} fill="#FFF6D8" opacity="0.65" /></>;
   // generic petal ring of notched petals
-  const petalRing = (count, len, wid, rot = 0, op = 0.95, f = lfill, pointed = false) => Array.from({ length: count }).map((_, i) =>
-    <path key={`${rot}-${i}`} d={pointed ? GLYPH_POINT(len, wid) : GLYPH_NP(len, wid)} fill={f} opacity={op} stroke={dkr} strokeWidth="0.25" strokeOpacity="0.18" transform={`translate(${cx} ${cy}) rotate(${rot + i * (360 / count)})`} />);
+  const petalRing = (count, len, wid, rot = 0, op = 0.95, f = lfill, pointed = false) => {
+    const path = pointed ? GLYPH_POINT(len, wid) : GLYPH_NP(len, wid);
+    return Array.from({ length: count }, (_, i) =>
+      <path key={`${rot}-${i}`} d={path} fill={f} opacity={op} stroke={dkr} strokeWidth="0.25" strokeOpacity="0.18" transform={`translate(${cx} ${cy}) rotate(${rot + i * (360 / count)})`} />);
+  };
   let body;
   if (variant === "poppy") {
     body = (<g>{petalRing(4, 15, 9, 18, 0.96)}{petalRing(4, 11, 7, 63, 0.9, fill)}<circle cx={cx} cy={cy} r="4" fill={dkr} />{Array.from({ length: 9 }).map((_, i) => { const a = i * 40 * Math.PI / 180; return <circle key={i} cx={cx + Math.cos(a) * 3} cy={cy + Math.sin(a) * 3} r="0.7" fill={darken(color, 0.5)} />; })}<circle cx={cx} cy={cy} r="1.8" fill={darken(color, 0.4)} /></g>);
@@ -730,12 +735,13 @@ export function FlowerGlyph({ variant = "camellia", size = 52, color = T.crimson
   }
   return (
     <svg viewBox="0 0 40 40" width={size} height={size} aria-hidden>
-      <defs>{grad}<linearGradient id={`snowc-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#FFFFFF" /><stop offset="100%" stopColor={lighten(color, 0.5)} /></linearGradient></defs>
+      <defs>{grad}{(variant === "chamomile" || variant === "snowdrop") &&
+        <linearGradient id={`snowc-${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#FFFFFF" /><stop offset="100%" stopColor={lighten(color, 0.5)} /></linearGradient>}</defs>
       <ellipse cx={cx} cy="36" rx="9" ry="1.8" fill="#2E261B" opacity="0.12" />
       {body}
     </svg>
   );
-}
+});
 
 // ── BUTTERFLY — transformation + return. Gentle drift + faint flutter (isolated, reduced-motion-safe).
 export function Butterfly({ size = 46, color = "#8E6E8E", color2 = T.gold, pattern = "spots", animate = true, idx = 0 }) {

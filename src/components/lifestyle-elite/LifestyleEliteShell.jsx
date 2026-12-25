@@ -20,7 +20,7 @@
 // REAL DATA (no new base44 function — same entities + the same save mechanism the live page uses):
 //   • LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 60) → grouped per type.
 //   • DailyStory.filter({}, "-created_date", 1) → today's chapter.
-//   • HoroscopeReading.filter({}, "-reading_date", 1) → your sky today.
+//   • Today's owned HoroscopeReading, separate from exact historical links.
 //   • UserProfile → cycle phase (getCurrentCyclePhase) AND saved_item_ids (the SAVE persistence field).
 //   • gutendex (women/en) → free public-domain books for the Books lane (guarded, timeboxed).
 //   • SAVE/BOOKMARK toggle → persists to UserProfile.saved_item_ids (exact live mechanism; see
@@ -44,7 +44,7 @@ import LifestylePlanSheet from "./LifestylePlanSheet";
 import { FloraAudio } from "@/components/brand/expandCards";
 import LifestyleMedia from "@/components/lifestyle-elite/LifestyleMedia";
 import { FocusLayout } from "@/components/lifestyle-elite/FocusLayouts";
-import SkyFocus from "@/components/lifestyle-elite/SkyFocus";
+import LazyTool from "@/components/common/LazyTool";
 import useCurrentSkyDay from "@/components/lifestyle-elite/sky/useCurrentSkyDay";
 import { CelestialHeader } from "@/components/lifestyle-elite/sky/CelestialSky";
 import FocusedSectionActions from "@/components/lifestyle-elite/FocusedSectionActions";
@@ -61,7 +61,6 @@ import LivingDirectionHeader, { isLivingDirection } from "@/components/lifestyle
 import AtelierHeader from "@/components/lifestyle-elite/AtelierHeader";
 import { SavedSkyLessons, useLessonSaves } from "@/components/lifestyle-elite/sky/DailySkyLesson";
 import { FirstFoldNavigation, FirstFoldSummary } from "@/components/lifestyle-elite/FirstFold";
-import BooksStoryFocus from "@/components/lifestyle-elite/BooksStoryFocus";
 import ListenFocus from "@/components/lifestyle-elite/ListenFocus";
 import ReadFocus from "@/components/lifestyle-elite/ReadFocus";
 import GoodLifeFocus from "@/components/lifestyle-elite/GoodLifeFocus";
@@ -76,7 +75,6 @@ import FaceOverlay from "@/components/brand/FaceOverlay";
 // the Daily Story — ONE gating contract + the real immersive reader (component #5)
 import { DAILY_STORY_SERIES, isoDay, loadStoryChapters, chapterForDay, nextChapterOf, chapterLabel, framingLine, markChapterRead, isChapterRead, readCount, readingPosition } from "@/components/lifestyle/dailyStory";
 import { monthlySet, getDoorway, DOORWAYS } from "@/components/lifestyle/booksMonthly";
-import DailyStoryReader from "@/components/lifestyle/DailyStoryReader";
 import { buildBookChapters } from "@/components/lifestyle/bookChapters";
 // the sky (component #6) — the REAL horoscope reader (15 sections + birth-chart onboarding),
 // dark since ~2026-06-20. Moon phase is computed client-side (synodic, no backend).
@@ -500,6 +498,10 @@ function exactSkySource(search) {
   return JSON.stringify(["reading", "lesson", "lessonVersion", "listen", "listenVersion"].map(name => params.get(name) || ""));
 }
 
+const loadSkyFocus = () => import("./SkyFocus");
+const loadBooksStoryFocus = () => import("./BooksStoryFocus");
+const loadReader = () => import("@/components/lifestyle/DailyStoryReader");
+
 function RoutedLifestyleShell(props) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -735,7 +737,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     });
   };
   const acceptSkyReading = useCallback((reading, ownerId) => {
-    if (!user?.id || ownerId !== user.id || reading?.user_id !== user.id || !reading?.id || !/^\d{4}-\d{2}-\d{2}$/.test(reading.reading_date || "")) return;
+    if (!user?.id || ownerId !== user.id || reading?.user_id !== user.id || !reading?.id || reading.reading_date !== nowISO().slice(0, 10)) return;
     setHoroscope(previous => newestOwnedReading(previous, reading, user.id));
   }, [user?.id]);
   const openTodaysChapter = useCallback(() => {
@@ -882,7 +884,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         loadCatalogue(),
         loadStoryChapters(),
         owner ? base44.entities.UserProfile.filter({ user_id: owner }).catch(() => null) : null,
-        owner ? base44.entities.HoroscopeReading.filter({ user_id: owner }, "-reading_date", 1).catch(() => []) : [],
+        owner ? base44.entities.HoroscopeReading.filter({ user_id: owner, reading_date: nowISO().slice(0, 10) }, "-created_date", 1).catch(() => []) : [],
         owner ? readSkyNotes(owner) : [],
       ]);
       if (!alive) return;
@@ -912,7 +914,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           setProfile(chosen);
           setSavedIds(Array.isArray(chosen?.saved_item_ids) ? chosen.saved_item_ids : []);
         }
-        setHoroscope(newestOwnedReading(null, readings?.[0], owner));
+        const currentReading = readings?.[0]?.reading_date === nowISO().slice(0, 10) ? readings[0] : null;
+        setHoroscope(previous => newestOwnedReading(previous, currentReading, owner));
         setSkyNotes(notes);
       }
       setLoading(false);
@@ -1469,12 +1472,14 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const horoscopeCards = useMemo(() => {
     const moonLine = moonToday ? `${moonToday.name} · ${moonToday.illumination}% lit` : (horoscope?.moon_phase || "The sky");
     const hasReading = !!(horoscope && (horoscope.narrative || horoscope.headline));
+    const hasChart = skyActionState.hasChart;
+    const invitation = hasChart ? "Open your sky to request today’s reading." : "Open your sky to see your chart and reading options.";
     return [{
       id: "sky-today", type: "horoscope", saveable: false,
       title: cleanTitle(horoscope?.headline) || (moonToday ? `The moon is ${moonToday.name.toLowerCase()}` : "Your sky today"),
       subtitle: hasReading
         ? moonLine
-        : "Your moon is here. Add your birth date and a reading joins it each day.",
+        : invitation,
       meta: [["Moon", moonLine], ["Sparkles", phaseKey ? phaseLabel(phaseKey) : "Your phase"]],
       chips: ["sky", "moon"].concat(phaseKey ? [phaseLabel(phaseKey).toLowerCase()] : []),
       reading: hasReading
@@ -1482,13 +1487,13 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         : undefined,
       body: [
         stripHtml(horoscope?.narrative || "")
-          || `Tonight the moon is ${moonToday ? `${moonToday.name.toLowerCase()}, ${moonToday.illumination}% lit` : "turning as it always does"}. Add your birth date — just the date is enough — and a warm reading joins it here each day.`,
+          || `Tonight the moon is ${moonToday ? `${moonToday.name.toLowerCase()}, ${moonToday.illumination}% lit` : "turning as it always does"}. ${invitation}`,
       ],
       // opens the REAL reader (triad · cycle-moon dial · sky diary · ask the sky …),
       // which also carries the birth-chart onboarding. Was a shallow headline sheet.
-      actions: [{ label: hasReading ? "Open your sky" : "Set up your sky", Icon: "Moon", primary: true, onClick: () => { setExpanded(null); if (focusedPreview) { selectRoomRef.current?.("sky"); setSkyActionRequest({ type: hasReading ? "reading" : "chart" }); } else setSkyOpen(true); } }],
+      actions: [{ label: hasReading || hasChart ? "Open your sky" : "Set up your sky", Icon: "Moon", primary: true, onClick: () => { setExpanded(null); if (focusedPreview) { selectRoomRef.current?.("sky"); setSkyActionRequest({ type: hasReading || hasChart ? "reading" : "chart" }); } else setSkyOpen(true); } }],
     }];
-  }, [horoscope, phaseKey, moonToday, focusedPreview]);
+  }, [horoscope, phaseKey, moonToday, focusedPreview, skyActionState.hasChart]);
   const ritualCards = useMemo(() => {
     // rotate a fresh handful of "a day for you" ideas + "try this" joys each day (Track A)
     const dayPool = [{ title: A_DAY.title, line: A_DAY.line }, ...A_DAY.alts.map((a) => ({ title: a, line: "A day that's just yours — guilt-free." }))];
@@ -1995,7 +2000,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
                 : articleCards.length ? returnToMain ? "Older reading is in Browse below." : `${articleCards.length} complete Ideas ${articleCards.length === 1 ? "read" : "reads"} to try.`
                 : storyCards.length ? "A story is here when you fancy one." : "No reads here just now.",
               onClick: () => jumpTo(1) },
-            { Icon: Moon, label: "Your sky", text: horoscope ? cleanTitle(horoscope.headline || horoscope.narrative || "Today's reading is ready.") : skyActionState.failed ? skyActionState.signedIn ? "We couldn't check your chart. Try again." : "Sign in for your own sky." : "Add your birth date. Time and place can wait.", onClick: () => continuousSky && focusSection === "sky" ? skyActionState.failed && !skyActionState.signedIn ? base44.auth.redirectToLogin(window.location.href) : setSkyActionRequest({ type: skyActionState.hasChart ? "reading" : skyActionState.failed ? "retry" : "chart" }) : setReadingOpen(true) },
+            { Icon: Moon, label: "Your sky", text: horoscope ? cleanTitle(horoscope.headline || horoscope.narrative || "Today's reading is ready.") : skyActionState.hasChart ? "Your chart is here. Request today’s reading when you’re ready." : skyActionState.failed ? skyActionState.signedIn ? "We couldn't check your chart. Try again." : "Sign in for your own sky." : skyActionState.loading ? "Open your sky to see your chart." : "Add your birth date. Time and place can wait.", onClick: () => continuousSky && focusSection === "sky" ? skyActionState.failed && !skyActionState.signedIn ? base44.auth.redirectToLogin(window.location.href) : setSkyActionRequest({ type: skyActionState.hasChart ? "reading" : skyActionState.failed ? "retry" : "chart" }) : setReadingOpen(true) },
           ];
           // SECTION-AWARE (no-strip fix, 2026-09-27): when a section is focused the glance keeps ALL
           // its rows but leads with that section's — so it reads as "today, at a glance, starting with
@@ -2224,9 +2229,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           const sec = focus ? focusSection : null;
           // BESPOKE section surfaces (§19). Each pulls everything for its section, in the new design.
           if (sec === "sky") {
-            return <div className={livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><SkyFocus focusedPreview={focusedPreview} calmLayout={calmLayout} onNavigate={navigate} routeActive={routeActive} arrivalPathname={skyArrival.pathname} arrivalSearch={skyArrival.search} key={`${roomRevision}:${exactSkySource(skyArrival.search)}`} presentMoon={moonToday} onReadingState={acceptSkyReading} contentRoute={contentRoute} cycleContext={["marginalia","reading-room","sky-worlds"].includes(artDirection) ? {phase:phaseKey,day:cycleDay,len:profile?.cycle_avg_length || 28} : undefined} artDirection={artDirection} dailyLessons={dailySkyLessons} direction={worldDirection} userProfile={profile} celestial={celestialSky} continuous={continuousSky} portalChart={previewActions} actionRequest={previewActions ? skyActionRequest : undefined} onActionState={previewActions ? setSkyActionState : undefined} onActionHandled={previewActions ? setSkyActionRequest : undefined} /></div>;
+            return <div className={livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><LazyTool name="sky" loader={loadSkyFocus} close={() => selectRoom("read")} focusedPreview={focusedPreview} calmLayout={calmLayout} onNavigate={navigate} routeActive={routeActive} arrivalPathname={skyArrival.pathname} arrivalSearch={skyArrival.search} key={`${roomRevision}:${exactSkySource(skyArrival.search)}`} presentMoon={moonToday} onReadingState={acceptSkyReading} contentRoute={contentRoute} cycleContext={["marginalia","reading-room","sky-worlds"].includes(artDirection) ? {phase:phaseKey,day:cycleDay,len:profile?.cycle_avg_length || 28} : undefined} artDirection={artDirection} dailyLessons={dailySkyLessons} direction={worldDirection} userProfile={profile} celestial={celestialSky} continuous={continuousSky} portalChart={previewActions} actionRequest={previewActions ? skyActionRequest : undefined} onActionState={previewActions ? setSkyActionState : undefined} onActionHandled={previewActions ? setSkyActionRequest : undefined} /></div>;
           }
-          if (sec === "story" || sec === "books") return <div className={artDirection === "sky-worlds" ? "fw-living-content fw-reading-room" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><BooksStoryFocus calmLayout={calmLayout} artDirection={artDirection === "sky-worlds" ? "reading-room" : artDirection} chapters={chapters} story={story} pick={storyPick} onRead={(i) => { setReaderStart(i); setReaderOpen(true); }}
+          if (sec === "story" || sec === "books") return <div className={artDirection === "sky-worlds" ? "fw-living-content fw-reading-room" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><LazyTool name="books" loader={loadBooksStoryFocus} close={() => selectRoom("read")} calmLayout={calmLayout} artDirection={artDirection === "sky-worlds" ? "reading-room" : artDirection} chapters={chapters} story={story} pick={storyPick} onRead={(i) => { setReaderStart(i); setReaderOpen(true); }}
             userId={user?.id} onSchedule={scheduleReading} onCorner={(b) => navigate(createPageUrl(`Community?club=${dailyReadClubKey(b.gutenberg_id)}&title=${encodeURIComponent(b.title || "")}${calmLayout ? "&appearance=calm" : ""}`))}
             continueCards={continueCards} shelfBookCards={shelfBookCards} classicCards={classicCards} onSelectionChange={() => setBookChoicesRevision(value => value + 1)} onChapterDetails={() => setChapterOpen(true)} onBookDetails={setExpanded} onOpenBook={(it) => {
               if (it?._library) {
@@ -2326,8 +2331,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           triad, today's weather, the cycle-moon dial, the sky diary, ask-the-sky, quiet mode,
           the science footer AND the birth-chart onboarding (BirthDataSheet) — which was
           unreachable while this was dark, so no new user could set up a chart at all.
-          It self-loads (useBirthChart) and fires generateHoroscopeReading on open, which is
-          why readings stopped on 2026-06-20: nothing had mounted this since. */}
+          Opening Sky loads saved readings. A new reading requires an explicit request. */}
       {visiblePlan && <LifestylePlanSheet key={user?.id} active={routeActive} ownerId={user?.id} request={visiblePlan} onFinish={finishPlan}/>}
       {skyOpen && (
         <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...CLEAN_BG, overflowY: "auto" }}>
@@ -2343,7 +2347,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           </div>
           {/* §19: the cream SkyFocus (NOT the old dark HoroscopeTab) — zero paths to the old design. */}
           <div style={{ maxWidth: 430, margin: "0 auto", padding: "2px 16px 44px" }}>
-            <SkyFocus userProfile={profile} />
+            <LazyTool name="sky" loader={loadSkyFocus} close={() => setSkyOpen(false)} userProfile={profile} />
           </div>
         </div>
       )}
@@ -2352,7 +2356,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           it read AND records progress (the same Garden signal as "Mark as read"). */}
       {readerOpen && (
         <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...(focusedPreview ? CLEAN_BG : PAPER_BG) }}>
-          <DailyStoryReader
+          <LazyTool name="reader" loader={loadReader} close={leaveStory}
             ownerId={user?.id}
             active={routeActive}
             seriesKey={storyPick?.seriesKey || DAILY_STORY_SERIES}
@@ -2375,7 +2379,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         const chs = buildBookChapters(bookReader);
         return (
           <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...(focusedPreview ? CLEAN_BG : PAPER_BG) }}>
-            <DailyStoryReader ownerId={user?.id} active={routeActive} source={{ kind: "book", items: chs, currentIndex: 0 }} totalCount={chs.length}
+            <LazyTool name="reader" loader={loadReader} close={() => { setBookReader(null); restoreReadingOrigin(); }} ownerId={user?.id} active={routeActive} source={{ kind: "book", items: chs, currentIndex: 0 }} totalCount={chs.length}
               cleanPreview={focusedPreview} defaultImmersive onExit={() => { setBookReader(null); loadContinue(); restoreReadingOrigin(); }} bookId={bookReader.id} />
           </div>
         );

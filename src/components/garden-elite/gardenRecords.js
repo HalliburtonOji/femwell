@@ -2,7 +2,7 @@ import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
 
 export async function checkGardenOwner(userId) {
-  if (!userId || (await withTimeout(base44.auth.me(), 4000, "Garden"))?.id !== userId) {
+  if (!userId || (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Garden"))?.id !== userId) {
     throw new Error("Account changed");
   }
 }
