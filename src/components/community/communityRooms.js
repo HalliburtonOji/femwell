@@ -26,7 +26,7 @@ export async function updateMembership(userId, type, key, joining, consented = f
   }), 8000, "Membership");
   const data = result?.data ?? result;
   const confirmed = joining ? data?.already === true || data?.joined?.[field] === key
-    : Number.isInteger(data?.left) && data.left >= 0;
+    : Number.isInteger(data?.left) && data.left > 0;
   if (data?.ok !== true || !confirmed) throw new Error("Membership unconfirmed");
   await checkCommunityOwner(userId);
 }

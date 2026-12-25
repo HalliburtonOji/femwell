@@ -10,7 +10,7 @@ export default function ProgramPageToolbar({ title, subtitle, showToday = false 
 
   return (
     <div className="sticky top-0 z-30 backdrop-blur-xl"
-      style={{ backgroundColor: "rgba(255,255,255,0.94)", borderBottom: "1px solid var(--border)" }}>
+      style={{ backgroundColor: "rgba(255,255,255,0.94)", borderBottom: "1px solid var(--border)", paddingRight: 52 }}>
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 md:px-6">
 
         <div className="flex items-center gap-2">
@@ -39,8 +39,8 @@ export default function ProgramPageToolbar({ title, subtitle, showToday = false 
           {title && <p className="truncate text-sm font-semibold" style={{ color: "var(--plum)", }}>{title}</p>}
         </div>
 
-        <button onClick={openMenu}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full lg:hidden"
+        <button onClick={openMenu} aria-label="Open programme menu"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full lg:hidden"
           style={{ border: "1.5px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)" }}>
           <Menu className="w-4 h-4" />
         </button>

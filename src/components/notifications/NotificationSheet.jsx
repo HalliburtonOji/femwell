@@ -53,6 +53,9 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
         if (account?.id !== userId) throw new Error("Account changed");
         const notes = await withTimeout(base44.entities.NotificationLog.filter({ user_id: userId }, "-sent_at", 50));
         if (cancelled || !active.current) return;
+        const verified = await withTimeout(base44.auth.me(), 4000, "Account");
+        if (cancelled || !active.current) return;
+        if (verified?.id !== userId) throw new Error("Account changed");
         setNotifications(notes.filter(note => belongsToUser(note, userId)));
         setStatus("ready");
       } catch {
@@ -75,6 +78,13 @@ function OpenSheet({ onClose, userId, onRead, opener }) {
           is_read: true, opened_at: new Date().toISOString(),
         }));
         if (!active.current) return;
+        const verified = await withTimeout(base44.auth.me(), 4000, "Account");
+        if (!active.current) return;
+        if (verified?.id !== userId) {
+          setNotifications([]);
+          setStatus("error");
+          return;
+        }
         if (!belongsToUser(saved, userId) || saved.id !== notif.id ||
             saved.is_read !== true || saved.error || saved.success === false) {
           throw new Error("Read status unconfirmed");

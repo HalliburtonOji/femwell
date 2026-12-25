@@ -61,6 +61,14 @@ it.each(["Escape", "Close"])("opens from the bell, traps focus and restores it o
   expect(api.update).not.toHaveBeenCalled();
 });
 
+it("discards the list when the signed-in account changes during the request", async () => {
+  api.me.mockResolvedValueOnce({ id: note.user_id }).mockResolvedValueOnce({ id: other.user_id });
+  render(sheet(note.user_id));
+  await screen.findByRole("alert");
+  expect(screen.queryByText(note.title)).not.toBeInTheDocument();
+  expect(api.update).not.toHaveBeenCalled();
+});
+
 it("offers a fresh owner-scoped list request after a failure", async () => {
   api.filter.mockRejectedValueOnce(new Error("offline"));
   render(sheet(note.user_id));

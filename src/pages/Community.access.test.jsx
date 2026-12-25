@@ -8,6 +8,10 @@ const api = vi.hoisted(() => ({
   me: vi.fn(), posts: vi.fn(), preferences: vi.fn(), other: vi.fn(), invoke: vi.fn(),
 }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("@/components/community/communityAnon", async original => ({
+  ...await original(),
+  communityHash: async userId => "fixture-" + userId,
+}));
 vi.mock("@/api/base44Client", () => ({
   base44: {
     auth: { me: api.me },
@@ -58,4 +62,21 @@ it("excludes private scopes, blocked authors and hidden posts from open rooms", 
   expect(await screen.findByText("Public line", {}, { timeout: 5000 })).toBeVisible();
   expect(screen.queryByText(/Blocked line|Hidden line|Private line/)).toBeNull();
   await waitFor(() => expect(api.preferences).toHaveBeenCalledTimes(1));
+});
+
+it("retains the answer after rejection and only opens the room after confirmation", async () => {
+  render(<MemoryRouter initialEntries={["/Community"]}><Community /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Answer today" }, { timeout: 5000 }));
+  const draft = screen.getByRole("textbox", { name: "Your answer" });
+  fireEvent.change(draft, { target: { value: "A neighbour’s kindness" } });
+  api.invoke.mockResolvedValueOnce({ data: { ok: false } });
+  const share = screen.getByRole("button", { name: "Share, then see the room" });
+  fireEvent.click(share);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your words are still here");
+  expect(draft).toHaveValue("A neighbour’s kindness");
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, response: { id: "answer" } } });
+  fireEvent.click(share);
+  expect(await screen.findByText(/You answered/)).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
 });

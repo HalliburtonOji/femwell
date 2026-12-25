@@ -15,8 +15,6 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { C, CLEAN_CSS } from "@/components/brand/cleanTokens";
-import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import {
   checkCommunityOwner, communityAuthor, confirmedPost, readConnectionPrefs, saveConnectionPrefs, updateMembership,
 } from "@/components/community/communityRooms";
@@ -27,7 +25,7 @@ import {
   HeartHandshake, Waves, MoreHorizontal, EyeOff,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { useAuth } from "@/lib/AuthContext";
 import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
@@ -197,7 +195,9 @@ function useSpaceFeed(type, key, owner) {
   const words = mutedWords();
   const visible = ready && owner && Array.isArray(posts) ? posts.filter(post =>
     post?.id && post[type] === key && post.room === type + "s" &&
-    !post[type === "club" ? "circle" : "club"] && !post.hidden && post.status !== "removed" &&
+    !post[type === "club" ? "circle" : "club"] && post.hidden === false && post.author_hash &&
+    !post.private && !post.is_private && (!post.visibility || post.visibility === "public") &&
+    !["removed", "held", "declined", "blocked", "private"].includes(post.status) &&
     (!post.expires_at || Date.parse(post.expires_at) > Date.now()) &&
     !blocked.has(post.author_hash) && !hasReported(post.id) &&
     !isAuthorHidden(post.author_hash) && !matchesMuted(post.body, words)
@@ -428,17 +428,18 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
     setBusy(true);
     setCommentErr(false);
     try {
-      const wh = await communityHash(user?.id);
-      const r = await base44.functions.invoke("createCommunityPost", { action: "comment", user_id: user?.id, author_hash: wh, post_id: post.id, body: text, parent_id: replyTo?.id || undefined });
+      const wh = await communityAuthor(user?.id);
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", { action: "comment", user_id: user?.id, author_hash: wh, post_id: post.id, body: text, parent_id: replyTo?.id || undefined }), 8000, "Reply");
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
       // A failed comment must NOT hang the box — surface an error and unblock.
-      if (!d?.comment?.id) { setCommentErr(true); setBusy(false); return; }
+      if (!d?.ok || !d.comment?.id || d.comment.post_id !== post.id) { setCommentErr(true); return; }
+      await checkCommunityOwner(user.id);
       // Publish-then-screen: the comment is live now; screen it out-of-band (fire-and-forget).
       base44.functions.invoke("screenContent", { kind: "comment", id: d.comment.id }).catch(() => {});
       // Optimistic: append the returned comment immediately (chronological order) so it shows
       // in <1s; reconcile with a background refetch (NOT awaited — never gate on the sorted read).
-      setComments((prev) => [...(Array.isArray(prev) ? prev : []), d.comment]);
+      setComments((prev) => [...(Array.isArray(prev) ? prev : []), { ...d.comment, author_hash: wh }]);
       setDraft("");
       setReplyTo(null);
       loadComments();
@@ -462,7 +463,9 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   // to comments too (previously posts-only — a muted word or a hidden voice still showed in replies,
   // a pile-on vector). Never filter Jess or your own line. Reading fresh each render (safetyTick).
   const cList = ready && Array.isArray(comments) ? comments.filter(c =>
-    c?.id && c.post_id === post.id && !c.hidden && !blocked.has(c.author_hash) &&
+    c?.id && c.post_id === post.id && !c.hidden && !c.private && !c.is_private &&
+    (!c.visibility || c.visibility === "public") && !["held", "declined", "blocked", "private"].includes(c.status) &&
+    !blocked.has(c.author_hash) &&
     !hasReported(c.id) && !isAuthorHidden(c.author_hash)
   ) : [];
   const cMuted = mutedWords();
@@ -654,7 +657,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
                   <button onClick={() => setReplyTo(null)} aria-label="Cancel reply" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 700, padding: 2 }}>Cancel</button>
                 </div>
               )}
-              <textarea value={draft} onChange={(e) => { setDraft(e.target.value); if (commentErr) setCommentErr(false); }} maxLength={COMMENT_MAX} placeholder={replyTo ? `A kind word back to ${replyTo.alias}…` : "A kind word… you don't have to fix it."} style={{ ...inputStyle, minHeight: 56, fontSize: 16 }} />
+              <textarea disabled={busy} aria-label="Your reply" value={draft} onChange={(e) => { setDraft(e.target.value); if (commentErr) setCommentErr(false); }} maxLength={COMMENT_MAX} placeholder={replyTo ? `A kind word back to ${replyTo.alias}…` : "A kind word… you don't have to fix it."} style={{ ...inputStyle, minHeight: 56, fontSize: 16 }} />
               {commentErr && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, lineHeight: 1.45, marginTop: 6 }}>Couldn{"’"}t add that just now — give it another try in a moment.</div>}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6 }}>
                 <span style={{ fontFamily: UI, fontSize: 10.5, color: T.muted }}>{COMMENT_KINDNESS}</span>
@@ -749,7 +752,9 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
 // ── Question of the Day ──────────────────────────────────────────────────────
 function QotdCard({ user, onCrisis }) {
   const qotd = useMemo(() => qotdForDay(), []);
+  const { blocked, ready } = useContext(CommunitySafetyContext);
   const [answered, setAnswered] = useState(() => answeredQotd(qotd.day));
+  const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [answers, setAnswers] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -757,9 +762,19 @@ function QotdCard({ user, onCrisis }) {
   const [thread, setThread] = useState(null);   // null=unloaded, false=error, []=none
 
   const loadAnswers = useCallback(async () => {
-    const rows = await base44.entities.QotdResponse.filter({ prompt_day: qotd.day, hidden: false }, "-created_date", 30).catch(() => []);
-    setAnswers(Array.isArray(rows) ? rows : []);
+    setAnswers(null);
+    try {
+      const rows = await withTimeout(base44.entities.QotdResponse.filter(
+        { prompt_day: qotd.day, hidden: false }, "-created_date", 30,
+      ), 6000, "Answers");
+      if (!Array.isArray(rows)) throw new Error("Answers unavailable");
+      setAnswers(rows.filter(row => row?.id && row.prompt_day === qotd.day && !row.hidden));
+    } catch { setAnswers(false); }
   }, [qotd.day]);
+  const visibleAnswers = ready && Array.isArray(answers) ? answers.filter(row =>
+    !blocked.has(row.author_hash) && !isAuthorHidden(row.author_hash) &&
+    !hasReported(row.id) && !matchesMuted(row.body, mutedWords())
+  ) : [];
   useEffect(() => { if (answered) loadAnswers(); }, [answered, loadAnswers]);
 
   // v2 — your own thread of days: your past answers, gently, with each day's question.
@@ -768,9 +783,11 @@ function QotdCard({ user, onCrisis }) {
     setShowThread(true);
     if (thread !== null && thread !== false) return;
     try {
-      const wh = await communityHash(user?.id);
-      const rows = await base44.entities.QotdResponse.filter({ author_hash: wh }, "-created_date", 40);
-      const list = (Array.isArray(rows) ? rows : []).filter((r) => r.prompt_day !== qotd.day);
+      const wh = await communityAuthor(user?.id);
+      const rows = await withTimeout(base44.entities.QotdResponse.filter({ author_hash: wh }, "-created_date", 40), 6000, "Your answers");
+      await checkCommunityOwner(user.id);
+      if (!Array.isArray(rows)) throw new Error("Answers unavailable");
+      const list = rows.filter(r => r?.id && r.author_hash === wh && !r.hidden && r.prompt_day !== qotd.day);
       setThread(list);
     } catch (e) { console.error("qotd thread failed:", e); setThread(false); }
   }, [user?.id, qotd.day, thread]);
@@ -780,13 +797,16 @@ function QotdCard({ user, onCrisis }) {
     if (!text || busy) return;
     if (crisisCheck(text).intercept) { onCrisis(); return; }
     setBusy(true);
+    setError("");
     try {
-      const wh = await communityHash(user?.id);
-      const r = await base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text });
+      const wh = await communityAuthor(user?.id);
+      const r = await withTimeout(base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash: wh, prompt_day: qotd.day, prompt_key: qotd.key, body: text }), 8000, "Share answer");
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
+      if (d?.ok !== true || (!d.response?.id && d.already !== true)) throw new Error("Answer unconfirmed");
+      await checkCommunityOwner(user.id);
       markQotd(qotd.day); setAnswered(true); setDraft("");
-    } catch (e) { console.error("qotd failed:", e); }
+    } catch { setError("We couldn’t confirm your answer. Your words are still here."); }
     finally { setBusy(false); }
   };
 
@@ -796,7 +816,8 @@ function QotdCard({ user, onCrisis }) {
       <Script size={26} style={{ marginBottom: 12 }}>{qotd.text}</Script>
       {!answered ? (
         <>
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={280} placeholder="A line is plenty…" style={{ ...inputStyle, minHeight: 56, fontSize: 16 }} />
+          <textarea disabled={busy} aria-label="Your answer" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={280} placeholder="A line is plenty…" style={{ ...inputStyle, minHeight: 56, fontSize: 16 }} />
+          {error && <p role="alert" style={{ color: C.crimson }}>{error}</p>}
           <button onClick={send} disabled={!draft.trim() || busy} style={{ ...primaryBtn, marginTop: 8, opacity: (!draft.trim() || busy) ? 0.5 : 1 }}>
             <Send size={13} /> {busy ? "Sharing…" : "Share, then see the room"}
           </button>
@@ -805,8 +826,9 @@ function QotdCard({ user, onCrisis }) {
         <>
           <Hand size={17} color={T.muted} style={{ marginBottom: 10 }}>You answered. Here{"’"}s the room today —</Hand>
           {answers === null && <Hand size={16} color={T.muted}>Gathering today{"’"}s answers…</Hand>}
-          {answers && answers.length === 0 && <Hand size={16} color={T.muted}>You{"’"}re the first today. Lovely.</Hand>}
-          {answers && answers.map((a) => (
+          {answers === false && <div role="alert">Couldn’t load answers. <button onClick={loadAnswers}>Try again</button></div>}
+          {answers && visibleAnswers.length === 0 && <Hand size={16} color={T.muted}>No answers to show yet.</Hand>}
+          {visibleAnswers.map((a) => (
             <div key={a.id} style={{ borderTop: `1px solid ${T.paperDeep}`, padding: "8px 0" }}>
               <Hand size={17} color={T.inkSoft}>{a.body}</Hand>
             </div>
@@ -822,7 +844,7 @@ function QotdCard({ user, onCrisis }) {
               <>
                 <Eyebrow color={T.gold} mb={8}>Your thread of days</Eyebrow>
                 {thread === null && <Hand size={16} color={T.muted}>Gathering your days…</Hand>}
-                {thread === false && <Hand size={16} color={T.muted}>Couldn{"’"}t reach your thread just now.</Hand>}
+                {thread === false && <div role="alert">Couldn’t reach your thread. <button onClick={loadThread}>Try again</button></div>}
                 {thread && thread.length === 0 && <Hand size={16} color={T.muted}>Today is the first thread of yours. More will gather, gently.</Hand>}
                 {thread && thread.map((r) => (
                   <div key={r.id} style={{ borderTop: `1px solid ${T.paperDeep}`, padding: "9px 0" }}>
@@ -3361,10 +3383,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       try {
         const owner = await withTimeout(base44.auth.me(), 5000, "Account");
         if (!owner?.id || (ownerId && owner.id !== ownerId) || (user?.id && owner.id !== user.id)) throw new Error("Account changed");
-        const rows = await withTimeout(base44.entities.ConnectionPref.filter({ user_id: owner.id }, "-created_date", 1), 6000, "Connection preferences");
-        if (!Array.isArray(rows) || rows.some(row => row?.user_id !== owner.id)) throw new Error("Invalid preferences");
-        const hashes = rows[0]?.blocked_hashes ?? [];
-        if (!Array.isArray(hashes)) throw new Error("Invalid block list");
+        const preferences = await readConnectionPrefs(owner.id);
+        const hashes = preferences?.blocked_hashes ?? [];
         if (!active) return;
         setUser(owner);
         setBlocked(new Set(hashes));
