@@ -1,0 +1,12 @@
+# LC65 · Private Library and account checks · 25 December 2026
+
+Base44 deployed 854aea9 on both domains. The four existing functions generateProgramRecommendations, checkSymptomPatterns, computeCorrelations and computeCapacityTax each reported one successful deployment through the Base44 CLI.
+
+The integrated test run and final focused reruns covered 3,146 distinct passing tests in 199 files. The first run overlapped the Library changes. The final 164 focused tests covered the new and updated files, including failures on incomplete club and shelf replies. Production build, changed-file lint and diff checks passed. The Director and independent reviewers checked scope, identity and consent using local synthetic data.
+
+- Manual Library titles and authors stay on UserBook. Shared Book writes are limited to published selections with a catalogue ID. Halli chose a count-only review. The authenticated read-only count of visible Book entries marked manual was zero. No existing rows were edited or deleted.
+- Edge and WebKit at 360, 390 and 430 px verified failed save, draft retention, lost acknowledgement and retry without duplicate entries. The seasonal pick populated the shared catalogue. Book club and buddy reads reject partial pages. Buddy retries preserve the original receipt. Verified empty club results still use the authored seed.
+- Recommendations bind to the signed-in owner, check health, cycle and mood permissions and verify replacements before removal. Symptom alerts verify the exact card and current notification choice. Correlations require health permission and separately check mood inputs. Capacity and correlation sweeps require a verified admin. Capacity and recommendations respect the current cycle tracking setting. Partial reads and failed writes return errors.
+- Production verification covered published assets and function deployment confirmations. Synthetic tests covered the private workflows. No real patient records, purchases, playback or paid generation were used to test this batch. The scheduler remains paused.
+
+The next confirmed repair is Community Games. A failed submission can still display “You’re in” and suppress retry. Check the weekly markers and local scores against the signed-in owner. Retain the existing manual control over automation. Decisions still pending include the full deletion policy versus the 21 supported categories and profile, a private Plus waitlist record, clinical review of contradictory kick-tracker copy and a replacement for the retired onboarding voice service.

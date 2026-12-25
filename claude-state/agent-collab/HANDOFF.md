@@ -157,10 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC65 Focus | Entry, exit and source restoration | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
-| Codex | LC65 Access | Active owned actions and guarded screen state | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
-| Codex | LC65 Performance | Large displays and lower-memory journeys | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
-| Codex | LC65 Review | Director and independent integration | 2026-12-25 | ACTIVE on codex/lifestyle-lc65. |
+| Codex | LC65 Focus | Entry, exit and source restoration | 2026-12-25 | RELEASED. codex/lifestyle-lc65 integrated in 854aea9. Live on both origins. |
+| Codex | LC65 Access | Active owned actions and guarded screen state | 2026-12-25 | RELEASED. codex/lifestyle-lc65 integrated in 854aea9. Live on both origins. |
+| Codex | LC65 Performance | Large displays and lower-memory journeys | 2026-12-25 | RELEASED. codex/lifestyle-lc65 integrated in 854aea9. Live on both origins. |
+| Codex | LC65 Review | Director and independent integration | 2026-12-25 | RELEASED. codex/lifestyle-lc65 integrated in 854aea9. Live on both origins. |
 | Codex | LC64 Library | Topic, content and catalogue continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
 | Codex | LC64 Home | Day rollover and owner-scoped receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |
 | Codex | LC64 Session | Private state, offline and return paths | 2026-12-25 | RELEASED. codex/lifestyle-lc64 integrated in cf22c67. Live on both origins. |

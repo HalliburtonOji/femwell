@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC65
+
+[Private Library and account checks](lifestyle-lc65-2026-12-25.md) records the latest changes. Manual titles now stay private. The count-only review returned zero public Book records marked manual. Four backend handlers verify owner, permissions and receipts. Repair the Community Games false success and scope game and weekly markers by account. Keep the decisions in LC65 pending.
+
 ## 25 December · LC64
 
 [Local days, playback and private returns](lifestyle-lc64-2026-12-25.md) records the latest changes. Today, Planner and Pulse refresh by local day. Settings, player and catalogue checks preserve the signed-in owner and exact return focus. The Sky diary retains earlier timestamped cycle events. Verify the Library privacy promise and the account checks on four existing backend functions.

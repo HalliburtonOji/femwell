@@ -2,6 +2,8 @@
 
 Owner: Codex. Halli's staged-delivery instruction, 7 October 2026. Forward queue only: STATUS.md remains authoritative for what actually shipped; critique/STATE.json holds the precise resumable cursor. Revise this plan with evidence and decisions, preserving completed outcomes in STATUS/reports.
 
+**LC65, 25 December.** [Private Library and account checks](critique/lifestyle-lc65-2026-12-25.md) shipped. Repair the Community Games false success and scope game and weekly markers by account. Keep the decisions in LC65 pending. Keep the Director, parallel builds and independent reviews.
+
 **LC64, 25 December.** [Local days, playback and private returns](critique/lifestyle-lc64-2026-12-25.md) shipped. Verify the Library privacy promise and the account checks on four existing backend functions. Keep the Director, parallel builds and independent reviews.
 
 **LC63, 25 December.** [Private returns, reading and listening](critique/lifestyle-lc63-2026-12-25.md) shipped. Verify day rollover, playback and account changes, then complete the account-boundary repairs. Keep the Director, parallel builds and independent reviews.

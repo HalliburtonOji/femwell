@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC65 PRIVATE LIBRARY AND ACCOUNT CHECKS LIVE
+>
+> - **Done:** Base44 deployed 854aea9 as index-MeY4PAfw.js on both domains. [LC65 checks](critique/lifestyle-lc65-2026-12-25.md) cover 3,146 distinct tests, Director and review agents, and three-width fixtures. Manual titles now stay private. The count-only review returned zero public Book records marked manual. Four backend handlers verify owner, permissions and receipts.
+> - **Next:** Repair the Community Games false success and scope game and weekly markers by account. Keep the decisions in LC65 pending. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC64 LOCAL DAYS, PLAYBACK AND PRIVATE RETURNS LIVE
 >
 > - **Done:** Base44 deployed cf22c67 as index-BVOaNTKZ.js on both domains. [LC64 checks](critique/lifestyle-lc64-2026-12-25.md) cover 3,080 distinct tests, Director and review agents, and three-width fixtures. Today, Planner and Pulse refresh by local day. Settings, player and catalogue checks preserve the signed-in owner and exact return focus. The Sky diary retains earlier timestamped cycle events.
