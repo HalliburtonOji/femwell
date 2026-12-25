@@ -20,6 +20,8 @@ export function episodeOwner(episode) {
   const ids = new Set();
   for (const row of raw === episode ? [raw] : [episode, raw]) {
     if (!row) continue;
+    if (row.hidden || row.is_hidden || row.is_active === false || row.deleted || row.is_deleted || row.archived ||
+        row.error || row.ok === false || row.success === false || (row.tags != null && !Array.isArray(row.tags))) return false;
     const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
     if (tags.length > 1 || ["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(row.provider) && !tags.length) return false;
     const fields = [row.owner_id, row.user_id, ...tags.map(tag => tag.slice(5))];
@@ -29,7 +31,8 @@ export function episodeOwner(episode) {
       ids.add(value);
     }
   }
-  if (ids.size > 1) return false;
+  if (ids.size > 1 || (!ids.size && [episode, raw].some(row => row?.private || row?.is_private ||
+      row?.visibility === "private" || row?.visibility === "hidden"))) return false;
   return ids.values().next().value || null;
 }
 

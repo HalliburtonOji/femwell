@@ -5,6 +5,7 @@ import { isClickbait } from "@/utils/clickbait";
 import { cleanTitle } from "@/utils/cleanTitle";
 import { FocusedCardContents, focusedSourceParagraphs, resolveCard } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet, { firstSentences, FocusedText } from "./FocusedLifestyleSheet";
+import { visibleLifestyleItems } from "./finishLifestyle";
 import * as BLUEPRINTS from "./roomBlueprints";
 import { LIFESTYLE_EDITORIAL_DRAFTS } from "@/data/lifestyleEditorialDrafts";
 import { GOOD_LIFE_ROOM_EDITIONS } from "@/data/goodLifeRoomEditions";
@@ -167,6 +168,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const [library,setLibrary]=useState(null), [libraryError,setLibraryError]=useState(""), [revision,setRevision]=useState(0), [loading,setLoading]=useState(false);
   const [browseRequested,setBrowseRequested]=useState(!visualEdition);
   const [libraryHasMore,setLibraryHasMore]=useState(false);
+  const offset = useRef(0);
   const [item,setItem]=useState(null), [saving,setSaving]=useState(false), [saveError,setSaveError]=useState("");
   const [intention,setIntention]=useState(BLUEPRINTS.Money.INTENTIONS[0]), [goalStatus,setGoalStatus]=useState(""), [goalBusy,setGoalBusy]=useState(false);
   const sheet=useRef(null), positions=useRef({}), pending=useRef(false), owner=useRef(user?.id);
@@ -178,15 +180,16 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
     let alive=true;setLoading(true);setLibraryError("");
     base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500).then(rows=>{
       if (!Array.isArray(rows)) throw new Error("Unexpected library reply");
-      if(alive){setLibrary(rows.filter(Boolean));setLibraryHasMore(rows.length===500);}
+      if(alive){offset.current=rows.length;setLibrary(visibleLifestyleItems(rows,user?.id));setLibraryHasMore(rows.length===500);}
     }).catch(()=>{if(alive)setLibraryError("The wider library didn’t refresh. Anything already shown here is still available.");}).finally(()=>{if(alive)setLoading(false);});
     return ()=>{alive=false;};
   // Initial room is Becoming. Switching rooms reuses this in-flight/read edition.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[browseRequested,library,revision]);
+  },[browseRequested,library,revision,user?.id]);
   // Do not repeat the edition request on room changes while it is in flight.
   const d=BLUEPRINTS[room], topics=roomTopics(room), topic=topics.find(value=>value.key===choices[room]) || topics[0];
-  const edition=[...new Map([...(shellItems || []),...(library || [])].filter(Boolean).map(row=>[row.id,row])).values()];
+  const eligible = visibleLifestyleItems([...(shellItems || []), ...(library || [])], user?.id);
+  const edition = [...new Map(eligible.map(row => [row.id, row])).values()];
   let pool=roomPool(room,edition);
   if(room === "Mirror")pool=pool.filter(row=>{
     const skin=row.category === "Beauty" && d.hasAny(row,d.SKINCARE);
@@ -221,7 +224,7 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   useLayoutEffect(()=>{if(sheet.current)sheet.current.scrollTop=item ? 0 : positions.current[room] || 0;},[item,room]);
   const switchRoom=next=>{if(sheet.current)positions.current[room]=sheet.current.scrollTop;setRoom(next);setItem(null);setSaveError("");};
   const open=row=>{positions.current[room]=sheet.current?.scrollTop || 0;const card=toCard({...row,title:cleanTitle(row.title)},null);if(card.type === "book" && card.actions?.[0]){onClose();card.actions[0].onClick?.(card);return;}setItem(card);setSaveError("");};
-  const loadMoreLibrary=async()=>{if(loading)return;setLoading(true);setLibraryError("");try{const rows=await base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500,library?.length || 0);if(!Array.isArray(rows))throw new Error("Unexpected library reply");setLibrary(previous=>[...(previous || []),...rows.filter(Boolean)]);setLibraryHasMore(rows.length===500);}catch{setLibraryError("Couldn’t load more of the library. Your current pieces are still here.");}finally{setLoading(false);}};
+  const loadMoreLibrary=async()=>{if(loading)return;setLoading(true);setLibraryError("");try{const rows=await base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500,offset.current);if(!Array.isArray(rows))throw new Error("Unexpected library reply");offset.current+=rows.length;setLibrary(previous=>[...(previous || []),...visibleLifestyleItems(rows,owner.current)]);setLibraryHasMore(rows.length===500);}catch{setLibraryError("Couldn’t load more of the library. Your current pieces are still here.");}finally{setLoading(false);}};
   const save=async()=>{if(pending.current)return;pending.current=true;setSaving(true);setSaveError("");try{if(await onSave(!isSaved(item),item)===false)throw new Error("Save not acknowledged");}catch{setSaveError("That save didn’t stick. Try again.");}finally{pending.current=false;setSaving(false);}};
   const keepIntention=async()=>{
     if(goalBusy)return;

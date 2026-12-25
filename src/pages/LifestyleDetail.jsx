@@ -16,7 +16,7 @@ import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMe
 import { withTimeout } from "@/utils/safeEntity";
 import { readSettingsProfile } from "@/components/profile/profileData";
 import { hasAiConsent } from "@/utils/consent";
-import { freshAccount, isReaderFiction, ownerTags, readStorySource } from "@/components/lifestyle/readStorySource";
+import { freshAccount, isReaderFiction, storyScope, readStorySource } from "@/components/lifestyle/readStorySource";
 import "./LifestyleDetailCalm.css";
 
 // Map a content category to the best-fit whole-life Community room (default: the Lounge).
@@ -340,7 +340,7 @@ function Detail({ id }) {
     if (!item?.id || !item.category) return () => { cancelled = true; };
     withTimeout(base44.entities.LifestyleItems.filter({ category: item.category, status: "PUBLISHED" }, "-created_date", 7)).then(rows => {
       if (!cancelled && Array.isArray(rows)) setRelated(rows.filter(row => row?.id && row.id !== item.id && row.status === "PUBLISHED" && row.category === item.category && row.title &&
-        row.provider !== "FEMWELL_FICTION_PERSONAL" && !ownerTags(row).length).slice(0, 6));
+        storyScope(row) === "public").slice(0, 6));
     }).catch(() => { if (!cancelled) setRelated([]); });
     return () => { cancelled = true; };
   }, [item?.id, item?.category]);

@@ -6,7 +6,9 @@ export function ownerTags(item) {
 }
 
 export async function freshAccount() {
-  return withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (account?.error || account?.ok === false || account?.success === false) throw new Error("Account unavailable");
+  return account;
 }
 
 export function isReaderFiction(item) {
@@ -15,32 +17,50 @@ export function isReaderFiction(item) {
     /^FEMWELL_FICTION_/i.test(item?.provider || "") || Array.isArray(item?.chapters_json);
 }
 
-// Direct links, the inline reader and the detail route must all prove the
-// same source before showing its cover or its text.
+// A missing owner on a private record cannot be inferred from a saved item,
+// a matching title or a catalogue response.
+export function storyScope(item, ownerId) {
+  if (!item?.id || item.error || item.ok === false || item.success === false ||
+      (item.status && item.status !== "PUBLISHED") || item.hidden || item.is_hidden ||
+      item.is_active === false || item.deleted || item.is_deleted || item.archived ||
+      (item.tags != null && !Array.isArray(item.tags))) return null;
+  const tags = ownerTags(item);
+  if (tags.length > 1) return null;
+  const ids = [item.user_id, item.owner_id, ...tags.map(tag => tag.slice(5))].filter(value => value != null);
+  if (ids.length) {
+    return typeof ownerId === "string" && ownerId.trim() && ids.every(id => id === ownerId) ? "owned" : null;
+  }
+  if (item.provider === "FEMWELL_FICTION_PERSONAL") return ownerId ? "work" : null;
+  if (item.private || item.is_private || item.provider === "FEMWELL_AI_USER_REQUEST" ||
+      item.visibility === "private" || item.visibility === "hidden") return null;
+  return "public";
+}
+
+export async function resolveStoryOwner(item, ownerId) {
+  const scope = storyScope(item, ownerId);
+  if (scope === "public") return { item };
+  if (scope === "owned") return { item, ownerId };
+  if (scope !== "work") return null;
+  const works = await withTimeout(base44.entities.FictionWork.filter({
+    user_id: ownerId, lifestyle_item_id: item.id, scope: "PERSONAL_USER",
+  }, "-created_date", 2), 6000, "Story ownership");
+  if (!Array.isArray(works) || works.length !== 1 || !works[0]?.id || works[0].user_id !== ownerId ||
+      works[0].lifestyle_item_id !== item.id || works[0].scope !== "PERSONAL_USER" ||
+      works[0].error || works[0].ok === false || works[0].success === false) return null;
+  return (await freshAccount())?.id === ownerId ? { item, ownerId } : null;
+}
+
 export async function readStorySource(id, expectedOwnerId) {
   if (typeof id !== "string" || !id.trim()) return null;
   const rows = await withTimeout(base44.entities.LifestyleItems.filter({ id }, "-created_date", 2), 6000, "Reading");
   if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => row?.id !== id ||
       typeof row.title !== "string" || !row.title.trim())) throw new Error("Story lookup unavailable");
   const item = rows[0];
-  if (!item || (item.status && item.status !== "PUBLISHED") || item.hidden === true || item.is_active === false) return null;
-  const tags = ownerTags(item);
-  const personal = item.provider === "FEMWELL_FICTION_PERSONAL";
-  const privateSource = tags.length || personal || item.provider === "FEMWELL_AI_USER_REQUEST" ||
-    item.user_id || item.owner_id || item.private || item.is_private;
-  if (!privateSource) return { item };
+  if (!item) return null;
+  if (storyScope(item) === "public") return { item };
   const owner = await freshAccount();
-  if (!owner?.id || (expectedOwnerId !== undefined && expectedOwnerId !== owner.id) ||
-      (item.user_id && item.user_id !== owner.id) || (item.owner_id && item.owner_id !== owner.id)) return null;
-  if (tags.length) return tags.length === 1 && tags[0] === "user:" + owner.id ? { item, ownerId: owner.id } : null;
-  if (item.user_id === owner.id || item.owner_id === owner.id) return { item, ownerId: owner.id };
-  if (!personal) return null;
-  const works = await withTimeout(base44.entities.FictionWork.filter({
-    user_id: owner.id, lifestyle_item_id: id, scope: "PERSONAL_USER",
-  }, "-created_date", 2), 6000, "Story ownership");
-  if (!Array.isArray(works) || works.length !== 1 || !works[0]?.id || works[0].user_id !== owner.id ||
-      works[0].lifestyle_item_id !== id || works[0].scope !== "PERSONAL_USER") return null;
-  return (await freshAccount())?.id === owner.id ? { item, ownerId: owner.id } : null;
+  if (!owner?.id || (expectedOwnerId !== undefined && expectedOwnerId !== owner.id)) return null;
+  return resolveStoryOwner(item, owner.id);
 }
 
 export async function readFictionSource(id, ownerId) {

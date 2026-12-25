@@ -1,3 +1,4 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 // TodayClipboardDemo — the COMPACT Today (Halli-approved → now LIVE as /Today via pages.config lock+swap;
 // also reachable at /TodayClipboardDemo as the demo/fallback). TodayDemo6 is kept as the one-line revert.
 // The long vertical stack is moved into the §6.10 Clipboard Stack Slider; nothing stripped — every section
@@ -468,11 +469,8 @@ function TodayBoard({ ownerId, routeActive }) {
       throw new Error("Incomplete schedule");
     };
     const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
-      if (!row?.id || row.is_active === false ||
-        (row.user_id && row.user_id !== ownerId) || (row.owner_id && row.owner_id !== ownerId)) return false;
-      const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
-      if (tags.length) return tags.length === 1 && tags[0] === "user:" + ownerId;
-      return !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(row.provider);
+      const scope = storyScope(row, ownerId);
+      return scope === "public" || scope === "owned";
     });
     const activeProgram = async () => {
       const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);

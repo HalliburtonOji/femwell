@@ -1,3 +1,4 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -116,9 +117,7 @@ function Reel({ owner, cycleInfo }) {
           : () => true;
         const candidates = (Array.isArray(allItems) ? allItems : [])
           .filter(it => it?.id && it.title && it.status === "PUBLISHED" &&
-            (!it.user_id || it.user_id === owner) && (!it.owner_id || it.owner_id === owner) &&
-            !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(it.provider) &&
-            (!Array.isArray(it.tags) || it.tags.every(tag => typeof tag !== "string" || !tag.startsWith("user:") || tag === "user:" + owner)))
+            ["public", "owned"].includes(storyScope(it, owner)))
           .filter(phaseFilter)
           .filter(it => !isRead(itemKey(owner, it.id)))
           .slice(0, 6);

@@ -1,3 +1,4 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 // Existing content, honestly fitted and identified. No alternate persistence store.
 import { knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import { readerPositions } from "@/components/lifestyle/readerStorage";
@@ -54,11 +55,8 @@ export function isLifestylePosition(id) {
 
 export function visibleLifestyleItems(items, ownerId) {
   return items.filter(item => {
-    if (!item || (item.user_id && item.user_id !== ownerId) || (item.owner_id && item.owner_id !== ownerId) ||
-        (item.tags != null && !Array.isArray(item.tags))) return false;
-    const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === 'string' && tag.startsWith('user:')) : [];
-    if (tags.length) return !!ownerId && tags.length === 1 && tags[0] === 'user:' + ownerId;
-    return !['FEMWELL_FICTION_PERSONAL', 'FEMWELL_AI_USER_REQUEST'].includes(item.provider);
+    const scope = storyScope(item, ownerId);
+    return scope === "public" || scope === "owned";
   });
 }
 

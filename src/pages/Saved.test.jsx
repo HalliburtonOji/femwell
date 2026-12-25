@@ -21,6 +21,15 @@ describe("Saved identity and truthful exact returns",()=>{
     fireEvent.click(screen.getByRole("button", { name: "Remove Second keep" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Lifestyle" })).toHaveFocus());
   });
+  it.each([{ is_private: true }, { hidden: true }, { visibility: "private" }])(
+    "withholds private or hidden sources without proof of ownership", async flags => {
+      mock.saved.mockResolvedValue([row()]);
+      mock.lifestyle.mockResolvedValue([{ id: "find", title: "Private catalogue title", status: "PUBLISHED", ...flags }]);
+      render(<MemoryRouter initialEntries={["/Saved?tab=LIFESTYLE"]}><Saved /></MemoryRouter>);
+      expect(await screen.findByRole("alert")).toHaveTextContent("This find couldn’t load.");
+      expect(screen.queryByText("Private catalogue title")).toBeNull();
+      expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
+    });
   it("withdraws cached source details after a private source changes ownership", async () => {
     mock.profiles.mockResolvedValue([profile]);
     render(<Saved />);

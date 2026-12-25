@@ -1,3 +1,4 @@
+import { resolveStoryOwner, storyScope } from "@/components/lifestyle/readStorySource";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { parseSavedMeta } from "@/lib/savedItems";
@@ -9,28 +10,14 @@ const validId = value => typeof value === "string" && !!value.trim() && value ==
 const savedTypes = new Set(["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"]);
 
 function visibleKeep(item, ownerId) {
-  if (!item || !validId(item.id) || typeof item.title !== "string" || !item.title.trim() || item.error || item.ok === false ||
-      item.success === false || (item.status && item.status !== "PUBLISHED") || item.is_active === false ||
-      (item.user_id && item.user_id !== ownerId) || (item.owner_id && item.owner_id !== ownerId) ||
-      (item.tags != null && !Array.isArray(item.tags))) return false;
-  const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
-  if (tags.length) return tags.length === 1 && tags[0] === "user:" + ownerId;
-  return !["FEMWELL_AI_USER_REQUEST", "FEMWELL_FICTION_PERSONAL"].includes(item.provider);
+  if (!validId(item?.id) || typeof item.title !== "string" || !item.title.trim()) return false;
+  const scope = storyScope(item, ownerId);
+  return scope === "public" || scope === "owned";
 }
 
 async function resolveSource(item, ownerId) {
-  if (visibleKeep(item, ownerId)) return { item };
-  // Some older personal books have a verified FictionWork rather than an owner tag.
-  if (item?.provider === "FEMWELL_FICTION_PERSONAL" && visibleKeep({ ...item, provider: null }, ownerId) &&
-      !item.tags?.some?.(tag => typeof tag === "string" && tag.startsWith("user:"))) {
-    const works = await withTimeout(base44.entities.FictionWork.filter({
-      user_id: ownerId, lifestyle_item_id: item.id, scope: "PERSONAL_USER",
-    }, "-created_date", 2));
-    if (Array.isArray(works) && works.length === 1 && works[0]?.id && works[0].user_id === ownerId &&
-        works[0].lifestyle_item_id === item.id && works[0].scope === "PERSONAL_USER" &&
-        !works[0].error && works[0].success !== false) return { item };
-  }
-  return { error: true, blocked: true };
+  if (!validId(item?.id) || typeof item.title !== "string" || !item.title.trim()) return { error: true, blocked: true };
+  return (await resolveStoryOwner(item, ownerId)) || { error: true, blocked: true };
 }
 
 async function keepBatch(ids, ownerId) {
