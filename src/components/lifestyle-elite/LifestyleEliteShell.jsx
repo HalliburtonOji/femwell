@@ -37,7 +37,7 @@ import { readLifestyleFindAuthority, readSavedFindAuthority } from "@/lib/savedC
 import { calmLifestyleDestination } from "@/lib/lifestyleAppearance";
 import { useLifestyleFeed } from "./useLifestyleFeed";
 import { authoredJoyId, timeFit, rankedReads, gutenbergReaderHref, newestOwnedReading, eveningListen, smallJoysFirst, visibleLifestyleItems } from "./finishLifestyle";
-import { readFictionSource } from '@/components/lifestyle/readStorySource';
+import { freshAccount, readFictionSource } from '@/components/lifestyle/readStorySource';
 import useLifestyleContinuation from "./useLifestyleContinuation";
 import { eligiblePublishedRead } from "@/lib/editorialRelease";
 import LifestylePlanSheet from "./LifestylePlanSheet";
@@ -522,7 +522,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   useEffect(() => {
     if (!routeVisible || returnCheck !== "checking" || !user?.id) return;
     let cancelled = false;
-    withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").then(account => {
+    freshAccount().then(account => {
       if (!cancelled) setReturnCheck(account?.id === user.id ? "ready" : "changed");
     }).catch(() => {
       if (!cancelled) setReturnCheck("failed");
@@ -835,7 +835,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     try {
       const profiles = await base44.entities.UserProfile.filter({ user_id: owner });
       if (!Array.isArray(profiles) || profiles.some(row => row?.user_id !== owner)) throw new Error("Invalid profile reply");
-      if ((await base44.auth.me({ fresh: true }))?.id !== owner) return;
+      if ((await freshAccount())?.id !== owner) return;
       // A confirmed save may land while this request is in flight. Its acknowledgement
       // is newer evidence than this response, so leave it visible and keep retry open.
       if (profileMutationRevision.current !== readRevision) {
@@ -866,7 +866,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       let account = null;
       let failed = false;
       try {
-        account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        account = await freshAccount();
+        if (accountId && !account?.id) throw new Error("Account unavailable");
       } catch {
         failed = true;
       }
@@ -887,7 +888,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       if (!alive) return;
       if (owner) {
         try {
-          const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+          const verified = await freshAccount();
           if (!alive) return;
           if (verified?.id !== owner) {
             setReturnCheck("changed");
@@ -933,7 +934,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         const catalogue = await loadCatalogue();
         if (!active) return;
         if (!catalogueVisible.current) { dirty = true; return; }
-        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        const verified = await freshAccount();
         if (!active) return;
         if (verified?.id !== user.id) { setReturnCheck("changed"); return; }
         if (!catalogueVisible.current) { dirty = true; return; }
@@ -973,7 +974,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     saveIntent.current = intent;
     const current = () => saveMounted.current && ownerRef.current === owner;
     const assertOwner = async () => {
-      if (!current() || (await base44.auth.me())?.id !== owner || !current()) throw new Error("Account changed");
+      if (!current() || (await freshAccount())?.id !== owner || !current()) throw new Error("Account changed");
     };
     savePending.current = true;
     try {
@@ -1685,7 +1686,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     saveIntent.current = intent;
     const current = () => saveMounted.current && ownerRef.current === owner;
     const assertOwner = async () => {
-      if (!current() || (await base44.auth.me())?.id !== owner || !current()) throw new Error("Account changed");
+      if (!current() || (await freshAccount())?.id !== owner || !current()) throw new Error("Account changed");
     };
     savePending.current=true;
     try{
