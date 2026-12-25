@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
+import SearchResultTarget from "@/components/SearchResultTarget";
 import { base44 } from "@/api/base44Client";
 import { format, parseISO } from "date-fns";
-import { Plus, ChevronLeft, ChevronRight, Droplets, Activity, Heart, Pill, Play, Trash2, Circle, CheckCircle2, Sparkles } from "lucide-react";
+import { Plus, ChevronLeft, ChevronRight, Droplets, Activity, Heart, Pill, Play, Trash2, Sparkles } from "lucide-react";
 import HabitCard from "../components/habits/HabitCard";
 import StreakMilestoneToast from "../components/habits/StreakMilestoneToast";
 // Ritual Builder — same wizard the Planner Rituals row uses. Mounted
@@ -90,6 +91,10 @@ function AddButton({ label, onClick, icon: Icon = Plus }) {
 }
 
 export default function Track() {
+  return <SearchResultTarget kind="symptoms"><TrackDay /></SearchResultTarget>;
+}
+
+function TrackDay() {
   const [activeTab, setActiveTab] = useState("Cycle");
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);

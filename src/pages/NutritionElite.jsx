@@ -16,7 +16,8 @@
 //   "@/components/nutrition-elite/NutritionEliteShell" (the pre-V2 shell is preserved there verbatim;
 //   its own pre-+2 copy lives in NutritionEliteShellClassic.jsx). Nothing else changes.
 import NutritionV2Shell from "@/components/nutrition-elite/NutritionV2Shell";
+import SearchResultTarget from "@/components/SearchResultTarget";
 
 export default function NutritionElite() {
-  return <NutritionV2Shell />;
+  return <SearchResultTarget kind="meals"><NutritionV2Shell /></SearchResultTarget>;
 }

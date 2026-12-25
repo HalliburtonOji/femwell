@@ -15,6 +15,7 @@
 //   • Capacity / energy → derived from the real blocks + the real cycle phase (UserProfile).
 import { memo, useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import SearchResultTarget from "@/components/SearchResultTarget";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { openLogger, subscribeLoggerState, getLoggerState } from "@/components/UniversalLogger";
 import { CLEAN_BG, CLEAN_CSS, C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -189,6 +190,10 @@ const sortBlocks = blocks => blocks.sort((a, b) => (a.hour ?? 24) - (b.hour ?? 2
 
 // ════════════════════════════════════════════════════════════════════════════
 export default function PlannerEliteShell() {
+  return <SearchResultTarget kind="tasks"><PlannerDay /></SearchResultTarget>;
+}
+
+function PlannerDay() {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
