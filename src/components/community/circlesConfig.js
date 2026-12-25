@@ -15,6 +15,8 @@
 // `CircleMembership` entity (RLS-locked); a post's circle scope lives in `CommunityPost.circle`.
 // Do NOT add a `Circle` entity — a fixed, curated cohort set belongs in code, like the rooms.
 
+import { readMembership, writeMembership } from "./membershipStorage";
+
 export const CIRCLES = [
   // ── Life stages ──────────────────────────────────────────────────────────
   { key: "ttc",           name: "Trying to conceive",  line: "The two-week waits, the hope, the not-talking-about-it.", category: "Life stages" },
@@ -153,13 +155,10 @@ export function circleBelongsTo(key, profile) {
   return suggestedCircles(profile).some((c) => c.key === key);
 }
 
-// device-local joined-state (anonymous, same model as reactions/qotd — no read needed for UX)
-export const isJoined = (key) => { try { return localStorage.getItem("fw_circle_" + key) === "1"; } catch { return false; } };
-export const markJoined = (key) => { try { localStorage.setItem("fw_circle_" + key, "1"); } catch { /* ignore */ } };
-export const clearJoined = (key) => { try { localStorage.removeItem("fw_circle_" + key); } catch { /* ignore */ } };
-// first-line-in-this-circle flag (for the guaranteed Jess welcome reply, once per circle per device)
-export const circlePostedEver = (key) => { try { return localStorage.getItem("fw_circle_posted_" + key) === "1"; } catch { return false; } };
-export const markCirclePosted = (key) => { try { localStorage.setItem("fw_circle_posted_" + key, "1"); } catch { /* ignore */ } };
-// "your circle has been active" nudge — remember the last post-count I saw per circle
-export const circleSeenCount = (key) => { try { return Number(localStorage.getItem("fw_circle_seen_" + key) || 0); } catch { return 0; } };
-export const markCircleSeen = (key, n) => { try { localStorage.setItem("fw_circle_seen_" + key, String(n)); } catch { /* ignore */ } };
+export const isJoined = (key, userId) => readMembership(userId, "circle", key) === "1";
+export const markJoined = (key, userId) => writeMembership(userId, "circle", key, "1");
+export const clearJoined = (key, userId) => writeMembership(userId, "circle", key, null);
+export const circlePostedEver = (key, userId) => readMembership(userId, "posted", key) === "1";
+export const markCirclePosted = (key, userId) => writeMembership(userId, "posted", key, "1");
+export const circleSeenCount = (key, userId) => Number(readMembership(userId, "seen", key)) || 0;
+export const markCircleSeen = (key, n, userId) => writeMembership(userId, "seen", key, n);

@@ -15,8 +15,6 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { C, CLEAN_CSS } from "@/components/brand/cleanTokens";
-import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import {
   checkCommunityOwner, communityAuthor, confirmedPost, readConnectionPrefs, saveConnectionPrefs, updateMembership,
 } from "@/components/community/communityRooms";
@@ -27,7 +25,7 @@ import {
   HeartHandshake, Waves, MoreHorizontal, EyeOff,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { useAuth } from "@/lib/AuthContext";
 import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
@@ -1563,12 +1561,12 @@ function CircleCard({ circle, joined, onOpen }) {
   );
 }
 
-function CirclesDirectory({ onOpen, profile = null, onHome = null }) {
+function CirclesDirectory({ user, onOpen, profile = null, onHome = null }) {
   const [, force] = useState(0);   // re-render after join-state changes elsewhere
   useEffect(() => { force((n) => n + 1); }, []);
-  const mine = CIRCLES.filter((c) => isJoined(c.key));   // v2 — your circles, device-local
+  const mine = CIRCLES.filter((c) => isJoined(c.key, user?.id));   // v2 — your circles, device-local
   // "A few for you" — from stage + interests only (NEVER inferred from tracked symptoms); whole-life.
-  const suggested = suggestedCircles(profile).filter((c) => !isJoined(c.key)).slice(0, 4);
+  const suggested = suggestedCircles(profile).filter((c) => !isJoined(c.key, user?.id)).slice(0, 4);
   return (
     <div>
       {onHome && <button onClick={onHome} style={{ ...ghostBtn, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>}
@@ -1603,7 +1601,7 @@ function CirclesDirectory({ onOpen, profile = null, onHome = null }) {
         <div key={cat} style={{ marginBottom: 18 }}>
           <Eyebrow color={T.gold} mb={8}>{cat}</Eyebrow>
           {CIRCLES.filter((c) => c.category === cat).map((c) => (
-            <CircleCard key={c.key} circle={c} joined={isJoined(c.key)} onOpen={onOpen} />
+            <CircleCard key={c.key} circle={c} joined={isJoined(c.key, user?.id)} onOpen={onOpen} />
           ))}
         </div>
       ))}
@@ -1709,7 +1707,7 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
 
 function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav = null }) {
   const circle = circleByKey(circleKey);
-  const [joined, setJoined] = useState(() => isJoined(circleKey));
+  const [joined, setJoined] = useState(() => isJoined(circleKey, user?.id));
   const { posts, setPosts, load } = useSpaceFeed("circle", circleKey, user?.id);
   const [composing, setComposing] = useState(false);
   const [needConsent, setNeedConsent] = useState(false);
@@ -1728,10 +1726,10 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
 
   useEffect(() => {
     if (!Array.isArray(posts)) return;
-    const seen = circleSeenCount(circleKey);
+    const seen = circleSeenCount(circleKey, user?.id);
     if (seen > 0 && posts.length > seen) setActiveNudge(true);
-    markCircleSeen(circleKey, posts.length);
-  }, [circleKey, posts?.length]);
+    markCircleSeen(circleKey, posts.length, user?.id);
+  }, [circleKey, posts?.length, user?.id]);
 
   // guaranteed warm welcome: on her FIRST line in this circle, prompt Jess (existing fn, backstop)
   // so a quiet circle never leaves her first post unanswered. Dedup + model taste still apply.
@@ -1739,8 +1737,8 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     setComposing(false);
     if (post?.id) {
       setPosts((prev) => [post, ...(Array.isArray(prev) ? prev : [])]);
-      if (!circlePostedEver(circleKey)) {
-        markCirclePosted(circleKey);
+      if (!circlePostedEver(circleKey, user?.id)) {
+        markCirclePosted(circleKey, user?.id);
         base44.functions.invoke("jessSupport", { post_id: post.id, backstop: true }).catch(() => {});
       }
     }
@@ -1752,7 +1750,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     setBusy(true); setJoinErr(false);
     try {
       await updateMembership(user?.id, "circle", circleKey, true, consented);
-      markJoined(circleKey); setJoined(true); setNeedConsent(false);
+      markJoined(circleKey, user?.id); setJoined(true); setNeedConsent(false);
     } catch (e) { console.error("join failed:", e); setJoinErr(true); }   // visible error instead of a silent hang
     finally { setBusy(false); }
   };
@@ -1762,7 +1760,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     setBusy(true);
     try {
       await updateMembership(user?.id, "circle", circleKey, false);
-      clearJoined(circleKey); setJoined(false);
+      clearJoined(circleKey, user?.id); setJoined(false);
     } catch { setJoinErr(true); }
     finally { setBusy(false); }
   };
@@ -1893,8 +1891,8 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
 function CirclesView({ user, onCrisis, initialActive = null, profile = null, onHome = null, onNav = null }) {
   const [active, setActive] = useState(initialActive);   // null = directory; else circle key
   return active
-    ? <CircleView circleKey={active} user={user} onCrisis={onCrisis} onBack={() => setActive(null)} profile={profile} onNav={onNav} />
-    : <CirclesDirectory onOpen={setActive} profile={profile} onHome={onHome} />;
+    ? <CircleView key={JSON.stringify([user?.id, active])} circleKey={active} user={user} onCrisis={onCrisis} onBack={() => setActive(null)} profile={profile} onNav={onNav} />
+    : <CirclesDirectory user={user} onOpen={setActive} profile={profile} onHome={onHome} />;
 }
 
 // ── Clubs — "what you do together" (Jess-hosted; member-created flagged off) ──
@@ -1925,11 +1923,11 @@ function ClubsDirectory({ onOpen, onBack, user }) {
       <Hand size={17} color={T.muted} style={{ marginBottom: 18 }}>
         Small groups for doing a thing together — hosted by Jess. Lurk freely; join the ones that are yours.
       </Hand>
-      {CLUBS.filter((c) => isClubJoined(c.key)).length > 0 && (
+      {CLUBS.filter((c) => isClubJoined(c.key, user?.id)).length > 0 && (
         <div style={{ marginBottom: 20 }}>
           <Eyebrow color={T.gold} mb={8}>Clubs you're in</Eyebrow>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {CLUBS.filter((c) => isClubJoined(c.key)).map((c) => (
+            {CLUBS.filter((c) => isClubJoined(c.key, user?.id)).map((c) => (
               <button key={c.key} onClick={() => onOpen(c.key)} style={{
                 fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.2, cursor: "pointer",
                 padding: "7px 13px", borderRadius: 999, border: `1px solid ${T.gold}`,
@@ -1946,7 +1944,7 @@ function ClubsDirectory({ onOpen, onBack, user }) {
           <div key={cat} style={{ marginBottom: 18 }}>
             <Eyebrow color={T.gold} mb={8}>{cat}</Eyebrow>
             {inCat.map((c) => (
-              <ClubCard key={c.key} club={c} joined={isClubJoined(c.key)} onOpen={onOpen} />
+              <ClubCard key={c.key} club={c} joined={isClubJoined(c.key, user?.id)} onOpen={onOpen} />
             ))}
           </div>
         );
@@ -2031,7 +2029,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
       .catch(() => setMemberClub(false));
   }, [clubKey, staticOrDaily]);
   const club = staticOrDaily || (memberClub && memberClub !== "static" ? memberClub : null);
-  const [joined, setJoined] = useState(() => isClubJoined(clubKey));
+  const [joined, setJoined] = useState(() => isClubJoined(clubKey, user?.id));
   const { posts, setPosts, load } = useSpaceFeed("club", clubKey, user?.id);
   const [composing, setComposing] = useState(false);
   const [voicing, setVoicing] = useState(false);
@@ -2043,7 +2041,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
     setBusy(true); setJoinErr(false);
     try {
       await updateMembership(user?.id, "club", clubKey, true);
-      markClubJoined(clubKey); setJoined(true);
+      markClubJoined(clubKey, user?.id); setJoined(true);
     } catch (e) { console.error("join club failed:", e); setJoinErr(true); }   // visible error instead of a silent hang
     finally { setBusy(false); }
   };
@@ -2052,7 +2050,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
     setBusy(true);
     try {
       await updateMembership(user?.id, "club", clubKey, false);
-      clearClubJoined(clubKey); setJoined(false);
+      clearClubJoined(clubKey, user?.id); setJoined(false);
     } catch { setJoinErr(true); }
     finally { setBusy(false); }
   };
@@ -2102,7 +2100,15 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
       )}
       {composing && (
         <RoomComposer room="clubs" club={clubKey} user={user} onCrisis={onCrisis}
-          onPosted={(post) => { setComposing(false); if (!joined && club.dailyRead) { try { markClubJoined(clubKey); } catch { /* ignore */ } setJoined(true); } if (post?.id) setPosts((prev) => [post, ...(Array.isArray(prev) ? prev : [])]); load(); }} onCancel={() => setComposing(false)} />
+          onPosted={(post) => {
+            setComposing(false);
+            if (post?.id && !joined && club.dailyRead) {
+              markClubJoined(clubKey, user?.id);
+              setJoined(true);
+            }
+            if (post?.id) setPosts((prev) => [post, ...(Array.isArray(prev) ? prev : [])]);
+            load();
+          }} onCancel={() => setComposing(false)} />
       )}
 
       {/* Async voice-notes about the book — gated behind VOICE_NOTES_ENABLED + an STT key.
@@ -2137,7 +2143,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
 function ClubsView({ user, onCrisis, onBack, initialActive = null, clubTitle = "" }) {
   const [active, setActive] = useState(initialActive);
   const [creating, setCreating] = useState(false);
-  if (active) return <ClubView clubKey={active} user={user} onCrisis={onCrisis} onBack={() => setActive(null)} clubTitle={clubTitle} />;
+  if (active) return <ClubView key={JSON.stringify([user?.id, active])} clubKey={active} user={user} onCrisis={onCrisis} onBack={() => setActive(null)} clubTitle={clubTitle} />;
   return (
     <>
       {/* Member-created spaces — GATED behind CLUBS_USER_CREATE_ENABLED until the OSA/ICO floor is
@@ -2555,8 +2561,8 @@ function ShareToSheet({ user, onClose, onCrisis }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
-  const myCircles = CIRCLES.filter((c) => isJoined(c.key));
-  const myClubs = CLUBS.filter((c) => isClubJoined(c.key));
+  const myCircles = CIRCLES.filter((c) => isJoined(c.key, user?.id));
+  const myClubs = CLUBS.filter((c) => isClubJoined(c.key, user?.id));
 
   const post = async () => {
     const body = text.trim();

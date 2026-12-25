@@ -1,3 +1,5 @@
+import { readMembership, writeMembership } from "./membershipStorage";
+
 // clubsConfig — the LIVE Jess-hosted Clubs catalogue (Community v2).
 //
 // Clubs are "what you do together" (distinct from Circles = "who you are"): hosted activity/
@@ -50,7 +52,6 @@ export const dailyReadClubFromKey = (key, title) => ({
 // createClub `CLUBS_USER_CREATE_ENABLED` env gate). Keep false — flip ONLY with the server flag.
 export const CLUBS_USER_CREATE_ENABLED = false;
 
-// device-local joined-state (anonymous, same model as circles/reactions/qotd — no read needed for UX)
-export const isClubJoined = (key) => { try { return localStorage.getItem("fw_club_join_" + key) === "1"; } catch { return false; } };
-export const markClubJoined = (key) => { try { localStorage.setItem("fw_club_join_" + key, "1"); } catch { /* ignore */ } };
-export const clearClubJoined = (key) => { try { localStorage.removeItem("fw_club_join_" + key); } catch { /* ignore */ } };
+export const isClubJoined = (key, userId) => readMembership(userId, "club", key) === "1";
+export const markClubJoined = (key, userId) => writeMembership(userId, "club", key, "1");
+export const clearClubJoined = (key, userId) => writeMembership(userId, "club", key, null);
