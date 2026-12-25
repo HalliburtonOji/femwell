@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Proof | Account changes and daily data volume | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
 | Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
