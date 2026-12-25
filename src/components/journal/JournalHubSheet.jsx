@@ -1,6 +1,7 @@
 import { X, Stethoscope, Waves, Lock, BarChart2, Hash, Eye, Users } from "lucide-react";
-import { T, UI, HAND, PRESS, useEscape } from "../journal/Editorial";
-import { useScrollLock } from "@/utils/useScrollLock";
+import { T, UI, HAND, PRESS } from "../journal/Editorial";
+import JournalDialog from "./JournalDialog";
+import { C } from "@/components/brand/cleanTokens";
 import { TWIN_ENABLED } from "../journal/twin/twinConfig";
 
 const ACTIONS = [
@@ -50,47 +51,23 @@ const ACTIONS = [
   }] : []),
 ];
 
-export default function JournalHubSheet({ open, onClose, onSelect, threads = [] }) {
-  useEscape(open ? onClose : null);
-  useScrollLock(open);
+export default function JournalHubSheet({ open, onClose, onSelect, threads = [], restoreFocus }) {
   if (!open) return null;
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed", inset: 0, zIndex: 80,
-        background: "rgba(51,41,28,0.45)",
-        display: "flex", alignItems: "flex-end",
-      }}
-    >
-      <div
-        role="dialog" aria-modal="true" aria-label="Journal menu"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: T.paperHi,
-          width: "100%",
-          borderRadius: "18px 18px 0 0",
-          padding: "20px 16px 36px",
-          maxHeight: "82vh",
-          overflowY: "auto",
-          overscrollBehavior: "contain",
-          WebkitOverflowScrolling: "touch",
-          paddingBottom: "var(--fw-sheet-safe)",
-        }}
-      >
+    <JournalDialog title="Journal menu" onClose={onClose} restoreFocus={restoreFocus}>
         {/* Header */}
         <div style={{
           display: "flex", alignItems: "center", justifyContent: "space-between",
           marginBottom: 20, paddingBottom: 14,
-          borderBottom: `1px solid ${T.paperDeep}`,
+          borderBottom: `1px solid ${C.hair}`,
         }}>
           <div>
             <div style={{
               fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.5,
-              textTransform: "uppercase", color: T.muted, marginBottom: 2,
+              textTransform: "uppercase", color: C.slate, marginBottom: 2,
             }}>Your Journal</div>
             <div style={{
-              fontFamily: HAND, fontSize: 22, fontWeight: 700, color: T.ink, textShadow: PRESS,
+              fontFamily: HAND, fontSize: 22, fontWeight: 700, color: C.ink, textShadow: PRESS,
             }}>Jump to</div>
           </div>
           <button
@@ -98,7 +75,7 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [] 
             aria-label="Close"
             style={{
               background: "transparent", border: "none", cursor: "pointer",
-              color: T.muted, padding: 4, display: "inline-flex",
+              color: C.slate, padding: 4, display: "inline-flex",
             }}
           >
             <X size={20} />
@@ -114,7 +91,7 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [] 
                 key={a.id}
                 onClick={() => { onSelect(a.id); onClose(); }}
                 style={{
-                  background: T.paperHi, border: `1px solid ${T.paperDeep}`,
+                  background: C.surface, border: `1px solid ${C.hair}`,
                   borderRadius: 12, padding: "16px 14px",
                   textAlign: "left", cursor: "pointer",
                   transition: "background 0.15s",
@@ -125,10 +102,10 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [] 
                 </div>
                 <div style={{
                   fontFamily: HAND, fontWeight: 700, fontSize: 17,
-                  color: T.ink, textShadow: PRESS, marginBottom: 2, lineHeight: 1.2,
+                  color: C.ink, textShadow: PRESS, marginBottom: 2, lineHeight: 1.2,
                 }}>{a.label}</div>
                 <div style={{
-                  fontFamily: UI, fontSize: 12, color: T.muted,
+                  fontFamily: UI, fontSize: 12, color: C.slate,
                   lineHeight: 1.4,
                 }}>{a.sub}</div>
               </button>
@@ -141,7 +118,7 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [] 
           <div>
             <div style={{
               fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 1.5,
-              textTransform: "uppercase", color: T.muted, marginBottom: 10,
+              textTransform: "uppercase", color: C.slate, marginBottom: 10,
             }}>Threads</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {threads.map((t) => (
@@ -150,22 +127,21 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [] 
                   onClick={() => { onSelect("thread:" + t.name); onClose(); }}
                   style={{
                     display: "inline-flex", alignItems: "center", gap: 6,
-                    background: "transparent", border: `1px solid ${T.paperDeep}`,
+                    background: "transparent", border: `1px solid ${C.hair}`,
                     borderRadius: 999, padding: "7px 14px",
                     fontFamily: UI, fontSize: 12, fontWeight: 700,
-                    color: T.ink, cursor: "pointer",
+                    color: C.ink, cursor: "pointer",
                     letterSpacing: 0.3,
                   }}
                 >
                   <Hash size={11} style={{ color: T.gold }} />
                   {t.name}
-                  <span style={{ color: T.muted, fontWeight: 600 }}>{t.count}</span>
+                  <span style={{ color: C.slate, fontWeight: 600 }}>{t.count}</span>
                 </button>
               ))}
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </JournalDialog>
   );
 }

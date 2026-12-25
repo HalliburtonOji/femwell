@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { format, parseISO, subDays, differenceInDays } from "date-fns";
+import { withTimeout } from "@/utils/safeEntity";
 import { Loader2, RefreshCw } from "lucide-react";
 import CycleMoodPatternChart from "./CycleMoodPatternChart";
 import AiDisclaimer from "@/components/compliance/AiDisclaimer";
@@ -44,27 +45,29 @@ export default function JournalInsightsTab({ user, entries }) {
   const [cycleEvents, setCycleEvents] = useState([]);
   const [loadingAux, setLoadingAux] = useState(true);   // H7: cycle-pattern fetch state
   const [auxError, setAuxError] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setAuxError(false);
+    setLoadingAux(true);
     (async () => {
       try {
-        const [dailyCheckins, events] = await Promise.all([
-          base44.entities.DailyCheckins.filter({ user_id: user.id }),
+        const [dailyCheckins, events] = await withTimeout(Promise.all([
+          base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 100),
           base44.entities.CycleEvents.filter({ user_id: user.id }, '-date', 100),
-        ]);
+        ]), 5000, "Cycle patterns");
         if (cancelled) return;
-        setCheckins(Array.isArray(dailyCheckins) ? dailyCheckins : []);
-        setCycleEvents(Array.isArray(events) ? events : []);
-      } catch (err) {
-        console.error("Insights aux load failed:", err);
+        setCheckins(dailyCheckins.filter(row => row.user_id === user.id));
+        setCycleEvents(events.filter(row => row.user_id === user.id));
+      } catch {
         if (!cancelled) setAuxError(true);
       } finally {
         if (!cancelled) setLoadingAux(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [user.id]);
+  }, [user.id, retry]);
 
   // Compute stats
   const last30 = entries.filter((e) => {
@@ -202,7 +205,7 @@ Return as plain text, no markdown.`,
       ) : auxError ? (
         <div className="rounded-[24px] p-5" style={card}>
           <p style={sLabel} className="mb-2">Cycle &amp; Mood Patterns</p>
-          <p className="text-sm" style={{ color: "var(--mauve)" }}>We couldn{"’"}t load your cycle patterns just now. The entries above are unaffected — try again later.</p>
+          <p className="text-sm" role="alert">Your cycle patterns couldn’t load. <button onClick={() => setRetry(value => value + 1)}>Try again</button></p>
         </div>
       ) : cyclePatternData.length > 0 ? (
         <div className="rounded-[24px] p-5" style={card}>

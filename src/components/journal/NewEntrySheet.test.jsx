@@ -2,6 +2,7 @@ import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import NewEntrySheet from "./NewEntrySheet";
+import { createEntry } from "./journalWrites";
 
 const mock = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), create: vi.fn(), update: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: mock.me }, entities: { JournalEntries: mock } } }));
@@ -27,6 +28,29 @@ beforeEach(() => {
     mock.filter.mockResolvedValue([updated]);
     return updated;
   });
+});
+
+it("confirms the original local day when retrying after midnight", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 11, 24, 23, 59));
+    const pending = { current: null };
+    let saved;
+    mock.create.mockImplementation(async fields => {
+      saved = { ...fields, id: "midnight" };
+      return saved;
+    });
+    mock.filter.mockResolvedValueOnce([]);
+    await expect(createEntry("owner", { text: "Before midnight" }, pending)).rejects.toThrow("Save not confirmed");
+    mock.filter.mockResolvedValue([saved]);
+    vi.setSystemTime(new Date(2026, 11, 25, 0, 1));
+    await expect(createEntry("owner", { text: "Before midnight" }, pending)).resolves.toMatchObject({
+      id: "midnight", session_date: "2026-12-24",
+    });
+    expect(mock.create).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the edit’s original day, creation time, source, thread and pin", async () => {

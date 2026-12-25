@@ -88,6 +88,32 @@ describe("actual /Journal hub exact note return", () => {
     expect(await screen.findByRole("dialog", { name: "Reflection entry" })).toHaveTextContent(note.text);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+  it("clears a previous journal when the retry returns no account", async () => {
+    mock.empty.mockRejectedValueOnce(new Error("profile unavailable"));
+    mount("");
+    expect(await screen.findByText("The recent entry.")).toBeVisible();
+    mock.me.mockResolvedValueOnce(null);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to your account");
+    expect(screen.queryByText("The recent entry.")).not.toBeInTheDocument();
+  });
+
+  it("never applies rows from the prior account when the owner changes during loading", async () => {
+    mock.me.mockResolvedValueOnce({ id: "owner" }).mockResolvedValueOnce({ id: "other" });
+    mount("");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to your account");
+    expect(screen.queryByText("The recent entry.")).not.toBeInTheDocument();
+  });
+
+  it("shows a sign-in retry for a failed account read outside an exact note", async () => {
+    mock.me.mockRejectedValueOnce(new Error("offline"));
+    mount("");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to your account");
+    expect(mock.entries).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("The recent entry.")).toBeVisible();
+  });
+
   it("does not request entries when authentication fails", async () => {
     mock.me.mockRejectedValue(new Error("signed out")); mount();
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign in to your account");

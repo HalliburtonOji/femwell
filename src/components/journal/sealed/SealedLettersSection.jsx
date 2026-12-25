@@ -8,6 +8,8 @@
 import { useState, useEffect, useMemo } from "react";
 import { Lock, MailOpen, Feather, GitBranch } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { C } from "@/components/brand/cleanTokens";
 import { T, UI, HAND, PRESS, Eyebrow, Hand, Script } from "../Editorial";
 import { readyToUnseal, formatCountdown, formatLetterDate } from "@/utils/sealedLetters";
 import { readEnvelopeMeta, isEncryptedEnvelope } from "@/utils/journalCrypto";
@@ -31,18 +33,18 @@ function ThreadBadge({ n }) {
 
 function SealedRow({ letter, threadN }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderTop: `1px solid ${T.paperDeep}` }}>
-      <Lock size={15} style={{ color: T.muted, flexShrink: 0 }} />
+    <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderTop: `1px solid ${C.hair}` }}>
+      <Lock size={15} style={{ color: C.slate, flexShrink: 0 }} />
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.inkSoft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {letter.title?.trim() || "A sealed letter"}
         </div>
         {triggerLabel(letter) && (
-          <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, fontWeight: 600, letterSpacing: 0.3, marginTop: 2 }}>{triggerLabel(letter)}</div>
+          <div style={{ fontFamily: UI, fontSize: 12, color: C.slate, fontWeight: 600, letterSpacing: 0.3, marginTop: 2 }}>{triggerLabel(letter)}</div>
         )}
         <ThreadBadge n={threadN} />
       </div>
-      <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: T.muted, flexShrink: 0, letterSpacing: 0.3 }}>
+      <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: C.slate, flexShrink: 0, letterSpacing: 0.3 }}>
         {formatCountdown(letter.seal_date)}
       </span>
     </div>
@@ -53,14 +55,14 @@ function AnniversaryCard({ letter, onOpen }) {
   return (
     <button onClick={() => onOpen(letter)} style={{
       width: "100%", textAlign: "left", cursor: "pointer", marginBottom: 16,
-      background: T.paperHi, border: `1px solid ${T.gold}`, borderRadius: 4, padding: "18px 20px",
+      background: C.surface, border: `1px solid ${T.gold}`, borderRadius: 4, padding: "18px 20px",
       display: "block",
     }}>
       <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 1.4, textTransform: "uppercase", color: T.gold, marginBottom: 6 }}>An anniversary has come round</div>
       <Script size={26} style={{ marginBottom: 6 }}>{letter.title?.trim() || "A year ago, you sealed this for today"}</Script>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <MailOpen size={15} style={{ color: T.gold }} />
-        <span style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 600, fontSize: 17, color: T.ink }}>
+        <span style={{ fontFamily: HAND, fontStyle: "italic", fontWeight: 600, fontSize: 17, color: C.ink }}>
           Open the letter you wrote a year ago · sealed {formatLetterDate(letter.created_at || letter.created_date)}
         </span>
       </div>
@@ -72,15 +74,15 @@ function ReadyRow({ letter, onOpen, threadN }) {
   return (
     <button onClick={() => onOpen(letter)} style={{
       display: "flex", alignItems: "center", gap: 12, padding: "12px 0", width: "100%",
-      borderTop: `1px solid ${T.paperDeep}`, background: "transparent", border: "none",
-      borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: T.paperDeep, cursor: "pointer", textAlign: "left",
+      borderTop: `1px solid ${C.hair}`, background: "transparent", border: "none",
+      borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: C.hair, cursor: "pointer", textAlign: "left",
     }}>
       <MailOpen size={15} style={{ color: T.gold, flexShrink: 0 }} />
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 800, color: T.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div style={{ fontFamily: UI, fontSize: 13, fontWeight: 800, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {letter.title?.trim() || "A letter is ready to open"}
         </div>
-        <div style={{ fontFamily: UI, fontSize: 12, color: T.muted, fontWeight: 600, letterSpacing: 0.3, marginTop: 2 }}>The date arrived — break the seal</div>
+        <div style={{ fontFamily: UI, fontSize: 12, color: C.slate, fontWeight: 600, letterSpacing: 0.3, marginTop: 2 }}>The date arrived — break the seal</div>
         <ThreadBadge n={threadN} />
       </div>
       {!letter.unseal_seen_at && <span style={{ width: 7, height: 7, borderRadius: 999, background: T.crimson, flexShrink: 0 }} />}
@@ -92,35 +94,49 @@ export default function SealedLettersSection({ user, profile }) {
   const [letters, setLetters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [compose, setCompose] = useState(null);   // null | { thread?, seedTriggerType?, replyToLabel? }
   const [openLetter, setOpenLetter] = useState(null);
 
   useEffect(() => {
     if (!user?.id) { setLoading(false); return; }
     let cancelled = false;
+    setLoading(true);
+    setError(false);
     (async () => {
       try {
-        let all = await base44.entities.SealedLetters.filter({ user_id: user.id }, "-created_at").catch(() => []);
-        all = Array.isArray(all) ? all : [];
+        const rows = await withTimeout(base44.entities.SealedLetters.filter({ user_id: user.id }, "-created_at"), 5000, "Letters");
+        if (cancelled) return;
+        if (!Array.isArray(rows)) throw new Error("Letters unavailable");
+        let all = rows.filter(letter => letter?.id && letter.user_id === user.id);
         const eligible = all.filter(readyToUnseal);
         if (eligible.length > 0) {
           const now = new Date().toISOString();
-          const updated = await Promise.all(eligible.map((l) =>
-            base44.entities.SealedLetters.update(l.id, { unsealed_at: now }).catch(() => l)));
-          all = all.map((l) => updated.find((u) => u.id === l.id) || l);
+          const account = await withTimeout(base44.auth.me(), 3500, "Account");
+          if (cancelled) return;
+          if (account?.id !== user.id) throw new Error("Account changed");
+          const results = await Promise.allSettled(eligible.map(async letter => {
+            const row = await withTimeout(base44.entities.SealedLetters.update(letter.id, { unsealed_at: now }), 6000, "Open letter");
+            if (row?.id !== letter.id || row.user_id !== user.id || row.unsealed_at !== now) {
+              throw new Error("Letter unavailable");
+            }
+            return row;
+          }));
+          if (cancelled) return;
+          if (results.some(result => result.status === "rejected")) setError(true);
+          all = all.map(letter => results.find(result => result.value?.id === letter.id)?.value || letter);
         }
         if (!cancelled) setLetters(all);
-      } catch (err) {
-        console.error("Sealed letters load failed:", err);
+      } catch {
         if (!cancelled) setError(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [user?.id]);
+  }, [user?.id, retry]);
 
-  const onSealed = (l) => setLetters((prev) => [l, ...prev]);
+  const onSealed = letter => setLetters(previous => [letter, ...previous.filter(row => row.id !== letter.id)]);
   const onSeen = (updated) => {
     setLetters((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
     setOpenLetter((o) => (o && o.id === updated.id ? updated : o));
@@ -146,7 +162,7 @@ export default function SealedLettersSection({ user, profile }) {
     <section style={{ marginBottom: 34 }}>
       {compose && (
         <SealedLetterCompose
-          profile={profile} onClose={() => setCompose(null)} onSealed={onSealed}
+          user={user} profile={profile} onClose={() => setCompose(null)} onSealed={onSealed}
           thread={compose.thread} seedTriggerType={compose.seedTriggerType} replyToLabel={compose.replyToLabel}
         />
       )}
@@ -158,19 +174,22 @@ export default function SealedLettersSection({ user, profile }) {
 
       {/* loading */}
       {loading && (
-        <Hand size={18} color={T.muted}>Gathering your letters…</Hand>
+        <Hand size={18} color={C.slate}>Gathering your letters…</Hand>
       )}
 
       {/* error — still let her write one */}
       {!loading && error && (
-        <Hand size={18} color={T.inkSoft}>We couldn{"’"}t reach your letters just now. You can still seal a new one.</Hand>
+        <div role="alert">
+          <Hand size={18} color={C.ink}>Some letters couldn’t open. You can still seal a new one.</Hand>
+          <button onClick={() => setRetry(value => value + 1)}>Try again</button>
+        </div>
       )}
 
       {/* empty */}
       {!loading && !error && letters.length === 0 && (
-        <div style={{ background: T.paperHi, borderRadius: 3, padding: "20px 22px", boxShadow: "0 0 0 1px rgba(51,41,28,0.05)" }}>
+        <div style={{ background: C.surface, borderRadius: 3, padding: "20px 22px", boxShadow: "0 0 0 1px rgba(51,41,28,0.05)" }}>
           <Script size={28} style={{ marginBottom: 6 }}>Write to who you{"’"}ll be</Script>
-          <Hand size={18} color={T.inkSoft} style={{ marginBottom: 14 }}>
+          <Hand size={18} color={C.ink} style={{ marginBottom: 14 }}>
             A letter to a future you — sealed and encrypted until a date, your next phase, or a year from now. Not even Jess can open it early.
           </Hand>
         </div>
@@ -192,7 +211,7 @@ export default function SealedLettersSection({ user, profile }) {
           )}
           {sealed.length > 0 && (
             <div>
-              <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 1.4, textTransform: "uppercase", color: T.muted, marginBottom: 2 }}>Still held</div>
+              <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 1.4, textTransform: "uppercase", color: C.slate, marginBottom: 2 }}>Still held</div>
               {sealed.map((l) => <SealedRow key={l.id} letter={l} threadN={sizes[threadKeyOf(l)] || 0} />)}
             </div>
           )}
@@ -204,7 +223,7 @@ export default function SealedLettersSection({ user, profile }) {
         <button onClick={() => setCompose({})} style={{
           marginTop: 16, display: "inline-flex", alignItems: "center", gap: 8, background: "transparent",
           border: "none", cursor: "pointer", padding: 0, paddingBottom: 3,
-          fontFamily: HAND, fontWeight: 600, fontSize: 20, color: T.ink, textShadow: PRESS, borderBottom: `1px solid ${T.gold}`,
+          fontFamily: HAND, fontWeight: 600, fontSize: 20, color: C.ink, textShadow: PRESS, borderBottom: `1px solid ${T.gold}`,
         }}>
           <Feather style={{ width: 14, height: 14 }} /> Write a sealed letter
         </button>
