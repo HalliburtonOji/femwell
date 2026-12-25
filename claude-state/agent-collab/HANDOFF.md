@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC60 Nutrition | Legacy food log receipts and water units | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
+| Codex | LC60 Navigation | Account and reader openings | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
+| Codex | LC60 Planning | Active shared tools and returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
+| Codex | LC60 Performance | Lower-memory behaviour and loading evidence | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
+| Codex | LC60 Director | Review against approved journeys | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
 | Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
 | Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
 | Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
