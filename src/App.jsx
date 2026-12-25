@@ -29,7 +29,6 @@ const AdminMigrations = lazy(() => import('./pages/AdminMigrations'));
 const AdminJessConversations = lazy(() => import('./pages/AdminJessConversations'));
 const PartnerSettings = lazy(() => import('./pages/PartnerSettings'));
 const PartnerView = lazy(() => import('./pages/PartnerView'));
-const CommunityMP8 = lazy(() => import('./pages/CommunityMP8'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Terms = lazy(() => import('./pages/Terms'));
 const Privacy = lazy(() => import('./pages/Privacy'));
@@ -354,9 +353,8 @@ const AuthenticatedApp = () => {
             <Route path="/CareBridge" element={<Navigate to="/DoctorExport" replace />} />
             <Route path="/Care-Bridge" element={<Navigate to="/DoctorExport" replace />} />
             <Route path="/PartnerSettings" element={<PartnerSettings />} />
-            {/* M1 route correction: /Community now serves the editorial hybrid (Community.jsx).
-                MP8 (the retired likes-forum) kept at /CommunityMP8 only for reference. */}
-            <Route path="/CommunityMP8" element={<CommunityMP8 />} />
+            {/* Old Community addresses must pass the same age and preference checks. */}
+            <Route path="/CommunityMP8" element={<Navigate to="/Community" replace />} />
             <Route path="/Settings" element={<Settings />} />
             <Route path="/terms" element={<Terms />} />
             <Route path="/privacy" element={<Privacy />} />
@@ -382,6 +380,16 @@ function AppTools() {
   return <ToolSession key={owner || "guest"} />;
 }
 
+function ToolLoading({ children }) {
+  return (
+    <div role="status" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
+      <span className="rounded-2xl px-5 py-3 bg-white text-[#191510] shadow-lg">
+        {children}
+      </span>
+    </div>
+  );
+}
+
 function ToolSession() {
   const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
   const [loggerLoaded, setLoggerLoaded] = useState(false);
@@ -402,10 +410,10 @@ function ToolSession() {
   }, []);
   return (
     <>
-      {(loggerLoaded || request.open) && <Suspense fallback={<PageLoader message="Opening log…" />}>
+      {(loggerLoaded || request.open) && <Suspense fallback={<ToolLoading>Opening log…</ToolLoading>}>
         <UnifiedTabLogger />
       </Suspense>}
-      {calendarRequest && <Suspense fallback={<PageLoader message="Opening calendar…" />}>
+      {calendarRequest && <Suspense fallback={<ToolLoading>Opening calendar…</ToolLoading>}>
         <CalendarOverlay launch={calendarRequest} />
       </Suspense>}
     </>
