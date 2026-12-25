@@ -316,6 +316,31 @@ describe('complete article and last-place recovery',()=>{
     api.items.mockResolvedValue([]);open();expect(await screen.findByText("That article isn't here.")).toBeVisible();
     expect(screen.queryByRole('button',{name:'Retry article'})).not.toBeInTheDocument();
   });
+  it("tracks a long reading with bounded geometry reads across forward and backward scrolling", async () => {
+    const lede = Array.from({ length: 128 }, (_, i) => `Paragraph ${i} has its own ending.`).join("\n\n");
+    api.items.mockImplementation(async q => q.id ? [{ ...article, lede }] : []);
+    const view = open();
+    await screen.findByRole("heading", { name: article.title });
+    await act(async () => new Promise(window.requestAnimationFrame));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const paragraphs = view.container.querySelectorAll("[data-fw-reading-paragraph]");
+    expect(paragraphs).toHaveLength(128);
+    const measure = vi.fn();
+    paragraphs.forEach((paragraph, index) => {
+      vi.spyOn(paragraph, "getBoundingClientRect").mockImplementation(() => {
+        measure();
+        return { top: index * 100 - window.scrollY };
+      });
+    });
+    for (const scrollY of [7100, 3000]) {
+      Object.defineProperty(window, "scrollY", { configurable: true, value: scrollY });
+      fireEvent.scroll(window);
+    }
+    expect(measure.mock.calls.length).toBeLessThanOrEqual(16);
+    view.unmount();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("fw_article_pos_v2_reader__article")))
+      .toMatchObject({ paragraphIndex: 31, scrollY: 3000 }));
+  });
   it('flushes the last observed scroll before a route exit inside the debounce',async()=>{
     const view=open();await screen.findByRole('heading',{name:article.title});await act(async()=>new Promise(window.requestAnimationFrame));
     // The hook ignores its own initial restore scroll for 350 ms.

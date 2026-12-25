@@ -20,6 +20,7 @@ afterEach(()=>{if(originalFonts)Object.defineProperty(document,'fonts',originalF
 const prose=()=>document.querySelector('.ds-reader-body').textContent;
 it('retains the exact page and visible passage through unchanged cached suspension with a first-page heading',async()=>{
  const {rerender}=render(<DailyStoryReader active source={source} bookId='geometry' defaultImmersive/>);
+ expect(measurementReads).toBe(6);
  fireEvent.click(screen.getByRole('button',{name:'Next page'}));
  const before=prose(),label=document.querySelector('.ds-reader-nav').textContent;
  expect(before).toContain('Actual paragraph 2');expect(before).not.toContain('Actual paragraph 1');

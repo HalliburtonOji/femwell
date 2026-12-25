@@ -401,9 +401,27 @@ const fmtTime = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Mat
 // So we ROUTE card audio into the app's real player: tap play here and it keeps playing when
 // she navigates or locks the phone, and resumes where she left off. Reuse, don't duplicate.
 // (Falls back to a local <audio> when rendered outside the provider — e.g. a standalone demo.)
+function ActiveClock(props) {
+  const player = usePodcastPlayer();
+  return <AudioClock {...props} position={player.position} playing={player.isPlaying} status={player.playbackStatus} />;
+}
+
+function AudioClock({ focused, accent, duration, position, playing, status }) {
+  const pct = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
+  return <>
+    <div style={{ height: 5, borderRadius: 999, background: focused ? "#DFE5E1" : T.paperDeep, margin: "8px 0 4px", overflow: "hidden" }}>
+      <div style={{ width: `${pct}%`, height: "100%", background: accent, borderRadius: 999, transition: "width .2s linear" }} />
+    </div>
+    <div style={{ display: "flex", justifyContent: "space-between", fontFamily: UI, fontSize: focused ? 12 : 10.5, fontWeight: 600, color: focused ? "#51444e" : T.muted }}>
+      <span>{fmtTime(position)}</span>
+      <span role="status">{status === "buffering" ? "Buffering…" : status === "loading" ? "Starting…" : playing ? "keeps playing while you browse" : duration > 0 ? fmtTime(duration) : "Duration unavailable"}</span>
+    </div>
+  </>;
+}
+
 export function FloraAudio({ src, label, accent, initialDuration = 0, item = {}, compact = false, presentation }) {
   const focused = presentation === "focused";
-  const player = usePodcastPlayer();
+  const player = usePodcastPlayer({ live: false });
   const ref = useRef(null);
   const [localPlaying, setLocalPlaying] = useState(false);
   const [localT, setLocalT] = useState(0);
@@ -416,7 +434,6 @@ export function FloraAudio({ src, label, accent, initialDuration = 0, item = {},
   const playerError = isThis && player.error;
   const busy = isThis && ['loading','buffering'].includes(player.playbackStatus);
   const playing = player ? (isThis && player.isPlaying) : localPlaying;
-  const t = player ? (isThis ? player.position : 0) : localT;
   const dur = player ? (isThis ? (player.duration || initialDuration) : initialDuration) : localDur;
 
   const toggle = () => {
@@ -430,7 +447,6 @@ export function FloraAudio({ src, label, accent, initialDuration = 0, item = {},
     else { a.pause(); setLocalPlaying(false); }
   };
 
-  const pct = dur > 0 ? Math.min(100, (t / dur) * 100) : 0;
   return (
     <div className="fw-audio-transport" style={{ background: focused ? "#FFFFFF" : T.paper, border: `1px solid ${focused ? "#EAE7E0" : T.paperDeep}`, borderRadius: 16, padding: "12px 14px 10px", boxShadow: focused ? "none" : "inset 0 1px 0 rgba(255,253,247,0.6)" }}>
       <div className="fw-audio-garden"><FloraVisualiser playing={playing} height={compact ? 36 : 66} /></div>
@@ -440,13 +456,8 @@ export function FloraAudio({ src, label, accent, initialDuration = 0, item = {},
         </button>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: UI, fontSize: focused ? 14 : 12.5, fontWeight: 700, color: focused ? "#51444e" : T.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
-          <div style={{ height: 5, borderRadius: 999, background: focused ? "#DFE5E1" : T.paperDeep, margin: "8px 0 4px", overflow: "hidden" }}>
-            <div style={{ width: `${pct}%`, height: "100%", background: accent, borderRadius: 999, transition: "width .2s linear" }} />
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontFamily: UI, fontSize: focused ? 12 : 10.5, fontWeight: 600, color: focused ? "#51444e" : T.muted }}>
-            <span>{fmtTime(t)}</span>
-            <span role="status">{busy ? (player.playbackStatus === 'buffering' ? 'Buffering…' : 'Starting…') : playing ? "keeps playing while you browse" : dur > 0 ? fmtTime(dur) : 'Duration unavailable'}</span>
-          </div>
+          {isThis ? <ActiveClock focused={focused} accent={accent} duration={dur} />
+            : <AudioClock focused={focused} accent={accent} duration={dur} position={player ? 0 : localT} playing={playing} />}
         </div>
       </div>
       {/* SC 1.2.1 — audio-only wants a TRANSCRIPT (not captions). Also just kind: she may

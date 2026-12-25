@@ -10,7 +10,7 @@ const TAKES = [
 ];
 
 export default function ReadStoryVoice() {
-  const player = usePodcastPlayer();
+  const player = usePodcastPlayer({ live: false });
   return <section className="fw-read-story-voice" aria-label="Hear The long way home">
     <div className="fw-read-story-voice-head"><Headphones size={17} aria-hidden="true"/><span>Hear this scene</span><small>About a minute</small></div>
     <div className="fw-read-story-voice-takes">

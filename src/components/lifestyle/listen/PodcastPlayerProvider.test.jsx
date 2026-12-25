@@ -103,6 +103,28 @@ async function begin(item = episode()) {
 async function event(name) { await act(async () => { audio.dispatchEvent(new Event(name)); await flush(); }); }
 
 describe('latest episode intent and cached metadata', () => {
+  it("updates only the live clock across repeated ticks while idle cards keep their transport", async () => {
+    const { usePodcastPlayer } = await import("@/hooks/usePodcastPlayer");
+    const renders = { idle: 0, live: 0 };
+    function Card({ live }) {
+      const player = usePodcastPlayer({ live });
+      renders[live ? "live" : "idle"]++;
+      return <span>{live ? player.position : player.currentEpisode?.title}</span>;
+    }
+    render(<Provider><ReaderOfPlayer /><Card live={false} /><Card live /></Provider>);
+    await begin({ ...episode(), save_progress: false });
+    const before = { ...renders };
+    for (let second = 1; second <= 20; second++) {
+      audio.currentTime = second;
+      await event("timeupdate");
+    }
+    expect(renders.idle).toBe(before.idle);
+    expect(renders.live - before.live).toBe(20);
+    expect(context.position).toBe(20);
+    await act(async () => { context.pause(); await flush(); });
+    expect(renders.idle).toBeGreaterThan(before.idle);
+  });
+
   it('plays a static short story without a PodcastListens lookup or per-five-second writes', async () => {
     await mount();sdk.filter.mockClear();sdk.create.mockClear();sdk.update.mockClear();
     await begin({...episode('sky-short-listen:moon:v1'),duration_seconds:66,save_progress:false});
