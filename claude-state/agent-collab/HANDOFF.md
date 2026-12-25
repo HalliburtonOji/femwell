@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC58 Continuity | Legacy page links and account workflow | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
+| Codex | LC58 Offline | Startup/reconnection and draft recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
+| Codex | LC58 Health | Live logs across two tabs | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
+| Codex | LC58 Performance | Local phone integration review | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
+| Codex | LC58 Director | Scope and audit | 2026-12-25 | ACTIVE on codex/lifestyle-lc58. |
 | Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
