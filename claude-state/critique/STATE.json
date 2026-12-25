@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC49 live. Finish the guarded Sky and meal paths, voice and checkout receipts.",
-    "status": "Main 7b443db deployed as index-j3O9pxOE.js on both origins. 2,313 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc49-2026-12-25.md"
+    "atom": "LC50 live. Check privacy and export, legacy navigation and verified session logs.",
+    "status": "Main 2d4f6da deployed as index-DKJYHHg0.js on both origins. 2,588 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc50-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,
