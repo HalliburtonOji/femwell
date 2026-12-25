@@ -157,6 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC38 Journal | JournalHub, journal-specific editor and tests | 2026-12-25 | ACTIVE on codex/lc38-journal. |
+| Codex | LC38 Garden | GardenEliteShell and Garden-specific tools | 2026-12-25 | ACTIVE on codex/lc38-garden. |
+| Codex | LC38 Profile | ProfileClipboardDemo and profile sheets | 2026-12-25 | ACTIVE on codex/lc38-profile. |
+| Codex | LC38 integration | Layout, shared menus, performance, Ideas and independent QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc38. |
 | Codex | LC37 Planner | Elite secondary tools | 2026-12-25 | RELEASED on main 1a16ebc. Reviewed on codex/lc37-planner. |
 | Codex | LC37 Lifestyle | Audio player and reader interiors | 2026-12-25 | RELEASED on main 1a16ebc. Reviewed on codex/lc37-lifestyle. |
 | Codex | LC37 Nutrition | NutritionV2Shell and opened Nutrition tools | 2026-12-25 | RELEASED on main 1a16ebc. Reviewed on codex/lc37-nutrition. |
