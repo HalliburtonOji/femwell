@@ -3,7 +3,7 @@
 // emits an HTML summary. Both files trigger browser downloads via
 // Blob URLs (Capacitor Filesystem path included as a feature-check).
 
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Check, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 
@@ -28,23 +28,30 @@ function fmtDateStamp() {
 }
 
 async function fetchAllForUser(userId) {
-  const out = {};
-  await Promise.all(DATA_ENTITIES.map(async (name) => {
-    try {
-      const ent = base44.entities[name];
-      if (!ent) { out[name] = []; return; }
-      const rows = await ent.filter({ user_id: userId }).catch(() => []);
-      out[name] = Array.isArray(rows) ? rows : [];
-    } catch { out[name] = []; }
+  const entries = await Promise.all(DATA_ENTITIES.map(async (name) => {
+    const rows = await base44.entities[name].filter({ user_id: userId });
+    if (!Array.isArray(rows) || rows.some(row => row?.user_id !== userId)) {
+      throw new Error("Invalid export data");
+    }
+    return [name, rows];
   }));
-  return out;
+  return Object.fromEntries(entries);
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function buildHtml(userInfo, data) {
   const sections = Object.entries(data).map(([name, rows]) => `
     <section>
       <h2 style="font-family: 'Fraunces', serif; font-size: 18px; color: #3A2C1A; margin: 16px 0 4px;">
-        ${name} <span style="color:#6B5B4E;font-size:13px;font-weight:400">(${rows.length} ${rows.length === 1 ? "row" : "rows"})</span>
+        ${escapeHtml(name)} <span style="color:#6B5B4E;font-size:13px;font-weight:400">(${rows.length} ${rows.length === 1 ? "row" : "rows"})</span>
       </h2>
     </section>
   `).join("");
@@ -52,8 +59,8 @@ function buildHtml(userInfo, data) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>FemWell data export</title></head>
 <body style="background:#F4EDDB;color:#3A2C1A;font-family:'Inter',system-ui,sans-serif;padding:32px;max-width:720px;margin:0 auto;">
   <h1 style="font-family:'Fraunces',serif;font-size:28px;margin:0 0 4px;">Your FemWell data</h1>
-  <p style="color:#6B5B4E;margin:0 0 24px;">Exported ${new Date().toLocaleString("en-GB")} · ${total} total rows across ${Object.keys(data).length} categories.</p>
-  <p style="color:#6B5B4E;font-size:13px;margin:0 0 16px;">Account: ${userInfo?.email || "(no email)"}</p>
+  <p style="color:#6B5B4E;margin:0 0 24px;">Exported ${escapeHtml(new Date().toLocaleString("en-GB"))} · ${total} total rows across ${Object.keys(data).length} categories.</p>
+  <p style="color:#6B5B4E;font-size:13px;margin:0 0 16px;">Account: ${escapeHtml(userInfo?.email || "(no email)")}</p>
   ${sections}
   <p style="color:#6B5B4E;font-size:12px;margin-top:32px;">Full structured data is in the companion JSON file.</p>
 </body></html>`;
@@ -90,27 +97,45 @@ function triggerDownload(blob, filename) {
 
 export default function DataExportCard({ user }) {
   const [status, setStatus] = useState("idle"); // idle | preparing | done | error
+  const activeExport = useRef(null);
+
+  useLayoutEffect(() => {
+    setStatus("idle");
+    return () => {
+      // A pending read must never download after an account change or unmount.
+      activeExport.current = null;
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (status !== "done") return;
+    const timer = setTimeout(() => setStatus("idle"), 4000);
+    return () => clearTimeout(timer);
+  }, [status]);
 
   async function prepare() {
-    if (!user?.id || status === "preparing") return;
+    if (!user?.id || activeExport.current) return;
+    const account = { id: user.id, email: user.email };
+    activeExport.current = account;
     setStatus("preparing");
     try {
-      const data = await fetchAllForUser(user.id);
+      const data = await fetchAllForUser(account.id);
+      if (activeExport.current !== account) return;
       const stamp = fmtDateStamp();
       const exportPayload = {
         exported_at: new Date().toISOString(),
-        account: { id: user.id, email: user.email },
+        account,
         data,
       };
       const jsonBlob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
+      const htmlBlob = new Blob([buildHtml(account, data)], { type: "text/html" });
       triggerDownload(jsonBlob, `femwell-export-${stamp}.json`);
-      const htmlBlob = new Blob([buildHtml({ email: user.email }, data)], { type: "text/html" });
       triggerDownload(htmlBlob, `femwell-export-${stamp}.html`);
       setStatus("done");
-      setTimeout(() => setStatus("idle"), 4000);
     } catch {
-      setStatus("error");
-      setTimeout(() => setStatus("idle"), 3000);
+      if (activeExport.current === account) setStatus("error");
+    } finally {
+      if (activeExport.current === account) activeExport.current = null;
     }
   }
 
@@ -139,7 +164,7 @@ export default function DataExportCard({ user }) {
         type="button"
         onClick={prepare}
         disabled={preparing}
-        aria-label="Prepare data export"
+        aria-label={status === "error" ? "Retry export" : "Prepare data export"}
         style={{
           display: "inline-flex", alignItems: "center", gap: 8,
           padding: "10px 18px", borderRadius: 9999, minHeight: 44,
@@ -152,11 +177,11 @@ export default function DataExportCard({ user }) {
         }}
       >
         {preparing ? <Loader2 size={16} className="animate-spin" /> : done ? <Check size={16} /> : <Download size={16} />}
-        {preparing ? "Preparing your data…" : done ? "Your export is ready — check your downloads" : "Prepare export"}
+        {preparing ? "Preparing your data…" : done ? "Your export is ready — check your downloads" : status === "error" ? "Retry export" : "Prepare export"}
       </button>
       {status === "error" && (
-        <p style={{ fontSize: 12, color: "#B91C1C", marginTop: 8 }}>
-          Something went wrong. Try again, or email support@femwells.com.
+        <p role="alert" style={{ fontSize: 12, color: "#B91C1C", marginTop: 8 }}>
+          We couldn’t prepare your export. Try again, or email support@femwells.com.
         </p>
       )}
     </section>

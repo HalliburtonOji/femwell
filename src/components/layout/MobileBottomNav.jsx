@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { Sun, BookOpen, User, Menu } from "lucide-react";
 import { createPageUrl } from "@/utils";
 import MenuSheet from "@/components/layout/MenuSheet";
@@ -13,7 +13,7 @@ import { T } from "@/components/journal/Editorial";
 // a single CSS transform transition (translateX only → compositor 60fps), tight
 // + snappy, NO squash-stretch (that's what read as clunky).
 //   slide  : transform .18s cubic-bezier(.33,1,.68,1) (silky GPU ease-out glide).
-//            FLIP: `left` is a calc() from activeIndex so the pill ALWAYS lands on
+//            CSS calculates the slot from activeIndex so the pill ALWAYS lands on
 //            the right slot (container-relative, no measurement, no wrong-slot);
 //            the visual move is a compositor `transform` so it never stutters even
 //            while a heavy page mounts on the main thread.
@@ -104,17 +104,19 @@ function NavTuner() {
 }
 
 export default function MobileBottomNav({ currentPageName }) {
-  useNavigate();
+  const { key: routeKey } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
   const [compact, setCompact] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const menuButtonRef = useRef(null);
 
-  // Frosted-glass needs backdrop-filter. Feature-detect once; when unsupported
-  // (older browsers, some Android webviews) we fall back to a near-opaque cream
-  // capsule so labels never sit on a see-through, low-contrast surface.
+  // A fixed backdrop must be repainted as the page moves. Use the solid
+  // surface on constrained devices even when their browser supports blur.
   const [supportsBlur] = useState(() =>
     typeof window !== "undefined" &&
+    !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 2) &&
+    !(navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4) &&
     typeof window.CSS !== "undefined" &&
     typeof window.CSS.supports === "function" &&
     (window.CSS.supports("backdrop-filter", "blur(2px)") ||
@@ -125,8 +127,11 @@ export default function MobileBottomNav({ currentPageName }) {
   // The assistant (Jess) overlay open-state lives in Layout; mirror it here via
   // the same window events so the pill can sit on Jess while it's open.
   const [assistantOpen, setAssistantOpen] = useState(false);
-  useEffect(() => {
-    const open = () => setAssistantOpen(true);
+  useLayoutEffect(() => {
+    const open = () => {
+      closeMenu();
+      setAssistantOpen(true);
+    };
     const close = () => setAssistantOpen(false);
     window.addEventListener("fw_open_assistant", open);
     window.addEventListener("fw_close_assistant", close);
@@ -134,7 +139,7 @@ export default function MobileBottomNav({ currentPageName }) {
       window.removeEventListener("fw_open_assistant", open);
       window.removeEventListener("fw_close_assistant", close);
     };
-  }, []);
+  }, [closeMenu]);
 
   // The pill highlights the CURRENT destination across ALL 5 items:
   //   Menu open  → Menu · Jess overlay open → Jess · else the route's link.
@@ -146,27 +151,9 @@ export default function MobileBottomNav({ currentPageName }) {
   const activeIndex = menuOpen ? menuIndex : assistantOpen ? fabIndex : linkIndex;
   const hasActive = activeIndex >= 0;
 
-  // Pill positioning — FULLY DECLARATIVE so it's immune to main-thread blocks
-  // (a heavy keep-alive page mounting on nav). We measure ONLY the column width
-  // (one number, via ResizeObserver so scroll-lock/viewport changes update it),
-  // then React sets the pill's `transform: translateX(activeIndex * colW)` inline
-  // and the GPU runs the transition on the compositor — never freezes, always
-  // lands exactly on the active slot.
-  const capsuleRef = useRef(null);
-  const [colW, setColW] = useState(0);
-  useLayoutEffect(() => {
-    const cap = capsuleRef.current;
-    if (!cap) return;
-    const measure = () => {
-      // clientWidth = content+padding (excludes border); grid content = − 2×8 padding.
-      const w = (cap.clientWidth - 16) / 5;
-      setColW((prev) => (Math.abs(prev - w) > 0.1 ? w : prev));
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(cap);
-    return () => ro.disconnect();
-  }, []);
+  // The pill moves by its own width plus both side insets per slot.
+  // CSS tracks the capsule's width through viewport and scroll-lock changes.
+  const pillIndex = Math.max(0, activeIndex);
   // Enable the slide only after first paint, so the pill places instantly on
   // load (no stray slide-in) but slides on every later nav.
   const [slideReady, setSlideReady] = useState(false);
@@ -175,9 +162,17 @@ export default function MobileBottomNav({ currentPageName }) {
     return () => window.cancelAnimationFrame(id);
   }, []);
 
-  const handleJessTap = () => {
-    // Open existing assistant overlay (Layout listens for this event)
+  const handleJessTap = (event) => {
+    // Safari doesn't always focus a tapped button. Give Jess a return target.
+    event.currentTarget.focus({ preventScroll: true });
     window.dispatchEvent(new CustomEvent("fw_open_assistant"));
+  };
+
+  const handleMenuTap = (event) => {
+    event.currentTarget.focus({ preventScroll: true });
+    // A page can also host its own Jess overlay outside Layout's open state.
+    window.dispatchEvent(new CustomEvent("fw_close_assistant", { detail: { fromNav: true } }));
+    setMenuOpen(true);
   };
 
   // Honour prefers-reduced-motion: when set, the capsule never shrinks and the
@@ -194,18 +189,24 @@ export default function MobileBottomNav({ currentPageName }) {
   // Shrink-on-scroll-down / restore-on-scroll-up. rAF-throttled, passive listener,
   // anchored last-position so only a deliberate delta flips state. Snaps to full
   // at the very top. Skipped entirely under reduced motion.
-  useEffect(() => {
-    if (reduceMotion) {
-      setCompact(false);
-      return;
-    }
-    let lastY = window.scrollY || 0;
-    let ticking = false;
+  const overlayOpen = menuOpen || assistantOpen;
+  useLayoutEffect(() => {
+    setCompact(false);
+    if (reduceMotion || overlayOpen) return;
+
+    const scrollY = () => Math.max(0, window.scrollY || 0);
+    let lastY = scrollY();
+    // The scroll lock restores the page in a passive effect after a sheet
+    // closes. Sample that position before measuring the next gesture.
+    let frame = window.requestAnimationFrame(() => {
+      lastY = scrollY();
+      frame = null;
+    });
     const onScroll = () => {
-      if (ticking) return;
-      ticking = true;
-      window.requestAnimationFrame(() => {
-        const y = Math.max(0, window.scrollY || 0);
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        const y = scrollY();
         if (y <= 8) {
           setCompact(false);          // always full at the top of the page
           lastY = y;
@@ -214,12 +215,22 @@ export default function MobileBottomNav({ currentPageName }) {
           if (dy > SCROLL_THRESHOLD) { setCompact(true); lastY = y; }       // scrolling down
           else if (dy < -SCROLL_THRESHOLD) { setCompact(false); lastY = y; } // scrolling up
         }
-        ticking = false;
       });
     };
+    const reset = () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = null;
+      lastY = scrollY();
+      setCompact(false);
+    };
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [reduceMotion]);
+    window.addEventListener("resize", reset);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", reset);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [reduceMotion, overlayOpen, routeKey]);
 
   const isCompact = compact && !reduceMotion;
 
@@ -233,6 +244,13 @@ export default function MobileBottomNav({ currentPageName }) {
           keeping a visible keyboard focus indicator (a11y — never outline:none).
           The active state stays the wax pill + plum label, set inline below. */}
       <style>{`
+        @media (prefers-reduced-transparency: reduce) {
+          nav[aria-label="Primary"] .fw-nav-capsule {
+            background: var(--surface) !important;
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+          }
+        }
         nav[aria-label="Primary"] a:focus-visible,
         nav[aria-label="Primary"] button:focus-visible {
           outline: 2px solid var(--gold) !important;
@@ -252,7 +270,7 @@ export default function MobileBottomNav({ currentPageName }) {
         }}
       >
         <div
-          ref={capsuleRef}
+          className="fw-nav-capsule"
           style={{
             position: "relative",
             pointerEvents: "auto",
@@ -287,7 +305,6 @@ export default function MobileBottomNav({ currentPageName }) {
             transition: reduceMotion
               ? "none"
               : "transform .28s cubic-bezier(.32,.72,.24,1)",
-            willChange: "transform",
           }}
         >
           {/* Subtle botanical brand touch — a faint gold sprig tucked into each
@@ -307,14 +324,7 @@ export default function MobileBottomNav({ currentPageName }) {
             </div>
           </div>
 
-          {/* The active pill — ONE wide STADIUM that nearly fills the active item
-              and SLIDES between all 5 (light wax/gold, behind icon+label, like
-              the IG reference). Positioned PURELY with CSS calc() from
-              activeIndex: width = one grid column minus the side inset; transform
-              = translateX by N columns (translateX % is the pill's own width, +
-              the per-column inset gap). This auto-tracks ANY capsule width change
-              (scroll-lock, page mounts) with no JS measurement — so it can never
-              land on the wrong slot — and the slide stays a GPU transform. */}
+          {/* One sliding pill spans the active column behind its icon and label. */}
           <div
             aria-hidden="true"
             style={{
@@ -322,11 +332,9 @@ export default function MobileBottomNav({ currentPageName }) {
               left: 8 + PILL_INSET,                 // capsule padding (8) + side inset (fixed)
               top: (62 - PILL_HEIGHT) / 2,
               height: PILL_HEIGHT,
-              // Width + slot position from the MEASURED column width (px), set
-              // declaratively → React renders translateX, the GPU runs the slide.
-              width: Math.max(0, colW - PILL_INSET * 2),
+              width: `calc((100% - 16px) / ${SLOTS.length} - ${PILL_INSET * 2}px)`,
               borderRadius: 9999,                   // wide stadium pill, like the reference
-              transform: `translateX(${Math.max(0, activeIndex) * colW}px)`,
+              transform: `translateX(calc(${pillIndex * 100}% + ${pillIndex * PILL_INSET * 2}px))`,
               opacity: hasActive ? 1 : 0,
               willChange: "transform, opacity",
               zIndex: 0,
@@ -346,13 +354,15 @@ export default function MobileBottomNav({ currentPageName }) {
             }}
           />
 
-          {SLOTS.map((slot, i) => {
+          {SLOTS.map((slot) => {
             if (slot.kind === "fab") {
               return (
                 <button
                   key="fab"
                   type="button"
                   aria-label="Open Jess"
+                  aria-haspopup="dialog"
+                  aria-expanded={assistantOpen}
                   onClick={handleJessTap}
                   style={{
                     position: "relative",
@@ -398,8 +408,9 @@ export default function MobileBottomNav({ currentPageName }) {
                   ref={menuButtonRef}
                   type="button"
                   aria-label="Open menu"
+                  aria-haspopup="dialog"
                   aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen(true)}
+                  onClick={handleMenuTap}
                   style={{
                     position: "relative",
                     zIndex: 1,
@@ -433,11 +444,12 @@ export default function MobileBottomNav({ currentPageName }) {
                 to={createPageUrl(slot.page)}
                 aria-label={`Go to ${slot.label}`}
                 aria-current={active ? "page" : undefined}
-                onClick={() => {
+                onClick={(event) => {
                   // Tapping a destination from the always-visible nav closes any
                   // open overlay so you navigate cleanly (not under an open sheet).
-                  setMenuOpen(false);
-                  if (assistantOpen) window.dispatchEvent(new CustomEvent("fw_close_assistant"));
+                  if (overlayOpen) event.currentTarget.focus({ preventScroll: true });
+                  closeMenu();
+                  window.dispatchEvent(new CustomEvent("fw_close_assistant", { detail: { fromNav: true } }));
                 }}
                 style={{
                   position: "relative",
@@ -466,7 +478,7 @@ export default function MobileBottomNav({ currentPageName }) {
 
       <MenuSheet
         open={menuOpen}
-        onClose={() => setMenuOpen(false)}
+        onClose={closeMenu}
         returnFocusRef={menuButtonRef}
       />
     </>

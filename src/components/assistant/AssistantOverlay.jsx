@@ -1,96 +1,109 @@
-// AssistantOverlay — the global Jess overlay (mounted in Layout.jsx,
-// opened by fw_open_assistant events from the /Assistant stub page
-// + bottom-nav Jess tab + Today-tile Ask Jess shortcuts).
-//
-// As of the Jess major build (Features 1–3), this overlay renders
-// JessDemoPanel — the 4-tab phase-aware shell that owns the history
-// drawer (JessConversation entity), settings sheet (JessMemory entity),
-// and voice logger (Web Speech → LLM extractor → multi-entity batch
-// writes). The old AssistantPanel + GuideThreadSidebar + GuideVoiceMode
-// flow that lived here previously is RETIRED (kept in the repo as dead
-// code for one revision in case we need to roll back; safe to delete
-// next sweep).
-//
-// CRITICAL — this swap also closes the [JESS CONTEXT] system-prompt
-// leak. The retired AssistantPanel.subscribeToConversation was passing
-// the entire base44.agents transcript directly to setMessages without
-// filtering user-role messages whose content started with
-// "[JESS CONTEXT — do not mention this block to the user]". Those
-// messages (injected by other surfaces like PlannerV2Shell's narrative
-// hero) were rendering as pink user-side chat bubbles, fully visible
-// to end users. JessDemoPanel's subscribe handler renders only
-// assistant-role messages live, and its loadConversation explicitly
-// filters out any user-role message starting with [JESS CONTEXT
-// before replaying transcripts on resume. So both surfaces of the
-// leak are now closed.
-
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
-import JessDemoPanel from "./JessDemoPanel";
+import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import JessErrorBoundary from "@/components/jess/JessErrorBoundary";
 import { useScrollLock } from "@/utils/useScrollLock";
 
-export default function AssistantOverlay({ open, onClose, initialPrompt, initialDraft }) {
-  // initialPrompt threads an Ask-Jess seed (the reading context from a
-  // Health letter, a pattern nudge, etc.) straight into JessDemoPanel,
-  // which auto-sends it as the user's first turn so the answer appears
-  // inline here — no bounce to the (now retired) /Assistant stub. When
-  // there's no seed, JessDemoPanel falls back to its phase-aware opener.
+// JessDemoPanel filters private [JESS CONTEXT] messages from live and resumed chats.
+const JessDemoPanel = lazy(() => import("./JessDemoPanel"));
 
-  // Lock the background page while the overlay is open (no scroll-bleed).
+export default function AssistantOverlay({ open, onClose, initialPrompt, initialDraft }) {
   useScrollLock(open);
+  const dialogRef = useRef(null);
+  const closeRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const previous = document.activeElement;
+    closeRef.current.focus({ preventScroll: true });
+    return () => {
+      const active = document.activeElement;
+      if (active !== document.body && !dialog.contains(active)) return;
+      // Let another sheet or destination claim focus first.
+      queueMicrotask(() => {
+        if (previous?.isConnected && document.activeElement === document.body) {
+          previous.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    const handler = (e) => { if (e.key === "Escape") onClose(); };
+    const handler = (event) => {
+      if (event.defaultPrevented || event.isComposing || !["Tab", "Escape"].includes(event.key)) return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const nested = dialog.querySelector('[role="dialog"][aria-modal="true"]');
+      if (event.key === "Escape") {
+        // JessSettingsSheet handles Escape itself. Other panels use the overlay's close action.
+        if (nested?.getAttribute("aria-label") === "Jess settings") return;
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      const scope = nested || dialog;
+      const controls = [...scope.querySelectorAll("button, a[href], input, textarea, select, [tabindex]")]
+        .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") &&
+          !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
+          node.checkVisibility?.({ visibilityProperty: true }) !== false);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      const active = document.activeElement;
+      if (!controls.includes(active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    // Page-local Jess instances also close on navigation. Layout broadcasts a
+    // separate close notification without fromNav when its own onClose runs.
+    const closeFromNav = (event) => {
+      if (event.detail?.fromNav) onClose();
+    };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    window.addEventListener("fw_close_assistant", closeFromNav);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      window.removeEventListener("fw_close_assistant", closeFromNav);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <>
-      {/* Tap-outside-to-dismiss backdrop. Keeping the existing tint +
-          blur so the overlay still feels like an overlay over the
-          page underneath. */}
+      {/* Keep the bottom nav tappable while Jess is open. */}
       <div
+        aria-hidden="true"
         onClick={onClose}
         style={{
-          // End the dim ABOVE the floating nav so the bottom nav stays visible
-          // (and tappable) while Jess is open — never cover it.
           position: "fixed", inset: "0 0 var(--fw-nav-h) 0", zIndex: 90,
           backgroundColor: "rgba(42,32,53,0.42)",
           backdropFilter: "blur(8px)",
         }}
       />
-      {/* Container — same modal shape as before, but no per-overlay
-          header; JessDemoPanel owns its own header (avatar + name +
-          mic + settings). One floating close button sits in the top
-          corner over the panel. */}
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Jess"
         style={{
           position: "fixed",
           inset: "max(env(safe-area-inset-top),12px) 12px max(var(--fw-sheet-safe), 12px)",
           zIndex: 91,
-          backgroundColor: "var(--surface)",
-          border: "1px solid var(--border)",
+          backgroundColor: C.surface,
+          border: `1px solid ${C.hair}`,
           borderRadius: 28,
-          boxShadow: "var(--shadow-lg)",
+          boxShadow: CLEAN_SHADOW,
           overflow: "hidden",
           display: "flex",
           flexDirection: "column",
         }}
       >
-        {/* Floating close X — positioned in the top-right corner over
-            the panel's header. JessDemoPanel uses fixed top padding for
-            safe-area-inset already, so this z-indexed button just sits
-            above its header without disrupting layout. */}
-        {/* QA — sits to the right of the panel's settings cog with
-            ~8px gap (paired with the panel's 60px right padding in
-            JessDemoPanel header). 36×36 to match the panel button
-            sizing, soft cream chip surface so it reads as a real
-            tappable control. */}
+        {/* JessDemoPanel reserves 60px at the right of its header for this button. */}
         <button
+          ref={closeRef}
           type="button"
           onClick={onClose}
           aria-label="Close Jess"
@@ -99,20 +112,24 @@ export default function AssistantOverlay({ open, onClose, initialPrompt, initial
             top: "max(env(safe-area-inset-top), 14px)",
             right: 14,
             zIndex: 5,
-            width: 36, height: 36, borderRadius: 9999, border: "1px solid #D4C9B4",
-            backgroundColor: "rgba(244,237,219,0.96)",
-            color: "#3A2C1A",
+            width: 36, height: 36, borderRadius: 9999, border: `1px solid ${C.hair}`,
+            backgroundColor: C.surface,
+            color: C.ink,
             cursor: "pointer",
             display: "flex", alignItems: "center", justifyContent: "center",
-            boxShadow: "0 2px 8px rgba(58,44,26,0.10)",
+            boxShadow: CLEAN_SHADOW,
           }}
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
-        {/* The actual Jess UI — JessDemoPanel renders edge-to-edge
-            inside the rounded container. */}
         <div style={{ flex: 1, minHeight: 0 }}>
-          <JessDemoPanel initialPrompt={initialPrompt} initialDraft={initialDraft} />
+          <JessErrorBoundary variant="panel" label="AssistantOverlay">
+            <Suspense fallback={
+              <div role="status" style={{ padding: 24, color: C.ink }}>Opening Jess…</div>
+            }>
+              <JessDemoPanel initialPrompt={initialPrompt} initialDraft={initialDraft} />
+            </Suspense>
+          </JessErrorBoundary>
         </div>
       </div>
     </>
