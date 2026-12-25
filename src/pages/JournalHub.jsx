@@ -228,6 +228,29 @@ export default function JournalHub() {
     active.current = true;
     let cancelled = false;
     setLoading(true);
+    setUser(null);
+    setEntries([]);
+    setProfile(null);
+    setReadEntry(null);
+    setEditEntry(null);
+    setChooseEntry(null);
+    setOpenSheet(null);
+    setThreadFilter(null);
+    setThreadReturnId(null);
+    setSeedText("");
+    setSeedThread("");
+    setSeedType(null);
+    setEchoSeed(null);
+    setSealSeed(null);
+    setWitnessEntry(null);
+    setShowShareEcho(false);
+    setShowAskWitness(false);
+    setShowWitnessInbox(false);
+    setShowTwin(false);
+    setShowNewEntry(false);
+    setQuickLine(false);
+    pendingChoice.current = null;
+    pendingDelete.current = null;
     setEntryError(false);
     setProfileError(false);
     (async () => {
@@ -239,6 +262,8 @@ export default function JournalHub() {
           withTimeout(base44.entities.UserProfile.filter({ user_id: account.id }), 5000, "Profile"),
         ]);
         if (cancelled) return;
+        const verified = await withTimeout(base44.auth.me(), 3500, "Account");
+        if (cancelled || verified?.id !== account.id) return;
         setUser(account);
         const validEntries = Array.isArray(data.value);
         const validProfiles = Array.isArray(profiles.value);
@@ -259,6 +284,7 @@ export default function JournalHub() {
   // ── deep-links: ?open=witness|twin and ?compose=1&seed=&type= (same as Journal.jsx)
   const composeSeedDone = useRef(false);
   useEffect(() => {
+    if (!user || loading) return;
     try {
       const sp = new URLSearchParams(search);
       const open = sp.get("open");
@@ -270,7 +296,7 @@ export default function JournalHub() {
         openSeeded(seed, sp.get("type") || null);
       }
     } catch { /* ignore */ }
-  }, [search]);
+  }, [search, user, loading]);
 
   // derived (real, guarded — null when there's no cycle data)
   const { phase, cycleDay } = useMemo(() => safeCycle(profile), [profile]);
@@ -541,7 +567,7 @@ export default function JournalHub() {
 
         {/* ── the universal "Jump to" switcher (reused JournalHubSheet) ───── */}
         <JournalHubSheet
-          open={hubMenuOpen}
+          open={hubMenuOpen} restoreFocus={restoreFocus}
           onClose={() => setHubMenuOpen(false)}
           onSelect={handleHubSelect}
           threads={threads}
@@ -608,7 +634,7 @@ export default function JournalHub() {
         {/* ── Sealed-letter composer (reused — on-device AES, ciphertext only) ── */}
         {sealSeed !== null && user && (
           <SealedLetterCompose
-            profile={profile} seedBody={sealSeed}
+            user={user} profile={profile} seedBody={sealSeed}
             onClose={() => setSealSeed(null)}
             onSealed={() => setSealSeed(null)}
           />

@@ -174,6 +174,7 @@ export default function NewEntrySheet({
   const [mode, setMode] = useState(initialMode); // all five modes built (Phase 2); hub can open straight into Voice
   const [justSaved, setJustSaved] = useState(false); // post-save: Jess offers one gentle follow-up
   const [showShareEcho, setShowShareEcho] = useState(false);
+  const echoButton = useRef(null);
   const topic = editEntry?.content_id?.replace(/_entry$/, "");
   const initialType = editEntry?.card_type === "reflection" && WHOLENESS_PROMPTS[topic]
     ? topic : editEntry?.card_type || seedCardType;
@@ -870,7 +871,7 @@ export default function NewEntrySheet({
 
             {/* Share-as-Echo entry point — one scrubbed, anonymous line to the wall */}
             {text.trim().length > 0 && (
-              <button onClick={() => setShowShareEcho(true)} style={{
+              <button ref={echoButton} onClick={() => setShowShareEcho(true)} style={{
                 display: "inline-flex", alignItems: "center", gap: 8, marginTop: 18,
                 background: "transparent", border: "none", cursor: "pointer", padding: 0,
                 fontFamily: HAND, fontWeight: 600, fontSize: 18, color: T.ink,
@@ -891,6 +892,7 @@ export default function NewEntrySheet({
           cycleDay={cycleDay}
           seedText={text}
           sourceEntryId={editEntry?.id || null}
+          restoreFocus={() => echoButton.current?.focus({ preventScroll: true })}
           onClose={() => setShowShareEcho(false)}
         />
       )}

@@ -58,7 +58,7 @@ export async function createEntry(userId, fields, pending) {
   const key = JSON.stringify([userId, fields]);
   let attempt = pending.current;
   if (!attempt || attempt.key !== key) {
-    attempt = { key, createdAt: payload.created_at };
+    attempt = { key, createdAt: payload.created_at, sessionDate: payload.session_date };
     pending.current = attempt;
     const request = base44.entities.JournalEntries.create(payload).then(row => {
       if (row?.id && (!row.user_id || row.user_id === userId)) attempt.id = row.id;
@@ -72,7 +72,7 @@ export async function createEntry(userId, fields, pending) {
     }
   }
   const saved = await readEntry(userId, attempt.id ? { id: attempt.id } : { created_at: attempt.createdAt });
-  if (!same(saved, fields, Object.keys(fields)) || saved.session_date !== payload.session_date) {
+  if (!same(saved, fields, Object.keys(fields)) || saved.session_date !== attempt.sessionDate) {
     throw new Error("Save not confirmed");
   }
   pending.current = null;
