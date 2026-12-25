@@ -125,7 +125,7 @@ export const UK_RESOURCES = [
   { name: "Mind",       detail: "Call 0300 123 3393 (Mon–Fri).", Icon: Phone },
 ];
 
-export const FOOTER_LINE = "No handles. No DMs. No likes, no leaderboards. Anonymous, 18+ — for women, and everyone living a woman's health journey.";
+export const FOOTER_LINE = "Private chats by request. No handles, likes or leaderboards. Anonymous, 18+ — for women, and everyone living a woman's health journey.";
 
 // ── COMMENTS (OPEN-WRITE BY DEFAULT; FLAT, anonymous, no counts) ──────────────
 // Comments are OPEN by default — anyone can write one. The poster keeps the

@@ -985,11 +985,33 @@ async function verifyHealthOwner(ownerId) {
 
 export default function Health() {
   const { user } = useAuth();
-  if (!user?.id) return <p role="status">Sign in to open Health.</p>;
-  return <HealthLetters key={user.id} ownerId={user.id} />;
+  const [attempt, setAttempt] = useState(0);
+  if (typeof user?.id !== "string" || !user.id.trim()) return <p role="status">Sign in to open Health.</p>;
+  return <HealthLetters key={JSON.stringify([user.id, attempt])} ownerId={user.id} restart={() => setAttempt(n => n + 1)} />;
 }
 
-function HealthLetters({ ownerId }) {
+const LetterVine = memo(function LetterVine({ top, hue, flip = false }) {
+  const ref = useRef(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (visible) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect();
+        setVisible(true);
+      }
+    }, { rootMargin: "200px 0px" });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [visible]);
+  return (
+    <div ref={ref} style={{ position: "absolute", top, left: flip ? -30 : undefined, right: flip ? undefined : -24, width: 136, height: 136 }}>
+      {visible && <VineMotifV2 color={flip ? T.gold : hue} color2={flip ? hue : T.gold} opacity={0.08} w={136} flip={flip} />}
+    </div>
+  );
+});
+
+function HealthLetters({ ownerId, restart }) {
   const location = useLocation();
   const returning = useNavigationType() === "POP" && location.state?.healthReturn?.ownerId === ownerId;
   const previous = returning ? location.state.healthReturn : null;
@@ -1000,7 +1022,7 @@ function HealthLetters({ ownerId }) {
   const currentLetter = LETTERS[letterIndex] || LETTERS[0];
   const [expanded, setExpanded] = useState(() => previous?.expanded || {});
   const [profile, setProfile] = useState(null);
-  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [retrySources, setRetrySources] = useState(null);
   const [loadStatus, setLoadStatus] = useState("loading");
   const [failedSources, setFailedSources] = useState([]);
   const [verified, setVerified] = useState(false);
@@ -1042,11 +1064,12 @@ function HealthLetters({ ownerId }) {
     };
   }, []);
 
-  // Preserve the available parts of a letter when one of its sources fails.
+  // Identity and private GP controls can open as soon as the profile is
+  // verified. A slow source must not hold them back or repeat good reads.
   useEffect(() => {
     let cancelled = false;
     setLoadStatus("loading");
-    (async () => {
+    const load = async () => {
       try {
         const user = await verifyHealthOwner(ownerId);
         if (cancelled) return;
@@ -1054,42 +1077,65 @@ function HealthLetters({ ownerId }) {
         const sources = [
           ["UserProfile"], ["SymptomLogs", "-date", 30], ["DailyCheckins", "-date", 30],
           ["HabitLogs", "-date", 90], ["HydrationLog", "-day_key", 30],
-        ];
-        const results = await Promise.allSettled(sources.map(async ([entity, ...args]) => {
-          const request = entity === "UserProfile" ? readProfileRows(user.id) : base44.entities[entity].filter(owner, ...args);
-          const rows = await withTimeout(request, 6000, entity);
-          if (!Array.isArray(rows) || rows.error || rows.partial || rows.failed || rows.ok === false ||
-              rows.success === false || rows.some(row => row?.user_id !== user.id || row.error ||
-                row.failed || row.partial || row.ok === false || row.success === false)) throw new Error("Unavailable");
-          if (entity === "UserProfile") validNotes(pickProfile(rows)?.health_notes);
-          return rows;
-        }));
-        await verifyHealthOwner(ownerId);
+        ].filter(([entity]) => !retrySources || retrySources.includes(entity));
+        const results = new Map();
+        const failed = [];
+        let verifiedFailures = 0;
+        const tasks = sources.map(async ([entity, ...args]) => {
+          try {
+            const request = entity === "UserProfile" ? readProfileRows(user.id) : base44.entities[entity].filter(owner, ...args);
+            const rows = await withTimeout(request, 6000, entity);
+            if (!Array.isArray(rows) || rows.error || rows.partial || rows.failed || rows.ok === false ||
+                rows.success === false || rows.some(row => row?.user_id !== user.id || row.error ||
+                  row.failed || row.partial || row.ok === false || row.success === false)) throw new Error("Unavailable");
+            if (entity === "UserProfile") validNotes(pickProfile(rows)?.health_notes);
+            results.set(entity, rows);
+          } catch {
+            failed.push(entity);
+          }
+        });
+        const apply = async () => {
+          // Only publish the reads that were complete before this account check.
+          const received = new Map(results);
+          results.clear();
+          const failures = [...failed];
+          await verifyHealthOwner(ownerId);
+          if (cancelled) return;
+          const profiles = received.get("UserProfile");
+          if (profiles) {
+            const primary = pickProfile(profiles);
+            setProfile(primary || { full_name: user.full_name });
+            setHealthNotes(validNotes(primary?.health_notes));
+          }
+          if (received.has("SymptomLogs")) setRecentSymptoms(recentDays(received.get("SymptomLogs"), 30));
+          if (received.has("DailyCheckins")) setRecentCheckins(recentDays(received.get("DailyCheckins"), 30));
+          if (received.has("HabitLogs")) setHabits(received.get("HabitLogs"));
+          if (received.has("HydrationLog")) setHydration(recentDays(received.get("HydrationLog"), 14, "day_key"));
+          verifiedFailures = failures.length;
+          setFailedSources(failures);
+        };
+        if (!retrySources) {
+          await tasks[0];
+          if (cancelled) return;
+          await apply();
+          if (cancelled) return;
+          setVerified(true);
+          try {
+            setGpQuestions(readDraft(questionsKey));
+            setGpError("");
+          } catch {
+            setGpError("Your GP list couldn’t open in this tab.");
+          }
+          try {
+            setDraftNotes(readDraft(notesKey));
+          } catch {
+            setNoteError("Your note drafts couldn’t open in this tab.");
+          }
+        }
+        await Promise.all(tasks);
         if (cancelled) return;
-        const failed = sources.filter((_, i) => results[i].status === "rejected").map(([entity]) => entity);
-        const [profiles, symptoms, checkins, recentHabits, drinks] = results.map(result => result.value);
-        if (profiles) {
-          const primary = pickProfile(profiles);
-          setProfile(primary || { full_name: user.full_name });
-          setHealthNotes(validNotes(primary?.health_notes));
-        }
-        if (symptoms) setRecentSymptoms(recentDays(symptoms, 30));
-        if (checkins) setRecentCheckins(recentDays(checkins, 30));
-        if (recentHabits) setHabits(recentHabits);
-        if (drinks) setHydration(recentDays(drinks, 14, "day_key"));
-        setFailedSources(failed);
-        setVerified(true);
-        try {
-          setGpQuestions(readDraft(questionsKey));
-          setGpError("");
-        } catch {
-          setGpError("Your GP list couldn’t open in this tab.");
-        }
-        try {
-          setDraftNotes(readDraft(notesKey));
-        } catch {
-          setNoteError("Your note drafts couldn’t open in this tab.");
-        }
+        if (results.size || failed.length !== verifiedFailures) await apply();
+        if (cancelled) return;
         setLoadStatus(failed.length ? "partial" : "ready");
       } catch {
         if (!cancelled) {
@@ -1097,9 +1143,10 @@ function HealthLetters({ ownerId }) {
           setLoadStatus("account");
         }
       }
-    })();
+    };
+    load();
     return () => { cancelled = true; };
-  }, [loadAttempt, ownerId, questionsKey, notesKey]);
+  }, [retrySources, ownerId, questionsKey, notesKey]);
 
   const cycle = useCycleDay(profile);
   const phase = Number.isFinite(cycle?.cycleDay) ? cycle.phase : null;
@@ -1436,7 +1483,7 @@ function HealthLetters({ ownerId }) {
   if (loadStatus === "account") {
     return <div className="fw-clean" style={{ ...CLEAN_BG, padding: 24 }}>
       <p role="alert">We couldn’t verify your account. Try opening Health again.</p>
-      <button style={{ minHeight: 44 }} onClick={() => setLoadAttempt(n => n + 1)}>Try again</button>
+      <button style={{ minHeight: 44 }} onClick={restart}>Try again</button>
     </div>;
   }
 
@@ -1489,8 +1536,8 @@ function HealthLetters({ ownerId }) {
       <div aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 0 }}>
         <style>{floraKeyframes}</style>
         <div style={{ position: "absolute", top: 180, right: -28 }}><VineMotifV2 color={phaseHue} color2={T.gold} opacity={0.1} w={144} /></div>
-        <div style={{ position: "absolute", top: 900, left: -30 }}><VineMotifV2 color={T.gold} color2={phaseHue} opacity={0.08} w={136} flip /></div>
-        <div style={{ position: "absolute", top: 1640, right: -24 }}><VineMotifV2 color={phaseHue} color2={T.gold} opacity={0.08} w={136} /></div>
+        <LetterVine top={900} hue={phaseHue} flip />
+        <LetterVine top={1640} hue={phaseHue} />
       </div>
 
       {/* ─── Signature flora hero (BRAND_IDENTITY §6.8) ─── */}
@@ -1613,7 +1660,7 @@ function HealthLetters({ ownerId }) {
       </div>
 
       {loadStatus === "partial" && <div role="alert" style={{ padding: "12px 18px", color: C.ink }}>
-        Some health details couldn’t load. <button onClick={() => setLoadAttempt(n => n + 1)}>Try again</button>
+        Some health details couldn’t load. <button onClick={() => setRetrySources(failedSources)}>Try again</button>
       </div>}
       {noteError && <p role="alert" style={{ padding: "12px 18px", color: C.ink }}>{noteError}</p>}
       {!gpSheetOpen && gpError && <p role="alert" style={{ padding: "12px 18px", color: C.ink }}>{gpError}</p>}

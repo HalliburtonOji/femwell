@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
 import { createPageUrl } from "@/utils";
 import { motion, useReducedMotion } from "framer-motion";
 import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -102,14 +103,44 @@ const QUICK_ACTIONS = [
 
 /* ── Mobile ─────────────────────────────────────────────────────────────────── */
 export default function FloatingSidebar({ currentPageName, mode = "full", openQuickLog }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const dialogRef = useRef(null);
   const closeRef = useRef(null);
+  const openerRef = useRef(null);
   const reduceMotion = useReducedMotion();
   useScrollLock(open);
 
+  useLayoutEffect(() => {
+    setOpen(false);
+  }, [location.key, user?.id]);
+
+  useLayoutEffect(() => {
+    if (navigationType !== "POP" || !user?.id || location.state?.drawerReturn !== user.id) return;
+    const restore = () => {
+      const button = document.querySelector('button[aria-label="Open programme menu"]');
+      if (!button) return;
+      if (document.activeElement === document.body) button.focus({ preventScroll: true });
+      observer.disconnect();
+    };
+    const observer = new MutationObserver(restore);
+    observer.observe(document.body, { childList: true, subtree: true });
+    restore();
+    const timer = window.setTimeout(() => observer.disconnect(), 2000);
+    return () => { observer.disconnect(); window.clearTimeout(timer); };
+  }, [location.key, location.state, navigationType, user?.id]);
+
   useEffect(() => {
-    const openDrawer = () => setOpen(true);
+    const openDrawer = () => {
+      if (dialogRef.current?.open) return;
+      const target = document.activeElement;
+      openerRef.current = target === document.body
+        ? document.querySelector('button[aria-label="Open programme menu"]') : target;
+      setOpen(true);
+    };
     const onHistory = () => setOpen(false);
     window.addEventListener("open-nav-drawer", openDrawer);
     window.addEventListener("popstate", onHistory);
@@ -122,7 +153,7 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
   useLayoutEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;
-    const opener = document.activeElement;
+    const opener = openerRef.current;
     dialog.showModal();
     closeRef.current.focus({ preventScroll: true });
     return () => {
@@ -138,7 +169,16 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
   const close = () => {
     // Restore the toolbar trigger before another overlay records its opener.
     dialogRef.current.close();
+    if (openerRef.current?.isConnected && document.activeElement === document.body) {
+      openerRef.current.focus({ preventScroll: true });
+    }
     setOpen(false);
+  };
+
+  const followLink = event => {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (user?.id) navigate(location, { replace: true, state: { ...location.state, drawerReturn: user.id } });
+    close();
   };
 
   const trapTab = (event) => {
@@ -237,7 +277,7 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
                 );
               }
               return (
-                <Link key={page} to={createPageUrl(page)} onClick={close} style={sharedStyle}>
+                <Link key={page} to={createPageUrl(page)} onClick={followLink} style={sharedStyle}>
                   {inner}
                 </Link>
               );
@@ -257,7 +297,7 @@ export default function FloatingSidebar({ currentPageName, mode = "full", openQu
                   key={page}
                   to={createPageUrl(page)}
                   aria-current={active ? "page" : undefined}
-                  onClick={close}
+                  onClick={followLink}
                   style={{
                     display: "flex", flexDirection: "column", alignItems: "center", gap: 6,
                     borderRadius: 14, padding: "12px 8px",

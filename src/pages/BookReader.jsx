@@ -9,6 +9,7 @@ import { checkCommunityOwner } from "@/components/community/communityRooms";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { readerKey } from "@/components/lifestyle/readerStorage";
 import DailyStoryReader from "@/components/lifestyle/DailyStoryReader";
 import ChapterEndCard from "@/components/community/ChapterEndCard";
@@ -199,7 +200,8 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
     const origin = state?.communityReturn;
     if (origin) {
       try {
-        await checkCommunityOwner(origin.ownerId);
+        if (!ownerId || ownerId !== origin.ownerId) throw new Error("Account changed");
+        await checkCommunityOwner(ownerId);
       } catch {
         if (returning.current) navigate("/Community", { replace: true });
         return;
@@ -210,7 +212,12 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
     const path = hub ? "/CommunityHub?surface=library" : "/Community?view=library";
     const club = clubOrigin ? `view=bookclub${requestedClubPick ? `&pick=${encodeURIComponent(requestedClubPick)}` : ""}` : "";
     const target = clubOrigin ? (hub ? `${path}&${club}` : `/Community?${club}`) : path;
-    navigate(`${target}&appearance=calm`, { replace: true });
+    const booksReturn = clubOrigin && origin?.source === "Community" && state?.lifestyleSource === "/Lifestyle" &&
+      Number.isSafeInteger(state.lifestyleSteps) && state.lifestyleSteps > 0;
+    navigate(`${target}&appearance=calm`, {
+      replace: true,
+      state: booksReturn ? { lifestyleSource: "/Lifestyle", lifestyleSteps: state.lifestyleSteps } : null,
+    });
   };
   const returnToLifestyle = () => {
     if (clubOrigin || libraryOrigin) returnToCommunity();
@@ -314,7 +321,7 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
     if (!ownerId) return;
     let cancelled = false;
     withTimeout(base44.auth.me({ fresh: true }), 4500, "Reading account")
-      .then(u => { if (!cancelled) setMe(u?.id === ownerId ? u : null); })
+      .then(u => { if (!cancelled) setMe(u?.id === ownerId && !u.error && u.ok !== false && u.success !== false ? u : null); })
       .catch(() => { if (!cancelled) setMe(null); });
     return () => { cancelled = true; };
   }, [ownerId]);
@@ -341,10 +348,10 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
     if (!cleanPreview && me?.id) recordProgress(bookId, chapterIndex, me.id);
 
     // Phase-2 content heads-up — shown the moment a WARNED chapter is REACHED (before its heavy
-    // content). Non-blocking; once per chapter per session + once-per-device.
+    // content). Once per reader unless she defers.
     if (warningFor(bookId, chapterIndex)
         && !shownHeadsUpRef.current.has(chapterIndex)
-        && !hasSeenWarning(bookId, chapterIndex)) {
+        && !hasSeenWarning(bookId, chapterIndex, me?.id)) {
       shownHeadsUpRef.current.add(chapterIndex);
       setHeadsUpChapter(chapterIndex);
     }
@@ -459,7 +466,7 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
           <button
             type="button"
             onClick={() => { setError(""); setLoading(true); setLoadingMsg("Loading the book…"); setRetryTick((t) => t + 1); }}
-            style={{ display: "inline-flex", alignItems: "center", gap: 7, background: "#0B0805", color: "#F4EFE3", border: "none", borderRadius: 12, padding: "11px 18px", fontFamily: 'ui-sans-serif,system-ui,sans-serif', fontSize: 14, fontWeight: 700, cursor: "pointer" }}
+            style={{ display: "inline-flex", alignItems: "center", gap: 7, background: C.ink, color: C.surface, minHeight: 44, border: "none", borderRadius: 12, padding: "11px 18px", fontFamily: 'ui-sans-serif,system-ui,sans-serif', fontSize: 14, fontWeight: 700, cursor: "pointer" }}
           >
             <RefreshCw className="w-4 h-4" /> Tap to try again
           </button>
@@ -548,11 +555,18 @@ function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
           cleanPreview={cleanAppearance}
           bookId={bookId}
           chapterIndex={headsUpChapter}
+          ownerId={me?.id}
           onContinue={() => setHeadsUpChapter(null)}
-          onDefer={() => setHeadsUpChapter(null)}
+          onDefer={() => {
+            shownHeadsUpRef.current.delete(headsUpChapter);
+            shownCardRef.current.delete(headsUpChapter);
+            setHeadsUpChapter(null);
+            setCardChapter(null);
+            jumpTo(Math.max(0, headsUpChapter - 1));
+          }}
         />
       )}
-      {cardChapter !== null && bookId != null && (
+      {headsUpChapter === null && cardChapter !== null && bookId != null && (
         <ChapterEndCard
           cleanPreview={cleanAppearance}
           sourceContext={`${book?.title || "Your book"} · ${chapters[cardChapter]?.heading || `Chapter ${cardChapter + 1}`}`}
@@ -589,12 +603,12 @@ const emptyStyle = {
   padding: "60px 24px",
   textAlign: "center",
   fontSize: 14,
-  color: "#2E261B",
+  color: C.slate,
 };
 // ── Two marks bar — physical bookmark + smart (daily-read schedule) mark ───────
 function MarksBar({ current, expected, physical, onJump, cleanPreview = false, cleanAppearance = false, marksReady = true }) {
   const UI = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif';
-  const GOLD = "#A8893F", PLUM = "#0B0805", MUTED = "#2E261B", SAGE = "#8FAF8F";
+  const GOLD = C.slate, PLUM = C.ink, MUTED = C.slate, SAGE = "#527364";
   const bmIndex = physical ? physical.chapterIndex : null;
   const behind = current < expected;
   const status = cleanPreview && !marksReady ? "Finding your place…" : cleanPreview
@@ -647,7 +661,8 @@ function MarksBar({ current, expected, physical, onJump, cleanPreview = false, c
 
 function Frame({ children, onBack, title, author, sourceUrl, cornerHref, cornerLabel, clubStatus, onClubRetry, cleanPreview = false, ideasPreview = false }) {
   return (
-    <div className={cleanPreview ? "fw-book-preview" : undefined} style={{ minHeight: "100vh", backgroundColor: cleanPreview ? "#F5F4F1" : "#ECE7DA" }}>
+    <div className={cleanPreview ? "fw-book-preview fw-clean" : undefined} style={{ minHeight: "100vh", ...CLEAN_BG }}>
+      <style>{CLEAN_CSS}</style>
       <div className={cleanPreview ? "fw-book-folio" : "max-w-2xl mx-auto px-4 pt-8 pb-8"}>
         <button
           type="button"
@@ -656,17 +671,17 @@ function Frame({ children, onBack, title, author, sourceUrl, cornerHref, cornerL
           className={cleanPreview ? "fw-book-back" : "w-10 h-10 rounded-xl flex items-center justify-center shadow-sm mb-6"}
           style={{ backgroundColor: "rgba(255,255,255,0.85)" }}
         >
-          <ArrowLeft className="w-4 h-4" style={{ color: "#7A1A12" }} />
+          <ArrowLeft className="w-4 h-4" style={{ color: C.ink }} />
         </button>
         {ideasPreview && <div className="fw-book-preview-label">Ideas · reader preview</div>}
         <h1 className={cleanPreview ? "fw-book-eyebrow" : "fw-display"} style={{ margin: "0 0 10px 0" }}>Library</h1>
         {title && (
-          <h2 className={cleanPreview ? "fw-book-title" : "fw-heading"} style={{ color: "#7A1A12", margin: "0 0 8px 0" }}>
+          <h2 className={cleanPreview ? "fw-book-title" : "fw-heading"} style={{ color: C.ink, margin: "0 0 8px 0" }}>
             {title}
           </h2>
         )}
         {author && (
-          <p style={{ fontSize: 14, color: cleanPreview ? "#6E6A61" : "#2E261B", marginBottom: cleanPreview ? 12 : 20 }}>
+          <p style={{ fontFamily: "system-ui,sans-serif", fontSize: 14, color: C.slate, marginBottom: 12, overflowWrap: "anywhere" }}>
             {author} · Public domain
           </p>
         )}
@@ -676,7 +691,7 @@ function Frame({ children, onBack, title, author, sourceUrl, cornerHref, cornerL
             href={sourceUrl}
             target="_blank"
             rel="noopener noreferrer"
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "#BC2E27", textDecoration: "none", marginBottom: 20 }}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "system-ui,sans-serif", fontSize: 14, color: C.slate, textDecoration: "none", marginBottom: 20 }}
           >
             <ExternalLink className="w-3 h-3" />
             {cleanPreview ? "Project Gutenberg" : "Read at gutenberg.org"}
@@ -686,7 +701,7 @@ function Frame({ children, onBack, title, author, sourceUrl, cornerHref, cornerL
           <Link
             className={cleanPreview ? "fw-book-discussion" : undefined}
             to={cornerHref}
-            style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13, color: "#7A1A12", textDecoration: "none", marginBottom: 20, padding: "9px 13px", borderRadius: 12, border: "1px solid #D8CFBC", backgroundColor: "#F4EFE3" }}
+            style={{ display: "flex", alignItems: "center", gap: 7, fontFamily: "system-ui,sans-serif", fontSize: 14, color: C.ink, textDecoration: "none", overflowWrap: "anywhere" }}
           >
             <Users className="w-3.5 h-3.5" style={{ color: "#E8B4B8" }} />
             {cornerLabel || "Others reading this — join the readers' corner (spoiler-safe)"}

@@ -5,7 +5,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import Community, { CommunityInner } from "./Community";
 import { qotdForDay } from "@/components/community/communityConfig";
 import { readConnectionPrefs } from "@/components/community/communityRooms";
-import { answeredQotd, markQotd, hasReported, markReported } from "@/components/community/communityAnon";
+import { answeredQotd, markQotd, hasReported, markReported, reactedKinds } from "@/components/community/communityAnon";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), posts: vi.fn(), preferences: vi.fn(), other: vi.fn(), invoke: vi.fn(), answers: vi.fn(),
@@ -37,6 +37,22 @@ beforeEach(() => {
   api.answers.mockResolvedValue([]);
   api.invoke.mockResolvedValue({ data: {} });
   window.history.replaceState({}, "", "/Community");
+});
+
+it("opens a direct Messages link only after consent and filters blocked members", async () => {
+  api.invoke.mockResolvedValue({ data: { ok: true, conversations: [
+    { id: "chat", status: "active", other_hash: "member", other_alias: "Quiet Fern" },
+    { id: "hidden", status: "active", other_hash: "blocked", other_alias: "Hidden member" },
+  ] } });
+  render(<MemoryRouter initialEntries={["/Community?view=dm"]}><Community /></MemoryRouter>);
+  const consent = await screen.findByRole("button", { name: /18 or over/ });
+  expect(api.invoke).not.toHaveBeenCalled();
+  fireEvent.click(consent);
+  expect(await screen.findByRole("button", { name: /Quiet Fern/ })).toBeVisible();
+  expect(screen.queryByText("Hidden member")).toBeNull();
+  expect(api.invoke).toHaveBeenCalledWith("createCommunityPost", expect.objectContaining({
+    action: "dm.conversations", user_id: "owner",
+  }));
 });
 
 it("does not share the daily answer marker across accounts", () => {
@@ -290,4 +306,125 @@ it("keeps the daily answer visible despite a report on a post with the same ID",
   api.answers.mockResolvedValue([{ id: "same", prompt_day: day, author_hash: "another", body: "Daily answer", hidden: false }]);
   render(<MemoryRouter><CommunityInner initialView="qotd" ownerId="owner" /></MemoryRouter>);
   expect(await screen.findByText("Daily answer")).toBeVisible();
+});
+
+const roomPost = { id: "post", author_hash: "member", room: "lounge", hidden: false, body: "A room post" };
+async function openRoom() {
+  api.posts.mockResolvedValue([{ ...roomPost, created_date: new Date().toISOString() }]);
+  render(<MemoryRouter><CommunityInner ownerId="owner" initialView="lounge" /></MemoryRouter>);
+  await screen.findByText(roomPost.body, {}, { timeout: 5000 });
+}
+const press = name => fireEvent.click(screen.getByRole("button", { name }));
+
+it("checks messaging preferences and the exact recipient before confirming a chat request", async () => {
+  api.posts.mockResolvedValue([{ ...roomPost, created_date: new Date().toISOString() }]);
+  render(<MemoryRouter initialEntries={["/Community?room=lounge"]}><Community /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: /18 or over/ }));
+  await screen.findByText(roomPost.body);
+  press("More");
+  press("Ask to chat privately");
+  const context = screen.getByRole("textbox", { name: "Reason for asking, optional" });
+  fireEvent.change(context, { target: { value: "A gentle hello" } });
+  api.preferences.mockResolvedValueOnce([{ id: "prefs", user_id: "owner", mode: "letters" }]);
+  press("Send request");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Messaging is off");
+  expect(api.invoke).not.toHaveBeenCalled();
+  const conversation = { id: "chat", other_hash: "member", status: "pending", is_initiator: true, i_am_recipient: false };
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, conversation: { ...conversation, other_hash: "another" } } });
+  press("Send request");
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(context).toHaveValue("A gentle hello");
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, conversation } });
+  press("Send request");
+  expect(await screen.findByText("Request sent")).toBeVisible();
+  expect(api.invoke).toHaveBeenLastCalledWith("createCommunityPost", expect.objectContaining({
+    action: "dm.request", user_id: "owner", target_post_id: "post", context: "A gentle hello",
+  }));
+  press("Done");
+  await waitFor(() => expect(screen.getByRole("button", { name: "More" })).toHaveFocus());
+});
+
+it("keeps the draft and reply target until the exact comment is confirmed", async () => {
+  api.other.mockResolvedValue([{ id: "parent", post_id: "post", author_hash: "friend", hidden: false, body: "A reply" }]);
+  await openRoom();
+  press("Replies");
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+  const field = screen.getByRole("textbox", { name: "Your reply" });
+  fireEvent.change(field, { target: { value: "My reply" } });
+  const comment = { id: "new", post_id: "post", parent_id: "parent", by: "member", status: "visible", body: "My reply" };
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, comment: { ...comment, parent_id: "wrong" } } });
+  fireEvent.click(screen.getAllByRole("button", { name: "Reply" }).at(-1));
+  await screen.findByRole("alert");
+  expect(field).toHaveValue("My reply");
+  expect(api.invoke).toHaveBeenCalledOnce();
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, comment } });
+  fireEvent.click(screen.getAllByRole("button", { name: "Reply" }).at(-1));
+  expect(await screen.findByText("My reply")).toBeVisible();
+  expect(field).toHaveValue("");
+  expect(api.invoke).toHaveBeenLastCalledWith("screenContent", { kind: "comment", id: "new" });
+});
+
+it("confirms a saved reaction only after the matching read and keeps it account scoped", async () => {
+  await openRoom();
+  const saved = screen.getByRole("button", { name: "saved" });
+  api.invoke.mockResolvedValue({ data: { ok: true } });
+  fireEvent.click(saved);
+  await screen.findByRole("alert");
+  expect(saved).toHaveAttribute("aria-pressed", "false");
+  api.other.mockResolvedValueOnce([{ id: "reaction", author_hash: "fixture-owner", target_type: "post", target_id: "post", kind: "saved" }]);
+  fireEvent.click(saved);
+  await waitFor(() => expect(saved).toHaveAttribute("aria-pressed", "true"));
+  expect(reactedKinds("post", "owner").has("saved")).toBe(true);
+  expect(reactedKinds("post", "other").has("saved")).toBe(false);
+  expect(api.posts).toHaveBeenCalledOnce();
+});
+
+it("rejects a partial feed and retries without exposing hidden rows", async () => {
+  api.posts.mockResolvedValueOnce(Object.assign([roomPost], { partial: true }));
+  api.posts.mockResolvedValueOnce([roomPost, { ...roomPost, body: "Duplicate line" }]);
+  render(<MemoryRouter><CommunityInner ownerId="owner" initialView="lounge" /></MemoryRouter>);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(screen.queryByText(roomPost.body)).toBeNull();
+  fireEvent.click(retry);
+  expect(await screen.findByText(roomPost.body)).toBeVisible();
+  expect(screen.queryByText("Duplicate line")).toBeNull();
+});
+
+it("discards replies if the active account changes during their read", async () => {
+  await openRoom();
+  api.other.mockImplementationOnce(async () => {
+    api.me.mockResolvedValue({ id: "another" });
+    return [{ id: "comment", post_id: "post", author_hash: "friend", hidden: false, body: "Private reply" }];
+  });
+  press("Replies");
+  expect(await screen.findByRole("alert")).toHaveTextContent("settings couldn’t load");
+  expect(screen.queryByText("Private reply")).toBeNull();
+  expect(screen.queryByText(roomPost.body)).toBeNull();
+});
+
+it("opens older unanswered threads without requesting a generated reply", async () => {
+  api.posts.mockResolvedValue([{ ...roomPost, body: "Does anyone have a suggestion?", created_date: "2025-01-01" }]);
+  render(<MemoryRouter><CommunityInner ownerId="owner" initialView="lounge" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Replies" }));
+  await waitFor(() => expect(api.other).toHaveBeenCalledWith({ post_id: "post", hidden: false }, "created_date", 100));
+  expect(await screen.findByRole("textbox", { name: "Your reply" })).toBeVisible();
+  expect(api.invoke).not.toHaveBeenCalled();
+});
+
+it("keeps the authored first-post welcome and rejects a mismatched post receipt", async () => {
+  render(<MemoryRouter initialEntries={["/Community?room=lounge"]}><Community /></MemoryRouter>);
+  press(/18 or over/);
+  fireEvent.click(await screen.findByRole("button", { name: /^Add to Lounge$/i }));
+  const field = screen.getByRole("textbox", { name: "Message for this room" });
+  fireEvent.change(field, { target: { value: "My first post" } });
+  const post = { ...roomPost, body: "My first post", comments_mode: "open" };
+  api.invoke.mockResolvedValueOnce({ data: { ok: true, post: { ...post, body: "Different words" } } });
+  press("Post");
+  await screen.findByRole("alert");
+  expect(field).toHaveValue("My first post");
+  expect(api.invoke).toHaveBeenCalledOnce();
+  api.invoke.mockImplementationOnce(async (_, payload) => ({ data: { ok: true, post: { id: post.id, ...payload } } }));
+  press("Post");
+  expect(await screen.findByText(/first line here/, {}, { timeout: 5000 })).toBeVisible();
+  expect(api.invoke.mock.calls.map(([name]) => name)).toEqual(["createCommunityPost", "createCommunityPost", "screenContent"]);
 });

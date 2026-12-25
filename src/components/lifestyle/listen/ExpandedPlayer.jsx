@@ -1,16 +1,11 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { X, Play, Pause, SkipBack, SkipForward, ExternalLink, Gauge, Moon } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
 import { FloraVisualiser } from '@/components/brand/FloraVisualiser';
 import { useScrollLock } from '@/utils/useScrollLock';
 import { episodeSourceUrl, mediaUrl } from './episode';
 import './ExpandedPlayer.css';
-
-// Full-screen modal version of the podcast player. Opens when the user
-// taps the MiniPlayer body. Provides scrubber, ±15/30s skips, large play
-// control. Speed/sleep/resume affordances come in C6.
-//
-// Per spec §2.2.
 
 function formatTime(sec) {
   if (!sec || sec < 0) return '0:00';
@@ -61,10 +56,10 @@ function PlayerSheet() {
       .map(element => ({ element, inert: element.inert, hidden: element.getAttribute('aria-hidden') }));
     siblings.forEach(({ element }) => { element.inert = true; element.setAttribute('aria-hidden', 'true'); });
     const handleKey = (e) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (sleepButton.current?.getAttribute("aria-expanded") === "true") dismissSleep();
-        else player.collapse();
+        player.collapse();
       } else if (e.key === 'Tab') {
         const controls = [...(modalRef.current?.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled)') || [])]
           .filter(control => control.getClientRects().length > 0);
@@ -92,13 +87,6 @@ function PlayerSheet() {
       target?.focus?.({ preventScroll: true });
     };
   }, [player?.isExpanded]);
-
-  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
-  const sleepButton = useRef(null);
-  const dismissSleep = () => {
-    setSleepMenuOpen(false);
-    sleepButton.current?.focus({ preventScroll: true });
-  };
 
   const {
     currentEpisode: ep,
@@ -152,10 +140,11 @@ function PlayerSheet() {
         display: 'flex',
         flexDirection: 'column',
         padding: '20px 20px calc(30px + env(safe-area-inset-bottom, 0px))',
+        overflowX: 'hidden',
         overflowY: 'auto',
         overscrollBehavior: 'contain',
         WebkitOverflowScrolling: 'touch',
-        }}
+      }}
     >
       {/* Top row: close */}
       <div className="fw-listen-expanded__head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -219,7 +208,8 @@ function PlayerSheet() {
           style={{
             fontFamily: "'Cormorant Garamond', Georgia, serif",
             fontSize: 27,
-            fontWeight: 500,
+            fontWeight: 600,
+            textShadow: 'none',
             color: '#51444E',
             margin: 0,
             lineHeight: 1.3,
@@ -337,81 +327,43 @@ function PlayerSheet() {
         </button>
 
         {/* Sleep timer — opens a sub-menu with preset durations */}
-        <div style={{ position: 'relative' }}>
-          <button
+        <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Trigger
             type="button"
-            ref={sleepButton}
-            onClick={() => setSleepMenuOpen((v) => !v)}
             aria-label={sleepAtEnd ? 'Sleep at end of story' : sleepTimerMin ? `Sleep in ${sleepLabel}` : 'Set sleep timer'}
-            aria-expanded={sleepMenuOpen}
             style={{ ...pillButton, ...(sleepTimerMin || sleepAtEnd ? activePill : null) }}
           >
             <Moon size={14} aria-hidden="true" />
             <span>{sleepLabel}</span>
-          </button>
-          {sleepMenuOpen && (
-            <div
-              role="menu"
-              aria-label="Sleep timer options"
-              style={{
-                position: 'absolute',
-                bottom: '100%',
-                left: '50%',
-                transform: 'translate(-50%, -8px)',
-                background: '#FFFFFF',
-                border: '1px solid #DFE5E1',
-                borderRadius: 12,
-                padding: 8,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-                minWidth: 170,
-                maxHeight: 'min(55dvh, 380px)',
-                overflowY: 'auto',
-                boxShadow: '0 12px 24px -10px rgba(43,30,22,0.2)',
-                zIndex: 10,
-              }}
-            >
-              {/* Spotify's set + 10 (research: 5/10/15/30/45/60 + end-of-track) */}
-              {[5, 10, 15, 30, 45, 60].map((min) => (
-                <button
-                  key={min}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setSleepTimer(min); dismissSleep(); }}
-                  style={menuItem}
-                >
-                  {min} min
-                </button>
-              ))}
-              {/* "End of story" — stop when this one finishes (audiobook convention) */}
-              {duration > 0 && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setSleepAtEnd(); dismissSleep(); }}
-                  style={menuItem}
-                >
-                  End of story
-                </button>
-              )}
-              {(sleepTimerMin || sleepAtEnd) && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setSleepTimer(null); dismissSleep(); }}
-                  style={{ ...menuItem, color: '#7A1A12' }}
-                >
-                  Cancel timer
-                </button>
-              )}
-              {/* Tell her it won't cut — the promise is the point */}
-              <span style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontStyle: 'italic', fontSize: 14, color: '#51444E', textAlign: 'center', padding: '4px 2px 0', borderTop: '1px solid #DFE5E1', marginTop: 2 }}>
-                Fades out gently — never a hard stop.
-              </span>
-            </div>
-          )}
-        </div>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content
+            className="fw-listen-sleep"
+            aria-labelledby={undefined}
+            aria-label="Sleep timer options"
+            side="top"
+            sideOffset={8}
+            collisionPadding={12}
+            onEscapeKeyDown={event => event.stopPropagation()}
+          >
+            {[5, 10, 15, 30, 45, 60].map(min => (
+              <DropdownMenu.Item key={min} onSelect={() => setSleepTimer(min)}
+                data-selected={sleepTimerMin === min || undefined}>
+                {min} min
+              </DropdownMenu.Item>
+            ))}
+            {duration > 0 && (
+              <DropdownMenu.Item onSelect={setSleepAtEnd} data-selected={sleepAtEnd || undefined}>
+                End of story
+              </DropdownMenu.Item>
+            )}
+            {(sleepTimerMin || sleepAtEnd) && (
+              <DropdownMenu.Item onSelect={() => setSleepTimer(null)} className="fw-listen-sleep__cancel">
+                Cancel timer
+              </DropdownMenu.Item>
+            )}
+            <DropdownMenu.Label className="fw-listen-sleep__note">Fades out gently.</DropdownMenu.Label>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
 
         {externalUrl && <a
           href={externalUrl}
@@ -499,19 +451,4 @@ const pillButton = {
 const activePill = {
   background: '#51444E',
   color: '#FFFFFF',
-};
-
-const menuItem = {
-  display: 'block',
-  width: '100%',
-  padding: '10px 12px',
-  background: 'transparent',
-  border: 'none',
-  textAlign: 'left',
-  fontSize: 13,
-  fontWeight: 500,
-  color: '#51444E',
-  cursor: 'pointer',
-  borderRadius: 12,
-  minHeight: 44,
 };

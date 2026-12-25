@@ -53,6 +53,14 @@ it("uses the actual club edition in scheduling and withholds unreached prompts",
   await screen.findByText("Jane Eyre"); expect(screen.getByText(/Gutenberg 1260/)).toBeVisible(); expect(screen.queryByText("SECRET QUESTION")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button",{name:/Plan the club’s checkpoints/})); expect(schedule).toHaveBeenCalledWith({club:pick});
 });
+it("hands the exact edition back to the owning Books route", async () => {
+  const onClub = vi.fn();
+  render(<BooksStoryFocus userId="alice" calmLayout onClub={onClub} />);
+  await screen.findByText("Jane Eyre");
+  fireEvent.click(screen.getByText("Read with the book club"));
+  fireEvent.click(screen.getByRole("button", { name: "Open the book club" }));
+  expect(onClub).toHaveBeenCalledExactlyOnceWith("/Community?view=bookclub&pick=actual&appearance=calm");
+});
 it("shows the actual checkpoint prompt only once the reader reached it", async () => {
   state.reached.mockReturnValue(0); render(<BooksStoryFocus userId="alice"/>); expect(await screen.findByText("SECRET QUESTION")).toBeVisible();
   expect(state.reached).toHaveBeenCalledWith("actual", "alice");

@@ -718,8 +718,12 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
     const request = Symbol(name);
     requests.current[name] = request;
     try {
-      const rows = await withTimeout(query(), 6500, name);
-      if (!Array.isArray(rows)) throw new Error("Couldn’t load " + name);
+      const rows = await withTimeout(query(() => requests.current[name] === request), 6500, name);
+      if (!Array.isArray(rows) || rows.partial || rows.failed || rows.error || rows.ok === false ||
+          rows.success === false || rows.some(row => !row?.id || row.error || row.partial || row.failed ||
+            row.ok === false || row.success === false) || new Set(rows.map(row => row.id)).size !== rows.length) {
+        throw new Error("Couldn’t load " + name);
+      }
       if (requests.current[name] !== request) return;
       apply(rows.filter(Boolean));
       setFailed(previous => previous.filter(key => key !== name));
@@ -738,14 +742,17 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
       day.setDate(day.getDate() - 6 + i);
       return format(day, "yyyy-MM-dd");
     });
-    return read("meals", async () => {
+    return read("meals", async current => {
       const query = { user_id: u.id, day_key: { $gte: days[0], $lte: end } };
       const rows = [];
       const ids = new Set();
       // Page a busy week rather than presenting a partial prior day as complete.
       for (let page = 0; page < 8; page++) {
         const result = await base44.entities.MealLog.filter(query, "-logged_at", 250, rows.length);
-        if (!Array.isArray(result) || result.length > 250) throw new Error("Incomplete week");
+        if (!current() || !Array.isArray(result) || result.length > 250 ||
+            result.error || result.failed || result.partial || result.success === false || result.ok === false) {
+          throw new Error("Incomplete week");
+        }
         for (const row of result) {
           if (!row?.id || ids.has(row.id)) throw new Error("Incomplete week");
           ids.add(row.id);
@@ -885,13 +892,27 @@ function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
       try {
         const u = await verifyNutritionOwner(owner);
         if (!alive) return;
-        await loadData(u);
+        // The first screen needs owned preferences, totals and the active plan.
+        // A slow insight or pantry request must not hold those controls back.
+        await loadData(u, ["profile", "preferences", "measurements", "meals", "water", "saved weeks", "recents"]);
         await verifyNutritionOwner(owner);
         if (!alive) return;
         hydratePreferences(profileRef.current);
         setUser(u);
-        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadWater(u)); } catch { /* manual refresh available */ }
-        try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadMeals(u); loadRecents(u); }); } catch { /* manual refresh available */ }
+        loadData(u, ["shopping", "recipes", "insights", "pantry"]);
+        const refresh = new Set();
+        const queueRefresh = name => {
+          if (!alive || refresh.has(name)) return;
+          refresh.add(name);
+          queueMicrotask(() => {
+            refresh.delete(name);
+            if (!alive) return;
+            if (name === "water") loadWater(u);
+            else { loadMeals(u); loadRecents(u); }
+          });
+        };
+        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => queueRefresh("water")); } catch { /* manual refresh available */ }
+        try { unsubMeals = base44.entities.MealLog.subscribe(() => queueRefresh("meals")); } catch { /* manual refresh available */ }
       } catch {
         if (alive) setUser(null);
       } finally {
@@ -1736,10 +1757,11 @@ function PlateLens({ kcal, target, kcalLeft, macros, proteinTarget, fibreTarget,
   );
 }
 function LoggedLens({ numbersOff, meals, onRemove, onLog }) {
+  const [visible, setVisible] = useState(12);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       {meals.length === 0 && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "2px 0 10px", lineHeight: 1.45 }}>Nothing logged yet — tap below to add your first.</p>}
-      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{meals.map((m) => (
+      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{meals.slice(0, visible).map((m) => (
         <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(cwOf("gold").petal), padding: "9px 11px" }}>
           {m.slot && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: cwOf("gold").petal, width: 62, flexShrink: 0 }}>{m.slot}</span>}
           <span style={{ flex: 1, minWidth: 0, fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.25 }}>{m.title}</span>
@@ -1747,6 +1769,8 @@ function LoggedLens({ numbersOff, meals, onRemove, onLog }) {
           <button onClick={() => onRemove(m)} aria-label="Remove" className="fw-elite-press" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, flexShrink: 0 }}><X size={15} /></button>
         </div>
       ))}</div>
+      {visible < meals.length && <button type="button" style={{ minHeight: 44, color: T.inkSoft }}
+        onClick={() => setVisible(value => value + 12)}>Show more meals</button>}
       <div style={{ marginTop: "auto", paddingTop: 10 }}><Pill Icon={Plus} cw="crimson" filled onClick={onLog}>Log another meal</Pill></div>
     </div>
   );

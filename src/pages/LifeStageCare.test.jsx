@@ -171,8 +171,59 @@ it("drops the old owner’s in-flight saves before updating the new account", as
   expect(toast.success).not.toHaveBeenCalled();
 });
 
+it("keeps the cached report available when AI or health permission is off", async () => {
+  api.profile = { consent_ai_processing: true, consent_health_data: false };
+  const read = api.read.getMockImplementation();
+  api.read.mockImplementation((name, query) => name === "MenopauseWeeklyReport"
+    ? [{ id: "report", ...query, report_data: { ai_summary: "Saved earlier." } }] : read(name, query));
+  render(page("?tab=menopause&section=report"));
+  expect(await screen.findByText("Saved earlier.")).toBeVisible();
+  expect(button("Refresh")).toBeDisabled();
+  expect(button("Copy for appointment")).toBeEnabled();
+  expect(api.generate).not.toHaveBeenCalled();
+});
+
+it("keeps the previous report after a stale same-ID readback and verifies the retry", async () => {
+  api.profile = { consent_ai_processing: true, consent_health_data: true };
+  const read = api.read.getMockImplementation();
+  let value = "Earlier report";
+  api.read.mockImplementation((name, query) => name === "MenopauseWeeklyReport"
+    ? [{ id: "report", ...query, report_data: { ai_summary: value } }] : read(name, query));
+  api.generate.mockImplementation(async (name, payload) => ({
+    data: { success: true, confirmed: true, report: {
+      user_id: payload.user_id, week_start: payload.week_start, id: "report",
+      report_data: { ai_summary: "New report" },
+    } },
+  }));
+  render(page("?tab=menopause&section=report"));
+  expect(await screen.findByText("Earlier report")).toBeVisible();
+  fireEvent.click(button("Refresh"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t confirm");
+  expect(screen.getByText("Earlier report")).toBeVisible();
+  expect(screen.queryByText("New report")).toBeNull();
+  value = "New report";
+  fireEvent.click(button("Refresh"));
+  expect(await screen.findByText("New report")).toBeVisible();
+  expect(api.generate).toHaveBeenCalledWith("generateMenopauseWeeklySummary", expect.objectContaining({
+    user_id: "first", report_id: "report", force: true,
+  }));
+});
+
+it("withholds a late support reflection if consent changes during generation", async () => {
+  api.profile = { consent_ai_processing: true, consent_health_data: true };
+  let finish;
+  api.generate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(page("?tab=menopause"));
+  fireEvent.click(await screen.findByRole("button", { name: "Generate support summary" }));
+  await waitFor(() => expect(api.generate).toHaveBeenCalledOnce());
+  api.profile.consent_health_data = false;
+  await act(async () => finish("Private reflection"));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("Private reflection")).toBeNull();
+});
+
 it("rechecks AI consent before generating even if the first profile allowed it", async () => {
-  api.profile = { consent_ai_processing: true };
+  api.profile = { consent_ai_processing: true, consent_health_data: true };
   render(page("?tab=menopause&section=report"));
   const generate = await screen.findByRole("button", { name: "Generate" });
   api.profile = { consent_ai_processing: false };

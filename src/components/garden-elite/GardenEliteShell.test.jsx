@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import GardenEliteShell from "./GardenEliteShell";
@@ -10,8 +10,9 @@ import { saveGardenRecord } from "./gardenRecords";
 
 const api = vi.hoisted(() => {
   const entity = () => ({ filter: vi.fn(), update: vi.fn(), create: vi.fn() });
-  return { owner: vi.fn(), companion: entity(), chapters: entity(), journal: entity(), empty: entity(), loadTier: vi.fn(), share: vi.fn() };
+  return { owner: vi.fn(), auth: null, companion: entity(), chapters: entity(), journal: entity(), empty: entity(), loadTier: vi.fn(), share: vi.fn() };
 });
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ isAuthenticated: true, user: { id: api.auth } }) }));
 vi.mock("@/api/base44Client", () => ({
   base44: { auth: { me: api.owner }, entities: new Proxy({
     CompanionState: api.companion, GardenChapter: api.chapters, JournalEntries: api.journal,
@@ -34,6 +35,7 @@ const chapter = { chapter_key: "2025-01", label: "January 2025", season: "winter
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  api.auth = owner;
   api.owner.mockResolvedValue({ id: owner });
   api.loadTier.mockResolvedValue("veiled");
   api.empty.filter.mockResolvedValue([]);
@@ -42,9 +44,78 @@ beforeEach(() => {
   api.companion.filter.mockResolvedValue([row]);
   api.companion.update.mockImplementation(async (id, fields) => ({ ...row, id, ...fields }));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("one Garden, one owned companion", () => {
+  it("holds activity until the companion is requested, supports immediate Share and does not duplicate the batch", async () => {
+    const observers = new Map();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback) { this.callback = callback; }
+      observe(node) { observers.set(node, this.callback); }
+      disconnect() {}
+    });
+    let finish;
+    api.journal.filter.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByText("Iris · your companion");
+    expect(api.journal.filter).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Tend" })).toBeEnabled();
+    const share = screen.getByRole("button", { name: "Share" });
+    fireEvent.click(share);
+    const panel = await screen.findByRole("dialog", { name: "Share your companion" });
+    await waitFor(() => expect(api.journal.filter).toHaveBeenCalledTimes(1));
+    expect(within(panel).queryByText("Save image")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(share).toHaveFocus());
+    fireEvent.click(share);
+    await act(async () => finish([]));
+    await screen.findByRole("button", { name: "Save image" });
+    expect(api.journal.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the activity once on scroll, rejects an incomplete batch and recovers with a fresh read", async () => {
+    const observers = new Map();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback) { this.callback = callback; }
+      observe(node) { observers.set(node, this.callback); }
+      disconnect() {}
+    });
+    api.journal.filter.mockRejectedValueOnce(new Error("offline"));
+    rememberMine("echo", owner);
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByText("Iris · your companion");
+    expect(api.journal.filter).not.toHaveBeenCalled();
+    const node = [...observers.keys()].find(element => element.style.minHeight === "600px");
+    const reveal = observers.get(node);
+    act(() => reveal([{ isIntersecting: true }]));
+    await screen.findByText(/Some garden activity is unavailable/);
+    expect(api.companion.update).not.toHaveBeenCalled();
+    expect(api.chapters.create).not.toHaveBeenCalled();
+    expect(screen.queryByText(/This week:/)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /Add my companion/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(localMilestones(owner)).toContain("first_community_act"));
+    expect(api.journal.filter).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("checkbox", { name: /Add my companion/ })).toBeEnabled();
+  });
+
+  it("discards pending activity on an account switch and never archives the first member’s activity", async () => {
+    let finish;
+    api.journal.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await waitFor(() => expect(api.journal.filter).toHaveBeenCalledTimes(1));
+    api.auth = "second";
+    api.owner.mockResolvedValue({ id: "second" });
+    api.companion.filter.mockResolvedValue([{ ...row, user_id: "second", name: "Dahlia" }]);
+    view.rerender(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByText("Dahlia · your companion");
+    await act(async () => finish([{ user_id: owner, id: "previous", date: "2025-02-02" }]));
+    expect(api.chapters.create).not.toHaveBeenCalled();
+    expect(screen.queryByText("Iris · your companion")).toBeNull();
+  });
   it.each([false, true])("counts only an owned echo for a community bloom (owned: %s)", async owned => {
     localStorage.setItem("fw_game_old", "1");
     rememberMine("echo", owned ? owner : "other");
@@ -69,13 +140,14 @@ describe("one Garden, one owned companion", () => {
 
   it("withholds the first account's garden if the owner changes during a read and retries for the new owner", async () => {
     api.owner.mockResolvedValueOnce({ id: owner }).mockResolvedValue({ id: "second" });
-    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
-    const retry = await screen.findByRole("button", { name: "Try again" });
+    const view = render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    await screen.findByRole("button", { name: "Try again" });
     expect(api.owner).toHaveBeenLastCalledWith({ fresh: true });
     expect(screen.queryByText("Iris · your companion")).toBeNull();
     expect(screen.getByRole("button", { name: "Tend" })).toBeDisabled();
     api.companion.filter.mockResolvedValue([{ ...row, name: "Dahlia", user_id: "second" }]);
-    fireEvent.click(retry);
+    api.auth = "second";
+    view.rerender(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
     await screen.findByText("Dahlia · your companion");
     expect(screen.queryByText("Iris · your companion")).toBeNull();
   });

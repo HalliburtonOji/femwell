@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import {
   Sun, Utensils, BookOpen, Book, Sparkles, Activity, HeartPulse,
   CalendarDays, LayoutGrid, Users, Search, Flower2,
   Settings, Stethoscope, UsersRound, LogOut, ChevronRight,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { toast } from "sonner";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { C, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 
@@ -103,6 +104,14 @@ const ROW_BASE = {
 
 export default function MenuSheet({ open, onClose, returnFocusRef }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const { user } = useAuth();
+  const ownerId = user?.id;
+  const previousOwner = useRef(ownerId);
+  const signOutRequest = useRef(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
   const sheetRef = useRef(null);
   const logRef = useRef(null);
   const signOutRef = useRef(null);
@@ -117,6 +126,19 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   // ad-hoc document.body.style.overflow lock so locking is consistent across
   // overlays and survives nested sheets).
   useScrollLock(open);
+
+  useLayoutEffect(() => {
+    if (navigationType === "POP" && ownerId && location.state?.menuReturn === ownerId &&
+        document.activeElement === document.body) {
+      returnFocusRef?.current?.focus({ preventScroll: true });
+    }
+  }, [location.key, location.state, navigationType, ownerId, returnFocusRef]);
+
+  useLayoutEffect(() => {
+    if (open && previousOwner.current !== ownerId) onClose();
+    previousOwner.current = ownerId;
+    return () => { signOutRequest.current = null; };
+  }, [open, ownerId, onClose]);
 
   useLayoutEffect(() => {
     if (open && !wasOpen.current) {
@@ -153,7 +175,12 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
       if (e.key === "Escape") {
         e.preventDefault();
         if (e.repeat) return;
-        if (confirmingSignOut) setConfirmingSignOut(false);
+        if (confirmingSignOut) {
+          signOutRequest.current = null;
+          setSigningOut(false);
+          setSignOutError(false);
+          setConfirmingSignOut(false);
+        }
         else onClose();
         return;
       }
@@ -177,6 +204,8 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   useEffect(() => {
     if (!open) {
       setConfirmingSignOut(false);
+      setSigningOut(false);
+      setSignOutError(false);
       setDragOffset(0);
       dragStartRef.current = null;
     }
@@ -185,7 +214,11 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   if (!open) return null;
 
   const go = (route) => {
-    navigate(safeRoute(route));
+    const destination = safeRoute(route);
+    if (ownerId && destination !== location.pathname) {
+      navigate(location, { replace: true, state: { ...location.state, menuReturn: ownerId } });
+    }
+    navigate(destination);
     onClose();
   };
 
@@ -199,12 +232,24 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
   };
 
   const handleSignOut = async () => {
+    if (signOutRequest.current) return;
+    const request = {};
+    signOutRequest.current = request;
+    setSigningOut(true);
+    setSignOutError(false);
     try {
+      if (!ownerId) throw new Error("Account unavailable");
+      await settingsAccount(ownerId);
+      if (signOutRequest.current !== request) return;
       await base44.auth.logout("/");
+      if (signOutRequest.current === request) onClose();
     } catch {
-      toast("Couldn't sign out.", {
-        action: { label: "Retry", onClick: handleSignOut },
-      });
+      if (signOutRequest.current === request) setSignOutError(true);
+    } finally {
+      if (signOutRequest.current === request) {
+        signOutRequest.current = null;
+        setSigningOut(false);
+      }
     }
   };
 
@@ -441,9 +486,11 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
               <div role="status" style={{ fontSize: 14, color: C.ink }}>
                 Are you sure?
               </div>
+              {signOutError && <p role="alert">We couldn’t sign you out. Try again.</p>}
               <div style={{ display: "flex", gap: 8 }}>
                 <button
                   onClick={handleSignOut}
+                  disabled={signingOut}
                   style={{
                     background: C.crimson, color: C.surface,
                     border: "none", borderRadius: 9999,
@@ -452,11 +499,16 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
                     cursor: "pointer",
                   }}
                 >
-                  Yes, sign out
+                  {signingOut ? "Signing out…" : "Yes, sign out"}
                 </button>
                 <button
                   ref={cancelRef}
-                  onClick={() => setConfirmingSignOut(false)}
+                  onClick={() => {
+                    signOutRequest.current = null;
+                    setSigningOut(false);
+                    setSignOutError(false);
+                    setConfirmingSignOut(false);
+                  }}
                   style={{
                     background: "transparent", color: C.ink,
                     border: "none", borderRadius: 9999,

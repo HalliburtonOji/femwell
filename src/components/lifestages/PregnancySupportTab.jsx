@@ -111,7 +111,7 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
   const [aiInsight, setAiInsight] = useState(null);
   const insight = useStageAction(user.id, "We couldn’t confirm your AI settings or load this update. Please try again.");
   const loadingAi = insight.saving;
-  const canGenerate = hasAiConsent(accountProfile);
+  const canGenerate = hasAiConsent(accountProfile) && accountProfile.consent_health_data === true;
 
   const [setupError, setSetupError] = useState("");
   const saveSetup = () => {
@@ -128,7 +128,9 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
   };
   const getWeeklyAiUpdate = async () => {
     if (!profile?.pregnancy_week) return;
-    const prompt = `Write a warm, supportive weekly pregnancy update for week ${profile.pregnancy_week} (${profile.trimester} trimester). Include: 1) What's happening with baby this week, 2) Common symptoms and why they happen, 3) One practical self-care tip, 4) One thing to celebrate. Keep it concise, warm, and non-medical. 3-4 short paragraphs.`;
+    const prompt = `Write a warm weekly reflection for pregnancy week ${profile.pregnancy_week} (${profile.trimester} trimester).
+Use three short paragraphs about everyday routines, a gentle self-care idea and something to celebrate.
+Avoid medical claims, predictions about the baby, diagnosis or treatment advice.`;
     insight.run(check => careInsight(user.id, prompt, check), setAiInsight);
   };
 
@@ -201,7 +203,7 @@ export default function PregnancySupportTab({ user, accountProfile, initial, sec
               </button>
             </div>
             {insight.error && <p role="alert">{insight.error}</p>}
-            {!canGenerate ? <p>Enable AI insights in Settings to use this tool.</p> : aiInsight ? (
+            {!canGenerate ? <p>Enable AI insights and Health data in Settings to use this tool.</p> : aiInsight ? (
               <p style={{ fontSize: 13, color: "var(--plum)", lineHeight: 1.7, whiteSpace: "pre-line" }}>{aiInsight}</p>
             ) : (
               <p style={{ fontSize: 12, color: "var(--mauve)" }}>Tap "Get update" for a personalised week-by-week summary.</p>

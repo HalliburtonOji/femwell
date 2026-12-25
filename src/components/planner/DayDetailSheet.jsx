@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { X, Plus, Check, Clock, Droplets, Activity, Heart, Pill, ClipboardList } from "lucide-react";
 import { format } from "date-fns";
-import { base44 } from "@/api/base44Client";
+import { checkPlannerOwner } from "@/components/planner-elite/plannerDay";
+import { changeTrackEntry, createTrackEntry, rowsFor } from "@/pages/trackData";
+import { createDayTask, changeDayTask, readDayTasks } from "./dayTasks";
 
 const TABS = [
   { id: "summary",  label: "Summary",  Icon: ClipboardList },
@@ -35,7 +37,7 @@ function SummaryTab({ dayData }) {
 
   if (!hasAnything) return (
     <div style={{ textAlign: "center", padding: "32px 0" }}>
-      <p style={{ fontSize: 13, color: "var(--mauve)", }}>Nothing logged for this day yet. Use the tabs above to add data.</p>
+      <p style={{ fontSize: 13, color: "var(--mauve)", }}>Nothing logged for this day yet.</p>
     </div>
   );
 
@@ -131,14 +133,13 @@ function SummaryTab({ dayData }) {
 }
 
 // ── Check-in Tab ─────────────────────────────────────────────────────────────
-function CheckinTab({ dayData, dateStr, userId, onRefresh }) {
+function CheckinTab({ dayData, save, saving }) {
   const existing = dayData.checkin;
   const [values, setValues] = useState({
-    mood: existing?.mood || "", energy: existing?.energy || "",
-    stress: existing?.stress || "", sleep_hours: existing?.sleep_hours || "",
-    notes: existing?.notes || "",
+    mood: existing?.mood ?? "", energy: existing?.energy ?? "",
+    stress: existing?.stress ?? "", sleep_hours: existing?.sleep_hours ?? "",
+    notes: existing?.notes ?? "",
   });
-  const [saving, setSaving] = useState(false);
 
   const sliders = [
     { key: "mood", label: "Mood" },
@@ -147,20 +148,16 @@ function CheckinTab({ dayData, dateStr, userId, onRefresh }) {
   ];
 
   const handleSave = async () => {
-    setSaving(true);
     const payload = {
-      user_id: userId, date: dateStr, ...values,
+      ...values,
       mood: values.mood !== "" ? Number(values.mood) : undefined,
       energy: values.energy !== "" ? Number(values.energy) : undefined,
       stress: values.stress !== "" ? Number(values.stress) : undefined,
       sleep_hours: values.sleep_hours !== "" ? Number(values.sleep_hours) : undefined,
-      updated_at: new Date().toISOString()
     };
-    if (existing) await base44.entities.DailyCheckins.update(existing.id, payload);
-    else await base44.entities.DailyCheckins.create(payload);
-    toast.success("Check-in saved");
-    onRefresh();
-    setSaving(false);
+    const fields = Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
+    if (fields.sleep_hours != null && (fields.sleep_hours < 0 || fields.sleep_hours > 24)) return;
+    await save("DailyCheckins", fields, existing, "Check-in saved");
   };
 
   return (
@@ -169,27 +166,29 @@ function CheckinTab({ dayData, dateStr, userId, onRefresh }) {
         <div key={key}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", }}>{label}</span>
-            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--rose-dust)", }}>{values[key] || "—"}/5</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--rose-dust)", }}>{values[key] === "" ? "—" : values[key]}/5</span>
           </div>
-          <input type="range" min="1" max="5" value={values[key] || 3}
+          <input type="range" min="1" max="5" value={values[key] === "" ? 3 : values[key]} aria-label={label}
             onChange={e => setValues(v => ({ ...v, [key]: Number(e.target.value) }))} />
         </div>
       ))}
       <div>
         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", display: "block", marginBottom: 4 }}>Sleep (hours)</span>
-        <input type="number" min="0" max="24" step="0.5" placeholder="e.g. 7.5"
+        <input type="number" min="0" max="24" step="0.5" aria-label="Sleep (hours)" placeholder="e.g. 7.5"
           value={values.sleep_hours}
           onChange={e => setValues(v => ({ ...v, sleep_hours: e.target.value }))}
           style={{ ...inp, width: "auto" }} />
       </div>
       <div>
         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--plum)", display: "block", marginBottom: 4 }}>Notes</span>
-        <textarea placeholder="How are you feeling today?" rows={3}
+        <textarea placeholder="How are you feeling today?" aria-label="Notes" maxLength={500} rows={3}
           value={values.notes}
           onChange={e => setValues(v => ({ ...v, notes: e.target.value }))}
           style={{ ...inp, resize: "none" }} />
       </div>
-      <button onClick={handleSave} disabled={saving}
+      {(Number(values.sleep_hours) > 24 || Number(values.sleep_hours) < 0) &&
+        <p role="alert">Enter sleep hours between 0 and 24.</p>}
+      <button onClick={handleSave} disabled={saving || Number(values.sleep_hours) > 24 || Number(values.sleep_hours) < 0}
         style={{ backgroundColor: "var(--plum)", color: "white", border: "none", borderRadius: 12, padding: "12px", fontSize: 13, fontWeight: 600, cursor: "pointer", opacity: saving ? 0.5 : 1 }}>
         {saving ? "Saving..." : existing ? "Update Check-in" : "Save Check-in"}
       </button>
@@ -198,28 +197,15 @@ function CheckinTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Cycle Tab ────────────────────────────────────────────────────────────────
-function CycleTab({ dayData, dateStr, userId, onRefresh }) {
+function CycleTab({ dayData, save, remove, saving, future }) {
   const events = dayData.cycleEvents || [];
   const [type, setType] = useState("PeriodStart");
   const [flow, setFlow] = useState("medium");
   const [adding, setAdding] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
-    setSaving(true);
-    await base44.entities.CycleEvents.create({
-      user_id: userId, date: dateStr, type,
-      flow_level: type !== "PeriodEnd" ? flow : undefined,
-    });
-    toast.success("Cycle event logged");
-    setAdding(false);
-    onRefresh();
-    setSaving(false);
-  };
-
-  const handleDelete = async (id) => {
-    await base44.entities.CycleEvents.delete(id);
-    onRefresh();
+    const fields = { type, ...(type === "PeriodEnd" ? {} : { flow_level: flow }) };
+    if (await save("CycleEvents", fields, null, "Cycle event logged")) setAdding(false);
   };
 
   return (
@@ -233,13 +219,13 @@ function CycleTab({ dayData, dateStr, userId, onRefresh }) {
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", }}>{e.type.replace(/([A-Z])/g, ' $1').trim()}</span>
             {e.flow_level && <span style={{ fontSize: 12, color: "var(--mauve)", marginLeft: 6, textTransform: "capitalize" }}>{e.flow_level}</span>}
           </div>
-          <button onClick={() => handleDelete(e.id)} style={{ border: "none", background: "none", cursor: "pointer" }}>
+          <button aria-label={"Remove " + e.type} disabled={saving} onClick={() => remove("CycleEvents", e)} style={{ border: "none", background: "none", cursor: "pointer" }}>
             <X style={{ width: 13, height: 13, color: "var(--mauve)" }} />
           </button>
         </div>
       ))}
 
-      {adding && (
+      {!future && adding && (
         <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 14, border: "1px solid var(--border)" }}>
           <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
             {PERIOD_TYPES.map(t => (
@@ -268,7 +254,7 @@ function CycleTab({ dayData, dateStr, userId, onRefresh }) {
         </div>
       )}
 
-      {!adding && (
+      {!future && !adding && (
         <button onClick={() => setAdding(true)}
           style={{ display: "flex", alignItems: "center", gap: 8, backgroundColor: "var(--rose-dust-subtle)", border: "1px dashed var(--rose-dust-light)", borderRadius: 12, padding: "11px 14px", cursor: "pointer", width: "100%" }}>
           <Plus style={{ width: 14, height: 14, color: "var(--rose-dust)" }} />
@@ -280,24 +266,21 @@ function CycleTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Symptoms Tab ─────────────────────────────────────────────────────────────
-function SymptomsTab({ dayData, dateStr, userId, onRefresh }) {
+function SymptomsTab({ dayData, save, remove, saving, future }) {
   const symptoms = dayData.symptoms || [];
   const [adding, setAdding] = useState(false);
   const [type, setType] = useState("");
   const [custom, setCustom] = useState("");
   const [severity, setSeverity] = useState(3);
   const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
     const t = custom.trim() || type;
     if (!t) return;
-    setSaving(true);
-    await base44.entities.SymptomLogs.create({ user_id: userId, date: dateStr, symptom_type: t, severity, notes: notes || undefined });
-    toast.success("Symptom logged");
-    setAdding(false); setType(""); setCustom(""); setSeverity(3); setNotes("");
-    onRefresh();
-    setSaving(false);
+    const fields = { symptom_type: t, severity, notes: notes.trim() };
+    if (await save("SymptomLogs", fields, null, "Symptom logged")) {
+      setAdding(false); setType(""); setCustom(""); setSeverity(3); setNotes("");
+    }
   };
 
   return (
@@ -311,13 +294,13 @@ function SymptomsTab({ dayData, dateStr, userId, onRefresh }) {
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", textTransform: "capitalize" }}>{s.symptom_type}</span>
             <span style={{ fontSize: 11, color: "var(--mauve)", marginLeft: 6 }}>{SEVERITY_LABELS[s.severity] || ""}</span>
           </div>
-          <button onClick={async () => { await base44.entities.SymptomLogs.delete(s.id); onRefresh(); }} style={{ border: "none", background: "none", cursor: "pointer" }}>
+          <button aria-label={"Remove " + s.symptom_type} disabled={saving} onClick={() => remove("SymptomLogs", s)} style={{ border: "none", background: "none", cursor: "pointer" }}>
             <X style={{ width: 13, height: 13, color: "var(--mauve)" }} />
           </button>
         </div>
       ))}
 
-      {adding && (
+      {!future && adding && (
         <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 14, border: "1px solid var(--border)" }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
             {COMMON_SYMPTOMS.map(s => (
@@ -347,7 +330,7 @@ function SymptomsTab({ dayData, dateStr, userId, onRefresh }) {
         </div>
       )}
 
-      {!adding && (
+      {!future && !adding && (
         <button onClick={() => setAdding(true)} style={{ display: "flex", alignItems: "center", gap: 8, backgroundColor: "var(--ivory)", border: "1px dashed var(--border)", borderRadius: 12, padding: "11px 14px", cursor: "pointer", width: "100%" }}>
           <Plus style={{ width: 14, height: 14, color: "var(--rose-dust)" }} />
           <span style={{ fontSize: 13, fontWeight: 600, color: "var(--rose-dust)", }}>Log a symptom</span>
@@ -358,32 +341,18 @@ function SymptomsTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Tasks Tab ────────────────────────────────────────────────────────────────
-function TasksTab({ dayData, dateStr, userId, onRefresh }) {
+function TasksTab({ dayData, save, remove, saving }) {
   const tasks = dayData.tasks || [];
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
   const [time, setTime] = useState("");
   const [category, setCategory] = useState("personal");
-  const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
     if (!title.trim()) return;
-    setSaving(true);
-    await base44.entities.PersonalTasks.create({ user_id: userId, date: dateStr, title: title.trim(), time: time || undefined, category, completed: false });
-    toast.success("Task added");
-    setTitle(""); setTime(""); setCategory("personal"); setAdding(false);
-    onRefresh();
-    setSaving(false);
-  };
-
-  const handleToggle = async (task) => {
-    await base44.entities.PersonalTasks.update(task.id, { completed: !task.completed });
-    onRefresh();
-  };
-
-  const handleDelete = async (id) => {
-    await base44.entities.PersonalTasks.delete(id);
-    onRefresh();
+    if (await save("PersonalTasks", { title: title.trim(), time, category }, null, "Task added")) {
+      setTitle(""); setTime(""); setCategory("personal"); setAdding(false);
+    }
   };
 
   return (
@@ -396,7 +365,7 @@ function TasksTab({ dayData, dateStr, userId, onRefresh }) {
         const cat = CATEGORY_STYLES[task.category] || CATEGORY_STYLES.personal;
         return (
           <div key={task.id} style={{ display: "flex", alignItems: "center", gap: 10, backgroundColor: "var(--ivory)", borderRadius: 12, padding: "10px 12px" }}>
-            <button onClick={() => handleToggle(task)} style={{ width: 22, height: 22, borderRadius: 7, border: task.completed ? "none" : "1.5px solid var(--border)", backgroundColor: task.completed ? "var(--sage)" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}>
+            <button aria-label={"Complete " + task.title} aria-pressed={!!task.completed} disabled={saving} onClick={() => save("PersonalTasks", { completed: !task.completed }, task)} style={{ width: 22, height: 22, borderRadius: 7, border: task.completed ? "none" : "1.5px solid var(--border)", backgroundColor: task.completed ? "var(--sage)" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}>
               {task.completed && <Check style={{ width: 11, height: 11, color: "white" }} />}
             </button>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -406,7 +375,7 @@ function TasksTab({ dayData, dateStr, userId, onRefresh }) {
                 <span style={{ fontSize: 10, fontWeight: 600, color: cat.color, backgroundColor: cat.bg, padding: "1px 7px", borderRadius: 9999, }}>{cat.label}</span>
               </div>
             </div>
-            <button onClick={() => handleDelete(task.id)} style={{ border: "none", background: "none", cursor: "pointer" }}>
+            <button aria-label={"Remove " + task.title} disabled={saving} onClick={() => remove("PersonalTasks", task)} style={{ border: "none", background: "none", cursor: "pointer" }}>
               <X style={{ width: 12, height: 12, color: "var(--mauve)" }} />
             </button>
           </div>
@@ -448,22 +417,19 @@ function TasksTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Meds Tab ─────────────────────────────────────────────────────────────────
-function MedsTab({ dayData, dateStr, userId, onRefresh }) {
+function MedsTab({ dayData, dateStr, save, remove, saving, future }) {
   const meds = dayData.meds || [];
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [dose, setDose] = useState("");
   const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
     if (!name.trim()) return;
-    setSaving(true);
-    await base44.entities.MedicationLogs.create({ user_id: userId, date: dateStr, item_name: name.trim(), dose: dose || undefined, notes: notes || undefined, taken: true });
-    toast.success("Medication logged");
-    setName(""); setDose(""); setNotes(""); setAdding(false);
-    onRefresh();
-    setSaving(false);
+    const fields = { item_name: name.trim(), dose: dose.trim(), notes: notes.trim(), taken: true };
+    if (await save("MedicationLogs", fields, null, "Medication logged")) {
+      setName(""); setDose(""); setNotes(""); setAdding(false);
+    }
   };
 
   return (
@@ -477,14 +443,15 @@ function MedsTab({ dayData, dateStr, userId, onRefresh }) {
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", }}>{m.item_name}</span>
             {m.dose && <span style={{ fontSize: 11, color: "var(--mauve)", marginLeft: 6 }}>{m.dose}</span>}
           </div>
-          <button onClick={async () => { await base44.entities.MedicationLogs.delete(m.id); onRefresh(); }} style={{ border: "none", background: "none", cursor: "pointer" }}>
+          <button aria-label={"Remove " + m.item_name} disabled={saving} onClick={() => remove("MedicationLogs", m)} style={{ border: "none", background: "none", cursor: "pointer" }}>
             <X style={{ width: 13, height: 13, color: "var(--mauve)" }} />
           </button>
         </div>
       ))}
 
-      {adding && (
+      {!future && adding && (
         <div style={{ backgroundColor: "var(--ivory)", borderRadius: 14, padding: 14, border: "1px solid var(--border)" }}>
+          <p>Mark as taken on {dateStr}.</p>
           <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Medication name *" style={{ ...inp, marginBottom: 8 }} />
           <input value={dose} onChange={e => setDose(e.target.value)} placeholder="Dose (e.g. 500mg) — optional" style={{ ...inp, marginBottom: 8 }} />
           <textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Notes — optional" rows={2} style={{ ...inp, resize: "none", marginBottom: 10 }} />
@@ -497,7 +464,7 @@ function MedsTab({ dayData, dateStr, userId, onRefresh }) {
         </div>
       )}
 
-      {!adding && (
+      {!future && !adding && (
         <button onClick={() => setAdding(true)} style={{ display: "flex", alignItems: "center", gap: 8, backgroundColor: "var(--mauve-subtle)", border: "1px dashed var(--mauve-light)", borderRadius: 12, padding: "11px 14px", cursor: "pointer", width: "100%" }}>
           <Plus style={{ width: 14, height: 14, color: "var(--mauve)" }} />
           <span style={{ fontSize: 13, fontWeight: 600, color: "var(--mauve)", }}>Log medication</span>
@@ -508,42 +475,108 @@ function MedsTab({ dayData, dateStr, userId, onRefresh }) {
 }
 
 // ── Main DayDetailSheet ───────────────────────────────────────────────────────
-export default function DayDetailSheet({ date, dayData: initialDayData, userId, onClose, onDataChanged, onSchedule }) {
+const sectionFor = {
+  DailyCheckins: "checkin", SymptomLogs: "symptoms", HabitLogs: "habitLogs",
+  PersonalTasks: "tasks", MedicationLogs: "meds", CycleEvents: "cycleEvents",
+};
+const pending = new Map();
+
+async function readDay(userId, date, active) {
+  await checkPlannerOwner(userId);
+  if (!active()) return null;
+  const [checkins, symptoms, habitLogs, tasks, meds, cycleEvents] = await Promise.all([
+    rowsFor("DailyCheckins", userId, { date }),
+    rowsFor("SymptomLogs", userId, { date }),
+    rowsFor("HabitLogs", userId, { date }),
+    readDayTasks(userId, date, active),
+    rowsFor("MedicationLogs", userId, { date }),
+    rowsFor("CycleEvents", userId, { date }),
+  ]);
+  await checkPlannerOwner(userId);
+  if (checkins.length > 1) throw new Error("Duplicate check-ins");
+  return { checkin: checkins[0] || null, symptoms, habitLogs, tasks, meds, cycleEvents };
+}
+
+export default function DayDetailSheet(props) {
+  if (!props.date) return null;
+  const dateStr = format(props.date, "yyyy-MM-dd");
+  return <DaySheet key={JSON.stringify([props.userId, dateStr])} {...props} dateStr={dateStr} />;
+}
+
+function DaySheet({ date, dateStr, userId, onClose, onDataChanged, onSchedule }) {
   const [activeTab, setActiveTab] = useState("summary");
-  const [dayData, setDayData] = useState(initialDayData || { checkin: null, symptoms: [], habitLogs: [], tasks: [], meds: [], cycleEvents: [] });
-
-  if (!date) return null;
-  const dateStr = format(date, "yyyy-MM-dd");
+  const [dayData, setDayData] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [removal, setRemoval] = useState(null);
+  const busy = useRef(false);
+  const request = useRef(0);
   const dateDisplay = format(date, "EEEE, MMMM d");
+  const future = dateStr > format(new Date(), "yyyy-MM-dd");
 
-  const handleRefresh = async () => {
-    // Re-fetch all data for this specific date
-    const [checkins, symptoms, habits, tasks, meds, cycleEvents] = await Promise.all([
-      base44.entities.DailyCheckins.filter({ user_id: userId, date: dateStr }),
-      base44.entities.SymptomLogs.filter({ user_id: userId, date: dateStr }),
-      base44.entities.HabitLogs.filter({ user_id: userId, date: dateStr }),
-      base44.entities.PersonalTasks.filter({ user_id: userId, date: dateStr }),
-      base44.entities.MedicationLogs.filter({ user_id: userId, date: dateStr }),
-      base44.entities.CycleEvents.filter({ user_id: userId, date: dateStr }),
-    ]);
-    const updated = {
-      checkin: checkins[0] || null,
-      symptoms,
-      habitLogs: habits,
-      tasks,
-      meds,
-      cycleEvents,
-    };
-    setDayData(updated);
-    onDataChanged?.();
-  };
+  useLayoutEffect(() => {
+    const current = ++request.current;
+    const active = () => request.current === current;
+    setFailed(false);
+    setDayData(null);
+    readDay(userId, dateStr, active).then(data => {
+      if (active()) setDayData(data);
+    }).catch(() => {
+      if (active()) setFailed(true);
+    });
+    return () => { request.current++; };
+  }, [userId, dateStr, attempt]);
 
-  const tabProps = { dayData, dateStr, userId, onRefresh: handleRefresh };
+  async function save(entity, fields, original, message) {
+    if (busy.current || !dayData || (fields && future && entity !== "PersonalTasks")) return false;
+    const current = request.current;
+    const active = () => request.current === current;
+    const section = sectionFor[entity];
+    const payload = { user_id: userId, date: dateStr, ...fields };
+    busy.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      let row;
+      if (entity === "PersonalTasks") {
+        row = original
+          ? await changeDayTask(userId, dateStr, original, fields?.completed ?? null, active)
+          : await createDayTask(userId, dateStr, fields, active);
+      } else if (original) {
+        row = await changeTrackEntry(entity, original, fields, pending, active);
+      } else {
+        row = await createTrackEntry(entity, payload, pending, active);
+      }
+      if (!active()) return false;
+      setDayData(previous => {
+        if (section === "checkin") return { ...previous, checkin: row };
+        const remaining = previous[section].filter(item => item.id !== (original?.id || row?.id));
+        return { ...previous, [section]: row ? [row, ...remaining] : remaining };
+      });
+      if (message) toast.success(message);
+      setRemoval(null);
+      onDataChanged?.();
+      return true;
+    } catch {
+      if (active()) setError("We couldn’t confirm this change. Check your entry and try again.");
+      return false;
+    } finally {
+      busy.current = false;
+      if (active()) setSaving(false);
+    }
+  }
+
+  const tabProps = { dayData, dateStr, save, saving, future, remove: (entity, row) => {
+    setError("");
+    setRemoval({ entity, row });
+  } };
 
   return (
     <>
-      <div onClick={onClose} style={{ position: "fixed", inset: 0, backgroundColor: "rgba(42,32,53,0.55)", backdropFilter: "blur(8px)", zIndex: 60 }} />
-      <div style={{
+      <div onClick={saving ? undefined : onClose} style={{ position: "fixed", inset: 0, backgroundColor: "rgba(42,32,53,0.55)", backdropFilter: "blur(8px)", zIndex: 60 }} />
+      <div role="dialog" aria-label={dateDisplay} style={{
         position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 61,
         backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0",
         maxHeight: "86vh", display: "flex", flexDirection: "column",
@@ -561,22 +594,24 @@ export default function DayDetailSheet({ date, dayData: initialDayData, userId, 
             <p style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", }}>Day Log</p>
             <h3 style={{ fontSize: 20, fontWeight: 700, color: "var(--plum)", marginTop: 2 }}>{dateDisplay}</h3>
           </div>
-          {onSchedule && <button data-open-schedule autoFocus onClick={onSchedule} style={{ fontSize: 13, fontWeight: 600, padding: "6px 10px" }}>Hour by hour</button>}
-          <button aria-label="Close day log" onClick={onClose} style={{ width: 32, height: 32, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {onSchedule && <button data-open-schedule autoFocus disabled={saving} onClick={onSchedule} style={{ fontSize: 13, fontWeight: 600, padding: "6px 10px" }}>Hour by hour</button>}
+          <button aria-label="Close day log" disabled={saving} onClick={onClose} style={{ width: 44, height: 44, borderRadius: 9999, backgroundColor: "var(--ivory-dark)", border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <X style={{ width: 14, height: 14, color: "var(--mauve)" }} />
           </button>
         </div>
 
         {/* Tab bar */}
         <div style={{ display: "flex", gap: 2, overflowX: "auto", padding: "0 16px 12px", flexShrink: 0, scrollbarWidth: "none" }}>
-          <style>{`.dds-tabs::-webkit-scrollbar{display:none}`}</style>
+
           {TABS.map(({ id, label, Icon }) => (
             <button
               key={id}
-              onClick={() => setActiveTab(id)}
+              disabled={saving}
+              aria-pressed={activeTab === id}
+              onClick={() => { setActiveTab(id); setError(""); setRemoval(null); }}
               style={{
                 display: "flex", alignItems: "center", gap: 5,
-                padding: "7px 12px", borderRadius: 9999, border: "none",
+                minHeight: 44, padding: "7px 12px", borderRadius: 9999, border: "none",
                 fontSize: 11, fontWeight: 600, cursor: "pointer",
                 whiteSpace: "nowrap",
                 flexShrink: 0,
@@ -593,12 +628,26 @@ export default function DayDetailSheet({ date, dayData: initialDayData, userId, 
 
         {/* Tab content */}
         <div className="fw-sheet-safe" style={{ flex: 1, overflowY: "auto", padding: "0 20px 24px" }}>
-          {activeTab === "summary"  && <SummaryTab  {...tabProps} />}
-          {activeTab === "checkin"  && <CheckinTab  {...tabProps} />}
-          {activeTab === "cycle"    && <CycleTab    {...tabProps} />}
-          {activeTab === "symptoms" && <SymptomsTab {...tabProps} />}
-          {activeTab === "tasks"    && <TasksTab    {...tabProps} />}
-          {activeTab === "meds"     && <MedsTab     {...tabProps} />}
+          {failed && <p role="alert">We couldn’t verify this day. <button onClick={() => setAttempt(n => n + 1)}>Try again</button></p>}
+          {!dayData && !failed && <p role="status">Checking this day…</p>}
+          {error && <p role="alert">{error}</p>}
+          {removal && <div role="group" aria-label="Confirm removal">
+            <p>Remove this entry from {dateDisplay}?</p>
+            {removal.entity === "CycleEvents" && removal.row.type === "PeriodStart" &&
+              <p>Check the last period date in Cycle settings after removing this event.</p>}
+            <button disabled={saving} onClick={() => setRemoval(null)}>Cancel removal</button>
+            <button disabled={saving} onClick={() => save(removal.entity, null, removal.row, "Entry removed")}>Confirm removal</button>
+          </div>}
+          {dayData && <fieldset disabled={saving || !!removal} style={{ minWidth: 0, border: 0, padding: 0, margin: 0 }}>
+            {future && !["summary", "tasks"].includes(activeTab) &&
+              <p>Choose today or a past date to add a health log.</p>}
+            {activeTab === "summary" && <SummaryTab {...tabProps} />}
+            {activeTab === "checkin" && (future ? <SummaryTab {...tabProps} /> : <CheckinTab {...tabProps} />)}
+            {activeTab === "cycle" && <CycleTab {...tabProps} />}
+            {activeTab === "symptoms" && <SymptomsTab {...tabProps} />}
+            {activeTab === "tasks" && <TasksTab {...tabProps} />}
+            {activeTab === "meds" && <MedsTab {...tabProps} />}
+          </fieldset>}
         </div>
       </div>
     </>

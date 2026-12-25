@@ -2,16 +2,21 @@ import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
 
 export async function checkGardenOwner(userId) {
-  if (!userId || (await withTimeout(base44.auth.me({ fresh: true }), 4000, "Garden"))?.id !== userId) {
+  const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Garden");
+  if (!userId || owner?.id !== userId || owner.error || owner.ok === false || owner.success === false) {
     throw new Error("Account changed");
   }
 }
 
+export function ownedGardenRows(rows, userId, limit = Infinity) {
+  return Array.isArray(rows) && !rows.error && !rows.partial && !rows.failed && rows.ok !== false && rows.success !== false &&
+    rows.length <= limit && rows.every(row => row?.id && row.user_id === userId && !row.error &&
+      row.ok !== false && row.success !== false) && new Set(rows.map(row => row.id)).size === rows.length;
+}
+
 export async function readGardenRecords(entity, userId, fields = {}, limit = 60) {
   const rows = await withTimeout(base44.entities[entity].filter({ user_id: userId, ...fields }, "-created_date", limit), 6000, entity);
-  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.user_id !== userId)) {
-    throw new Error("Records unavailable");
-  }
+  if (!ownedGardenRows(rows, userId, limit)) throw new Error("Records unavailable");
   return rows.filter(row => Object.entries(fields).every(([name, value]) => row[name] === value));
 }
 

@@ -114,6 +114,7 @@ function ownsModifiedKey(event) {
 // Opt-in sheets share focus ownership without changing legacy reader consumers.
 let pendingCleanDialogReturn = null;
 export function useCleanReaderDialog(enabled, dialogRef, onClose, initialSelector = "button") {
+  useScrollLock(enabled);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
@@ -158,10 +159,12 @@ export function useCleanReaderDialog(enabled, dialogRef, onClose, initialSelecto
 
 export function CleanReaderDialogStyles() {
   return <style>{`
-    .fw-reader-clean-dialog { color: #191510; text-shadow: none; }
+    .fw-reader-clean-dialog { color: #191510; text-shadow: none; overflow-wrap: anywhere; }
+    .fw-reader-clean-dialog .fw-sheet-safe { box-sizing: border-box; }
     .fw-reader-clean-dialog .fw-sheet-safe { padding: 20px 20px max(var(--fw-sheet-safe), env(safe-area-inset-bottom)) !important; max-height: calc(100dvh - 24px) !important; scroll-padding-block: 20px max(var(--fw-sheet-safe), env(safe-area-inset-bottom)); }
     .fw-reader-clean-dialog button, .fw-reader-clean-dialog a { min-height: 44px; min-width: 44px; box-sizing: border-box; }
     .fw-reader-clean-dialog textarea { font-size: 18px !important; line-height: 1.6 !important; }
+    .fw-reader-clean-dialog textarea::placeholder { color: #6E6A61; opacity: 1; }
     .fw-reader-clean-dialog :is(button,a,input,textarea,select):focus-visible { outline: 2px solid #527364 !important; outline-offset: 3px; }
     .fw-reader-clean-dialog label { display: block; font: 600 13px/1.5 ui-sans-serif,system-ui,sans-serif; color: #191510; margin: 0 0 8px; }
   `}</style>;
@@ -1643,6 +1646,8 @@ function CleanReaderStyles() {
     .fw-reader-clean .ds-reader-nav { margin-top: 0; padding: 12px 20px; border-top: 1px solid var(--rule); background: var(--paper); }
     .fw-reader-clean .ds-reader-dnd-tip { background: var(--reader-control); color: var(--ink); border: 1px solid var(--rule); }
     .fw-reader-clean .ds-reader-dnd-dismiss { min-width: 44px; min-height: 44px; background: var(--reader-control); color: var(--accent); font-family: ui-sans-serif,system-ui,sans-serif; }
+    .fw-reader-clean.ds-immersive .ds-reader-dnd-tip { position: relative; flex-shrink: 0; width: calc(100% - 32px); margin: calc(84px + env(safe-area-inset-top)) auto 0; z-index: 21; }
+    .ds-reader-root.fw-reader-clean.ds-immersive .ds-reader-dnd-tip ~ .ds-reader-stage { padding-top: 14px; }
     .fw-reader-clean .ds-reader-lock { border-radius: 0; background: var(--paper); border-block: 1px solid var(--rule); }
     .fw-reader-clean .ds-reader-lock-eyebrow, .fw-reader-clean .ds-reader-lock-teaser, .fw-reader-clean .ds-reader-lock-countdown, .fw-reader-clean .ds-reader-lock-sub { color: var(--ink); text-shadow: none; }
     .fw-reader-clean .ds-reader-lock-curl { color: var(--ink-mute); }
