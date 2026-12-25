@@ -1,8 +1,13 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
+import { withTimeout } from "@/utils/safeEntity";
+import { readExportRows } from "@/utils/readExportRows";
+import { confirmProfileEdit, ownedRows } from "@/components/profile/profileData";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
-  User as UserIcon, Bell, Lock, Database, Info,
+  ArrowLeft, User as UserIcon, Bell, Lock, Database, Info,
   Download, FileText, ChevronRight, Heart, Check,
 } from "lucide-react";
 import SettingsCard from "../components/settings/SettingsCard";
@@ -10,6 +15,30 @@ import SettingsToggle from "../components/settings/SettingsToggle";
 import {
   downloadBlob, todayStamp, toCsv, cycleDayFor, withinLastMonths,
 } from "@/lib/settingsExport";
+
+const SETTINGS_CSS = `
+#main-content > .fw-settings { background-image: none !important; }
+.fw-settings {
+  --surface: ${C.surface}; --plum: ${C.ink}; --mauve: ${C.slate}; --rose-dust: #813147;
+  --ivory: ${C.surface}; --border: ${C.hair}; --shadow-sm: ${CLEAN_SHADOW};
+}
+.fw-settings :is(button, a, [role="switch"]) { min-height: 44px; }
+.fw-settings :is(button, a, input, textarea, [role="switch"]):focus-visible { outline: 2px solid ${C.ink}; outline-offset: 2px; }
+.fw-settings input, .fw-settings textarea { font-size: 16px !important; background: ${C.sunk} !important; }
+.fw-settings section { background: ${C.surface} !important; border-color: ${C.hair} !important; box-shadow: ${CLEAN_SHADOW} !important; }
+.fw-settings section > :is(header, footer) { background: ${C.surface} !important; border-color: ${C.hair} !important; }
+.fw-settings section p { font-size: 14px !important; line-height: 1.45; }
+.fw-settings nav button[aria-current] { background: #504252 !important; color: ${C.surface} !important; }
+.fw-settings nav button { justify-content: center; }
+@media (max-width: 767px) {
+  .fw-settings nav { display: flex; flex-wrap: wrap; gap: 4px; }
+  .fw-settings nav button { width: auto !important; flex: 1 1 30%; gap: 5px !important; padding: 8px 5px !important; }
+  .fw-settings nav button svg:last-child:not(:first-child) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fw-settings *, .fw-settings *::before, .fw-settings *::after { transition: none !important; animation: none !important; }
+}
+`;
 
 const APP_VERSION = "1.9.0";
 
@@ -119,6 +148,55 @@ function SettingsSidebar({ active, onSelect }) {
   );
 }
 
+function SettingsSave({ user, profile, onProfileChange, patch }) {
+  const [status, setStatus] = useState("");
+  const lock = useRef(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const save = async () => {
+    if (!user || lock.current) return;
+    lock.current = true;
+    clearTimeout(timer.current);
+    setStatus("saving");
+    try {
+      let current = profile;
+      if (!current) {
+        // An earlier attempt may have created the row without returning its ID.
+        const account = await withTimeout(base44.auth.me(), 4500, "Account");
+        if (account?.id !== user.id) throw new Error("Account changed");
+        const rows = await withTimeout(readProfileRows(user.id), 6000, "Profile");
+        current = pickProfile(ownedRows(rows, user.id));
+        if (!current) {
+          const created = await withTimeout(base44.entities.UserProfile.create({
+            user_id: user.id, user_email: user.email, ...patch,
+          }), 6000, "Save");
+          const verified = pickProfile(ownedRows(await withTimeout(readProfileRows(user.id), 6000, "Profile"), user.id));
+          if (!verified || created?.id !== verified.id) throw new Error("Save not confirmed");
+          current = verified;
+        }
+      }
+      if (current.user_id !== user.id) throw new Error("Account changed");
+      const saved = await confirmProfileEdit("UserProfile", current, patch);
+      onProfileChange(saved);
+      setStatus("saved");
+      timer.current = setTimeout(() => setStatus(""), 2200);
+    } catch {
+      setStatus("failed");
+    } finally {
+      lock.current = false;
+    }
+  };
+
+  return <>
+    {status === "failed" && <span role="alert">Couldn’t confirm your changes. Try again.</span>}
+    {status === "saved" && <span role="status"><Check size={16} /> Saved</span>}
+    <button onClick={save} disabled={status === "saving"} style={primaryBtn}>
+      {status === "saving" ? "Saving…" : "Save Changes"}
+    </button>
+  </>;
+}
+
 // ── Account section ──────────────────────────────────────────────────────────
 function AccountSection({ user, profile, onProfileChange }) {
   const [form, setForm] = useState({
@@ -127,8 +205,6 @@ function AccountSection({ user, profile, onProfileChange }) {
     location_city:  profile?.location_city || "",
     bio:            profile?.bio || "",
   });
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved]   = useState(false);
 
   useEffect(() => {
     setForm({
@@ -139,42 +215,11 @@ function AccountSection({ user, profile, onProfileChange }) {
     });
   }, [profile?.id]);
 
-  const save = async () => {
-    if (!user) return;
-    setSaving(true);
-    const payload = { ...form };
-    let updated;
-    if (profile?.id) {
-      updated = await base44.entities.UserProfile.update(profile.id, payload);
-    } else {
-      updated = await base44.entities.UserProfile.create({
-        user_id: user.id,
-        user_email: user.email,
-        ...payload,
-      });
-    }
-    onProfileChange({ ...(profile || {}), ...updated, ...payload });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
   return (
     <SettingsCard
       title="Account"
       description="Your basic profile information."
-      footer={
-        <>
-          {saved && (
-            <span style={{ fontSize: 12, color: "var(--sage)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <Check className="w-3.5 h-3.5" /> Saved
-            </span>
-          )}
-          <button onClick={save} disabled={saving} style={{ ...primaryBtn, opacity: saving ? 0.6 : 1 }}>
-            {saving ? "Saving…" : "Save Changes"}
-          </button>
-        </>
-      }
+      footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={form} />}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div>
@@ -243,32 +288,10 @@ function AccountSection({ user, profile, onProfileChange }) {
 function NotificationsSection({ user, profile, onProfileChange }) {
   const existing = profile?.notification_preferences || {};
   const [prefs, setPrefs] = useState({ ...DEFAULT_NOTIFS, ...existing });
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved]   = useState(false);
 
   useEffect(() => {
     setPrefs({ ...DEFAULT_NOTIFS, ...(profile?.notification_preferences || {}) });
   }, [profile?.id]);
-
-  const save = async () => {
-    if (!user) return;
-    setSaving(true);
-    const payload = { notification_preferences: prefs };
-    let updated;
-    if (profile?.id) {
-      updated = await base44.entities.UserProfile.update(profile.id, payload);
-    } else {
-      updated = await base44.entities.UserProfile.create({
-        user_id: user.id,
-        user_email: user.email,
-        ...payload,
-      });
-    }
-    onProfileChange({ ...(profile || {}), ...updated, notification_preferences: prefs });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
 
   const toggles = [
     ["daily_checkin_reminder",     "Daily check-in reminder",   "A gentle ping each morning to log how you're feeling."],
@@ -282,18 +305,7 @@ function NotificationsSection({ user, profile, onProfileChange }) {
     <SettingsCard
       title="Notifications"
       description="Choose what you want to hear from us."
-      footer={
-        <>
-          {saved && (
-            <span style={{ fontSize: 12, color: "var(--sage)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <Check className="w-3.5 h-3.5" /> Saved
-            </span>
-          )}
-          <button onClick={save} disabled={saving} style={{ ...primaryBtn, opacity: saving ? 0.6 : 1 }}>
-            {saving ? "Saving…" : "Save Changes"}
-          </button>
-        </>
-      }
+      footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={{ notification_preferences: prefs }} />}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {toggles.map(([key, label, desc]) => (
@@ -319,14 +331,12 @@ import DataExportCard from "@/components/DataExportCard";
 import RemindersCard from "@/components/RemindersCard";
 import AnalyticsConsentCard from "@/components/compliance/AnalyticsConsentCard";
 
-function PrivacySection({ user, profile, onProfileChange, onDownloadData }) {
+function PrivacySection({ user, profile, onProfileChange }) {
   const [prefs, setPrefs] = useState({
     profile_is_public:               !!profile?.profile_is_public,
     allow_anonymous_community_posts: profile?.allow_anonymous_community_posts ?? true,
     show_in_circle_finder:           !!profile?.show_in_circle_finder,
   });
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved]   = useState(false);
 
   useEffect(() => {
     setPrefs({
@@ -336,42 +346,12 @@ function PrivacySection({ user, profile, onProfileChange, onDownloadData }) {
     });
   }, [profile?.id]);
 
-  const save = async () => {
-    if (!user) return;
-    setSaving(true);
-    let updated;
-    if (profile?.id) {
-      updated = await base44.entities.UserProfile.update(profile.id, prefs);
-    } else {
-      updated = await base44.entities.UserProfile.create({
-        user_id: user.id,
-        user_email: user.email,
-        ...prefs,
-      });
-    }
-    onProfileChange({ ...(profile || {}), ...updated, ...prefs });
-    setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
   return (
     <>
       <SettingsCard
         title="Privacy"
         description="Control what others can see and how your data is used."
-        footer={
-          <>
-            {saved && (
-              <span style={{ fontSize: 12, color: "var(--sage)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <Check className="w-3.5 h-3.5" /> Saved
-              </span>
-            )}
-            <button onClick={save} disabled={saving} style={{ ...primaryBtn, opacity: saving ? 0.6 : 1 }}>
-              {saving ? "Saving…" : "Save Changes"}
-            </button>
-          </>
-        }
+        footer={<SettingsSave user={user} profile={profile} onProfileChange={onProfileChange} patch={prefs} />}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <SettingsToggle
@@ -419,17 +399,33 @@ function PrivacySection({ user, profile, onProfileChange, onDownloadData }) {
 function DataSection({ user, profile }) {
   const [busy, setBusy] = useState(null);
 
-  const exportJson = async () => {
-    if (!user) return;
-    setBusy("json");
-    const [cycles, dailyCheckins, symptomLogs, habitLogs, medLogs] = await Promise.all([
-      base44.entities.CycleEvents.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.DailyCheckins.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.SymptomLogs.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.HabitLogs.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.MedicationLogs.filter({ user_id: user.id }).catch(() => []),
-    ]);
+  const [error, setError] = useState("");
+  const lock = useRef(false);
 
+  const runExport = async format => {
+    if (!user || lock.current) return;
+    lock.current = true;
+    setError("");
+    setBusy(format);
+    try {
+      const owner = await withTimeout(base44.auth.me(), 4500, "Account");
+      if (owner?.id !== user.id || (profile && profile.user_id !== user.id)) throw new Error("Account changed");
+      const entities = ["CycleEvents", "DailyCheckins", "SymptomLogs"];
+      if (format === "json") entities.push("HabitLogs", "MedicationLogs");
+      const rows = await Promise.all(entities.map(name => readExportRows(name, user.id)));
+      const confirmed = await withTimeout(base44.auth.me(), 4500, "Account");
+      if (confirmed?.id !== user.id) throw new Error("Account changed");
+      if (format === "json") exportJson(rows);
+      else exportCsv(rows);
+    } catch {
+      setError("Couldn’t prepare your file. Try again when you’re connected.");
+    } finally {
+      lock.current = false;
+      setBusy(null);
+    }
+  };
+
+  const exportJson = ([cycles, dailyCheckins, symptomLogs, habitLogs, medLogs]) => {
     const payload = {
       exported_at: new Date().toISOString(),
       app_version: APP_VERSION,
@@ -453,18 +449,9 @@ function DataSection({ user, profile }) {
       `femwell-data-${todayStamp()}.json`,
       "application/json",
     );
-    setBusy(null);
   };
 
-  const exportCsv = async () => {
-    if (!user) return;
-    setBusy("csv");
-    const [cycles, checkins, symptomLogs] = await Promise.all([
-      base44.entities.CycleEvents.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.DailyCheckins.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.SymptomLogs.filter({ user_id: user.id }).catch(() => []),
-    ]);
-
+  const exportCsv = ([cycles, checkins, symptomLogs]) => {
     const recentCheckins  = withinLastMonths(checkins, 12, "date");
     const recentCycles    = withinLastMonths(cycles, 12, "date");
     const recentSymptoms  = withinLastMonths(symptomLogs, 12, "date");
@@ -496,33 +483,33 @@ function DataSection({ user, profile }) {
     });
 
     // Fill cycle_day
-    const cycleLen = profile?.cycle_avg_length || 28;
+    const cycleLen = Number(profile?.cycle_avg_length) || 28;
     const lastPeriod = profile?.last_period_start_date || null;
     Object.values(byDate).forEach((r) => {
       const day = cycleDayFor(r.date, lastPeriod, cycleLen);
-      if (day != null) r.cycle_day = day;
+      if (Number.isFinite(day) && day > 0) r.cycle_day = day;
     });
 
     const rows = Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
     const csv = toCsv(rows, ["date", "cycle_day", "flow", "mood", "energy", "symptoms"]);
     downloadBlob(csv, `femwell-logs-${todayStamp()}.csv`, "text/csv");
-    setBusy(null);
   };
 
   return (
     <SettingsCard
       title="Data"
-      description="Export a complete copy of your FemWell data."
+      description="Download your account and activity records."
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <button onClick={exportJson} disabled={busy === "json"} style={{ ...primaryBtn, justifyContent: "center", width: "100%", opacity: busy === "json" ? 0.6 : 1 }}>
+        {error && <p role="alert">{error}</p>}
+        <button onClick={() => runExport("json")} disabled={!!busy} style={{ ...primaryBtn, justifyContent: "center", width: "100%", opacity: busy === "json" ? 0.6 : 1 }}>
           <Download className="w-4 h-4" /> {busy === "json" ? "Preparing…" : "Export to JSON"}
         </button>
         <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: -2, marginBottom: 4 }}>
-          Everything: profile, cycles, check-ins, symptoms, habits, meds, sessions.
+          Profile, cycles, check-ins, symptoms, habits, medication and sessions.
         </p>
 
-        <button onClick={exportCsv} disabled={busy === "csv"} style={{ ...secondaryBtn, justifyContent: "center", width: "100%", opacity: busy === "csv" ? 0.6 : 1 }}>
+        <button onClick={() => runExport("csv")} disabled={!!busy} style={{ ...secondaryBtn, justifyContent: "center", width: "100%", opacity: busy === "csv" ? 0.6 : 1 }}>
           <FileText className="w-4 h-4" /> {busy === "csv" ? "Preparing…" : "Export to CSV"}
         </button>
         <p style={{ fontSize: 11, color: "var(--mauve)", marginTop: -2 }}>
@@ -543,17 +530,17 @@ function AboutSection() {
           <span style={{ fontSize: 12, color: "var(--mauve)", }}>{APP_VERSION}</span>
         </div>
 
-        <a href="/terms"
+        <Link to="/terms"
           style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", borderRadius: 12, backgroundColor: "var(--surface)", border: "1px solid var(--border)", textDecoration: "none" }}>
           <span style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", }}>Terms of Service</span>
           <ChevronRight className="w-4 h-4" style={{ color: "var(--rose-dust)" }} />
-        </a>
+        </Link>
 
-        <a href="/privacy"
+        <Link to="/privacy"
           style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", borderRadius: 12, backgroundColor: "var(--surface)", border: "1px solid var(--border)", textDecoration: "none" }}>
           <span style={{ fontSize: 13, fontWeight: 600, color: "var(--plum)", }}>Privacy Policy</span>
           <ChevronRight className="w-4 h-4" style={{ color: "var(--rose-dust)" }} />
-        </a>
+        </Link>
 
         <p style={{ fontSize: 12, color: "var(--mauve)", textAlign: "center", marginTop: 8, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5 }}>
           Made with <Heart className="w-3.5 h-3.5" style={{ color: "var(--rose-dust)", fill: "var(--rose-dust)" }} /> for women everywhere
@@ -569,61 +556,51 @@ export default function Settings() {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const initial = new URLSearchParams(window.location.search).get("section");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const initial = new URLSearchParams(location.search).get("section");
   const [active, setActive] = useState(
     SECTIONS.some((s) => s.id === initial) ? initial : "account"
   );
 
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setFailed(false);
     (async () => {
-      const u = await base44.auth.me().catch(() => null);
-      setUser(u);
-      if (u) {
-        const profiles = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-        setProfile(pickProfile(profiles));   // not [0] — see utils/userProfile
+      try {
+        const account = await withTimeout(base44.auth.me(), 4500, "Account");
+        if (!account?.id) throw new Error("No account");
+        const rows = await withTimeout(readProfileRows(account.id), 6000, "Profile");
+        if (!current) return;
+        setUser(account);
+        setProfile(pickProfile(ownedRows(rows, account.id)));
+      } catch {
+        if (current) setFailed(true);
+      } finally {
+        if (current) setLoading(false);
       }
-      setLoading(false);
     })();
-  }, []);
+    return () => { current = false; };
+  }, [attempt]);
 
-  // "Download My Data" from Privacy section delegates to Data.exportJson logic,
-  // but we implement it inline here so Privacy doesn't need Data as a sibling.
-  const downloadFromPrivacy = async () => {
-    if (!user) return;
-    const [cycles, dailyCheckins, symptomLogs, habitLogs, medLogs] = await Promise.all([
-      base44.entities.CycleEvents.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.DailyCheckins.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.SymptomLogs.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.HabitLogs.filter({ user_id: user.id }).catch(() => []),
-      base44.entities.MedicationLogs.filter({ user_id: user.id }).catch(() => []),
-    ]);
-    const payload = {
-      exported_at: new Date().toISOString(),
-      app_version: APP_VERSION,
-      user: { id: user.id, email: user.email, display_name: profile?.display_name || null },
-      profile: profile || null,
-      cycles, daily_checkins: dailyCheckins, symptom_logs: symptomLogs,
-      habit_logs: habitLogs, medication_logs: medLogs,
-      completed_sessions: profile?.completed_sessions || [],
-      favorite_sessions:  profile?.favorite_sessions  || [],
-    };
-    downloadBlob(JSON.stringify(payload, null, 2), `femwell-data-${todayStamp()}.json`, "application/json");
-  };
+  const back = () => location.state?.fromProfile ? navigate(-1) : navigate("/Profile");
 
   return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-      {/* Header */}
-      <div className="sticky top-0 z-30" style={{ background: "#3A2C1A" }}>
-        <div style={{ padding: "10px 16px", display: "flex", alignItems: "center", gap: 12 }}>
-          <div>
-            <div style={{ fontSize: 10, color: "rgba(244,237,219,0.5)", letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 700, marginBottom: 1 }}>Your account</div>
-            <div style={{ fontSize: 17, fontWeight: 700, color: "#F4EDDB" }}>Settings</div>
-          </div>
-        </div>
-      </div>
-
+    <div className="min-h-screen pb-28 fw-clean fw-settings" style={CLEAN_BG}>
+      <style>{CLEAN_CSS}{SETTINGS_CSS}</style>
+      <header className="max-w-4xl mx-auto px-4" style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 54 }}>
+        <button onClick={back} aria-label="Back to Profile" style={{ display: "grid", placeItems: "center", width: 44, borderRadius: 24, background: C.surface, color: C.ink }}>
+          <ArrowLeft size={18} />
+        </button>
+        <h1 style={{ fontSize: 28, margin: 0 }}>Settings</h1>
+      </header>
       <div className="max-w-4xl mx-auto px-4 pt-5">
-        {loading ? (
+        {failed ? (
+          <div role="alert">Your settings couldn’t load. <button onClick={() => setAttempt(n => n + 1)}>Try again</button></div>
+        ) : loading ? (
           <div className="flex justify-center py-10">
             <div className="w-7 h-7 rounded-full border-2 border-t-transparent animate-spin"
               style={{ borderColor: "var(--border)", borderTopColor: "var(--rose-dust)" }} />
@@ -651,7 +628,6 @@ export default function Settings() {
                   user={user}
                   profile={profile}
                   onProfileChange={setProfile}
-                  onDownloadData={downloadFromPrivacy}
                 />
               )}
               {active === "data" && (

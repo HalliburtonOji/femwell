@@ -266,7 +266,7 @@ function ProfileStrip({ Icon, label, sub, accent = T.gold, href, onClick, value,
     background: `linear-gradient(165deg, #FFFFFF 0%, ${c}08 100%)`,
     border: "1px solid rgba(80,66,82,.14)", borderLeft: `3px solid ${c}`, boxShadow: "0 2px 8px rgba(72,57,68,.04)",
   };
-  if (href) return <Link to={href} style={style}>{inner}</Link>;
+  if (href) return <Link to={href} state={href.startsWith("/Settings") ? { fromProfile: true } : undefined} style={style}>{inner}</Link>;
   return <button onClick={onClick} style={style}>{inner}</button>;
 }
 
@@ -460,7 +460,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
       read(user, ["profile", "preferences"]);
       if (navigation === "POP" && lastLink.current?.key === location.key) {
         const element = lastLink.current.element;
-        requestAnimationFrame(() => element.focus({ preventScroll: true }));
+        requestAnimationFrame(() => element?.focus({ preventScroll: true }));
       }
       lastLink.current = null;
     }
@@ -566,7 +566,7 @@ export default function ProfileClipboardDemo({ routeActive = true }) {
       const button = event.target.closest("button");
       if (button && !event.target.closest("[role=dialog]")) sheetOpener.current = button;
       if (link && /\/(Settings|CycleSettings|Onboarding)$/i.test(link.pathname)) {
-        lastLink.current = { key: location.key, element: link };
+        lastLink.current = { key: location.key, element: event.target.closest("[role=dialog]") ? sheetOpener.current : link };
       }
     }} style={{ ...PROFILE_BG, position: "relative", overflowX: "clip" }}>
       <style>{floraKeyframes}{CLEAN_CSS}{PROFILE_CSS}</style>

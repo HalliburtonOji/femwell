@@ -1,7 +1,17 @@
 export default function SettingsToggle({ label, description, checked, onChange }) {
   return (
-    <label
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
       style={{
+        width: "100%",
+        color: "inherit",
+        background: "transparent",
+        border: "none",
+        textAlign: "left",
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
@@ -36,21 +46,12 @@ export default function SettingsToggle({ label, description, checked, onChange }
       </div>
 
       <div
-        onClick={() => onChange(!checked)}
-        role="switch"
-        aria-checked={checked}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === " " || e.key === "Enter") {
-            e.preventDefault();
-            onChange(!checked);
-          }
-        }}
+        aria-hidden="true"
         style={{
           width: 42,
           height: 24,
           borderRadius: 9999,
-          backgroundColor: checked ? "#F59E0B" : "#E5E7EB",
+          backgroundColor: checked ? "#504252" : "#DDDAD4",
           position: "relative",
           transition: "background 0.18s",
           cursor: "pointer",
@@ -71,6 +72,6 @@ export default function SettingsToggle({ label, description, checked, onChange }
           }}
         />
       </div>
-    </label>
+    </button>
   );
 }
