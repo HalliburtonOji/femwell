@@ -188,6 +188,23 @@ it("keeps an unconfirmed read retryable and reconciles without posting twice", a
   expect(api.update).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a pending notification action from racing a second destination", async () => {
+  const first = { ...note, action_route: "/Planner" };
+  const second = { ...note, id: "second", title: "Other action", action_route: "/Today" };
+  let resolveRead;
+  api.filter.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([first]);
+  api.update.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve; }));
+  render(sheet(note.user_id));
+  const row = await screen.findByRole("button", { name: /Reading reminder/ });
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: /Other action/ }));
+  await waitFor(() => expect(resolveRead).toBeTypeOf("function"));
+  api.filter.mockResolvedValue([{ ...first, is_read: true }]);
+  await act(async () => resolveRead({ ...first, is_read: true }));
+  expect(api.update).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("path")).toHaveTextContent("/Planner");
+});
+
 it("never opens unsupported destinations or reveals waitlist addresses", async () => {
   api.filter.mockResolvedValue([
     { ...note, action_route: "/AdminMigrations" },
@@ -196,6 +213,22 @@ it("never opens unsupported destinations or reveals waitlist addresses", async (
   render(sheet(note.user_id));
   expect(await screen.findByText("This link is unavailable.")).toBeVisible();
   expect(screen.queryByText("private@example.test")).toBeNull();
+  expect(screen.getByTestId("path")).toHaveTextContent("/Today");
+});
+
+it("opens Track for the older Today tracking notification", async () => {
+  api.filter.mockResolvedValue([{ ...note, action_route: "/Today?tab=track", is_read: true }]);
+  render(sheet(note.user_id));
+  fireEvent.click(await screen.findByRole("button", { name: /Reading reminder/ }));
+  await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Track"));
+  expect(api.update).not.toHaveBeenCalled();
+});
+
+it("marks the old DM link unavailable instead of silently opening Community home", async () => {
+  api.filter.mockResolvedValue([{ ...note, action_route: "/Community?view=dm", is_read: true }]);
+  render(sheet(note.user_id));
+  expect(await screen.findByText("This link is unavailable.")).toBeVisible();
+  expect(screen.getByRole("button", { name: /Reading reminder/ })).toBeDisabled();
   expect(screen.getByTestId("path")).toHaveTextContent("/Today");
 });
 

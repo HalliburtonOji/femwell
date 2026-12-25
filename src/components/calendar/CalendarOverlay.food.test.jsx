@@ -32,6 +32,38 @@ it("releases the calendar and ignores a late month read when browser Back leaves
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("returns to the original calendar action and keeps a typed note after Back", async () => {
+  api.me.mockResolvedValue({ id: "owner" });
+  api.read.mockResolvedValue({});
+  render(<CalendarOverlay launch={{}} />);
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  await screen.findByRole("dialog", { name: "Calendar" });
+  click("Log a period");
+  click("Back");
+  expect(screen.getByRole("button", { name: "Log a period" })).toHaveFocus();
+  click("Log for today");
+  const note = () => screen.getByRole("textbox", { name: "What do you want to note?" });
+  fireEvent.change(note(), { target: { value: "My private draft" } });
+  click("Continue");
+  click("Back");
+  expect(note()).toHaveFocus();
+  expect(note()).toHaveValue("My private draft");
+  click("Back to calendar");
+  expect(screen.getByRole("button", { name: "Log for today" })).toHaveFocus();
+});
+
+it("retries unavailable calendar data without dismissing the selected day", async () => {
+  api.read.mockClear();
+  api.me.mockResolvedValueOnce({ id: "owner", success: false }).mockResolvedValue({ id: "owner" });
+  api.read.mockResolvedValue({});
+  render(<CalendarOverlay launch={{ logToday: true }} />);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  expect(api.read).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+  expect(screen.getByRole("dialog", { name: /^Log / })).toBeVisible();
+});
+
 it("counts UK spring clock-change dates as separate calendar days", () => {
   const previousTimezone = process.env.TZ;
   process.env.TZ = "Europe/London";

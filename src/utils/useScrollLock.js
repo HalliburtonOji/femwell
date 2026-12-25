@@ -17,6 +17,12 @@ let lockCount = 0;
 let savedScrollY = 0;
 let savedStyles = null;
 
+// A fixed body reports zero to the browser even when the page is scrolled.
+// Route history must keep the underlying offset until the last sheet closes.
+export function pageScrollY() {
+  return lockCount > 0 && savedStyles ? savedScrollY : window.scrollY;
+}
+
 function applyLock() {
   if (typeof document === "undefined") return;
   const body = document.body;

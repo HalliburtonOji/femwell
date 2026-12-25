@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
-import { T, SERIF, UI, Eyebrow, Script, Hand, PAPER_BG, useEditorialFonts } from "@/components/journal/Editorial";
+import { SERIF, UI, Eyebrow, Hand, useEditorialFonts } from "@/components/journal/Editorial";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import * as Dialog from "@radix-ui/react-dialog";
 import { CornerSprig, FlowerGlyph, cwOf } from "@/components/brand/flora";
 import { loadBookClubPick } from "@/components/community/bookClubConfig";
 import { useClubCheckpoint } from "./useClubCheckpoint";
@@ -31,10 +33,45 @@ import { loadShelf, readLocal, bookKey, addBook, setStatus as setShelfStatusRemo
 import { communityHash, botanicalAlias, hasReported, markReported } from "@/components/community/communityAnon";
 import { CommunitySafetyContext } from "./CommunitySafetyContext";
 import { MOOD_SHELVES, readProgress, setReadProgress, progressLabel, joinBuddyRead, buddiesFor, reportBuddy, parseBuddyNote } from "@/components/community/libraryExtras";
-import { useScrollLock } from "@/utils/useScrollLock";
 import { confirmedReport } from "./communityReport";
 
 const HANDFAM = '"Cormorant Garamond","Fraunces",Georgia,serif';
+const T = { ...C, paper: C.sunk, paperHi: C.surface, paperDeep: C.hair, muted: C.slate, inkSoft: C.ink };
+const libraryCss = `.fw-library-together :is(button,input,textarea){min-height:44px}
+  .fw-library-together button{min-width:44px;font-size:14px!important}
+  .fw-library-together :is(button,input,textarea):focus-visible{outline:2px solid #527364;outline-offset:3px}
+  .fw-library-together :is(h1,h2,p,span,button){overflow-wrap:anywhere}
+  .fw-library-together h1,.fw-library-together h2{font-family:${SERIF};line-height:1.2;text-shadow:none}
+  .fw-library-together [aria-pressed=true]{border-color:${C.ink}!important;color:${C.ink}!important}
+  .fw-library-together button:disabled{opacity:.75;color:${C.slate}!important}
+  .fw-library-together :is(input,textarea)::placeholder{opacity:1;color:${C.slate}}
+  .fw-library-together input[type=range]{appearance:none;background:transparent;border:0;padding:0;cursor:pointer}
+  .fw-library-together input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:4px;background:${C.hair}}
+  .fw-library-together input[type=range]::-webkit-slider-thumb{appearance:none;margin-top:-8px;width:21px;height:21px;border-radius:50%;background:#527364}
+  .fw-library-together input[type=range]::-moz-range-track{height:5px;border-radius:4px;background:${C.hair}}
+  .fw-library-together input[type=range]::-moz-range-thumb{width:21px;height:21px;border-radius:50%;background:#527364}
+  .fw-library-together button[style*="rgb(143, 175, 143)"]{color:#42634c!important}`;
+
+function LibrarySheet({ title, onClose, children }) {
+  const opener = useRef(document.activeElement);
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(25,21,16,.3)" }} />
+      <Dialog.Content className="fw-library-together fw-clean" aria-describedby={undefined}
+        onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus({ preventScroll: true }); }}
+        style={{ position: "fixed", inset: "auto 0 0", zIndex: 10001, margin: "0 auto", maxWidth: 480,
+          maxHeight: "calc(100dvh - 24px)", overflowY: "auto", overscrollBehavior: "contain", background: C.surface,
+          borderRadius: "22px 22px 0 0", padding: "0 20px max(28px, env(safe-area-inset-bottom))", color: C.ink }}>
+        <style>{CLEAN_CSS}{libraryCss}</style>
+        <header style={{ position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", gap: 12, background: C.surface, padding: "16px 0" }}>
+          <Dialog.Title style={{ flex: 1, margin: 0, fontSize: 26 }}>{title}</Dialog.Title>
+          <Dialog.Close aria-label="Close" style={{ display: "grid", placeItems: "center", background: C.sunk, color: C.ink, border: "1px solid " + C.hair, borderRadius: 22 }}><X size={18} /></Dialog.Close>
+        </header>
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
 // Warm states — "Set aside" instead of "DNF" (research: DNF-shame is why women defect from Goodreads).
 const STATUSES = [
   { key: "reading", label: "Reading now" },
@@ -70,7 +107,6 @@ const STARTERS = [
 ];
 
 export function AddBookSheet({ onClose, onAdded, userId }) {
-  useScrollLock(true);
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [status, setStatus] = useState("reading");
@@ -110,13 +146,8 @@ export function AddBookSheet({ onClose, onAdded, userId }) {
   };
   const add = () => { const t = title.trim(); if (t) submit({ title: t, author: author.trim(), status }); };
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(36,26,38,0.45)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Add a book" style={{ width: "100%", maxWidth: 460, background: T.paper, borderRadius: "14px 14px 0 0", padding: "20px 18px 28px", paddingBottom: "var(--fw-sheet-safe)", maxHeight: "88vh", overflowY: "auto" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-          <Eyebrow color={T.gold}>Add a book</Eyebrow>
-          <button onClick={onClose} aria-label="Close" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted }}><X size={18} /></button>
-        </div>
-        <Script size={26} style={{ marginBottom: 10 }}>What are you reading?</Script>
+    <LibrarySheet title="Add a book" onClose={onClose}>
+        <p style={{ fontFamily: SERIF, fontSize: 19, marginBottom: 10 }}>What are you reading?</p>
         {/* search */}
         <div style={{ position: "relative", marginBottom: 9 }}>
           <Search size={15} color={T.muted} style={{ position: "absolute", left: 12, top: 13 }} />
@@ -157,8 +188,7 @@ export function AddBookSheet({ onClose, onAdded, userId }) {
           ))}
         </div>
         <div style={{ fontFamily: UI, fontSize: 13, color: T.muted, lineHeight: 1.5, marginTop: 12 }}>{userId ? "Private to you. Confirmed changes sync across devices." : "Private to you, kept on this device."}</div>
-      </div>
-    </div>
+    </LibrarySheet>
   );
 }
 
@@ -200,7 +230,6 @@ const bookKeyOf = bookKey;
 // with your progress; notes from readers further ahead are veiled until you reach them (spoiler-safe).
 // Deeper talk routes to the fully-moderated readers' corner. ──
 function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
-  useScrollLock();
   const { ready, blocked, ownerId } = useContext(CommunitySafetyContext);
   const allowed = ready && ownerId && user?.id === ownerId;
   const bk = bookKeyOf(book);
@@ -285,9 +314,7 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
 
   if (!allowed) return null;
   return (
-    <>
-      <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(20,14,8,0.42)" }} />
-      <div role="dialog" aria-label="Reading buddies" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 61, background: T.paperHi, borderTop: `1px solid ${T.paperDeep}`, borderRadius: "18px 18px 0 0", boxShadow: "0 -8px 30px rgba(58,44,26,0.22)", padding: "18px 18px calc(20px + env(safe-area-inset-bottom))", maxWidth: 460, margin: "0 auto", maxHeight: "84vh", overflowY: "auto" }}>
+    <LibrarySheet title="Reading buddies" onClose={onClose}>
         <div style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 10 }}>
           <BookCover title={book.title} size={44} />
           <div style={{ minWidth: 0 }}>
@@ -362,7 +389,7 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
               <ShieldCheck size={14} color={cwOf("sage").petal} style={{ flexShrink: 0, marginTop: 1 }} />
               <span style={{ fontFamily: UI, fontSize: 11.5, color: T.inkSoft, lineHeight: 1.4 }}>You're anonymous here too. Your note is tagged with your progress so no one's spoiled. Deeper chat lives in the moderated readers' corner.</span>
             </div>
-            <button disabled={busy || !myHash} onClick={join} style={{ width: "100%", background: cwOf("sage").petal, color: "#fff", border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>{busy ? "Joining…" : "I'm reading this too"}</button>
+            <button disabled={busy || !myHash} onClick={join} style={{ width: "100%", background: C.ink, color: C.surface, border: "none", borderRadius: 12, padding: "13px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1 }}>{busy ? "Joining…" : "I'm reading this too"}</button>
           </>
         ) : (
           <div style={{ textAlign: "center", padding: "6px 0 2px" }}>
@@ -371,9 +398,7 @@ function BuddyReadSheet({ book, user, myHash, onClose, onTalk }) {
           </div>
         )}
         <button onClick={() => { onClose?.(); onTalk?.(book); }} style={{ width: "100%", marginTop: 10, background: "transparent", border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px", fontFamily: UI, fontSize: 13.5, fontWeight: 700, color: T.ink, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7 }}><MessageCircle size={14} /> Open the readers' corner</button>
-        <button onClick={onClose} style={{ width: "100%", marginTop: 8, background: "transparent", border: "none", fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: T.muted, cursor: "pointer", padding: 6 }}>Close</button>
-      </div>
-    </>
+    </LibrarySheet>
   );
 }
 
@@ -494,18 +519,18 @@ export default function LibraryTogether({ user, onBack, onNav, onOpenCorner }) {
   const shown = filter === "all" ? visibleShelf : visibleShelf.filter((b) => b.status === filter);
 
   return (
-    <div className="fw-library-together" style={{ minHeight: "100vh", ...PAPER_BG }}>
-      <style>{`.fw-library-together button{min-height:44px;min-width:44px;font-size:14px!important;flex-shrink:0}.fw-library-together [role=dialog] button{min-height:44px;min-width:44px}`}</style>
-      <div style={{ maxWidth: 460, margin: "0 auto", padding: "24px 18px 60px" }}>
+    <div className="fw-library-together fw-clean" style={{ minHeight: "100vh", ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS}{libraryCss}</style>
+      <div style={{ maxWidth: 460, margin: "0 auto", padding: "24px 18px calc(112px + env(safe-area-inset-bottom))" }}>
         {onBack && <button onClick={onBack} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "transparent", border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "7px 11px", fontFamily: UI, fontSize: 12.5, fontWeight: 600, color: T.ink, cursor: "pointer", marginBottom: 14 }}><ChevronLeft size={14} /> Together</button>}
         <Eyebrow color={T.gold} mb={6}>Together · The Library</Eyebrow>
-        <Script size={38} style={{ marginBottom: 4 }}>Read together</Script>
-        <Hand size={17} color={T.muted} style={{ marginBottom: 18 }}>Keep a shelf, talk about a book with the women reading it too, or join the season's read — spoiler-safe, no rush, no streak.</Hand>
+        <h1 style={{ fontSize: 34, margin: "0 0 8px" }}>Read together</h1>
+        <p style={{ fontFamily: SERIF, fontSize: 19, lineHeight: 1.65, color: C.slate, marginBottom: 18 }}>Keep a shelf, talk about a book with the women reading it too, or join the season's read — spoiler-safe, no rush, no streak.</p>
 
         {/* THIS SEASON'S READ — the curated Book Club pick (real read-along) */}
         {clubLoading && <p role="status">Finding the club’s current read…</p>}
         {clubError && <div role="alert"><p>{clubError}</p><button onClick={refreshClub}>Try again</button></div>}
-        {pick && <div style={{ position: "relative", overflow: "hidden", background: `linear-gradient(160deg, ${T.paperHi} 0%, ${cwOf("crimson").petal}12 100%)`, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${cwOf("crimson").petal}`, borderRadius: 18, padding: "16px 16px", marginBottom: 18 }}>
+        {pick && <div style={{ position: "relative", overflow: "hidden", background: C.surface, border: `1px solid ${C.hair}`, boxShadow: CLEAN_SHADOW, borderRadius: 18, padding: 16, marginBottom: 18 }}>
           <CornerSprig variant="sprig" color={cwOf("crimson").petal} corner="tr" size={50} opacity={0.4} />
           <Eyebrow color={T.gold} mb={8}>This season, together</Eyebrow>
           <div style={{ display: "flex", gap: 13 }}>

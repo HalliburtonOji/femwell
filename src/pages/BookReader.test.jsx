@@ -20,6 +20,7 @@ vi.mock("@/components/lifestyle/DailyStoryReader", async (importOriginal) => ({ 
     {props.source.items.map(item => <section key={item.id}><h3>{item.heading}</h3><p>{item.body}</p><small>{item.attribution}</small></section>)}
     <button onClick={() => props.onChapterReached(0)}>Reach first chapter</button>
     <button onClick={() => props.onChapterReached(1)}>Reach second chapter</button>
+    {props.source.items.length > 14 && <button onClick={() => props.onChapterReached(14)}>Reach warned chapter</button>}
     {props.onChapterFinished && <button onClick={() => props.onChapterFinished(0)}>Finish first chapter</button>}
     <button onClick={() => props.onMarks({ currentIndex: 1, bookmarks: [{ chapterIndex: 0, ts: 1 }] })}>Mark second chapter</button>
     <button onClick={props.onReflect}>Reflect on where you are</button>
@@ -165,6 +166,21 @@ describe("Ideas-only reader margin preview", () => {
     expect(await screen.findByRole("link", { name: /Book club · spoiler-safe/ })).toHaveAttribute("href", "/Community?view=bookclub&pick=archived-a&appearance=calm");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText("/Community?view=bookclub&pick=archived-a&appearance=calm")).toBeVisible();
+  });
+  it("retains the original Books return through a verified Club to Reader trip", async () => {
+    const state = { communityReturn: { ownerId: "reader", source: "Community" }, lifestyleSource: "/Lifestyle", lifestyleSteps: 3 };
+    const search = "?gutenberg_id=105&appearance=calm&from=community-bookclub&club_pick=persuasion-current";
+    function Destination() {
+      const location = useLocation();
+      return <p>{location.pathname + location.search} · {location.state?.lifestyleSource} · {location.state?.lifestyleSteps}</p>;
+    }
+    render(<MemoryRouter initialEntries={[{ pathname: "/BookReader", search, state }]}><Routes>
+      <Route path="/BookReader" element={<BookReader />} />
+      <Route path="/Community" element={<Destination />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("article");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("/Community?view=bookclub&pick=persuasion-current&appearance=calm · /Lifestyle · 3")).toBeVisible();
   });
   it.each([
     ["gutenberg_id=105&appearance=calm&from=lifestyle-main", "/Lifestyle?section=books"],
@@ -414,6 +430,19 @@ describe("actual Gutenberg chapter structure and complete source preservation", 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("BookReader canonical club identity", () => {
+  it("returns to the preceding chapter on defer and repeats the warning if the chapter is revisited", async () => {
+    const text = Array.from({ length: 15 }, (_, index) => `CHAPTER ${index + 1}\nFixture chapter ${index + 1}.`).join("\n\n");
+    api.invoke.mockResolvedValueOnce({ data: { gutenberg_id: 514, title: "Little Women", text } });
+    open(514);
+    const reach = await screen.findByRole("button", { name: "Reach warned chapter" });
+    fireEvent.click(reach);
+    fireEvent.click(screen.getByRole("button", { name: "Not right now" }));
+    expect(screen.getByLabelText("Requested chapter")).toHaveTextContent("13");
+    fireEvent.click(reach);
+    fireEvent.click(screen.getByRole("button", { name: "I’m ready — continue" }));
+    fireEvent.click(reach);
+    expect(screen.queryByRole("dialog", { name: /gentle heads-up/ })).toBeNull();
+  });
   it("keeps the complete reader open while waiting, then recognises active 105 as the club book", async () => {
     const pick = deferred(); api.picks.mockReturnValue(pick.promise);
     open();

@@ -543,12 +543,12 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     setSkyArrival(current => current.pathname === pathname && (!search || current.search === search) ? current : {pathname,search});
   }, [routeActive, routePathname, routeSearch]);
   const returnToMain = contentRoute === "/Lifestyle";
-  const bookReturn = useRef(null);
+  const launcherReturn = useRef(null);
   useEffect(() => {
-    const pending = bookReturn.current;
-    if (!pending || routePathname === "/BookReader" || (routeVisible && !routeActive)) return;
-    bookReturn.current = null;
-    if (!routeActive || routePathname !== pending.source) return;
+    const pending = launcherReturn.current;
+    if (!pending || !routeActive || routePathname === pending.destination) return;
+    launcherReturn.current = null;
+    if (routePathname !== pending.source || pending.ownerId !== user?.id) return;
     // The kept-alive room owns this button. Leave scroll restoration to App
     // and avoid overriding an intentional focus change on the new page.
     const frame = requestAnimationFrame(() => {
@@ -557,9 +557,16 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       if (pending.button?.isConnected) pending.button.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [routeActive, routeVisible, routePathname]);
+  }, [routeActive, routePathname, user?.id]);
   const savedHref = `/Saved?tab=LIFESTYLE${calmLayout ? "&appearance=calm" : ""}${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
   const watchHref = `/WatchListen?appearance=calm${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
+  const openMediaDirectory = (mode, button) => {
+    if (user?.id && routeActive) {
+      launcherReturn.current = { source: routePathname, destination: "/WatchListen", ownerId: user.id, button };
+    }
+    const href = `/WatchListen?mode=${mode}${calmLayout ? "&appearance=calm" : ""}${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
+    navigate(href, { state: { lifestyleSource: routePathname } });
+  };
   const foldVariant = clean && (["living", "garden", "almanac", "canopy"].includes(firstFoldVariant) || isLivingDirection(firstFoldVariant)) ? firstFoldVariant : null;
   const livingDemo = isLivingDirection(foldVariant) || ["reading-room","sky-worlds"].includes(artDirection);
   const worldDirection = artDirection === "sky-worlds" ? getSkyWorld(skyWorld).id : foldVariant;
@@ -1124,7 +1131,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       if (!href) { flash("This book’s reader couldn’t open. Try another edition."); return; }
       const destination = focusedPreview ? `${href}&appearance=calm&from=${returnToMain ? "lifestyle-main" : "lifestyle-ideas"}` : href;
       if (returnToMain && routePathname === contentRoute) {
-        bookReturn.current = { source: routePathname, button: document.activeElement };
+        launcherReturn.current = { source: routePathname, destination: "/BookReader", ownerId: user?.id, button: document.activeElement };
         navigate(destination, { state: { lifestyleSource: routePathname } });
       } else navigate(destination);
       return;
@@ -2230,6 +2237,12 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           }
           if (sec === "story" || sec === "books") return <div className={artDirection === "sky-worlds" ? "fw-living-content fw-reading-room" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><LazyTool name="books" loader={loadBooksStoryFocus} close={() => selectRoom("read")} calmLayout={calmLayout} artDirection={artDirection === "sky-worlds" ? "reading-room" : artDirection} chapters={chapters} story={story} pick={storyPick} onRead={(i) => { setReaderStart(i); setReaderOpen(true); }}
             userId={user?.id} onSchedule={scheduleReading} onCorner={(b) => navigate(createPageUrl(`Community?club=${dailyReadClubKey(b.gutenberg_id)}&title=${encodeURIComponent(b.title || "")}${calmLayout ? "&appearance=calm" : ""}`))}
+            onClub={href => {
+              if (returnToMain && routePathname === contentRoute) {
+                launcherReturn.current = { source: routePathname, destination: "/BookReader", ownerId: user?.id, button: document.activeElement };
+                navigate(href, { state: { lifestyleSource: routePathname } });
+              } else navigate(href);
+            }}
             continueCards={continueCards} shelfBookCards={shelfBookCards} classicCards={classicCards} onSelectionChange={() => setBookChoicesRevision(value => value + 1)} onChapterDetails={() => setChapterOpen(true)} onBookDetails={setExpanded} onOpenBook={(it) => {
               if (it?._library) {
                 const library = document.getElementById("book-library");
@@ -2239,7 +2252,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
               } else if (it?.id === "daily-chapter") openTodaysChapter();
               else openBook(it._continue || it._raw || it);
             }} lifeStage={profile?.life_stage} /></div>;
-          if (sec === "listen") return <div className={selectedPresentation ? "fw-living-content fw-selected-room--listen" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}>{livingDemo && <nav aria-label="Full media directories" style={{display:"flex",justifyContent:"space-between",gap:12,marginBottom:12,fontFamily:UI,fontSize:12}}>{[["listen","All listens & shows"],["watch","All watches"]].map(([mode,label])=><button key={mode} type="button" onClick={()=>navigate(`/WatchListen?mode=${mode}${calmLayout ? "&appearance=calm" : ""}${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`, { state: { lifestyleSource: location.pathname } })} style={{color:C.ink,minHeight:44,border:0,background:"transparent",textDecoration:"underline",cursor:"pointer",font:"inherit"}}>{label}</button>)}</nav>}{!(selectedPresentation && calmLayout) && <ListenFocus calmLayout={calmLayout} presentation={selectedPresentation} audioCards={audioCards} videoCards={videoCards} onOpen={setExpanded} />}</div>;
+          if (sec === "listen") return <div className={selectedPresentation ? "fw-living-content fw-selected-room--listen" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}>{livingDemo && <nav aria-label="Full media directories" style={{display:"flex",justifyContent:"space-between",gap:12,marginBottom:12,fontFamily:UI,fontSize:12}}>{[["listen","All listens & shows"],["watch","All watches"]].map(([mode,label])=><button key={mode} type="button" onClick={event => openMediaDirectory(mode, event.currentTarget)} style={{color:C.ink,minHeight:44,border:0,background:"transparent",textDecoration:"underline",cursor:"pointer",font:"inherit"}}>{label}</button>)}</nav>}{!(selectedPresentation && calmLayout) && <ListenFocus calmLayout={calmLayout} presentation={selectedPresentation} audioCards={audioCards} videoCards={videoCards} onOpen={setExpanded} />}</div>;
           if (sec === "read") return <div className={selectedPresentation ? "fw-living-content fw-selected-room--read" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><ReadFocus calmLayout={calmLayout} presentation={selectedPresentation} editorialPreview={!returnToMain} visualEdition={selectedPresentation && calmLayout} continueCards={continueCards} articleCards={articleCards} storyCards={storyCards} followedCategories={profile?.followed_categories} phaseWord={phaseKey ? phaseLabel(phaseKey).toLowerCase() : null} onOpen={openReadCard} onDetails={selectedPresentation ? setExpanded : undefined} onBooks={()=>selectRoom("books")} legacyRecovery={legacyRecovery} onRecoverLegacy={recoverLegacy} segment={selectedPresentation && calmLayout ? "rest" : "all"} /></div>;
           if (sec === "good") return goodLifeFirst ? null : renderGoodLife();
           if (sec === "yours") return <div className={selectedPresentation ? "fw-living-content fw-selected-room--yours" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: 18 }}><YoursFocus calmLayout={calmLayout} editorialPreview={calmLayout} presentation={selectedPresentation} savedCards={savedCards} savedSummary={savedSummary} phaseCards={phaseCards} phaseWord={phaseKey ? phaseLabel(phaseKey).toLowerCase() : null} ownedLoading={keepsLoading || skySavesLoading || profileKeepsLoading} ownedError={!!(keepsError || skySavesError || profileKeepsError)} onRetryOwned={()=>{if(keepsError)setKeepsRevision(value=>value+1);if(skySavesError)retrySkySaves();if(profileKeepsError)retryProfileKeeps();}} onOpen={(it)=>{if(it._keep?._unavailable){setKeepsRevision(n=>n+1);return;}if(it._keep?._href){openYoursSource(it._keep._href);return;}openReadCard(it);}} onDetails={setExpanded} skySavedCount={livingDemo ? skySavedCount : 0} skyKeepsakes={livingDemo ? <SavedSkyLessons userId={user?.id} human={artDirection === "sky-worlds"} direction={worldDirection} previewRoute={contentRoute || (artDirection === "sky-worlds" ? "/SkyWorldsDemo" : artDirection === "reading-room" ? "/LivingReadingRoomDemo" : artDirection === "marginalia" ? "/LivingAtelierDemo" : undefined)} ownedState={{rows:keptSkyLessons,error:skySavesError,loading:skySavesLoading,retry:retrySkySaves}} compactEmpty={calmLayout}/> : null} /></div>;

@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, mem
 import { base44 } from '@/api/base44Client';
 import { flushPending } from '@/utils/pendingQueue';
 import { withTimeout } from '@/utils/safeEntity';
+import { pageScrollY } from '@/utils/useScrollLock';
 import { scheduleNotifications } from '@/utils/notifications';
 // next-themes removed — caused duplicate React instance (invalid hook call)
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
@@ -116,7 +117,7 @@ const AuthenticatedApp = () => {
     window.history.scrollRestoration = 'manual';
     const remember = () => {
       const memory = scrollMemory.current;
-      memory.y = window.scrollY;
+      memory.y = pageScrollY();
       if (memory.route) {
         memory.byKey.set(memory.route.key, memory.y);
         if (KEEP_ALIVE.includes(memory.route.page)) memory.byTab.set(memory.route.page, memory.y);
@@ -401,7 +402,7 @@ function ToolSession() {
   useLayoutEffect(() => {
     const openCalendar = event => setCalendarRequest({
       logToday: event.detail?.logToday === true,
-      opener: document.activeElement,
+      opener: event.detail?.opener || document.activeElement,
     });
     window.addEventListener("fw_open_calendar", openCalendar);
     return () => {
@@ -414,7 +415,8 @@ function ToolSession() {
       {(loggerLoaded || request.open) && <LazyTool loader={loadLogger} name="log"
         close={() => { setLoggerLoaded(false); closeLogger(); }} />}
       {calendarRequest && <LazyTool loader={loadCalendar} name="calendar"
-        launch={calendarRequest} close={() => setCalendarRequest(null)} />}
+        launch={calendarRequest} close={() => setCalendarRequest(null)}
+        onDismiss={() => setCalendarRequest(current => current === calendarRequest ? null : current)} />}
     </>
   );
 }
