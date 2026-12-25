@@ -32,6 +32,7 @@ function fixture() {
   const entities = {
     UserProfile: table([owned("profile", { goals: ["sleep"], condition_flags: ["condition"],
       consent_health_data: true, consent_mood_data: true, consent_cycle_data: true })]),
+    UserPreferences: table([]),
     DailyCheckins: table([owned("check", { date: "2026-12-23", mood: 2, stress: 4 })]),
     PhaseHistory: table([owned("phase", { date: "2026-12-24", phase: "luteal" })]),
     UserPrograms: table([owned("active", { program_id: "joined", status: "active" })]),
@@ -87,7 +88,7 @@ it("keeps the original scoring, excludes joined programmes and verifies storage 
   expect(f.recommendations.delete).toHaveBeenCalledOnce();
 });
 
-it.each(["UserProfile", "DailyCheckins", "PhaseHistory", "UserPrograms", "Programs", "ProgramRecommendations"])(
+it.each(["UserProfile", "UserPreferences", "DailyCheckins", "PhaseHistory", "UserPrograms", "Programs", "ProgramRecommendations"])(
   "keeps earlier choices after a failed or partial %s read", async name => {
     const f = fixture();
     const read = f.entities[name].filter || f.entities[name].list;
@@ -114,7 +115,43 @@ it("suggests general programmes without reading sensitive logs when consent is a
     { program_id: "three", score: 10, reason: "Recommended for you" },
   ]);
   expect(f.entities.PhaseHistory.filter).not.toHaveBeenCalled();
+  expect(f.entities.UserPreferences.filter).not.toHaveBeenCalled();
   expect(f.entities.DailyCheckins.filter).not.toHaveBeenCalled();
+});
+
+it("honours the owner's disabled cycle preference even with profile consent", async () => {
+  const f = fixture();
+  f.entities.UserPreferences.filter.mockResolvedValue([{ ...scope, id: "prefs", cycle_tracking_enabled: false }]);
+  const result = await f.call();
+  expect(result.status).toBe(200);
+  expect(f.entities.UserPreferences.filter).toHaveBeenCalledWith(scope, "-updated_at", 2);
+  expect(f.entities.PhaseHistory.filter).not.toHaveBeenCalled();
+  expect(result.data.recommendations[0]).toEqual({ program_id: "one", score: 100, reason: "Aligned with your goals" });
+  expect(result.data.recommendations[1].reason).toBe("Recommended for you");
+});
+
+it.each([1, 2])("rechecks cycle preferences before write batch %i", async batch => {
+  const f = fixture();
+  const read = f.entities.UserPreferences.filter;
+  for (let i = 0; i < batch; i++) read.mockResolvedValueOnce([]);
+  read.mockResolvedValue([{ ...scope, id: "prefs", cycle_tracking_enabled: false }]);
+  expect((await f.call()).status).toBe(503);
+  expect(f.recommendations.create).toHaveBeenCalledTimes(batch === 1 ? 0 : 3);
+  expect(f.recommendations.delete).not.toHaveBeenCalled();
+  expect(f.saved()).toContainEqual(previous);
+});
+
+it("rejects a partialFailure flag on a collection or otherwise matching write", async () => {
+  const f = fixture();
+  f.entities.UserPreferences.filter.mockResolvedValueOnce(Object.assign([], { partialFailure: true }));
+  expect((await f.call()).status).toBe(503);
+  expect(f.entities.PhaseHistory.filter).not.toHaveBeenCalled();
+  expect(f.recommendations.create).not.toHaveBeenCalled();
+  const create = f.recommendations.create.getMockImplementation();
+  f.recommendations.create.mockImplementationOnce(async data => ({ ...await create(data), partialFailure: true }));
+  expect((await f.call()).status).toBe(503);
+  expect(f.recommendations.delete).not.toHaveBeenCalled();
+  expect(f.saved()).toContainEqual(previous);
 });
 
 it("checks for permission withdrawal before saving or retiring previous rows", async () => {

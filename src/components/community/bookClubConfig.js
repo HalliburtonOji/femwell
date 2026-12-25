@@ -57,11 +57,20 @@ export function validClubPickKey(key) {
   return typeof key === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(key);
 }
 
+function completePage(rows, limit) {
+  const failed = value => value?.error || value?.failed || value?.partial || value?.partialFailure ||
+    value?.truncated || value?.has_more || value?.hasMore || value?.readError || value?.syncError ||
+    value?.ok === false || value?.success === false || value?.saved === false || value?.confirmed === false ||
+    ["failed", "error", "partial"].includes(value?.status);
+  return Array.isArray(rows) && !failed(rows) && rows.length <= limit && !(rows.total > rows.length) &&
+    Array.from(rows).every(row => row && typeof row === "object" && !Array.isArray(row) && !failed(row));
+}
+
 export async function loadBookClubPick(requestedPickKey = null) {
   const exact = requestedPickKey !== null;
   if (exact && !validClubPickKey(requestedPickKey)) return null;
   const picks = await base44.entities.BookClubPick.filter(exact ? { pick_key: requestedPickKey } : { active: true }, "-created_date", 1);
-  if (!Array.isArray(picks)) throw new Error("Couldn't load the book club.");
+  if (!completePage(picks, 1)) throw new Error("Couldn't load the book club.");
   const pick = picks.find(row => validClubPickKey(row?.pick_key) && typeof row?.title === "string" && row.title.trim() &&
     (exact ? row.pick_key === requestedPickKey : row.active !== false));
   if (!pick) {
@@ -70,10 +79,11 @@ export async function loadBookClubPick(requestedPickKey = null) {
     return { ...SEED_PICK, _origin: "seed" };
   }
   const rows = await base44.entities.ClubCheckpoint.filter({ pick_key: pick.pick_key }, "index", 150);
-  if (!Array.isArray(rows)) throw new Error("Couldn't load the club checkpoints.");
+  if (!completePage(rows, 150)) throw new Error("Couldn't load the club checkpoints.");
   const indexes = new Set();
   const checkpoints = rows.filter(row => {
-    if (row.pick_key !== pick.pick_key || !Number.isInteger(row.index) || row.index < 0 || !row.label || indexes.has(row.index)) return false;
+    if (row.pick_key !== pick.pick_key || !Number.isSafeInteger(row.index) || row.index < 0 ||
+        typeof row.label !== "string" || !row.label.trim() || indexes.has(row.index)) return false;
     indexes.add(row.index); return true;
   }).sort((a, b) => a.index - b.index);
   return { ...pick, gutenberg_id: pick.gutenberg_id ? String(pick.gutenberg_id) : null, checkpoints, _origin: "live" };

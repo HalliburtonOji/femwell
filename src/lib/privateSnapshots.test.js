@@ -32,7 +32,7 @@ function fixture(name, actor = owner) {
     UserProfile: table([profile]), DailyCheckins: table(), SymptomLogs: table(),
     Correlations: table(), NotificationLog: table(), InsightCards: table(),
     PersonalTasks: table([{ id: "task", ...scope, estimated_effort: 2 }]),
-    UserPrograms: table(), HabitLogs: table(), CapacityTaxLog: table(),
+    UserPrograms: table(), HabitLogs: table(), CapacityTaxLog: table(), UserPreferences: table(),
   };
   let handler;
   runInNewContext(transformSync(source, { loader: "ts", format: "cjs" }).code, {
@@ -87,6 +87,37 @@ it("only confirms sustained alerts once and checks the notification preference",
   expect(f.entities.NotificationLog.create).not.toHaveBeenCalled();
 });
 
+it("does not count duplicate days or a future log towards a persistent symptom", async () => {
+  const f = fixture("checkSymptomPatterns");
+  const [today, yesterday] = datedRows(2, () => ({ pain: 4 }));
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  f.entities.DailyCheckins = table([today, yesterday, { ...today, id: "again" }, { ...today, id: "future", date: tomorrow }]);
+  expect((await f.call()).data.alerts).toEqual([]);
+  expect(f.entities.InsightCards.create).not.toHaveBeenCalled();
+});
+
+it("rechecks notification permission after reading previous notifications", async () => {
+  const f = fixture("checkSymptomPatterns");
+  f.entities.DailyCheckins = table(datedRows(3, () => ({ pain: 4 })));
+  f.entities.NotificationLog.filter.mockImplementationOnce(async () => {
+    f.entities.UserProfile = table([{ ...profile, notification_preferences: { symptom_alert: false } }]);
+    return [];
+  });
+  expect((await f.call()).status).toBe(200);
+  expect(f.entities.NotificationLog.create).not.toHaveBeenCalled();
+});
+
+it("does not send an alert on the strength of a mismatched existing card", async () => {
+  const f = fixture("checkSymptomPatterns");
+  f.entities.DailyCheckins = table(datedRows(3, () => ({ pain: 4 })));
+  f.entities.InsightCards.create.mockImplementationOnce(async data => ({ ...data, id: "old", type: "other" }));
+  expect((await f.call()).status).toBe(503);
+  const original = f.entities.InsightCards.create.mock.calls[0][0];
+  f.entities.InsightCards = table([{ ...original, id: "old", type: "other" }]);
+  expect((await f.call()).status).toBe(503);
+  expect(f.entities.NotificationLog.create).not.toHaveBeenCalled();
+});
+
 it("preserves the correlation sample and refuses a bulk run by a member", async () => {
   const f = fixture("computeCorrelations");
   expect((await f.call({})).status).toBe(403);
@@ -97,6 +128,18 @@ it("preserves the correlation sample and refuses a bulk run by a member", async 
   }));
   f.entities.Correlations.update.mockResolvedValueOnce({ id: "new-0", ...scope, confirmed: false });
   expect((await f.call()).status).toBe(503);
+});
+
+it("processes only consenting owners on an admin sweep and keeps unknown exercise values out", async () => {
+  const f = fixture("computeCorrelations", admin);
+  f.entities.UserProfile = table([profile, { ...profile, id: "other", user_id: "other", consent_health_data: false }]);
+  f.entities.DailyCheckins = table(datedRows(8, i => ({ mood: i % 2, exercise_done: i === 1 ? null : i % 2 === 0 })));
+  const result = await f.call({});
+  expect(result.data.correlations_written).toBe(1);
+  expect(f.entities.DailyCheckins.filter).toHaveBeenCalledTimes(1);
+  expect(f.entities.Correlations.create).toHaveBeenCalledWith(expect.objectContaining({
+    ...scope, metric_a: "exercise_done", sample_size: 6,
+  }));
 });
 
 describe("capacity snapshots", () => {
@@ -119,6 +162,18 @@ describe("capacity snapshots", () => {
     }));
     expect(f.entities.CapacityTaxLog.create).toHaveBeenCalledTimes(1);
     expect(f.entities.CapacityTaxLog.update).toHaveBeenCalledTimes(1);
+  });
+  it("respects the cycle setting and stops if tracking is switched off before writing", async () => {
+    const f = fixture("computeCapacityTax", admin);
+    const today = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    f.entities.UserProfile = table([{ ...profile, consent_cycle_data: true, last_period_start_date: today }]);
+    const prefs = { id: "settings", ...scope, cycle_tracking_enabled: false };
+    f.entities.UserPreferences = table([prefs]);
+    expect((await f.call()).status).toBe(200);
+    expect(f.entities.CapacityTaxLog.create).toHaveBeenCalledWith(expect.objectContaining({ phase_capacity: 10 }));
+    f.entities.UserPreferences.filter.mockResolvedValueOnce([{ ...prefs, cycle_tracking_enabled: true }]);
+    expect((await f.call()).status).toBe(503);
+    expect(f.entities.CapacityTaxLog.update).not.toHaveBeenCalled();
   });
   it("never replaces a snapshot with failed inputs or claims a rejected write", async () => {
     const f = fixture("computeCapacityTax", admin);

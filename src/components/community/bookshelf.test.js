@@ -30,6 +30,37 @@ describe("one acknowledged Books shelf", () => {
     await expect(addBook("alice", book)).rejects.toThrow();
     expect(api.create).not.toHaveBeenCalled();
   });
+  it("rejects sparse pages and a flagged row before replacing the confirmed mirror", async () => {
+    api.filter.mockResolvedValueOnce([row]);
+    await loadShelf("alice");
+    api.filter.mockResolvedValueOnce(Array(1)).mockResolvedValueOnce([{ ...row, partial: true }]);
+    await expect(loadShelf("alice", { strict: true })).rejects.toThrow();
+    await expect(loadShelf("alice", { strict: true })).rejects.toThrow();
+    expect(readLocal("alice")[0]._row).toBe("owned");
+  });
+  it("requires a complete exact update readback before replacing the old status", async () => {
+    const updated = { ...row, status: "reading" };
+    api.filter.mockResolvedValue([row]);
+    await loadShelf("alice");
+    api.update.mockResolvedValue({ id: row.id });
+    for (const page of [Array(1), Object.assign([updated], { failed: true }), Object.assign([updated], { total: 2 })]) {
+      api.filter.mockResolvedValueOnce([row]).mockResolvedValueOnce(page);
+      await expect(setStatus("alice", row.book_key, "reading")).rejects.toThrow(/confirm/);
+      expect(readLocal("alice")[0].status).toBe("want");
+    }
+    api.filter.mockResolvedValueOnce([row]).mockResolvedValueOnce([updated]);
+    await setStatus("alice", row.book_key, "reading");
+    expect(readLocal("alice")[0].status).toBe("reading");
+  });
+  it("requires a complete empty readback after removal", async () => {
+    api.filter.mockResolvedValueOnce([row]);
+    await loadShelf("alice");
+    for (const page of [Array(1), Object.assign([], { partial: true }), Object.assign([], { hasMore: true }), Object.assign([], { total: 1 })]) {
+      api.filter.mockResolvedValueOnce([row]).mockResolvedValueOnce(page);
+      await expect(removeBook("alice", row.book_key)).rejects.toThrow(/confirm/);
+      expect(readLocal("alice")).toHaveLength(1);
+    }
+  });
   it("updates an existing want book to reading without creating a second record", async () => {
     api.filter.mockResolvedValue([row]);
     const rows = await addBook("alice", { ...book, status: "reading" });

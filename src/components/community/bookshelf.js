@@ -11,7 +11,14 @@ const validId = value => typeof value === "string" && !!value && value === value
 const failed = value => value?.error || value?.failed || value?.partial || value?.partialFailure ||
   value?.truncated || value?.ok === false || value?.success === false || value?.confirmed === false ||
   value?.saved === false || ["error", "failed", "partial"].includes(value?.status);
-const validPage = (rows, limit) => Array.isArray(rows) && !failed(rows) && rows.length <= limit;
+function validPage(rows, limit, offset = 0) {
+  if (!Array.isArray(rows) || failed(rows) || rows.length > limit) return false;
+  // Array methods such as some() skip holes. A sparse result is incomplete
+  // even when the remaining records look valid.
+  for (const row of rows) if (!row || failed(row)) return false;
+  const more = rows.has_more || rows.hasMore || rows.total > offset + rows.length;
+  return !more || (limit > 1 && rows.length === limit);
+}
 const accountChanged = "Your reading account changed. Refresh your shelf.";
 const unconfirmed = "Couldn't confirm the shelf change. Try again.";
 const slug = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
@@ -71,8 +78,7 @@ async function ownerRows(userId, key) {
     const page = await withTimeout(base44.entities.UserBook.filter(
       { user_id: userId, ...(key ? { book_key: key } : {}) }, "-created_date", 150, skip
     ), 6000, "Bookshelf");
-    if (!validPage(page, 150) || (page.length < 150 &&
-        (page.has_more || page.hasMore || page.total > skip + page.length))) {
+    if (!validPage(page, 150, skip)) {
       throw new Error("Couldn't read your shelf.");
     }
     for (const row of page) {
@@ -114,7 +120,7 @@ function cacheBook(item) {
   void (async () => {
     try {
       const existing = await base44.entities.Book.filter({ book_key: item.key }, "-created_date", 1);
-      if (!existing?.length) await base44.entities.Book.create({ book_key: item.key, title: item.title, author: item.author, gutenberg_id: item.gutenberg_id || undefined, olid: item.olid || undefined, cover_hint: item.cover_hint || undefined, source: item.source, created_at: nowISO() });
+      if (validPage(existing, 1) && !existing.length) await base44.entities.Book.create({ book_key: item.key, title: item.title, author: item.author, gutenberg_id: item.gutenberg_id || undefined, olid: item.olid || undefined, cover_hint: item.cover_hint || undefined, source: item.source, created_at: nowISO() });
     } catch { /* Shared metadata is not the private write acknowledgement. */ }
   })();
 }

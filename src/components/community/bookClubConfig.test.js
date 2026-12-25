@@ -40,6 +40,43 @@ it("uses actual live book and only its sorted, unique checkpoints", async () => 
 it("uses authored seed only after a successful empty active query", async () => {
   expect(await loadBookClubPick()).toEqual({ ...SEED_PICK, _origin: "seed" }); expect(api.checkpoints).not.toHaveBeenCalled();
 });
+it.each(["partial", "failed", "partialFailure", "truncated", "has_more", "hasMore"])(
+  "fails closed on %s at both club read boundaries", async flag => {
+    const pick = { pick_key: "current", title: "Current book", active: true };
+    const checkpoint = { pick_key: "current", index: 0, label: "First part" };
+    api.picks.mockResolvedValue(Object.assign([], { [flag]: true }));
+    await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+    await expect(loadBookClubPick(SEED_PICK.pick_key)).rejects.toThrow(/book club/);
+    api.picks.mockResolvedValue([{ ...pick, [flag]: true }]);
+    await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+    expect(api.checkpoints).not.toHaveBeenCalled();
+    api.picks.mockResolvedValue([pick]);
+    api.checkpoints.mockResolvedValue(Object.assign([], { [flag]: true }));
+    await expect(loadBookClubPick()).rejects.toThrow(/checkpoints/);
+    api.checkpoints.mockResolvedValue([checkpoint, { ...checkpoint, index: 1, [flag]: true }]);
+    await expect(loadBookClubPick()).rejects.toThrow(/checkpoints/);
+  },
+);
+it("rejects an incomplete page even when it contains a valid book or checkpoint", async () => {
+  const pick = { pick_key: "current", title: "Current book" };
+  api.picks.mockResolvedValue([pick, pick]);
+  await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+  api.picks.mockResolvedValue(Array(1));
+  await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+  api.picks.mockResolvedValue(Object.assign([], { confirmed: false }));
+  await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+  api.picks.mockResolvedValue(Object.assign([], { status: "partial" }));
+  await expect(loadBookClubPick()).rejects.toThrow(/book club/);
+  api.picks.mockResolvedValue([pick]);
+  api.checkpoints.mockResolvedValue(Array(1));
+  await expect(loadBookClubPick()).rejects.toThrow(/checkpoints/);
+  api.checkpoints.mockResolvedValue([{ ...pick, index: 0, label: "First", saved: false }]);
+  await expect(loadBookClubPick()).rejects.toThrow(/checkpoints/);
+  api.checkpoints.mockResolvedValue(Object.assign([], { total: 1 }));
+  await expect(loadBookClubPick()).rejects.toThrow(/checkpoints/);
+  api.checkpoints.mockResolvedValue([]);
+  expect((await loadBookClubPick()).checkpoints).toEqual([]);
+});
 it("does not borrow the seed checkpoints when live pick has none", async () => {
   api.picks.mockResolvedValue([{ pick_key: "new", title: "New", active: true }]);
   expect((await loadBookClubPick()).checkpoints).toEqual([]);

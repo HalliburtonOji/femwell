@@ -68,6 +68,17 @@ export function setReadProgress(bookKey, pct, ownerId) {
 }
 export const progressLabel = (pct) => pct <= 0 ? "Not started" : pct >= 100 ? "Finished" : pct < 34 ? "Just begun" : pct < 67 ? "Partway in" : "Nearly there";
 
+const failed = value => value?.error || value?.failed || value?.partial || value?.partialFailure ||
+  value?.truncated || value?.has_more || value?.hasMore || value?.readError || value?.syncError ||
+  value?.ok === false || value?.success === false || value?.saved === false || value?.confirmed === false ||
+  ["failed", "error", "partial"].includes(value?.status);
+const validId = id => typeof id === "string" && !!id.trim();
+
+function completeBuddyPage(rows, limit) {
+  return Array.isArray(rows) && !failed(rows) && rows.length <= limit && !(rows.total > rows.length) &&
+    Array.from(rows).every(row => validId(row?.id) && !failed(row)) && new Set(rows.map(row => row.id)).size === rows.length;
+}
+
 // ── buddy reads — on the BuddyRead entity (client create + read; hidden flag = admin moderation).
 // A note is short, crisis-checked client-side before write, and carries the writer's progress so the
 // UI can spoiler-gate it. Deeper conversation still routes to the fully-moderated readers' corner. ──
@@ -82,8 +93,9 @@ export async function joinBuddyRead(user, book_key, title, alias, note, pct, rec
     const author = await communityAuthor(user?.id);
     if (author !== alias?.hash) throw new Error("Reading identity unavailable");
     const value = Math.max(0, Math.min(100, Math.round(pct || 0)));
-    const matches = (row, held) => row?.id && row.book_key === book_key && row.author_hash === author &&
-      row.hidden === false && row.note === (clean && !held ? `[${value}%] ${clean}` : "");
+    const matches = (row, held) => validId(row?.id) && row.book_key === book_key && row.author_hash === author &&
+      row.hidden === false && !row.private && !row.is_private && (!row.visibility || row.visibility === "public") &&
+      (!row.status || row.status === "visible") && row.note === (clean && !held ? `[${value}%] ${clean}` : "");
     let pending = receipt;
     if (!pending) {
       const r = await withTimeout(base44.functions.invoke("createCommunityPost", {
@@ -94,13 +106,15 @@ export async function joinBuddyRead(user, book_key, title, alias, note, pct, rec
       const d = r?.data ?? r;
       await checkCommunityOwner(user.id);
       if (d?.intercept) return { intercept: true };
-      if (d?.ok !== true || d.error || !matches(d.row, d.note_held === true)) return { error: true };
+      if (d?.ok !== true || !matches(d.row, d.note_held === true)) return { error: true };
       pending = { id: d.row.id, held: d.note_held === true };
+      if (failed(r) || failed(d) || failed(d.row)) return { error: true, receipt: pending };
     }
+    if (!validId(pending.id) || typeof pending.held !== "boolean") return { error: true };
     try {
       const rows = await withTimeout(base44.entities.BuddyRead.filter({ id: pending.id }, "-created_date", 1), 7000, "Confirm reading buddy");
       await checkCommunityOwner(user.id);
-      if (Array.isArray(rows) && rows.length === 1 && rows[0]?.id === pending.id && matches(rows[0], pending.held)) {
+      if (completeBuddyPage(rows, 1) && rows.length === 1 && rows[0].id === pending.id && matches(rows[0], pending.held)) {
         return { ok: true, row: rows[0], note_held: pending.held };
       }
     } catch { /* A retry can verify the same receipt without posting twice. */ }
@@ -112,7 +126,9 @@ export async function reportBuddy(user, row_id) {
   try {
     return await submitReport(user, "buddy", row_id, async () => {
       const r = await base44.functions.invoke("createCommunityPost", { action: "note.report", note_kind: "buddy", user_id: user.id, row_id });
-      return r?.data ?? r;
+      const result = r?.data ?? r;
+      if (failed(r) || failed(result)) throw new Error("Report unconfirmed");
+      return result;
     });
   } catch { return { error: true }; }
 }
@@ -120,7 +136,7 @@ export async function buddiesFor(book_key, ownerId) {
   await checkCommunityOwner(ownerId);
   const rows = await withTimeout(base44.entities.BuddyRead.filter({ book_key, hidden: false }, "-created_date", 60), 7000, "Reading buddies");
   await checkCommunityOwner(ownerId);
-  if (!Array.isArray(rows)) throw new Error("Reading buddies unavailable");
+  if (!completeBuddyPage(rows, 60)) throw new Error("Reading buddies unavailable");
   return rows;
 }
 // parse "[40%] text" back into { pct, text } for spoiler-gating
