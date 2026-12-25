@@ -10,6 +10,7 @@ vi.mock("@/components/horoscope/hooks/useProfections", () => ({ default: () => (
 }) }));
 vi.mock("@/components/horoscope/hooks/useAsteroids", () => ({ default: () => ({ ceres: "Virgo", pallas: "Aries" }) }));
 vi.mock("@/api/base44Client", () => ({ base44: {
+  auth: { me: async () => ({ id: data.birth?.user?.id }) },
   entities: new Proxy({}, { get: () => ({ filter: data.filter, create: data.create, update: data.update }) }),
   functions: { invoke: data.invoke },
 } }));
