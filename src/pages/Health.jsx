@@ -1471,6 +1471,7 @@ function HealthLetters({ ownerId }) {
       <div className="hc-no-print" style={{ position: "relative", zIndex: 1 }}>
         <FwFloraHero
           title="Health"
+          compactScene
           bloom={{ menstrual: "poppy", follicular: "daisy", ovulatory: "daisy", luteal: "peony" }[phase] || "daisy"}
           colorway={PHASE_CW[phase] || "sage"}
           flankL="snowdrop"

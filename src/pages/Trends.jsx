@@ -187,7 +187,7 @@ function TrendReport({ owner, direct }) {
           <h2 className="text-lg">Skin &amp; hair trends</h2>
           <p className="text-sm" style={{ color: C.slate }}>Breakout patterns and shedding by phase.</p>
         </div>
-        <Link className="rounded-full px-4 text-sm font-semibold" to="/SkinHair"
+        <Link className="rounded-full px-4 text-sm font-semibold" to="/SkinHairLegacy"
           state={{ lifestyleSource: "/Trends" }} aria-label="View skin and hair trends"
           style={{ background: C.ink, color: C.surface }}>View</Link>
       </section>

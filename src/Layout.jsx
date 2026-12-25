@@ -26,6 +26,7 @@ export default function Layout({ children, currentPageName }) {
     "Explore", "ContentPlayer", "ProgramsHub", "ProgramsElite", "ProgramDetail", "ProgramDay",
     "CycleSettings", "PartnerSettings", "Upgrade",
     "Events", "Deals", "PartnerSync", "ProgramsHubClassic",
+    "DoctorExport", "Trends", "Insights", "WeeklyInsights", "Onboarding",
     "Today", "TodayClipboardDemo", "Planner", "PlannerElite", "PlannerLiveTest", "Health", "Pulse", "PulseElite", "Nutrition", "NutritionElite",
     "Lifestyle", "LifestyleElite", "LifestyleDetail", "Saved", "WatchListen",
     "BookReader", "FictionReader", "FocusedLifestyleDemo", "CalmLifestyleDemo", "HouseWorldDemo",

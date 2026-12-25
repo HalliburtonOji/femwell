@@ -32,7 +32,7 @@ function open(path = "/Trends") {
   const router = createMemoryRouter([
     { path: "/Trends", element: <Trends /> },
     { path: "/Profile", element: <p>Profile</p> },
-    { path: "/SkinHair", element: <p>Skin and hair</p> },
+    { path: "/SkinHairLegacy", element: <p>Skin and hair</p> },
     { path: "/Journal", element: <p>Journal</p> },
   ], { initialEntries: [path] });
   const view = render(<RouterProvider router={router} />);
