@@ -71,6 +71,10 @@ function Door({ Icon, name, desc, accent, onOpen }) {
 }
 function Stack({ children }) { return <div style={{ display: "flex", flexDirection: "column", gap: 9, height: "100%", overflowY: "auto" }}>{children}</div>; }
 
+// The Community unmounts while the private composer is open. Keep only the
+// origin navigation key and account until the browser returns to that door.
+let pendingLetterDoor = null;
+
 function CommunityEliteInner({ user, blocked, preferences, refresh, resume }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -156,6 +160,17 @@ function CommunityEliteInner({ user, blocked, preferences, refresh, resume }) {
     );
     (trigger || hubOpener.current)?.focus();
   }, [loading, loadError, owner, resume]);
+
+  useLayoutEffect(() => {
+    if (loading || loadError || !pendingLetterDoor) return;
+    const origin = pendingLetterDoor;
+    pendingLetterDoor = null;
+    if (origin.owner !== owner || origin.key !== location.key) return;
+    const trigger = sliderRef.current?.querySelector('[data-elite-door="Write a sealed letter"]');
+    if (!trigger) return;
+    trigger.focus({ preventScroll: true });
+    trigger.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }, [loading, loadError, location.key, owner]);
 
   const openRoom = view => {
     if (view === "witness" || view === "twin") navigate("/Journal?open=" + view);
@@ -297,9 +312,12 @@ function CommunityEliteInner({ user, blocked, preferences, refresh, resume }) {
                     <Panel key="reso" label="Someone like you" Icon={Heart} accent={sage}><Stack><ResonanceLive wide /></Stack></Panel>,
                   ]}
                   bottom={[
-                    <Panel key="penpal" label="Sealed-letter pen-pal" Icon={Mail} accent={plum}><Stack>
+                    <Panel key="penpal" label="Letters to yourself" Icon={Mail} accent={plum}><Stack>
                       <p style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft, lineHeight: 1.5, margin: 0 }}>Write a letter to your future self and choose the day it opens.</p>
-                      <Door Icon={Feather} name="Write a sealed letter" desc="Slow · private · yours" accent={plum} onOpen={() => navigate("/SealedLetters?compose=1", { state: { fromCommunityElite: true } })} />
+                      <Door Icon={Feather} name="Write a sealed letter" desc="Slow · private · yours" accent={plum} onOpen={() => {
+                        pendingLetterDoor = { owner, key: location.key };
+                        navigate("/SealedLetters?compose=1", { state: { fromCommunityElite: true } });
+                      }} />
                     </Stack></Panel>,
                     <Panel key="prefs" label="How you want to connect" Icon={SlidersHorizontal} accent={crimson}><Stack>
                       {prefError && <p role="alert">We couldn’t confirm that change. Try again.</p>}

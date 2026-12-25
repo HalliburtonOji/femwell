@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, ExternalLink, ShieldCheck } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
+import { format } from "date-fns";
+import { listingIsAvailable, validListingRows } from "@/lib/eventListings";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { Chip, Eyebrow } from "@/components/brand/cleanKit";
 import ContentActionBar from "@/components/common/ContentActionBar";
@@ -99,11 +101,14 @@ export default function Deals() {
     async function load() {
       try {
         const rows = await withTimeout(base44.entities.Deals.filter({ is_active: true }, "-created_date", 60));
-        if (!Array.isArray(rows) || rows.some(row => !row?.id || !row.title || !row.category ||
-            typeof row.is_active !== "boolean")) {
+        if (!validListingRows(rows) || rows.some(row => typeof row.category !== "string" || !row.category.trim() ||
+            typeof row.is_active !== "boolean" || (row.brand != null && typeof row.brand !== "string") ||
+            (row.description != null && typeof row.description !== "string") ||
+            (row.discount_text != null && typeof row.discount_text !== "string"))) {
           throw new Error("Invalid offers");
         }
-        if (active) setItems(rows.filter(row => row.is_active === true));
+        const today = format(new Date(), "yyyy-MM-dd");
+        if (active) setItems(rows.filter(row => listingIsAvailable(row, today)));
       } catch {
         if (active) setFailed(true);
       }
@@ -199,7 +204,8 @@ export default function Deals() {
         )}
         <div ref={actions} onClickCapture={rememberDiscussion}>
           <ContentActionBar
-            discuss={{ room: "style", seed: "Is it worth it? After honest opinions before I buy." }}
+            discuss={{ room: "style", seed: "Is it worth it? After honest opinions before I buy.",
+              state: { fromListing: "Deals" } }}
             jess="whether something's worth buying"
           />
         </div>

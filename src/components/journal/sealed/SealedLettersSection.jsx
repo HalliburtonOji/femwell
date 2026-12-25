@@ -5,7 +5,7 @@
 // shows two quiet lists: ready-to-open and still-sealed. Writing opens the
 // encrypting composer; opening a ready letter runs the break-seal ritual.
 
-import { useState, useLayoutEffect, useMemo } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import { Lock, MailOpen, Feather, GitBranch } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { settingsAccount } from "@/components/profile/profileData";
@@ -54,7 +54,7 @@ function SealedRow({ letter, threadN }) {
 
 function AnniversaryCard({ letter, onOpen }) {
   return (
-    <button onClick={() => onOpen(letter)} style={{
+    <button onClick={event => onOpen(letter, event.currentTarget)} style={{
       width: "100%", textAlign: "left", cursor: "pointer", marginBottom: 16,
       background: C.surface, border: `1px solid ${T.gold}`, borderRadius: 4, padding: "18px 20px",
       display: "block",
@@ -73,7 +73,7 @@ function AnniversaryCard({ letter, onOpen }) {
 
 function ReadyRow({ letter, onOpen, threadN }) {
   return (
-    <button onClick={() => onOpen(letter)} style={{
+    <button onClick={event => onOpen(letter, event.currentTarget)} style={{
       display: "flex", alignItems: "center", gap: 12, padding: "12px 0", width: "100%",
       borderTop: `1px solid ${C.hair}`, background: "transparent", border: "none",
       borderTopWidth: 1, borderTopStyle: "solid", borderTopColor: C.hair, cursor: "pointer", textAlign: "left",
@@ -104,6 +104,9 @@ function LetterVault({ user, profile }) {
   const [retry, setRetry] = useState(0);
   const [compose, setCompose] = useState(null);   // null | { thread?, seedTriggerType?, replyToLabel? }
   const [openLetter, setOpenLetter] = useState(null);
+  const opener = useRef(null);
+  const open = (letter, target) => { opener.current = target; setOpenLetter(letter); };
+  const restoreFocus = () => opener.current?.focus({ preventScroll: true });
 
   useLayoutEffect(() => {
     let cancelled = false;
@@ -182,11 +185,13 @@ function LetterVault({ user, profile }) {
       {compose && (
         <SealedLetterCompose
           user={user} profile={profile} onClose={() => setCompose(null)} onSealed={onSealed}
+          restoreFocus={restoreFocus}
           thread={compose.thread} seedTriggerType={compose.seedTriggerType} replyToLabel={compose.replyToLabel}
         />
       )}
       {openLetter && (
-        <BreakSealReader key={openLetter.id} letter={openLetter} onClose={() => setOpenLetter(null)} onSeen={onSeen} onWriteBack={onWriteBack} onInvalid={invalidate} />
+        <BreakSealReader key={openLetter.id} letter={openLetter} restoreFocus={restoreFocus}
+          onClose={() => setOpenLetter(null)} onSeen={onSeen} onWriteBack={onWriteBack} onInvalid={invalidate} />
       )}
 
       <Eyebrow mb={10}>Sealed letters · You, across time</Eyebrow>
@@ -216,7 +221,7 @@ function LetterVault({ user, profile }) {
 
       {/* v2: anniversary auto-surfacing — a featured card for each arrived anniversary */}
       {!loading && anniversaries.map((l) => (
-        <AnniversaryCard key={"anniv-" + l.id} letter={l} onOpen={setOpenLetter} />
+        <AnniversaryCard key={"anniv-" + l.id} letter={l} onOpen={open} />
       ))}
 
       {/* populated */}
@@ -225,7 +230,7 @@ function LetterVault({ user, profile }) {
           {ready.length > 0 && (
             <div style={{ marginBottom: sealed.length ? 18 : 8 }}>
               <div style={{ fontFamily: UI, fontSize: 12, fontWeight: 800, letterSpacing: 1.4, textTransform: "uppercase", color: T.gold, marginBottom: 2 }}>Ready to open</div>
-              {ready.map((l) => <ReadyRow key={l.id} letter={l} onOpen={setOpenLetter} threadN={sizes[threadKeyOf(l)] || 0} />)}
+              {ready.map((l) => <ReadyRow key={l.id} letter={l} onOpen={open} threadN={sizes[threadKeyOf(l)] || 0} />)}
             </div>
           )}
           {sealed.length > 0 && (
@@ -239,7 +244,7 @@ function LetterVault({ user, profile }) {
 
       {/* write CTA */}
       {!loading && (
-        <button onClick={() => setCompose({})} style={{
+        <button onClick={event => { opener.current = event.currentTarget; setCompose({}); }} style={{
           marginTop: 16, display: "inline-flex", alignItems: "center", gap: 8, background: "transparent",
           border: "none", cursor: "pointer", padding: 0, paddingBottom: 3,
           fontFamily: HAND, fontWeight: 600, fontSize: 20, color: C.ink, textShadow: PRESS, borderBottom: `1px solid ${T.gold}`,
