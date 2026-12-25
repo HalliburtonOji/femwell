@@ -499,24 +499,34 @@ function exactSkySource(search) {
   return JSON.stringify(["reading", "lesson", "lessonVersion", "listen", "listenVersion"].map(name => params.get(name) || ""));
 }
 
+function visibleCatalogue(items, ownerId) {
+  return items.filter(item => {
+    if ((item.user_id && item.user_id !== ownerId) || (item.owner_id && item.owner_id !== ownerId)) return false;
+    const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
+    if (tags.length) return !!ownerId && tags.length === 1 && tags[0] === "user:" + ownerId;
+    return !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(item.provider);
+  });
+}
+
 function RoutedLifestyleShell(props) {
   const navigate = useNavigate();
   const location = useLocation();
-  return <LifestyleShell {...props} navigate={navigate} routePathname={location.pathname} routeSearch={location.search}/>;
+  return <LifestyleShell key={props.accountId} {...props} navigate={navigate} routePathname={location.pathname} routeSearch={location.search}/>;
 }
 export default function LifestyleEliteShell(props = {}) {
   const routed = useInRouterContext();
   // Standalone founder studies can render without App's router; main keeps one document/player.
   return routed ? <RoutedLifestyleShell {...props}/> : <LifestyleShell {...props} navigate={href=>window.location.assign(href)}/>;
 }
-function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: routeVisible = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
+function LifestyleShell({ navigate, routePathname, routeSearch, accountId, routeActive: routeVisible = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
   const [user, setUser] = useState(null);
+  const [accountFailed, setAccountFailed] = useState(false);
   const [returnCheck, setReturnCheck] = useState("ready");
   const routeActive = routeVisible && returnCheck === "ready";
   // Preserve the room and its draft while the active owner is checked.
   useLayoutEffect(() => {
-    if (!routeVisible) setReturnCheck("checking");
-  }, [routeVisible]);
+    if (!routeVisible && user?.id) setReturnCheck(current => current === "changed" ? current : "checking");
+  }, [routeVisible, user?.id]);
   useEffect(() => {
     if (!routeVisible || returnCheck !== "checking" || !user?.id) return;
     let cancelled = false;
@@ -596,7 +606,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
   const [skyNotes, setSkyNotes] = useState([]);    // recent SkyNote rows (real, persisted)
   const continuationRoute = useRef(contentRoute || routePathname || window.location.pathname);
   const continuationActive = routeActive && (!routePathname || routePathname === continuationRoute.current || (continuationRoute.current === "/Lifestyle" && routePathname === "/LifestyleElite"));
-  const {items: continueItems, refresh: loadContinue, legacyRecovery, recoverLegacy} = useLifestyleContinuation({enabled: !loading, active: continuationActive, routePathname, catalogue: gutenberg});
+  const {items: continueItems, refresh: loadContinue, legacyRecovery, recoverLegacy} = useLifestyleContinuation({enabled: !loading && !!user?.id, active: continuationActive, routePathname, catalogue: gutenberg});
 
   // overlays
   const [calOpen, setCalOpen] = useState(false);
@@ -714,13 +724,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
   // ── loaders (real, guarded — same calls as Lifestyle.jsx) ─────────────────
   // Essential content (real entities) — this gates the initial render. Kept off the external
   // gutendex fetch so a slow public-domain API can never hold the whole page on the loader.
-  const loadContent = useCallback(async (ownerId) => {
-    const [rows, chs, ho, pods, fic, vids, editorial] = await Promise.all([
+  const loadCatalogue = useCallback(async () => {
+    const [rows, pods, fic, vids, editorial] = await Promise.all([
       base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 60).catch(() => []),
-      // ONE gating contract (dailyStory.js) — never the newest-ever row, never a stale
-      // chapter dressed up as "today's". The whole series; the gate picks the day's chapter.
-      loadStoryChapters(),
-      selectedPresentation ? (ownerId ? base44.entities.HoroscopeReading.filter({user_id:ownerId}, "-reading_date", 1).catch(() => []) : Promise.resolve([])) : base44.entities.HoroscopeReading.filter({}, "-reading_date", 1).catch(() => []),
       // piece #3 — the real podcast episodes have engagement_score 0, so the engagement cap
       // above misses them; fetch them by media_type so the Listen board + the For-you "A listen"
       // pick have real audio to play + rotate through (measured: 87 PODCAST/PUBLISHED episodes).
@@ -737,14 +743,13 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
       base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 12).catch(() => []),
     ]);
     const seen = new Set();
-    const merged = [...(Array.isArray(editorial) ? editorial : []), ...(Array.isArray(rows) ? rows : []), ...(Array.isArray(pods) ? pods : []), ...(Array.isArray(fic) ? fic : []), ...(Array.isArray(vids) ? vids : [])]
-      .filter((i) => eligiblePublishedRead(i) && !isClickbait(i.title) && !seen.has(i.id) && seen.add(i.id))
+    return [...(Array.isArray(editorial) ? editorial : []), ...(Array.isArray(rows) ? rows : []), ...(Array.isArray(pods) ? pods : []), ...(Array.isArray(fic) ? fic : []), ...(Array.isArray(vids) ? vids : [])]
+      .filter(i => {
+        if (!eligiblePublishedRead(i) || isClickbait(i.title) || seen.has(i.id)) return false;
+        return seen.add(i.id);
+      })
       .map((i) => ({ ...i, title: cleanTitle(i.title) }));  // strip stray *emphasis*/_marks_ from ingested titles
-    setItems(merged);
-    setChapters(Array.isArray(chs) ? chs : []);
-    const incomingReading = (Array.isArray(ho) ? ho[0] : null) || null;
-    setHoroscope(previous => selectedPresentation ? newestOwnedReading(previous, incomingReading, ownerId) : incomingReading);
-  }, [selectedPresentation]);
+  }, []);
 
   // record a real action (open / save) so the feed LEARNS — fire-and-forget, never blocks UX,
   // never records the seeded fallback (no raw id). Reuses recordLifestyleAction (existing fn).
@@ -755,12 +760,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
   }, []);
 
   // recent sky notes for the signed-in user (real SkyNote rows — guarded, never blocks render)
-  const loadSkyNotes = useCallback(async (uid) => {
-    if (!uid) return;
-    try {
-      const rows = await base44.entities.SkyNote.filter({ user_id: uid }, "-created_date", 8);
-      setSkyNotes((Array.isArray(rows) ? rows : []).filter((r) => r && r.text));
-    } catch { /* leave the seeded lines */ }
+  const readSkyNotes = useCallback(async (uid) => {
+    const rows = await base44.entities.SkyNote.filter({ user_id: uid }, "-created_date", 8).catch(() => []);
+    return (Array.isArray(rows) ? rows : []).filter(row => row?.user_id === uid && row.text);
   }, []);
 
   // Public-domain books — fetched in the BACKGROUND (never blocks the loader); the Books lane fills
@@ -806,45 +808,116 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
     finally { setProfileKeepsLoading(false); }
   }, [user?.id, profileKeepsLoading]);
 
+  // Keep the catalogue subscription while the tab is cached. Collapse all hidden
+  // notifications into a single refresh after the warm account check succeeds.
+  const catalogueVisible = useRef(false);
+  const refreshCatalogue = useRef(null);
+  useLayoutEffect(() => {
+    catalogueVisible.current = routeActive;
+    if (routeActive) refreshCatalogue.current?.();
+  }, [routeActive]);
+
   // ── init ───────────────────────────────────────────────────────────────────
   useEffect(() => {
-    let alive = true; let unsubItems;
+    let alive = true;
     (async () => {
+      let account = null;
+      let failed = false;
       try {
-        const u = await base44.auth.me().catch(() => null); if (!alive) return; setUser(u);
-        let p = null;
-        if (u?.id) {
-          const readRevision = profileMutationRevision.current;
-          let profiles;
-          try {
-            profiles = await base44.entities.UserProfile.filter({ user_id: u.id });
-            if (!Array.isArray(profiles) || profiles.some(row => row?.user_id !== u.id)) throw new Error("Invalid profile reply");
-            setProfileKeepsError(false);
-          } catch {
-            profiles = [];
-            setProfileKeepsError(true);
-          }
+        account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+      } catch {
+        failed = true;
+      }
+      if (!alive) return;
+      if (accountId && account?.id && account.id !== accountId) {
+        setReturnCheck("changed");
+        return;
+      }
+      const owner = account?.id;
+      const readRevision = profileMutationRevision.current;
+      const [catalogue, story, profiles, readings, notes] = await Promise.all([
+        loadCatalogue(),
+        loadStoryChapters(),
+        owner ? base44.entities.UserProfile.filter({ user_id: owner }).catch(() => null) : null,
+        owner ? base44.entities.HoroscopeReading.filter({ user_id: owner }, "-reading_date", 1).catch(() => []) : [],
+        owner ? readSkyNotes(owner) : [],
+      ]);
+      if (!alive) return;
+      if (owner) {
+        try {
+          const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
           if (!alive) return;
-          if (profileMutationRevision.current !== readRevision) {
-            setProfileKeepsError(true);
-          } else {
-            // NOT [0]. She can have several profile rows and `filter` returns newest-first —
-            // measured: 5 rows for the test user, and the ONLY one carrying her cycle data was
-            // at index 3. Taking [0] read an empty row, which is why phaseKey was null.
-            p = pickProfile(profiles);
-            setProfile(p);
-            setSavedIds(Array.isArray(p?.saved_item_ids) ? p.saved_item_ids : []);
+          if (verified?.id !== owner) {
+            setReturnCheck("changed");
+            return;
           }
+        } catch {
+          failed = true;
         }
-        await loadContent(u?.id);
-        loadGutenberg();          // background — never blocks the loader
-        loadSkyNotes(u?.id);      // background — real sky-diary rows
-        try { unsubItems = base44.entities.LifestyleItems.subscribe(() => { invalidateKeptSources(); loadContent(u?.id); }); } catch { /* no-op */ }
-      } catch { /* unauth / offline — render gracefully */ }
-      if (alive) setLoading(false);
+      }
+      if (!alive) return;
+      setAccountFailed(failed);
+      setItems(visibleCatalogue(catalogue, failed ? null : owner));
+      setChapters(story);
+      if (owner && !failed) {
+        setUser(account);
+        const valid = Array.isArray(profiles) && profiles.every(row => row?.user_id === owner);
+        if (!valid || profileMutationRevision.current !== readRevision) {
+          setProfileKeepsError(true);
+        } else {
+          const chosen = pickProfile(profiles);
+          setProfile(chosen);
+          setSavedIds(Array.isArray(chosen?.saved_item_ids) ? chosen.saved_item_ids : []);
+        }
+        setHoroscope(newestOwnedReading(null, readings?.[0], owner));
+        setSkyNotes(notes);
+      }
+      setLoading(false);
+      loadGutenberg();
     })();
-    return () => { alive = false; unsubItems?.(); };
-  }, [loadContent, loadGutenberg, loadSkyNotes, invalidateKeptSources]);
+    return () => { alive = false; };
+  }, [accountId, loadCatalogue, loadGutenberg, readSkyNotes]);
+
+  useEffect(() => {
+    if (loading || !user?.id) return;
+    let active = true;
+    let dirty = false;
+    let busy = false;
+    const refresh = async () => {
+      if (!active || !dirty || busy || !catalogueVisible.current) return;
+      busy = true;
+      dirty = false;
+      try {
+        const catalogue = await loadCatalogue();
+        if (!active) return;
+        if (!catalogueVisible.current) { dirty = true; return; }
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active) return;
+        if (verified?.id !== user.id) { setReturnCheck("changed"); return; }
+        if (!catalogueVisible.current) { dirty = true; return; }
+        setItems(visibleCatalogue(catalogue, user.id));
+        invalidateKeptSources();
+      } catch {
+        if (active) setReturnCheck("failed");
+      } finally {
+        busy = false;
+        if (dirty) refresh();
+      }
+    };
+    refreshCatalogue.current = refresh;
+    let unsubscribe;
+    try {
+      unsubscribe = base44.entities.LifestyleItems.subscribe(() => {
+        dirty = true;
+        refresh();
+      });
+    } catch { /* catalogue remains available without a live subscription */ }
+    return () => {
+      active = false;
+      refreshCatalogue.current = null;
+      unsubscribe?.();
+    };
+  }, [loading, user?.id, loadCatalogue, invalidateKeptSources]);
 
   // Exact authority at action time; acknowledge the requested keep before changing UI.
   const toggleSave = useCallback(async (item) => {
@@ -1742,6 +1815,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: rou
     <div inert={routeActive ? undefined : ""} aria-hidden={!routeActive || undefined} className={clean ? `fw-clean${foldVariant ? " fw-lifestyle-fold" : ""}` : undefined} data-fold={foldVariant || undefined} data-art-direction={artDirection || undefined} data-section={selectedPresentation && !focus ? "all" : heroCards[heroCard]?.id} style={{ ...((layout || clean) ? CLEAN_BG : PAPER_BG), minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(124px + env(safe-area-inset-bottom))", visibility: routeActive ? undefined : "hidden" }}>
       <style>{floraKeyframes}{ELITE_MOTION}{clean ? CLEAN_CSS + CLEAN_PAGE_CSS : ""}</style>
       <TopChrome onJump={event => { jumpReturnRef.current = event.currentTarget; setJumpOpen(true); }} onCalendar={() => setCalOpen(true)} />
+      {accountFailed && <div role="alert" style={{ padding: "16px 20px", color: C.ink }}>
+        We couldn’t verify your account. <button style={{ minHeight: 44 }} onClick={() => window.location.reload()}>Try again</button>
+      </div>}
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
         {/* ══ THE CONTROLLER-HERO (§6.8.2 band 1 · the Nutrition "Your plate" pattern) ══════

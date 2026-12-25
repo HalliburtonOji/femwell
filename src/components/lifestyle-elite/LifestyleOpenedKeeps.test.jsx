@@ -87,6 +87,21 @@ it('plays the timed Listen lead, saves that exact episode and returns to the sam
   }
 });
 
+it('withholds the room if the owner changes during the first private read', async () => {
+  api.filter.mockImplementation(async entity => {
+    if (entity !== 'UserProfile') return [];
+    api.me.mockResolvedValue({ id: 'new-owner' });
+    return [{ id: 'private-profile', user_id: 'owner', display_name: 'Previous Reader' }];
+  });
+  const view = render(<MemoryRouter initialEntries={['/Lifestyle?section=books']}>
+    <Lifestyle accountId="owner" />
+  </MemoryRouter>);
+  await waitFor(() => expect(api.filter.mock.calls.some(([entity]) => entity === 'UserProfile')).toBe(true));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Your account has changed'));
+  expect(view.container.querySelector('#book-library')).toBeNull();
+  expect(screen.queryByText('Previous Reader')).toBeNull();
+});
+
 it('holds the cached room until the authenticated owner is confirmed on return', async () => {
   const room = active => <MemoryRouter initialEntries={['/Lifestyle?section=books']}>
     <Lifestyle routeActive={active} />
