@@ -20,7 +20,7 @@
 // REAL DATA (no new base44 function — same entities + the same save mechanism the live page uses):
 //   • LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 60) → grouped per type.
 //   • DailyStory.filter({}, "-created_date", 1) → today's chapter.
-//   • HoroscopeReading.filter({}, "-reading_date", 1) → your sky today.
+//   • Today's owned HoroscopeReading, separate from exact historical links.
 //   • UserProfile → cycle phase (getCurrentCyclePhase) AND saved_item_ids (the SAVE persistence field).
 //   • gutendex (women/en) → free public-domain books for the Books lane (guarded, timeboxed).
 //   • SAVE/BOOKMARK toggle → persists to UserProfile.saved_item_ids (exact live mechanism; see
@@ -93,8 +93,6 @@ import { FwCard } from "@/components/brand/Card";
 import { GlanceJessSwipe, JessSheet, JessOpenCTA, GLANCE_SWIPE_H } from "@/components/brand/GlanceJessRow";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { cwOf, floraKeyframes, Pollinator, MeaningRosette } from "@/components/brand/flora";
-import MonthlyCalendarCard from "@/components/planner/MonthlyCalendarCard";
-import DayDetailSheet from "@/components/planner/DayDetailSheet";
 import { getCurrentCyclePhase, phaseLabel } from "@/utils/cyclePhase";
 import { pickProfile, displayFirstName } from "@/utils/userProfile";
 import { useCycleDay } from "@/hooks/useCycleDay";
@@ -115,7 +113,13 @@ import {
   JumpSheet, SliderArrows, makeCalendarOverlay,
 } from "@/components/brand/SliderKit";
 
-const CalendarOverlay = makeCalendarOverlay(MonthlyCalendarCard, DayDetailSheet);
+async function loadCalendarOverlay() {
+  const [monthly, daily] = await Promise.all([
+    import("@/components/planner/MonthlyCalendarCard"),
+    import("@/components/planner/DayDetailSheet"),
+  ]);
+  return { default: makeCalendarOverlay(monthly.default, daily.default) };
+}
 
 // ── tasteful, reduced-motion-safe motion ─────────────────────────────────────
 const ELITE_MOTION = `
@@ -744,7 +748,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     });
   };
   const acceptSkyReading = useCallback((reading, ownerId) => {
-    if (!user?.id || ownerId !== user.id || reading?.user_id !== user.id || !reading?.id || !/^\d{4}-\d{2}-\d{2}$/.test(reading.reading_date || "")) return;
+    if (!user?.id || ownerId !== user.id || reading?.user_id !== user.id || !reading?.id || reading.reading_date !== nowISO().slice(0, 10)) return;
     setHoroscope(previous => newestOwnedReading(previous, reading, user.id));
   }, [user?.id]);
   const openTodaysChapter = useCallback(() => {
@@ -891,7 +895,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         loadCatalogue(),
         loadStoryChapters(),
         owner ? base44.entities.UserProfile.filter({ user_id: owner }).catch(() => null) : null,
-        owner ? base44.entities.HoroscopeReading.filter({ user_id: owner }, "-reading_date", 1).catch(() => []) : [],
+        owner ? base44.entities.HoroscopeReading.filter({ user_id: owner, reading_date: nowISO().slice(0, 10) }, "-created_date", 1).catch(() => []) : [],
         owner ? readSkyNotes(owner) : [],
       ]);
       if (!alive) return;
@@ -921,14 +925,23 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           setProfile(chosen);
           setSavedIds(Array.isArray(chosen?.saved_item_ids) ? chosen.saved_item_ids : []);
         }
-        setHoroscope(newestOwnedReading(null, readings?.[0], owner));
+        const currentReading = readings?.[0]?.reading_date === nowISO().slice(0, 10) ? readings[0] : null;
+        setHoroscope(previous => newestOwnedReading(previous, currentReading, owner));
         setSkyNotes(notes);
       }
       setLoading(false);
-      loadGutenberg();
     })();
     return () => { alive = false; };
-  }, [accountId, loadCatalogue, loadGutenberg, readSkyNotes]);
+  }, [accountId, loadCatalogue, readSkyNotes]);
+
+  // An incoming Listen link needs the media catalogue, not a separate
+  // download of classic books. Start that once the visitor leaves Listen.
+  const requestedClassics = useRef(false);
+  useEffect(() => {
+    if (loading || !routeActive || focusSection === "listen" || requestedClassics.current) return;
+    requestedClassics.current = true;
+    loadGutenberg();
+  }, [loading, routeActive, focusSection, loadGutenberg]);
 
   useEffect(() => {
     if (loading || !user?.id) return;
@@ -1478,12 +1491,14 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const horoscopeCards = useMemo(() => {
     const moonLine = moonToday ? `${moonToday.name} · ${moonToday.illumination}% lit` : (horoscope?.moon_phase || "The sky");
     const hasReading = !!(horoscope && (horoscope.narrative || horoscope.headline));
+    const hasChart = skyActionState.hasChart;
+    const invitation = hasChart ? "Open your sky to request today’s reading." : "Open your sky to see your chart and reading options.";
     return [{
       id: "sky-today", type: "horoscope", saveable: false,
       title: cleanTitle(horoscope?.headline) || (moonToday ? `The moon is ${moonToday.name.toLowerCase()}` : "Your sky today"),
       subtitle: hasReading
         ? moonLine
-        : "Your moon is here. Add your birth date and a reading joins it each day.",
+        : invitation,
       meta: [["Moon", moonLine], ["Sparkles", phaseKey ? phaseLabel(phaseKey) : "Your phase"]],
       chips: ["sky", "moon"].concat(phaseKey ? [phaseLabel(phaseKey).toLowerCase()] : []),
       reading: hasReading
@@ -1491,13 +1506,13 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
         : undefined,
       body: [
         stripHtml(horoscope?.narrative || "")
-          || `Tonight the moon is ${moonToday ? `${moonToday.name.toLowerCase()}, ${moonToday.illumination}% lit` : "turning as it always does"}. Add your birth date — just the date is enough — and a warm reading joins it here each day.`,
+          || `Tonight the moon is ${moonToday ? `${moonToday.name.toLowerCase()}, ${moonToday.illumination}% lit` : "turning as it always does"}. ${invitation}`,
       ],
       // opens the REAL reader (triad · cycle-moon dial · sky diary · ask the sky …),
       // which also carries the birth-chart onboarding. Was a shallow headline sheet.
-      actions: [{ label: hasReading ? "Open your sky" : "Set up your sky", Icon: "Moon", primary: true, onClick: () => { setExpanded(null); if (focusedPreview) { selectRoomRef.current?.("sky"); setSkyActionRequest({ type: hasReading ? "reading" : "chart" }); } else setSkyOpen(true); } }],
+      actions: [{ label: hasReading || hasChart ? "Open your sky" : "Set up your sky", Icon: "Moon", primary: true, onClick: () => { setExpanded(null); if (focusedPreview) { selectRoomRef.current?.("sky"); setSkyActionRequest({ type: hasReading || hasChart ? "reading" : "chart" }); } else setSkyOpen(true); } }],
     }];
-  }, [horoscope, phaseKey, moonToday, focusedPreview]);
+  }, [horoscope, phaseKey, moonToday, focusedPreview, skyActionState.hasChart]);
   const ritualCards = useMemo(() => {
     // rotate a fresh handful of "a day for you" ideas + "try this" joys each day (Track A)
     const dayPool = [{ title: A_DAY.title, line: A_DAY.line }, ...A_DAY.alts.map((a) => ({ title: a, line: "A day that's just yours — guilt-free." }))];
@@ -2004,7 +2019,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
                 : articleCards.length ? returnToMain ? "Older reading is in Browse below." : `${articleCards.length} complete Ideas ${articleCards.length === 1 ? "read" : "reads"} to try.`
                 : storyCards.length ? "A story is here when you fancy one." : "No reads here just now.",
               onClick: () => jumpTo(1) },
-            { Icon: Moon, label: "Your sky", text: horoscope ? cleanTitle(horoscope.headline || horoscope.narrative || "Today's reading is ready.") : skyActionState.failed ? skyActionState.signedIn ? "We couldn't check your chart. Try again." : "Sign in for your own sky." : "Add your birth date. Time and place can wait.", onClick: () => continuousSky && focusSection === "sky" ? skyActionState.failed && !skyActionState.signedIn ? base44.auth.redirectToLogin(window.location.href) : setSkyActionRequest({ type: skyActionState.hasChart ? "reading" : skyActionState.failed ? "retry" : "chart" }) : setReadingOpen(true) },
+            { Icon: Moon, label: "Your sky", text: horoscope ? cleanTitle(horoscope.headline || horoscope.narrative || "Today's reading is ready.") : skyActionState.hasChart ? "Your chart is here. Request today’s reading when you’re ready." : skyActionState.failed ? skyActionState.signedIn ? "We couldn't check your chart. Try again." : "Sign in for your own sky." : skyActionState.loading ? "Open your sky to see your chart." : "Add your birth date. Time and place can wait.", onClick: () => continuousSky && focusSection === "sky" ? skyActionState.failed && !skyActionState.signedIn ? base44.auth.redirectToLogin(window.location.href) : setSkyActionRequest({ type: skyActionState.hasChart ? "reading" : skyActionState.failed ? "retry" : "chart" }) : setReadingOpen(true) },
           ];
           // SECTION-AWARE (no-strip fix, 2026-09-27): when a section is focused the glance keeps ALL
           // its rows but leads with that section's — so it reads as "today, at a glance, starting with
@@ -2307,7 +2322,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
       {jumpOpen && (focusedPreview
         ? <LifestyleRoomPicker active={routeActive} boards={heroCards} onClose={() => { setJumpOpen(false); queueMicrotask(() => jumpReturnRef.current?.focus({preventScroll:true})); }} onJump={index => {setJumpOpen(false);selectRoom(heroCards[index].id,index);window.scrollTo?.({top:0,behavior:"smooth"});}} />
         : <JumpSheet boards={selectedPresentation ? heroCards.map(card => ({t:card.label,sub:card.line})) : BOARDS} onClose={() => setJumpOpen(false)} onJump={selectedPresentation ? index => {setJumpOpen(false);selectRoom(heroCards[index].id,index);window.scrollTo?.({top:0,behavior:"smooth"});} : jumpTo} />)}
-      {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
+      {calOpen && <LazyTool name="calendar" loader={loadCalendarOverlay} user={user} profile={profile}
+        close={() => setCalOpen(false)} onClose={() => setCalOpen(false)} />}
       {/* tap-to-expand — the shared card language's full-screen detail (§6.7.7).
           Save is CONTROLLED → real persistence + the feed's learning loop. */}
       {expanded && <ExpandDetailCard item={expanded} active={routeActive} presentation={focusedPreview ? "focused" : selectedPresentation} room={expanded.__goodIdeas ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={() => setExpanded(null)} saved={isCardSaved(expanded)} onSave={onCardSave} ownerId={user?.id} />}
@@ -2341,8 +2357,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           triad, today's weather, the cycle-moon dial, the sky diary, ask-the-sky, quiet mode,
           the science footer AND the birth-chart onboarding (BirthDataSheet) — which was
           unreachable while this was dark, so no new user could set up a chart at all.
-          It self-loads (useBirthChart) and fires generateHoroscopeReading on open, which is
-          why readings stopped on 2026-06-20: nothing had mounted this since. */}
+          Opening Sky loads saved readings. A new reading requires an explicit request. */}
       {visiblePlan && <LifestylePlanSheet key={user?.id} active={routeActive} ownerId={user?.id} request={visiblePlan} onFinish={finishPlan}/>}
       {skyOpen && (
         <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...CLEAN_BG, overflowY: "auto" }}>

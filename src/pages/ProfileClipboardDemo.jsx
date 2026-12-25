@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import { lazy, memo, Suspense, useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useNavigate, Link, useLocation, useNavigationType } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { daysSincePeriodStart } from "@/hooks/useCycleDay";
@@ -86,6 +86,31 @@ const PROFILE_BG = CLEAN_BG;
 // ── §6.8 SIGNATURE TOP — the flora hero (Profile char = blush/gold camellia, §5.3) ──────────────────
 // Holds the page-creature crown + identity (photo upload / name / email) + the live phase chips, so
 // the whole "who you are" fold sits in one screen instead of a scroll of separate cards.
+const HeroArtwork = memo(function HeroArtwork() {
+  const cw = cwOf("blush");
+  return (
+    <>
+      <CardFrame variant="sprig" color={cw.petal} size={58} opacity={0.62} />
+      {/* soft coloured glow behind the page-creature + a resting butterfly (§5.3 blush/gold camellia) */}
+      <div aria-hidden className="fw-pf-glow" style={{ position: "absolute", top: -26, left: "50%", width: 300, height: 300, transform: "translateX(-50%)", borderRadius: "50%", background: `radial-gradient(circle, ${cw.petal}44 0%, ${T.gold}20 44%, transparent 70%)`, animation: "fwPfGlow 7s ease-in-out infinite", pointerEvents: "none", zIndex: 0 }} />
+      <div aria-hidden style={{ position: "absolute", top: 10, right: 18, zIndex: 2, pointerEvents: "none" }}>
+        <Butterfly size={40} color={cw.petal} color2={T.gold} pattern="eyes" animate idx="pf-bf" />
+      </div>
+    </>
+  );
+});
+
+const HeroBloom = memo(function HeroBloom() {
+  return <SwayBloom animate idx={3}><SpeciesBloom name="camellia" size={106} /></SwayBloom>;
+});
+
+const AvatarBloom = memo(function AvatarBloom({ ownerId }) {
+  const signature = bloomprintSignature(ownerId);
+  const form = ({ foxglove: "cosmos", fern: "camellia" })[signature.form] || signature.form;
+  return <RichBloomV2 form={form} color={signature.cw.petal} color2={signature.cw.tip}
+    accent={signature.cw.accent} size={48} soft={false} headOnly animate={false} openness={0.95} idx="pfd-av" />;
+});
+
 function ProfileHero({ active, user, profile, onPhoto, uploadingPhoto, cycleInfo, daysToNextPeriod }) {
   const cw = cwOf("blush");
   const hour = (() => { try { return new Date().getHours(); } catch { return 10; } })();
@@ -99,18 +124,13 @@ function ProfileHero({ active, user, profile, onPhoto, uploadingPhoto, cycleInfo
       border: `1px solid rgba(168,137,63,.2)`, boxShadow: "0 12px 34px rgba(72,57,68,.07)",
     }}>
       <style>{`@keyframes fwPfGlow{0%,100%{opacity:.82;transform:translateX(-50%) scale(1)}50%{opacity:1;transform:translateX(-50%) scale(1.05)}}@media (prefers-reduced-motion:reduce){.fw-pf-glow{animation:none!important}}`}</style>
-      {active && <CardFrame variant="sprig" color={cw.petal} size={58} opacity={0.62} />}
-      {/* soft coloured glow behind the page-creature + a resting butterfly (§5.3 blush/gold camellia) */}
-      <div aria-hidden className="fw-pf-glow" style={{ position: "absolute", top: -26, left: "50%", width: 300, height: 300, transform: "translateX(-50%)", borderRadius: "50%", background: `radial-gradient(circle, ${cw.petal}44 0%, ${T.gold}20 44%, transparent 70%)`, animation: "fwPfGlow 7s ease-in-out infinite", pointerEvents: "none", zIndex: 0 }} />
-      <div aria-hidden style={{ position: "absolute", top: 10, right: 18, zIndex: 2, pointerEvents: "none" }}>
-        {active && <Butterfly size={40} color={cw.petal} color2={T.gold} pattern="eyes" animate idx="pf-bf" />}
-      </div>
+      {active && <HeroArtwork />}
       <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" }}>
         {/* the page-creature bloom — gently swaying inside a soft dashed halo (the Today bloom-in-ring language) */}
         <div style={{ position: "relative", width: 132, height: 132, display: "grid", placeItems: "center", marginBottom: 2 }}>
           <div aria-hidden style={{ position: "absolute", inset: -1, borderRadius: "50%", border: `1px solid ${T.paperDeep}` }} />
           <div aria-hidden style={{ position: "absolute", inset: 7, borderRadius: "50%", border: `1.5px dashed ${lighten(cw.petal, 0.1)}` }} />
-          {active && <SwayBloom animate idx={3}><SpeciesBloom name="camellia" size={106} /></SwayBloom>}
+          {active && <HeroBloom />}
         </div>
         <Eyebrow color={cw.accent} mb={2}>Your Femwell</Eyebrow>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -127,7 +147,7 @@ function ProfileHero({ active, user, profile, onPhoto, uploadingPhoto, cycleInfo
               {profile?.avatar_url
                 ? <img src={profile.avatar_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                 : active && user?.id
-                  ? (() => { const s = bloomprintSignature(user.id); const f = ({ foxglove: "cosmos", fern: "camellia" })[s.form] || s.form; return <RichBloomV2 form={f} color={s.cw.petal} color2={s.cw.tip} accent={s.cw.accent} size={48} soft={false} headOnly animate={false} openness={0.95} idx="pfd-av" />; })()
+                  ? <AvatarBloom ownerId={user.id} />
                   : <span style={{ fontFamily: SERIF, fontSize: 23, fontWeight: 700, color: T.ink }}>{user?.full_name?.[0]?.toUpperCase() || "?"}</span>}
             </div>
             <span style={{ position: "absolute", bottom: -1, right: -1, width: 21, height: 21, borderRadius: "50%", background: T.crimson, border: `2px solid ${T.paper}`, display: "grid", placeItems: "center" }}>
@@ -426,7 +446,8 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
-  const [preferences, setPreferences] = useState(null);
+  const [preferences, setPreferences] = useState(undefined);
+  const hasProfile = !!profile;
   const [loading, setLoading] = useState(true);
   const [boardsRef, showBoardsArt] = useProfileArtwork(routeActive && !loading && !!user);
   const [closingRef, showClosingArt] = useProfileArtwork(routeActive && !loading && !!user);
@@ -468,16 +489,15 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   };
 
   const request = useRef(0);
-  const read = useCallback(async (account, only) => {
+  const read = useCallback(async account => {
     const current = ++request.current;
-    const sources = [
-      ["profile", () => readProfileRows(account.id), rows => setProfile(pickProfile(rows))],
-      ["preferences", () => base44.entities.UserPreferences.filter({ user_id: account.id }), rows => setPreferences(rows[0] || null)],
-    ].filter(([key]) => !only || only.includes(key));
-    const results = await Promise.allSettled(sources.map(async ([key, query]) => {
-      const rows = await withTimeout(query(), 8500, key);
-      return ownedRows(rows, account.id);
-    }));
+    let rows;
+    try {
+      const result = await withTimeout(readProfileRows(account.id), 8500, "Profile");
+      rows = ownedRows(result, account.id);
+    } catch {
+      rows = null;
+    }
     if (current !== request.current) return;
     try {
       await settingsAccount(account.id);
@@ -486,19 +506,38 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       return;
     }
     if (current !== request.current) return;
-    const errors = [];
-    results.forEach((result, index) => {
-      const [key, , apply] = sources[index];
-      if (result.status === "fulfilled") apply(result.value);
-      else {
-        if (key === "profile") setProfile(null);
-        errors.push(key);
-      }
-    });
-    setFailed(previous => [...previous.filter(key => !sources.some(([name]) => name === key)), ...errors]);
+    setProfile(pickProfile(rows));
+    setFailed(rows ? [] : ["profile"]);
     setRetrying(false);
     setLoading(false);
   }, []);
+
+  // The tone tile is below the fold. Its preferences must not delay identity,
+  // check-ins or the rest of the account. Verify again before applying them.
+  useEffect(() => {
+    if (!verifiedActive || !showBoardsArt || !hasProfile || preferences !== undefined) return;
+    let active = true;
+    async function load() {
+      let rows;
+      try {
+        const result = await withTimeout(base44.entities.UserPreferences.filter({ user_id: ownerId }), 8500, "Preferences");
+        rows = ownedRows(result, ownerId);
+      } catch {
+        rows = null;
+      }
+      if (!active) return;
+      try {
+        await settingsAccount(ownerId);
+        if (!active) return;
+        setPreferences(rows?.[0] ?? null);
+        if (!rows) setFailed(["preferences"]);
+      } catch {
+        if (active) rejectOwner();
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [verifiedActive, showBoardsArt, hasProfile, preferences, ownerId, rejectOwner]);
 
   useEffect(() => {
     let active = true;
@@ -520,8 +559,13 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
 
   const retry = () => {
     if (retrying) return;
+    if (failed.includes("preferences")) {
+      setFailed([]);
+      setPreferences(undefined);
+      return;
+    }
     setRetrying(true);
-    read(user, failed.length ? failed : ["profile"]);
+    read(user);
   };
 
   const refreshOnReturn = useRef(false);
@@ -550,7 +594,8 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
     settingsAccount(ownerId).then(async () => {
       if (!active) return;
       if (refreshOnReturn.current) {
-        await read(user, ["profile", "preferences"]);
+        setPreferences(undefined);
+        await read(user);
         if (!active) return;
         refreshOnReturn.current = false;
         restoreFocus.current = true;
@@ -722,7 +767,7 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile disabled={!profile || saving} full Icon={Moon} label="Your Femwell stage" value={stage.label} sub={stage.hint} accent={T.gold} onClick={() => setShowStageModal(true)} />
               <ProfileTile disabled={!profile || saving} Icon={Sparkles} label="Assistant" value={profile?.ai_assistant_name || "Guide"} accent={T.gold} onClick={openAssistant} />
-              <ProfileTile disabled={!profile || saving} Icon={Heart} label="Tone" value={failed.includes("preferences") ? "Unavailable" : currentTone.label} accent={T.crimson} onClick={failed.includes("preferences") ? retry : openTone} />
+              <ProfileTile disabled={!profile || saving || preferences === undefined} Icon={Heart} label="Tone" value={failed.includes("preferences") ? "Unavailable" : preferences === undefined ? "Opening…" : currentTone.label} accent={T.crimson} onClick={failed.includes("preferences") ? retry : openTone} />
               <ProfileTile disabled={!profile || saving} Icon={Calendar} label="Birthday" value={fmtBirthday} accent={T.sage} onClick={openBirthday} />
               <ProfileTile disabled={!profile || saving} Icon={MapPin} label="City" value={profile?.location_city || "Not set"} accent={T.blush} onClick={openCity} />
               <ProfileTile disabled={!profile || saving} full Icon={Check} label="Goals" value={(profile?.goals || []).length ? `${(profile?.goals || []).length} set` : "None yet"} sub={(profile?.goals || []).slice(0, 3).map(g => g.replace(/_/g, " ")).join(" · ") || "Tap to choose what matters"} accent={T.gold} onClick={openGoals} />

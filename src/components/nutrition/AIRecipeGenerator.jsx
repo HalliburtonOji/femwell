@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { generateMeal, generationError, mealScope, useMealOwner } from "./mealGeneration";
 import { motion, AnimatePresence } from "framer-motion";
 import { Sparkles, Loader2, X, ChefHat, CalendarDays, Plus, CheckCircle, Copy, BookmarkPlus, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
@@ -341,7 +342,12 @@ function MealPlanCard({ mealPlan, onSaveToPlan }) {
   );
 }
 
-export default function AIRecipeGenerator({ user, planGoal, plan, setPlan, onSaveTemplate }) {
+export default function AIRecipeGenerator(props) {
+  return <OwnerForm key={props.user?.id || "signed-out"} {...props} />;
+}
+
+function OwnerForm({ user, planGoal, plan, setPlan, onSaveTemplate }) {
+  const activeOwner = useMealOwner(user?.id);
   const [mode, setMode] = useState("recipe");
   const [goal, setGoal] = useState(planGoal || "");
   const [ingredients, setIngredients] = useState([]);
@@ -352,25 +358,23 @@ export default function AIRecipeGenerator({ user, planGoal, plan, setPlan, onSav
   const [error, setError] = useState(null);
   const [open, setOpen] = useState(false);
 
+  const request = () => ({
+    mode, wellness_goal: goal || undefined, ingredients, usual_meals: usualMeals,
+    ...(mode === "meal_plan" ? { duration_days: duration, included_meal_types: ["breakfast", "lunch", "dinner", "snack"] } : {}),
+  });
   const generate = async () => {
+    if (generating || !activeOwner()) return;
     setGenerating(true);
     setResult(null);
     setError(null);
     try {
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode,
-        wellness_goal: goal || undefined,
-        ingredients,
-        usual_meals: usualMeals,
-        duration_days: duration,
-      }), 18000, mode === "recipe" ? "recipe" : "meal plan");
-      if (res.data?.error) { setError(res.data.error); }
-      else { setResult(res.data); }
-    } catch (e) {
-      console.error(e);
-      setError("Couldn't generate just now. Please try again.");
+      const receipt = await generateMeal(user.id, request(), activeOwner);
+      if (activeOwner()) setResult(receipt);
+    } catch (error) {
+      if (activeOwner()) setError(generationError(error));
+    } finally {
+      if (activeOwner()) setGenerating(false);
     }
-    setGenerating(false);
   };
 
   const handleSaveTemplate = async (name) => {
@@ -501,6 +505,7 @@ export default function AIRecipeGenerator({ user, planGoal, plan, setPlan, onSav
               </div>
 
               {/* Generate button */}
+        <p className="text-sm break-words">{mealScope(request())}</p>
               <button onClick={generate} disabled={generating}
                 className="btn-primary w-full py-3 text-sm flex items-center justify-center gap-2">
                 {generating ? (

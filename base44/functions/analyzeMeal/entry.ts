@@ -12,6 +12,9 @@ function withTimeout(p: Promise<any>, ms: number, label: string): Promise<any> {
   });
 }
 
+const validRecord = (user: any) => typeof user?.id === "string" && !!user.id.trim() &&
+  !user.error && user.ok !== false && user.success !== false;
+
 Deno.serve(async (req) => {
   try {
     const base44 = createClientFromRequest(req);
@@ -23,34 +26,113 @@ Deno.serve(async (req) => {
     } catch {
       return Response.json({ error: 'Auth unavailable', analysis_unavailable: true }, { status: 503 });
     }
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    if (!validRecord(user)) return Response.json({ error: 'Unauthorized', analysis_unavailable: true }, { status: 401 });
 
     const body = await withTimeout(req.json(), 4000, 'parse').catch(() => null);
-    if (!body) return Response.json({ error: 'Bad request', analysis_unavailable: true }, { status: 400 });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'Bad request', analysis_unavailable: true }, { status: 400 });
     const {
       raw_text,
       cycle_phase,
       energy_level,
       digestion_score,
       wellness_goal,
-      prompt_append,
       meal_log_id,
       short_input,
       excluded_swaps,
     } = body;
 
-    if (!raw_text) return Response.json({ error: 'raw_text required' }, { status: 400 });
+    if (typeof raw_text !== "string" || !raw_text.trim() || raw_text.length > 4000) {
+      return Response.json({ error: "Check the meal description", analysis_unavailable: true }, { status: 400 });
+    }
+    const userId = user.id;
+    const denied = () => Response.json({ error: "Account or AI consent unavailable", analysis_unavailable: true }, { status: 403 });
+    if (body.user_id !== undefined && body.user_id !== userId) return denied();
+    if (meal_log_id != null && (typeof meal_log_id !== "string" || !meal_log_id.trim())) return denied();
 
-    // Resolve phase if not provided
-    let resolvedPhase = cycle_phase || null;
-    if (!resolvedPhase) {
-      try {
-        const phases = await withTimeout(base44.asServiceRole.entities.PhaseHistory.filter({ user_id: user.id }), 2500, 'read').catch(() => []);
-        const latest = phases.sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
-        resolvedPhase = latest?.phase || null;
-      } catch {}
+    // Check the signed-in account, the exact parent record and every active
+    // profile before sending data and again before using the returned answer.
+    const validRow = (row: any) => validRecord(row) && row.user_id === userId;
+    async function verifyAccess() {
+      const profiles = await withTimeout(base44.entities.UserProfile.filter({ user_id: userId },
+        "-updated_date", 100), 4000, "consent");
+      if (!Array.isArray(profiles) || !profiles.length || profiles.length >= 100 ||
+          profiles.error || profiles.partial || profiles.failed ||
+          profiles.some(row => !validRow(row) || row.consent_ai_processing !== true) ||
+          new Set(profiles.map(row => row.id)).size !== profiles.length) return null;
+      if (meal_log_id) {
+        const rows = await withTimeout(base44.entities.MealLog.filter({ id: meal_log_id, user_id: userId },
+          "-created_date", 2), 4000, "meal");
+        if (!Array.isArray(rows) || rows.length !== 1 || rows.error || rows.partial || rows.failed ||
+            !validRow(rows[0]) || rows[0].id !== meal_log_id ||
+            typeof rows[0].raw_text !== "string" || rows[0].raw_text.trim() !== raw_text.trim()) return null;
+      }
+      const current = await withTimeout(base44.auth.me(), 4000, "account");
+      if (!validRecord(current) || current.id !== userId) return null;
+      const allowed = (key: string) => profiles.every(row => row[key] === true);
+      return {
+        cycle: allowed("consent_cycle_data"),
+        mood: allowed("consent_mood_data"),
+        health: allowed("consent_health_data"),
+      };
+    }
+    const consent = await verifyAccess();
+    if (!consent) return denied();
+
+    const phase = consent.cycle && ["menstrual", "follicular", "ovulatory", "luteal"].includes(cycle_phase)
+      ? cycle_phase : null;
+    const goal = ["general wellness", "general_wellness"].includes(wellness_goal) ||
+      (consent.mood && ["energy", "mood_support"].includes(wellness_goal)) ||
+      (consent.health && ["gut_health", "anti_inflammatory", "hormone_support", "weight_balance"].includes(wellness_goal))
+      ? wellness_goal : null;
+
+    const macros = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"];
+    function usable(data: any, items: any[]) {
+      return data && !data.error && !data.failed && !data.partial && !data.analysis_unavailable &&
+        data.ok !== false && data.success !== false && items.length > 0 &&
+        items.every(item => typeof item?.name === "string" && item.name.trim() &&
+          (item.quantity_text == null || typeof item.quantity_text === "string") &&
+          macros.every(key => item[key] === undefined || (Number.isFinite(item[key]) && item[key] >= 0))) &&
+        macros.some(key => Math.round(items.reduce((sum, item) => sum + (item[key] || 0), 0)) > 0);
     }
 
+    async function saveItems(items: any[]) {
+      if (!meal_log_id) return;
+      const entity = base44.asServiceRole.entities.MealItems;
+      const existing = await withTimeout(entity.filter({ meal_log_id, source: "ai" }, "-created_date", 21), 4000, "items");
+      if (!Array.isArray(existing) || existing.length > items.length || existing.error || existing.failed ||
+          existing.partial || existing.ok === false || existing.success === false ||
+          new Set(existing.map(row => row?.id)).size !== existing.length) throw new Error("Items unconfirmed");
+      const pending = items.map(item => ({
+        meal_log_id, source: "ai", name: item.name, quantity_text: item.quantity_text || "",
+        calories: item.calories || 0, protein_g: item.protein_g || 0, carbs_g: item.carbs_g || 0,
+        fat_g: item.fat_g || 0, fiber_g: item.fiber_g || 0,
+      }));
+      const matches = (row: any, item: any) => validRecord(row) && !row.partial &&
+        (!row.user_id || row.user_id === userId) && Object.keys(item).every(key => row[key] === item[key]);
+      // Reconcile an earlier attempt without replacing manual items or guessing
+      // which of two differently estimated portions should win.
+      for (const row of existing) {
+        const index = pending.findIndex(item => matches(row, item));
+        if (index < 0) throw new Error("Previous estimate differs");
+        pending.splice(index, 1);
+      }
+      for (let index = 0; index < pending.length; index += 5) {
+        if (!await stillAllowed()) throw new Error("Access changed");
+        const batch = pending.slice(index, index + 5);
+        const receipts = await Promise.all(batch.map(item => withTimeout(entity.create(item), 6000, "write")));
+        if (receipts.some((row, i) => !matches(row, batch[i]))) throw new Error("Item write unconfirmed");
+      }
+    }
+
+    async function stillAllowed() {
+      const current = await verifyAccess();
+      return current && (!consent.cycle || current.cycle) &&
+        (!consent.health || current.health) && (!consent.mood || current.mood);
+    }
+
+    const score = (value: unknown) => typeof value === "number" && value >= 0 && value <= 10 ? value : "unknown";
+    const energy = consent.mood ? score(energy_level) : "unknown";
+    const digestion = consent.health ? score(digestion_score) : "unknown";
     const phaseContext = {
       menstrual: 'Iron-rich foods are helpful. Energy is lower — warming, nourishing meals support the body.',
       follicular: 'Rising estrogen supports more carbs for energy. Lighter, vibrant foods work well.',
@@ -58,13 +140,13 @@ Deno.serve(async (req) => {
       luteal: 'Slightly higher calorie needs. Magnesium, B6, and complex carbs help with PMS.',
     };
 
-    const phaseInstruction = resolvedPhase && phaseContext[resolvedPhase]
-      ? `\n\nCycle context: ${resolvedPhase} phase — ${phaseContext[resolvedPhase]} Include one phase-specific suggestion. Never be prescriptive.`
+    const phaseInstruction = phase && phaseContext[phase]
+      ? `\n\nCycle context: ${phase} phase — ${phaseContext[phase]} Include one phase-specific suggestion. Never be prescriptive.`
       : '';
 
-    const swapExclusionNote = Array.isArray(excluded_swaps) && excluded_swaps.length > 0
-      ? `\n\nDo NOT repeat any of these recent smart_swaps (user has seen them): ${excluded_swaps.slice(0, 20).join('; ')}.`
-      : '';
+    // Only the current meal is sent to the provider. Filter previous swaps locally.
+    const recent = Array.isArray(excluded_swaps)
+      ? excluded_swaps.slice(0, 20).filter(s => typeof s === "string").map(s => s.trim().toLowerCase()) : [];
 
     // Clean fast-degrade payload: returned (HTTP 200) whenever the LLM is slow
     // or errors, so the client never waits past its own guard and can show a
@@ -75,7 +157,7 @@ Deno.serve(async (req) => {
     };
 
     // ── Short-input quality guard: compact output only ────────────────────
-    if (short_input) {
+    if (short_input === true) {
       let compact;
       try {
         // LLM guard (13s) sits BELOW the client's 18s guard so a slow call
@@ -95,7 +177,7 @@ Deno.serve(async (req) => {
   "items": [ { "name": "string", "quantity_text": "string", "calories": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0 } ],
   "smart_swaps": ["one brief swap"]
 }
-Sum items into summary. Max 3 items.${swapExclusionNote}`
+Sum items into summary. Max 3 items.`
             }
           ],
           response_format: { type: "json_object" }
@@ -104,7 +186,8 @@ Sum items into summary. Max 3 items.${swapExclusionNote}`
       } catch {
         return Response.json(UNAVAILABLE);
       }
-      const items = (compact.items || []).slice(0, 3);
+      const items = Array.isArray(compact?.items) ? compact.items.slice(0, 3) : [];
+      if (!usable(compact, items)) return Response.json(UNAVAILABLE);
       compact.items = items;
       compact.summary = {
         calories: Math.round(items.reduce((s, i) => s + (i.calories || 0), 0)),
@@ -114,28 +197,14 @@ Sum items into summary. Max 3 items.${swapExclusionNote}`
         fiber_g: Math.round(items.reduce((s, i) => s + (i.fiber_g || 0), 0)),
       };
       // Dedupe swaps server-side too
-      if (Array.isArray(compact.smart_swaps) && Array.isArray(excluded_swaps)) {
-        const lower = excluded_swaps.map(s => String(s).trim().toLowerCase());
-        compact.smart_swaps = compact.smart_swaps.filter(sw => sw && !lower.includes(String(sw).trim().toLowerCase()));
+      if (Array.isArray(compact.smart_swaps)) {
+        compact.smart_swaps = compact.smart_swaps.filter(sw => typeof sw === "string" && sw.trim() && !recent.includes(sw.trim().toLowerCase()));
       }
 
-      if (meal_log_id && items.length > 0) {
-        await Promise.all(items.map(item =>
-          withTimeout(base44.asServiceRole.entities.MealItems.create({
-            meal_log_id,
-            name: item.name,
-            quantity_text: item.quantity_text || '',
-            calories: item.calories || 0,
-            protein_g: item.protein_g || 0,
-            carbs_g: item.carbs_g || 0,
-            fat_g: item.fat_g || 0,
-            fiber_g: item.fiber_g || 0,
-            source: 'ai',
-          }), 6000, 'write').catch(() => {})
-        ));
-      }
+      if (!await stillAllowed()) return denied();
+      await saveItems(items);
 
-      return Response.json(compact);
+      return Response.json({ ...compact, user_id: userId, meal_log_id });
     }
 
     // ── Full-length analysis ──────────────────────────────────────────────
@@ -153,10 +222,10 @@ Return valid JSON only.`
         },
         {
           role: "user",
-          content: `Analyse this meal for a woman${resolvedPhase ? ` currently in the ${resolvedPhase} phase of her cycle` : ''}.
+          content: `Analyse this meal for a woman${phase ? ` currently in the ${phase} phase of her cycle` : ''}.
 
 Meal: "${raw_text}"
-User context: cycle phase: ${resolvedPhase || 'unknown'}, energy: ${energy_level || 'unknown'}/10, digestion: ${digestion_score || 'unknown'}/10, wellness goal: ${wellness_goal || 'general wellness'}${prompt_append ? '\n' + prompt_append : ''}${phaseInstruction}${swapExclusionNote}
+User context: cycle phase: ${phase || 'unknown'}, energy: ${energy}/10, digestion: ${digestion}/10, wellness goal: ${goal || 'general wellness'}${phaseInstruction}
 
 Return this exact JSON structure:
 {
@@ -179,7 +248,6 @@ Return this exact JSON structure:
 IMPORTANT:
 - summary MUST be the sum of items' macros.
 - meal_score is a SINGLE NUMBER from 1 to 10 (10 = excellent balance/quality).
-- smart_swaps must not repeat anything from the exclusion list above.
 - All macro fields are integers.`
         }
       ],
@@ -191,7 +259,9 @@ IMPORTANT:
     }
 
     // Server-side sum recompute to guarantee summary never stays zero.
-    const items = data.items || [];
+    const items = Array.isArray(data?.items) ? data.items.slice(0, 20) : [];
+    if (!usable(data, items)) return Response.json(UNAVAILABLE);
+    data.items = items;
     data.summary = {
       calories: Math.round(items.reduce((s, i) => s + (i.calories || 0), 0)),
       protein_g: Math.round(items.reduce((s, i) => s + (i.protein_g || 0), 0)),
@@ -214,30 +284,15 @@ IMPORTANT:
     }
 
     // Dedupe swaps server-side too.
-    if (Array.isArray(data.smart_swaps) && Array.isArray(excluded_swaps)) {
-      const lower = excluded_swaps.map(s => String(s).trim().toLowerCase());
-      data.smart_swaps = data.smart_swaps.filter(sw => sw && !lower.includes(String(sw).trim().toLowerCase()));
+    if (Array.isArray(data.smart_swaps)) {
+      data.smart_swaps = data.smart_swaps.filter(sw => typeof sw === "string" && sw.trim() && !recent.includes(sw.trim().toLowerCase()));
     }
 
-    // Write MealItems records if meal_log_id provided.
-    if (meal_log_id && items.length > 0) {
-      await Promise.all(items.map(item =>
-        withTimeout(base44.asServiceRole.entities.MealItems.create({
-          meal_log_id,
-          name: item.name,
-          quantity_text: item.quantity_text || '',
-          calories: item.calories || 0,
-          protein_g: item.protein_g || 0,
-          carbs_g: item.carbs_g || 0,
-          fat_g: item.fat_g || 0,
-          fiber_g: item.fiber_g || 0,
-          source: 'ai',
-        }), 6000, 'write').catch(() => {})
-      ));
-    }
+    if (!await stillAllowed()) return denied();
+    await saveItems(items);
 
-    return Response.json(data);
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+    return Response.json({ ...data, user_id: userId, meal_log_id });
+  } catch {
+    return Response.json({ error: 'Analysis unavailable', analysis_unavailable: true }, { status: 503 });
   }
 });

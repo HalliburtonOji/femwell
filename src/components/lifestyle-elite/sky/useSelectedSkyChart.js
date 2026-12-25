@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { settingsAccount } from "@/components/profile/profileData";
+import { requireAiConsent } from "@/utils/aiConsent";
+import { withTimeout } from "@/utils/safeEntity";
 import { newestOwnedReading } from "../finishLifestyle";
 
 // Founder previews and exact historical links read what exists. Main preserves
 // the original cached fallback when today's reading has not been produced.
-const EMPTY = {user:null,astro:null,reading:null,userProfile:null,loading:true,refreshing:false,generatingReading:false,error:"",chartLoadFailed:false,checkedDay:null,readingRequest:null};
+const EMPTY = {user:null,astro:null,reading:null,userProfile:null,loading:true,refreshing:false,generatingReading:false,canRequestReading:false,error:"",chartLoadFailed:false,checkedDay:null,readingRequest:null};
 const dayKey = () => new Date().toISOString().slice(0,10); // same key as the existing producer
 const validReadingDate = value => /^\d{4}-\d{2}-\d{2}$/.test(String(value || "")) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0,10) === value;
 export default function useSelectedSkyChart(providedProfile, requestedReadingId = null, generateMissing = false) {
@@ -14,6 +17,7 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
   const [revision,setRevision] = useState(0);
   const [newDay,setNewDay]=useState(null);
   const owner = useRef(null);
+  const requested = useRef(null);
   const liveReading = useRef(null);
   const currentState = useRef(state);
   currentState.current = state;
@@ -21,14 +25,27 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
     let cancelled=false;
     const liveAtStart=liveReading.current;
     const previousOwner=owner.current;
+    const request = requested.current;
+    requested.current = null;
     if(previousOwner && revision>0 && state.readingRequest===requestedReadingId && (!providedProfile?.user_id || providedProfile.user_id===previousOwner))setState(previous=>({...previous,refreshing:true,error:""}));
     else {owner.current=null;setState({...EMPTY,readingRequest:requestedReadingId});}
     (async()=>{
       let user;
-      try {user=await base44.auth.me();}
+      try {user=await settingsAccount();}
       catch {if(!cancelled)setState({...EMPTY,readingRequest:requestedReadingId,loading:false,error:"Sign in to open your personal sky."});return;}
       if(cancelled)return;
-      if(!user?.id){setState({...EMPTY,readingRequest:requestedReadingId,loading:false,error:"Sign in to open your personal sky."});return;}
+      const stillOwned = async () => {
+        try {
+          await settingsAccount(user.id);
+          return !cancelled && owner.current === user.id;
+        } catch {
+          if (!cancelled && owner.current === user.id) {
+            owner.current = null;
+            setState({...EMPTY,readingRequest:requestedReadingId,loading:false,error:"We couldn’t verify your account. Sign in to open your sky."});
+          }
+          return false;
+        }
+      };
       if(previousOwner && previousOwner!==user.id)setState({...EMPTY,readingRequest:requestedReadingId});
       owner.current=user.id;
       const checkedDay=dayKey();
@@ -37,7 +54,7 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
         !validRequest ? Promise.resolve([]) : base44.entities.HoroscopeReading.filter(exactReading ? {user_id:user.id,id:requestedReadingId} : {user_id:user.id,reading_date:checkedDay},"-created_date",1),
         providedProfile?.user_id===user.id ? Promise.resolve([providedProfile]) : base44.entities.UserProfile.filter({user_id:user.id},"-updated_at",1),
       ]);
-      if(cancelled || owner.current!==user.id)return;
+      if (!await stillOwned()) return;
       const firstOwn = result => result.status === "fulfilled" && Array.isArray(result.value) ? result.value.find(row=>row?.user_id===user.id) || null : null;
       const ownReading=readings.status==="fulfilled" && Array.isArray(readings.value) ? readings.value.find(row=>row?.user_id===user.id && typeof row.id==="string" && row.id.trim() && (exactReading ? row.id===requestedReadingId && validReadingDate(row.reading_date) : row.reading_date===checkedDay)) || null : null;
       const failedCollection = result => result.status==="rejected" || !Array.isArray(result.value);
@@ -45,19 +62,34 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
       const realtime=liveReading.current!==liveAtStart && liveReading.current?.owner===user.id && liveReading.current?.day===checkedDay && !exactReading ? liveReading.current.reading : null;
       const settledReading=realtime ? newestOwnedReading(realtime,ownReading,user.id,true) : ownReading;
       const readingError = exactReading ? !validRequest ? "This saved reading link isn’t complete. Open today’s sky, or return to your plan." : failedCollection(readings) ? "That saved reading couldn’t load. Try again; today’s reading hasn’t replaced it." : !ownReading ? "That saved reading isn’t available in your account. Try again, or open today’s sky." : "" : "";
-      setState(previous=>({user,astro:failedCollection(charts) && previous.user?.id===user.id ? previous.astro : firstOwn(charts),reading:settledReading || (failedReading && previous.user?.id===user.id && previous.readingRequest===requestedReadingId ? previous.reading : null),userProfile:failedCollection(profiles) && previous.user?.id===user.id ? previous.userProfile : firstOwn(profiles),loading:false,refreshing:false,generatingReading:false,chartLoadFailed:failedCollection(charts),checkedDay,readingRequest:requestedReadingId,error:readingError || (failedReading || [charts,profiles].some(failedCollection) ? "Part of your sky didn't load. Your saved details haven't changed." : "")}));
+      const canRequestReading = generateMissing && !exactReading && !failedCollection(charts) &&
+        !failedCollection(readings) && readings.value.length === 0 && !settledReading &&
+        charts.value.length === 1 && charts.value.every(row => row?.id && row.user_id === user.id &&
+          !row.error && row.ok !== false && row.success !== false) && dayKey() === checkedDay;
+      setState(previous=>({user,astro:failedCollection(charts) && previous.user?.id===user.id ? previous.astro : firstOwn(charts),reading:settledReading || (failedReading && previous.user?.id===user.id && previous.readingRequest===requestedReadingId ? previous.reading : null),userProfile:failedCollection(profiles) && previous.user?.id===user.id ? previous.userProfile : firstOwn(profiles),loading:false,refreshing:false,generatingReading:false,canRequestReading,chartLoadFailed:failedCollection(charts),checkedDay,readingRequest:requestedReadingId,error:readingError || (failedReading || [charts,profiles].some(failedCollection) ? "Part of your sky didn't load. Your saved details haven't changed." : "")}));
       setNewDay(!exactReading && dayKey()!==checkedDay ? dayKey() : null);
-      if(generateMissing && !exactReading && !failedCollection(charts) && !failedCollection(readings) && readings.value.length===0 && firstOwn(charts) && !settledReading && dayKey()===checkedDay){
+      if (canRequestReading && request?.owner === user.id && request.day === checkedDay) {
         setState(previous=>({...previous,generatingReading:true}));
         try {
-          const response=await base44.functions.invoke("generateHoroscopeReading",{user_id:user.id});
-          if(cancelled || owner.current!==user.id)return;
-          const next=response?.data?.reading || response?.reading;
+          const current = () => !cancelled && owner.current === user.id && dayKey() === checkedDay &&
+            !currentState.current.reading && !(liveReading.current?.owner === user.id && liveReading.current.day === checkedDay);
+          await requireAiConsent(user.id, current);
+          if (!current()) return;
+          const response=await withTimeout(base44.functions.invoke("generateHoroscopeReading",{user_id:user.id}), 45000, "Sky reading");
+          await requireAiConsent(user.id, () => !cancelled && owner.current === user.id);
+          if (cancelled || owner.current !== user.id) return;
+          const data = response?.data ?? response;
+          if (data?.error || data?.partial || data?.failed || data?.ok === false) throw new Error("Reading unavailable");
+          const next=data?.reading;
           if(!next?.id || next.user_id!==user.id || !validReadingDate(next.reading_date))throw new Error("Reading wasn't confirmed");
           if(next.reading_date!==checkedDay){if(next.reading_date===dayKey()){setNewDay(next.reading_date);return;}throw new Error("Reading wasn't confirmed");}
           setState(previous=>previous.user?.id===user.id && previous.readingRequest===null && previous.checkedDay===checkedDay ? {...previous,reading:newestOwnedReading(previous.reading,next,user.id,liveReading.current!==liveAtStart)} : previous);
-        } catch {
-          if(!cancelled && owner.current===user.id)setState(previous=>previous.reading?.user_id===user.id && previous.reading?.reading_date===checkedDay ? previous : {...previous,error:previous.error || "Your reading couldn’t be made just yet. Your chart is here; try again."});
+        } catch (failure) {
+          if (!await stillOwned()) return;
+          const message = failure?.message === "AI insights are off"
+            ? "Enable AI insights in Settings to request a reading. Your chart is here."
+            : "Your reading couldn’t be made just yet. Your chart is here; try again.";
+          setState(previous => previous.reading ? previous : {...previous,error:message});
         } finally {
           if(!cancelled && owner.current===user.id)setState(previous=>({...previous,generatingReading:false}));
         }
@@ -79,6 +111,9 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
     const unsubscribe=base44.entities.HoroscopeReading.subscribe(event=>{
       const row=event.data;
       if(!active || owner.current!==userId || currentState.current.readingRequest!==null || currentState.current.checkedDay!==checkedDay || !["create","update"].includes(event.type) || row?.user_id!==userId || typeof row.id!=="string" || !row.id.trim() || !validReadingDate(row.reading_date))return;
+      // A notification for our own pending generation must not bypass the
+      // response's final permission check. The verified response owns display.
+      if (currentState.current.generatingReading) return;
       if(row.reading_date===checkedDay){
         const live=liveReading.current?.owner===userId && liveReading.current?.day===checkedDay ? liveReading.current.reading : null;
         const latest=live ? newestOwnedReading(live,currentState.current.reading,userId,true) : currentState.current.reading;
@@ -91,5 +126,11 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
     return()=>{active=false;if(typeof unsubscribe==="function")unsubscribe();};
   },[state.user?.id,state.checkedDay,exactReading]);
   const visible = state.readingRequest===requestedReadingId ? state : {...EMPTY,readingRequest:requestedReadingId};
-  return {...visible,exactReading,requestedReadingId,newDay:exactReading ? null : newDay,setAstro:astro=>setState(previous=>({...previous,astro})),refresh:()=>setRevision(value=>value+1)};
+  const requestReading = () => {
+    if (!visible.canRequestReading || visible.reading || visible.refreshing || visible.generatingReading ||
+        !visible.user?.id || requested.current || visible.checkedDay !== dayKey()) return;
+    requested.current = { owner: visible.user.id, day: visible.checkedDay };
+    setRevision(value=>value+1);
+  };
+  return {...visible,requestReading,exactReading,requestedReadingId,newDay:exactReading ? null : newDay,setAstro:astro=>setState(previous=>({...previous,astro})),refresh:()=>setRevision(value=>value+1)};
 }

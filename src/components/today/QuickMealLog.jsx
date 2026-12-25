@@ -1,8 +1,9 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
 import { Plus, Loader2 } from "lucide-react";
 import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
-import { getCyclePhaseOrNull } from "@/utils/cyclePhase";
 import { inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { logAppEvent } from "@/utils/appEvents";
 import { runNutritionMigrationsIfNeeded } from "@/utils/nutritionMigrations";
@@ -18,6 +19,8 @@ export default function QuickMealLog({ user, profile }) {
   const [quickMealType, setQuickMealType] = useState(() => inferMealTypeFromTime());
   const [userToggled, setUserToggled] = useState(false);
   const [quickLogging, setQuickLogging] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
 
   const todayStr = new Date().toISOString().split("T")[0];
 
@@ -28,49 +31,44 @@ export default function QuickMealLog({ user, profile }) {
 
   const quickLogMeal = async () => {
     const text = quickMealText.trim();
-    if (!text) return;
+    if (!text || !user?.id || pending.current) return;
+    pending.current = true;
     setQuickLogging(true);
+    setError("");
 
     // Run one-time migrations before the first write of the session.
-    await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
+    try {
+      await settingsAccount(user.id);
+      await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
+      await settingsAccount(user.id);
 
-    const cyclePhaseAtLog = getCyclePhaseOrNull(profile); // null when status !== 'ok'
-    const isShortInput = text.length <= 8;
+      const isShortInput = text.length <= 8;
 
-    const log = await base44.entities.MealLog.create({
-      user_id: user.id,
-      day_key: todayStr,
-      logged_at: new Date().toISOString(),
-      meal_type: effectiveMealType,
-      method: "text",
-      raw_text: text,
-      portion_size: "medium",
-      cycle_phase_at_log: cyclePhaseAtLog, // null if no phase — never faked
-    });
-
-    setQuickMealText("");
-
-    if (isShortInput) {
-      logAppEvent("nutrition_short_input", { len: text.length, meal_log_id: log.id }, user.id);
-    }
-
-    // Kick off AI analysis in the background. Writes structured object form.
-    base44.functions
-      .invoke("analyzeMeal", {
+      const log = await withTimeout(base44.entities.MealLog.create({
+        user_id: user.id,
+        day_key: todayStr,
+        logged_at: new Date().toISOString(),
+        meal_type: effectiveMealType,
+        method: "text",
         raw_text: text,
-        wellness_goal: "general wellness",
-        cycle_phase: cyclePhaseAtLog,
-        short_input: isShortInput,
-        meal_log_id: log.id,
-      })
-      .then((res) => {
-        const data = res?.data || res;
-        if (!data || typeof data !== "object") return;
-        base44.entities.MealLog.update(log.id, { ai_analysis: data }).catch(() => {});
-      })
-      .catch(() => {});
+        portion_size: "medium",
+      }), 6000, "Meal");
+      await settingsAccount(user.id);
+      if (!log?.id || log.user_id !== user.id || log.day_key !== todayStr || log.raw_text !== text ||
+        log.error || log.success === false || log.ok === false) throw new Error("Unconfirmed meal");
 
-    setQuickLogging(false);
+      setQuickMealText("");
+
+      if (isShortInput) {
+        logAppEvent("nutrition_short_input", { len: text.length, meal_log_id: log.id }, user.id);
+      }
+
+    } catch {
+      setError("We couldn’t confirm your meal. Try again.");
+    } finally {
+      pending.current = false;
+      setQuickLogging(false);
+    }
   };
 
   return (
@@ -84,6 +82,7 @@ export default function QuickMealLog({ user, profile }) {
       </div>
       <textarea
         value={quickMealText}
+        disabled={quickLogging}
         onChange={(e) => setQuickMealText(e.target.value)}
         placeholder="e.g. oats with banana and almond milk…"
         rows={2}
@@ -117,6 +116,7 @@ export default function QuickMealLog({ user, profile }) {
           );
         })}
       </div>
+      {error && <p role="alert">{error}</p>}
       <button
         onClick={quickLogMeal}
         disabled={!quickMealText.trim() || quickLogging}

@@ -1,9 +1,9 @@
-// PlannerLiveTest — a PARALLEL live route that renders the clipboard Planner rebuild
-// (PlannerV2ShellClipboard) with the SAME real authenticated data-loading as the live
-// /Planner. Lets the rebuild be genuinely click-tested on the deployed, signed-in app
-// before any swap. Live /Planner stays on the PROVEN shell — this is additive only.
+// Signed-in clipboard preview with the account’s own planner data.
 import Planner from "./Planner";
+import { useAuth } from "@/lib/AuthContext";
 
 export default function PlannerLiveTest() {
-  return <Planner shellVariant="clipboard" />;
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your plan.</p>;
+  return <Planner key={user.id} owner={user.id} shellVariant="clipboard" />;
 }

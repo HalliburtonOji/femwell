@@ -1,8 +1,9 @@
-export default function SettingsToggle({ label, description, checked, onChange }) {
+export default function SettingsToggle({ label, description, checked, onChange, disabled = false }) {
   return (
     <button
       type="button"
       role="switch"
+      disabled={disabled}
       aria-label={label}
       aria-checked={checked}
       onClick={() => onChange(!checked)}
@@ -17,7 +18,7 @@ export default function SettingsToggle({ label, description, checked, onChange }
         justifyContent: "space-between",
         gap: 12,
         padding: "10px 0",
-        cursor: "pointer",
+        cursor: disabled ? "default" : "pointer",
       }}
     >
       <div style={{ flex: 1, minWidth: 0 }}>

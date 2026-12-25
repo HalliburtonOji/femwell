@@ -10,6 +10,7 @@ import ReactMarkdown from "react-markdown";
 import GuideSettingsSheet from "../coach/CoachSettingsSheet";
 import GuideThreadSidebar from "../guide/GuideThreadSidebar";
 import GuideVoiceMode from "../guide/GuideVoiceMode";
+import { requireAiConsent } from "@/utils/aiConsent";
 
 // ── Intent detection — deterministic action router ────────────────────────
 function detectIntent(text) {
@@ -145,6 +146,10 @@ const sLabel = {
 
 // ── Main component ──────────────────────────────────────────────────────────
 export default function AICoachTab({ user }) {
+  return <CoachSession key={user.id} user={user} />;
+}
+
+function CoachSession({ user }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -364,20 +369,23 @@ export default function AICoachTab({ user }) {
   }, [loading, coachPrefs, pendingAction]);
 
   // ── VOICE CALLBACKS — same thread, ensure a thread exists ──────────────────
-  const handleVoiceUserTranscript = useCallback(async (text) => {
+  const handleVoiceUserTranscript = useCallback(async (text, active) => {
+    if (!active()) return;
     // Ensure a thread exists for voice (creates one if needed)
     if (!conversationRef.current) {
       try {
+        await requireAiConsent(user.id, active);
         const convo = await base44.agents.createConversation({
           agent_name: "personal_assistant",
           metadata: { tone: coachPrefs.coach_tone, archetype: coachPrefs.coach_archetype, source: "voice" },
         });
+        if (!active()) return;
         setConversation(convo);
         conversationRef.current = convo;
-      } catch {}
+      } catch { return; }
     }
     setMessages(prev => [...prev, { role: "user", content: text, id: `voice_user_${Date.now()}`, source: "voice" }]);
-  }, [coachPrefs]);
+  }, [coachPrefs, user.id]);
 
   const handleVoiceAssistantTranscript = useCallback((text, isFinal) => {
     if (!isFinal) {
@@ -423,6 +431,7 @@ export default function AICoachTab({ user }) {
       {/* Voice mode overlay — same-thread wiring */}
       {showVoice && (
         <GuideVoiceMode
+          ownerId={user.id}
           guideName={guideName}
           voiceId={voicePrefs.voice_id}
           instructions={voiceInstructions}

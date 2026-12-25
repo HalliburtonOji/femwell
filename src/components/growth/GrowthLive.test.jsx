@@ -43,6 +43,8 @@ describe("Garden growth", () => {
     const retry = await screen.findByRole("button", { name: "Try again" });
     expect(api.auth.me).toHaveBeenCalledTimes(1);
     expect(api.auth.me).toHaveBeenCalledWith({ fresh: true });
+    expect(api.entities.Goal.filter).not.toHaveBeenCalled();
+    expect(api.entities.BucketItem.filter).not.toHaveBeenCalled();
     expect(api.entities.HabitLogs.filter).not.toHaveBeenCalled();
     expect(screen.queryByText("My private goal")).toBeNull();
     api.auth.me.mockResolvedValue({ id: "a" });

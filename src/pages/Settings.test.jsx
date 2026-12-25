@@ -7,12 +7,14 @@ import Settings from "./Settings";
 const api = vi.hoisted(() => {
   const names = ["UserProfile", "CycleEvents", "DailyCheckins", "SymptomLogs", "HabitLogs", "MedicationLogs", "NotificationLog"];
   return {
+    viewer: "owner",
     auth: { me: vi.fn() },
     entities: Object.fromEntries(names.map(name => [name, { filter: vi.fn(), update: vi.fn(), create: vi.fn() }])),
   };
 });
 const download = vi.hoisted(() => vi.fn());
 vi.mock("@/api/base44Client", () => ({ base44: api }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.viewer } }) }));
 vi.mock("@/lib/settingsExport", async original => ({ ...await original(), downloadBlob: download }));
 
 const profile = { user_id: "owner", id: "profile", display_name: "Flo" };
@@ -20,23 +22,90 @@ const open = section => render(<MemoryRouter initialEntries={["/Settings?section
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.viewer = "owner";
   api.auth.me.mockResolvedValue({ id: "owner", email: "fixture@example.invalid" });
   Object.values(api.entities).forEach(entity => entity.filter.mockResolvedValue([]));
   api.entities.UserProfile.filter.mockResolvedValue([profile]);
 });
 
 describe("Settings exports and saved choices", () => {
+  it("blocks another account even if the session returns a valid profile", async () => {
+    api.auth.me.mockResolvedValue({ id: "different" });
+    open("privacy");
+    await screen.findByRole("alert");
+    expect(api.entities.UserProfile.filter).not.toHaveBeenCalled();
+    expect(screen.queryByText("Save Changes")).toBeNull();
+  });
+
+  it("keeps privacy choices after a wrong receipt and verifies the retry", async () => {
+    open("privacy");
+    const toggle = await screen.findByRole("switch", { name: "Public profile" });
+    fireEvent.click(toggle);
+    const save = screen.getByRole("button", { name: "Save Changes" });
+    api.entities.UserProfile.update.mockResolvedValueOnce({ ...profile, id: "wrong" });
+    fireEvent.click(save);
+    await screen.findByRole("alert");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    api.entities.UserProfile.update.mockImplementationOnce(async (id, patch) => {
+      const saved = { ...profile, ...patch };
+      api.entities.UserProfile.filter.mockResolvedValue([saved]);
+      return saved;
+    });
+    fireEvent.click(save);
+    await screen.findByText("Saved");
+    expect(api.entities.UserProfile.update).toHaveBeenLastCalledWith(profile.id, expect.objectContaining({ profile_is_public: true }));
+  });
+
+  it("stops a pending privacy save before the write if the account switches", async () => {
+    const page = open("privacy");
+    const toggle = await screen.findByRole("switch", { name: "Public profile" });
+    fireEvent.click(toggle);
+    let finish;
+    api.entities.UserProfile.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    api.viewer = "other";
+    page.rerender(<MemoryRouter><Settings /></MemoryRouter>);
+    await act(async () => finish([profile]));
+    expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
+  });
+
+  it("escapes spreadsheet formulas and embedded quotes in exported symptoms", async () => {
+    const date = new Date().toISOString().slice(0, 10);
+    api.entities.SymptomLogs.filter.mockResolvedValue([
+      { id: "one", user_id: "owner", date, symptom_type: ' =SUM(1,2)\r"note"' },
+    ]);
+    open("data");
+    fireEvent.click(await screen.findByRole("button", { name: "Export to CSV" }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(download.mock.calls[0][0]).toContain(`"' =SUM(1,2)\r""note"""`);
+  });
+
+  it("refreshes the profile for export and refuses a partial current profile", async () => {
+    open("data");
+    const json = await screen.findByRole("button", { name: "Export to JSON" });
+    api.entities.UserProfile.filter.mockResolvedValueOnce(Object.assign([profile], { partial: true }));
+    fireEvent.click(json);
+    await screen.findByRole("alert");
+    expect(download).not.toHaveBeenCalled();
+    api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, display_name: "Updated" }]);
+    fireEvent.click(json);
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(JSON.parse(download.mock.calls[0][0]).profile.display_name).toBe("Updated");
+  });
+
   it("blocks a delayed profile after an account switch and reloads only the new profile", async () => {
     let finish;
     api.entities.UserProfile.filter.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    open("account");
+    const page = open("account");
     await waitFor(() => expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1));
     api.auth.me.mockResolvedValue({ id: "other" });
     api.entities.UserProfile.filter.mockResolvedValue([{ ...profile, user_id: "other", display_name: "Jo" }]);
     await act(async () => { finish([profile]); });
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t load");
     expect(screen.queryByLabelText("Display name")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    api.viewer = "other";
+    page.rerender(<MemoryRouter><Settings /></MemoryRouter>);
     expect(await screen.findByLabelText("Display name")).toHaveValue("Jo");
     expect(api.auth.me.mock.calls).toEqual(Array(4).fill([{ fresh: true }]));
   });

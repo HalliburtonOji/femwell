@@ -96,6 +96,17 @@ describe("Saved identity and truthful exact returns",()=>{
       scroll.mockRestore();
     }
   });
+  it("returns a direct Saved link to the validated directory selection", async () => {
+    function Journey() {
+      const location = useLocation();
+      return location.pathname === "/Saved" ? <Saved /> : <output>{location.pathname + location.search}</output>;
+    }
+    render(<MemoryRouter initialEntries={["/Saved?tab=LIFESTYLE&from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7&next=evil"]}>
+      <Journey />
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Back to Listen & watch" }));
+    expect(screen.getByText("/WatchListen?mode=listen&length=mid&limit=12&item=pod-7")).toBeVisible();
+  });
   it("uses the route tab and keeps the exact saved source for a legacy direct link", async () => {
     mock.profiles.mockResolvedValue([profile]);
     function Location() { return <output aria-label="Location">{useLocation().search}</output>; }

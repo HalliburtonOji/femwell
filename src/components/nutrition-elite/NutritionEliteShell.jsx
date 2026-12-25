@@ -25,6 +25,9 @@ import {
   Eye, EyeOff, Dumbbell, Baby, HeartPulse, ChevronRight, PlayCircle,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { generateMeal, generationError, mealScope, mealSlots, useMealOwner } from "@/components/nutrition/mealGeneration";
+import { createKitchenRow, saveShopping, verifyNutritionOwner, validateMenu } from "./nutritionWrites";
 import { format, startOfWeek } from "date-fns";
 import { T, SERIF, UI, PAPER_BG, SHEET_BG } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
@@ -43,7 +46,7 @@ import { getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalys
 import { withTimeout } from "@/utils/safeEntity";
 import {
   RECIPE_LIBRARY, RECIPE_FILTERS, filterRecipes, shoppingCategoryFor, pantryCategoryFor,
-  recipeMatchesPantry, generateRecipe, generatePlanDays, recipeByTitle,
+  recipeMatchesPantry, generateRecipe, recipeByTitle,
 } from "@/data/recipeLibrary";
 import { NUTRITION_MYTHS } from "@/data/nutritionMyths";
 import {
@@ -246,13 +249,16 @@ const GOAL_TO_WELLNESS = { energy: "steady energy", tone: "tone & strength", fat
 const PLAN_CUISINES = ["Any", "Italian", "Indian", "Mediterranean", "Mexican", "Asian", "Middle Eastern", "British", "Caribbean", "West African"];
 const PLAN_DIETARY = ["Vegetarian", "Vegan", "Gluten-Free", "Dairy-Free", "Nut-Free", "Egg-Free", "Shellfish-Free", "High-Protein"];
 const QUICK_PLAN_INGREDIENTS = ["chicken", "eggs", "oats", "spinach", "sweet potato", "salmon", "lentils", "chickpeas", "tofu", "avocado", "Greek yoghurt", "brown rice", "broccoli", "banana"];
-// Local breakfast/snack idea pools — so the deterministic FALLBACK plan is still a full, varied
-// 4-meal week (breakfast/lunch/dinner/snack) when the live generateMealPlan fn isn't reachable.
-const FALLBACK_BREAKFASTS = ["Overnight oats with berries & seeds", "Greek yoghurt, banana & walnuts", "Scrambled eggs on wholegrain toast", "Spinach & mushroom omelette", "Porridge with apple & cinnamon", "Smoothie — spinach, banana, oats", "Avocado & poached egg on rye"];
-const FALLBACK_SNACKS = ["Apple & a handful of almonds", "Hummus with carrot & pepper sticks", "Greek yoghurt & berries", "Oatcakes with nut butter", "A square of dark chocolate & a satsuma", "Edamame with sea salt", "Cheese & a pear"];
-
-// ════════════════════════════════════════════════════════════════════════════
 export default function NutritionEliteShell() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Nutrition.</p>;
+  return <Kitchen key={user.id} ownerId={user.id} />;
+}
+
+function Kitchen({ ownerId }) {
+  const activeOwner = useMealOwner(ownerId);
+  const [preferencesReady, setPreferencesReady] = useState(false);
+  const planKey = key => "fw_nutri_" + encodeURIComponent(ownerId) + "_" + key;
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nutritionProfile, setNutritionProfile] = useState(null);
@@ -305,10 +311,10 @@ export default function NutritionEliteShell() {
   // ── RECOVERED: meal-plan preferences (body goal · cuisine · dietary/allergy · ingredients) ──
   // Persist to localStorage (instant, reload-surviving) AND to NutritionProfile (real entity fields:
   // goal_mode, diet_preferences, allergens_avoid). Fed into the real generateMealPlan fn.
-  const [planGoal, setPlanGoal] = useState(() => lsGet("fw_nutri_goalmode", ""));
-  const [planCuisine, setPlanCuisine] = useState(() => lsGet("fw_nutri_cuisine", "Any"));
-  const [planDietary, setPlanDietary] = useState(() => lsGetArr("fw_nutri_dietary"));
-  const [planAllergens, setPlanAllergens] = useState(() => lsGetArr("fw_nutri_allergens"));
+  const [planGoal, setPlanGoal] = useState(() => lsGet(planKey("goalmode"), ""));
+  const [planCuisine, setPlanCuisine] = useState(() => lsGet(planKey("cuisine"), "Any"));
+  const [planDietary, setPlanDietary] = useState(() => lsGetArr(planKey("dietary")));
+  const [planAllergens, setPlanAllergens] = useState(() => lsGetArr(planKey("allergens")));
   const [planIngredients, setPlanIngredients] = useState([]); // picks + free-typed "cook from what I have"
   const [ingredientInput, setIngredientInput] = useState(""); // free-text ingredient the user types in
   const [allergyInput, setAllergyInput] = useState("");
@@ -320,9 +326,9 @@ export default function NutritionEliteShell() {
   useEffect(() => {
     if (!nutritionProfile || prefHydrated.current) return;
     prefHydrated.current = true;
-    if (!lsGet("fw_nutri_goalmode", "") && nutritionProfile.goal_mode) setPlanGoal(nutritionProfile.goal_mode);
-    if (lsGetArr("fw_nutri_dietary").length === 0 && nutritionProfile.diet_preferences) setPlanDietary(String(nutritionProfile.diet_preferences).split(",").map((s) => s.trim()).filter(Boolean));
-    if (lsGetArr("fw_nutri_allergens").length === 0 && nutritionProfile.allergens_avoid) setPlanAllergens(String(nutritionProfile.allergens_avoid).split(",").map((s) => s.trim()).filter(Boolean));
+    if (!lsGet(planKey("goalmode"), "") && nutritionProfile.goal_mode) setPlanGoal(nutritionProfile.goal_mode);
+    if (lsGetArr(planKey("dietary")).length === 0 && nutritionProfile.diet_preferences) setPlanDietary(String(nutritionProfile.diet_preferences).split(",").map((s) => s.trim()).filter(Boolean));
+    if (lsGetArr(planKey("allergens")).length === 0 && nutritionProfile.allergens_avoid) setPlanAllergens(String(nutritionProfile.allergens_avoid).split(",").map((s) => s.trim()).filter(Boolean));
   }, [nutritionProfile]);
 
   // saver — best-effort write of preferences to the real NutritionProfile (create if none)
@@ -334,11 +340,11 @@ export default function NutritionEliteShell() {
     } catch { /* localStorage already holds it */ }
   }, [user, nutritionProfile]);
 
-  const setPlanGoalP = (v) => { const nv = v === planGoal ? "" : v; setPlanGoal(nv); lsSet("fw_nutri_goalmode", nv); saveNutPref({ goal_mode: nv || undefined }); };
-  const setPlanCuisineP = (v) => { setPlanCuisine(v); lsSet("fw_nutri_cuisine", v); };
-  const togglePlanDietary = (d) => { setPlanDietary((p) => { const next = p.includes(d) ? p.filter((x) => x !== d) : [...p, d]; lsSet("fw_nutri_dietary", JSON.stringify(next)); saveNutPref({ diet_preferences: next.join(", ") }); return next; }); };
-  const addAllergen = (raw) => { const a = (raw || "").trim(); if (!a) return; setPlanAllergens((p) => { if (p.some((x) => x.toLowerCase() === a.toLowerCase())) return p; const next = [...p, a]; lsSet("fw_nutri_allergens", JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); setAllergyInput(""); };
-  const removeAllergen = (a) => { setPlanAllergens((p) => { const next = p.filter((x) => x !== a); lsSet("fw_nutri_allergens", JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); };
+  const setPlanGoalP = (v) => { const nv = v === planGoal ? "" : v; setPlanGoal(nv); lsSet(planKey("goalmode"), nv); saveNutPref({ goal_mode: nv || undefined }); };
+  const setPlanCuisineP = (v) => { setPlanCuisine(v); lsSet(planKey("cuisine"), v); };
+  const togglePlanDietary = (d) => { setPlanDietary((p) => { const next = p.includes(d) ? p.filter((x) => x !== d) : [...p, d]; lsSet(planKey("dietary"), JSON.stringify(next)); saveNutPref({ diet_preferences: next.join(", ") }); return next; }); };
+  const addAllergen = (raw) => { const a = (raw || "").trim(); if (!a) return; setPlanAllergens((p) => { if (p.some((x) => x.toLowerCase() === a.toLowerCase())) return p; const next = [...p, a]; lsSet(planKey("allergens"), JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); setAllergyInput(""); };
+  const removeAllergen = (a) => { setPlanAllergens((p) => { const next = p.filter((x) => x !== a); lsSet(planKey("allergens"), JSON.stringify(next)); saveNutPref({ allergens_avoid: next.join(", ") }); return next; }); };
   const togglePlanIngredient = (g) => setPlanIngredients((p) => p.includes(g) ? p.filter((x) => x !== g) : [...p, g]);
   // free-text ingredient add (type your own — not just the preset chips). Accepts comma-separated too.
   const addIngredient = (raw) => {
@@ -476,16 +482,22 @@ export default function NutritionEliteShell() {
     let alive = true; let unsubHydration; let unsubMeals;
     (async () => {
       try {
-        const u = await base44.auth.me(); if (!alive) return; setUser(u);
+        const u = await verifyNutritionOwner(ownerId); if (!alive) return; setUser(u);
         const [profiles, nutProfiles, metrics] = await Promise.all([
           base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => []),
+          base44.entities.NutritionProfile.filter({ user_id: u.id }),
           base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1).catch(() => []),
         ]);
         if (!alive) return;
-        setProfile((profiles || []).filter(Boolean)[0] || null);
-        setNutritionProfile((nutProfiles || []).filter(Boolean)[0] || null);
-        setBodyMetrics((metrics || []).filter(Boolean)[0] || null);
+        if (!Array.isArray(nutProfiles) || nutProfiles.some(row => row?.user_id !== u.id) || nutProfiles.length > 1) {
+          throw new Error("Preferences unavailable");
+        }
+        await verifyNutritionOwner(ownerId);
+        if (!alive) return;
+        setProfile((profiles || []).find(row => row?.user_id === u.id) || null);
+        setNutritionProfile(nutProfiles[0] || null);
+        setBodyMetrics((metrics || []).find(row => row?.user_id === u.id) || null);
+        setPreferencesReady(true);
         await Promise.all([loadSummary(u, todayKey()), loadRecents(u), loadWeek(u), loadKitchen(u), loadInsights(u), loadPantry(u)]);
         try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadSummary(u, todayKey())); } catch { /* no-op */ }
         try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadSummary(u, todayKey()); loadRecents(u); }); } catch { /* no-op */ }
@@ -493,7 +505,7 @@ export default function NutritionEliteShell() {
       if (alive) setLoading(false);
     })();
     return () => { alive = false; unsubHydration?.(); unsubMeals?.(); };
-  }, [loadSummary, loadRecents, loadWeek, loadKitchen, loadInsights, loadPantry]);
+  }, [ownerId, loadSummary, loadRecents, loadWeek, loadKitchen, loadInsights, loadPantry]);
 
   // ── writers (all persist, optimistic + rollback) ───────────────────────────
   const reLog = useCallback(async (name, mealType) => {
@@ -613,77 +625,51 @@ export default function NutritionEliteShell() {
   }, [profile, phaseKey, recipeFilter, genSeed]);
 
   // ── Meal-plan generator (MealPlans.create — plan_days) ──────────────────────
-  // RECOVERED: the REAL varied meal-plan generator — rides the existing generateMealPlan fn (NO new fn),
-  // 7 days × 4 meal types, honouring body goal · cuisine · dietary/allergy hard-constraints · ingredients ·
-  // calorie/protein targets. Falls back to the deterministic library plan so it can never break.
-  const generatePlan = useCallback(async () => {
-    if (!user || busy) return;
+  const mealRequest = {
+    mode: "meal_plan", wellness_goal: GOAL_TO_WELLNESS[planGoal] || "a gentle, varied week",
+    ingredients: [...new Set([...planIngredients, ...pantry.filter(item => item.user_id === ownerId).map(item => item.name)])]
+      .filter(Boolean).slice(0, 16),
+    duration_days: 7,
+    dietary_preferences: [...planDietary, ...planAllergens.map(name => /(-|\s)free$/i.test(name) ? name : `No ${name}`)],
+    included_meal_types: mealSlots, cuisine_preference: planCuisine !== "Any" ? planCuisine : undefined,
+    calorie_target: numbersOff ? undefined : nutritionProfile?.calories_target || calorieTarget,
+    protein_target: numbersOff ? undefined : nutritionProfile?.protein_target_g || proteinTarget,
+  };
+  const generatePlan = async () => {
+    if (!activeOwner() || busy || !user || user.id !== ownerId) return;
+    if (!preferencesReady || allergyInput.trim() || (nutritionProfile && nutritionProfile.user_id !== ownerId)) {
+      flash("Check your preferences and allergies before generating.");
+      return;
+    }
     setBusy(true);
-    flash("Building your varied week…");
-    const week_start = thisMonday();
-    const wellness = GOAL_TO_WELLNESS[planGoal] || (profile?.life_stage ? `${stageLabel(profile).toLowerCase()} support` : "a gentle, varied week");
-    // dietary_preferences = HARD constraints: dietary tags + allergies phrased as exclusions
-    const dietary = [...planDietary, ...planAllergens.map((a) => /(-|\s)free$/i.test(a) ? a : `No ${a}`)];
-    const pantryNamesNow = (pantry || []).map((p) => p?.name).filter(Boolean);
-    const ingredients = [...new Set([...(planIngredients || []), ...pantryNamesNow])].slice(0, 16);
     try {
-      const res = await withTimeout(base44.functions.invoke("generateMealPlan", {
-        mode: "meal_plan",
-        wellness_goal: wellness,
-        ingredients,
-        duration_days: 7,
-        dietary_preferences: dietary,
-        included_meal_types: ["breakfast", "lunch", "dinner", "snack"],
-        cuisine_preference: planCuisine && planCuisine !== "Any" ? planCuisine : undefined,
-        calorie_target: nutritionProfile?.calories_target || calorieTarget,
-        protein_target: nutritionProfile?.protein_target_g || proteinTarget,
-      }), 45000, "meal plan");
-      const data = res?.data;
-      if (data?.error) throw new Error(data.error);
-      const days = data?.days || [];
-      if (!days.length) throw new Error("empty plan");
-      const plan_days = days.map((d, i) => ({
-        day: (d.day_number ? d.day_number - 1 : i) % 7,
-        breakfast: d.meals?.breakfast?.name ? [d.meals.breakfast.name] : [],
-        lunch: d.meals?.lunch?.name ? [d.meals.lunch.name] : [],
-        dinner: d.meals?.dinner?.name ? [d.meals.dinner.name] : [],
-        snack: d.meals?.snack?.name ? [d.meals.snack.name] : [],
-      }));
-      // Always CREATE a new row → every generated week is kept and revisitable in the history list.
-      await withTimeout(base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, dietary_preferences: dietary, is_active: true, created_at: nowISO() }), 8000, "save");
+      const { data } = await generateMeal(ownerId, mealRequest, activeOwner);
+      const plan_days = validateMenu(data, planDietary, planAllergens);
+      const week_start = thisMonday();
+      const saved = await createKitchenRow(base44.entities.MealPlans, ownerId, {
+        week_start, plan_days, wellness_goal: mealRequest.wellness_goal,
+        dietary_preferences: mealRequest.dietary_preferences, is_active: true, created_at: nowISO(),
+      }, row => row.week_start === week_start && JSON.stringify(row.plan_days) === JSON.stringify(plan_days));
+      if (!activeOwner()) return;
       setPlanResult(data);
-      // build the shopping list from the plan's real shopping_list (best-effort, capped)
-      const sl = (data.shopping_list || []).filter(Boolean);
-      if (sl.length) {
+      setMealPlan(saved);
+      setPlanHistory(previous => [saved, ...previous.filter(row => row.id !== saved.id)]);
+      if (data.shopping_list?.length) {
         try {
-          const old = await base44.entities.ShoppingList.filter({ user_id: user.id, week_start, source: "meal_plan" }).catch(() => []);
-          await Promise.all((old || []).map((o) => base44.entities.ShoppingList.delete(o.id).catch(() => null)));
-        } catch { /* ignore */ }
-        await Promise.all(sl.slice(0, 40).map((name) => withTimeout(base44.entities.ShoppingList.create({
-          user_id: user.id, week_start, ingredient_name: name, quantity_text: "", category: shoppingCategoryFor(name), is_checked: false, source: "meal_plan", meal_plan_id: mealPlan?.id || "",
-        }), 6000, "save").catch(() => null)));
+          const rows = await saveShopping(ownerId, week_start, data.shopping_list.map(name => ({ name })), saved.id, true);
+          if (activeOwner()) setShopItems(rows);
+        } catch {
+          if (activeOwner()) flash("Week saved. Check the shopping list before using it.");
+          return;
+        }
       }
-      await loadKitchen(user);
-      flash("Your varied week is ready — 4 meals a day, made for you");
-    } catch {
-      // FALLBACK — deterministic but FULL & VARIED 4-meal week (never break the page, never "same 4 meals")
-      try {
-        const stage = profile?.life_stage || profile?.stage;
-        const diet = planDietary.includes("Vegan") ? "vegan" : (planDietary.includes("Vegetarian") ? "veg" : "all");
-        const base = generatePlanDays({ stage, phaseKey, diet });
-        // rotate breakfast + snack pools per day (offset by a daily seed) so all 4 meals vary across the week
-        const seed = Math.floor(Date.now() / 86400000);
-        const plan_days = base.map((d, i) => ({
-          ...d,
-          breakfast: [FALLBACK_BREAKFASTS[(i + seed) % FALLBACK_BREAKFASTS.length]],
-          snack: [FALLBACK_SNACKS[(i + seed + 2) % FALLBACK_SNACKS.length]],
-        }));
-        await base44.entities.MealPlans.create({ user_id: user.id, week_start, plan_days, wellness_goal: wellness, is_active: true, created_at: nowISO() }).catch(() => {});
-        await loadKitchen(user);
-        flash("Your week is ready");
-      } catch { flash("Couldn't build the plan — try again"); }
-    } finally { setBusy(false); }
-  }, [user, busy, planGoal, planCuisine, planDietary, planAllergens, planIngredients, pantry, profile, phaseKey, nutritionProfile, calorieTarget, proteinTarget, mealPlan, loadKitchen, thisMonday]);
+      if (activeOwner()) flash("Your varied week is ready — 4 meals a day, made for you");
+    } catch (error) {
+      if (activeOwner()) flash(generationError(error));
+    } finally {
+      if (activeOwner()) setBusy(false);
+    }
+  };
 
   // ── Build shopping list from this week's plan (ShoppingList.create, source meal_plan) ──
   const buildShoppingFromPlan = useCallback(async () => {
@@ -1009,7 +995,7 @@ export default function NutritionEliteShell() {
             dietary: planDietary, onToggleDietary: togglePlanDietary, allergens: planAllergens, onAddAllergen: addAllergen, onRemoveAllergen: removeAllergen,
             allergyInput, setAllergyInput,
             ingredients: planIngredients, onToggleIngredient: togglePlanIngredient, onAddIngredient: addIngredient, onRemoveIngredient: removeIngredient,
-            ingredientInput, setIngredientInput, pantryCount: pantryNames.length, onGenerate: generatePlan,
+            ingredientInput, setIngredientInput, pantryCount: pantryNames.length, onGenerate: generatePlan, requestScope: mealScope(mealRequest),
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
           onUsePlan={usePlan} onOpenWeek={() => { setPlannerOpen(false); setCalOpen(true); }}
@@ -1211,7 +1197,7 @@ function PlanOpenerLens({ goal, cuisine, allergens, hasPlan, distinctDinners, on
 }
 // RECOVERED: the meal-plan preferences editor — body goal · cuisine · dietary/allergy · ingredients.
 // Every choice persists (localStorage + NutritionProfile) and feeds the real generateMealPlan fn.
-function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDietary, allergens, onAddAllergen, onRemoveAllergen, allergyInput, setAllergyInput, ingredients, onToggleIngredient, onAddIngredient, onRemoveIngredient, ingredientInput, setIngredientInput, pantryCount, onGenerate, busy }) {
+function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDietary, allergens, onAddAllergen, onRemoveAllergen, allergyInput, setAllergyInput, ingredients, onToggleIngredient, onAddIngredient, onRemoveIngredient, ingredientInput, setIngredientInput, pantryCount, onGenerate, requestScope, busy }) {
   const sage = cwOf("sage").petal, gold = cwOf("gold").petal, crim = cwOf("crimson").petal, plum = cwOf("plum").petal;
   const chip = (on, c) => ({ fontFamily: UI, fontSize: 11.5, fontWeight: 700, padding: "5px 10px", borderRadius: 999, cursor: "pointer", border: `1px solid ${on ? c : T.paperDeep}`, background: on ? c : `${c}10`, color: on ? "#fff" : T.inkSoft });
   return (
@@ -1255,6 +1241,7 @@ function PlanSetupLens({ goal, onGoal, cuisine, onCuisine, dietary, onToggleDiet
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{QUICK_PLAN_INGREDIENTS.filter((g) => !ingredients.some((x) => x.toLowerCase() === g.toLowerCase())).map((g) => <button key={g} onClick={() => onToggleIngredient(g)} className="fw-elite-press" style={chip(false, sage)}>{g}</button>)}</div>
       </div>
       <div style={{ marginTop: "auto", paddingTop: 6 }}>
+        <p className="text-sm mb-2" style={{ overflowWrap: "anywhere" }}>{requestScope}</p>
         <Pill Icon={Sparkles} cw="gold" filled onClick={busy ? undefined : onGenerate}>{busy ? "Building your week…" : "Generate my varied week"}</Pill>
       </div>
     </div>

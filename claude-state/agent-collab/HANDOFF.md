@@ -163,11 +163,26 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC53 Navigation | Menu and QuickSwitch | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Shelves | Good life and Watch detail | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
 | Codex | LC53 Review | Director and pixel checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
-| Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Notifications | Live notification activity, ownership and return paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
-| Codex | LC49 Integration | Routing, receipts and independent reviews | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC52 Launch | Startup performance and session bounded reads | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Garden | Engagement and secondary mounts | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Listen | First paint and offscreen layout | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Today | Cold loads and shared account data | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Proof | Mobile lab and regression recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Voice | Guide and session requests | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Routes | Legacy media and device continuity | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC51 Evidence | Director and independent verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc51. |
+| Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Permissions | AI reading checks and existing functions | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Previews | Mocked browser and integration checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Notifications | Live notification activity, ownership and return paths | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
+| Codex | LC49 Integration | Routing, receipts and independent reviews | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
 | Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
 | Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |

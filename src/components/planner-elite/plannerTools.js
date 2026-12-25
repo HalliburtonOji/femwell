@@ -6,8 +6,15 @@ import { checkPlannerOwner, confirmCreate } from "./plannerDay";
 export async function readTools(entity, userId, filters = {}, limit = 100, skip = 0) {
   const query = { ...filters, user_id: userId };
   const rows = await withTimeout(base44.entities[entity].filter(query, "-created_date", limit, skip), 5000, entity);
-  if (!Array.isArray(rows)) throw new Error("Could not load this list");
+  if (!Array.isArray(rows) || rows.error || rows.failed || rows.partial || rows.ok === false || rows.success === false) {
+    throw new Error("Could not load this list");
+  }
   const owned = rows.filter(row => row?.id && Object.entries(query).every(([field, value]) => row[field] === value));
+  if (rows.some(row => !row?.id || row.error || row.failed || row.partial || row.ok === false || row.success === false) ||
+      new Set(owned.map(row => row.id)).size !== owned.length ||
+      (rows.length && rows.every(row => row.user_id !== userId))) {
+    throw new Error("Could not load this list");
+  }
   if (filters.id && (owned.length !== 1 || rows.length !== 1)) throw new Error("This entry changed. Reload it first.");
   return owned;
 }

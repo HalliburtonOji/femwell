@@ -17,7 +17,20 @@
 //   its own pre-+2 copy lives in NutritionEliteShellClassic.jsx). Nothing else changes.
 import NutritionV2Shell from "@/components/nutrition-elite/NutritionV2Shell";
 import SearchResultTarget from "@/components/SearchResultTarget";
+import { useLocation, useNavigate } from "react-router-dom";
 
 export default function NutritionElite() {
-  return <SearchResultTarget kind="meals"><NutritionV2Shell /></SearchResultTarget>;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const query = new URLSearchParams(location.search);
+  const tab = query.get("tab") || (query.get("log") === "hydration" ? "hydration" : null);
+  function closePlanLink() {
+    if (tab !== "plan") return;
+    query.delete("tab");
+    navigate({ pathname: location.pathname, search: query.toString(), hash: location.hash },
+      { replace: true, state: location.state });
+  }
+  return <SearchResultTarget kind="meals">
+    <NutritionV2Shell tab={tab} navigationKey={location.key} onClosePlanLink={closePlanLink} />
+  </SearchResultTarget>;
 }

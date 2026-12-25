@@ -17,7 +17,7 @@ import { storyScope } from "@/components/lifestyle/readStorySource";
 // (3) one-time first-open "bloom grows" ceremony; (4) the deck remembers the last-opened card;
 // (5) the calendar peeks a day on tap + swipes month-to-month. Calm by default.
 
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -68,8 +68,7 @@ import { OmenAlmanac } from "@/components/brand/OmenAlmanac";
 import { buildOmenSignals } from "@/components/brand/floraOmen";
 // Unified calendar: REUSE the Planner page's cycle calendar (MonthRibbon) + its hour-by-hour day view
 // + day-actions (extracted to a shared module). One calendar across Today + Planner, not two designs.
-import MonthRibbon from "@/components/planner/cycle/MonthRibbon";
-import { PlannerDayView, DayActionsSheet } from "@/components/planner/schedule/PlannerDayView";
+import LazyTool from "@/components/common/LazyTool";
 import {
   PenLine, Salad, Users, Stethoscope, Sparkles, BookOpen, Feather, Headphones, Star, CalendarDays,
   Activity, Sprout, TrendingUp, Leaf, Moon, Footprints, Droplet, Coffee, Check, Plus, ChevronRight,
@@ -80,6 +79,18 @@ import {
 const PEONY = FORM_LIST.find((f) => f.key === "peony") || { key: "peony", fern: false };
 const CHECKS_KEY = "fw_demo6_checks_v2";
 const SEEN_KEY = "fw_demo6_intro_seen_v1";
+const TodayBloom = memo(RichBloomV2);
+
+async function loadTodayCalendar() {
+  const [{ default: MonthRibbon }, { PlannerDayView, DayActionsSheet }] = await Promise.all([
+    import("@/components/planner/cycle/MonthRibbon"),
+    import("@/components/planner/schedule/PlannerDayView"),
+  ]);
+  return {
+    default: props => <TodayCalendarSheet {...props} MonthRibbon={MonthRibbon}
+      PlannerDayView={PlannerDayView} DayActionsSheet={DayActionsSheet} />,
+  };
+}
 const SEASON = { menstrual: "Inner Winter", follicular: "Inner Spring", ovulatory: "Inner Summer", luteal: "Inner Autumn" };
 const PHASE_SEGMENTS = [
   { key: "menstrual", from: 1, to: 5 }, { key: "follicular", from: 6, to: 13 },
@@ -328,6 +339,7 @@ function TodayBoard({ ownerId, routeActive }) {
   const pinSentinel = useRef(null);                   // IntersectionObserver sentinel for the sticky bar
   const [sActive, setSActive] = useState(0);          // per-section slider index
   const sTrackRef = useRef(null);
+  const [showArtwork, setShowArtwork] = useState(typeof IntersectionObserver === "undefined");
   const pendingJump = useRef(null);                   // jump target, run AFTER the sheet closes (below)
   const programScroll = useRef(false);                // suppress onScroll's chip-sync during a programmatic jump
 
@@ -368,6 +380,18 @@ function TodayBoard({ ownerId, routeActive }) {
     window.addEventListener("femwell:profile-updated", invalidate);
     return () => window.removeEventListener("femwell:profile-updated", invalidate);
   }, []);
+
+  // Keep every card and its controls mounted. Only draw the decorative SVGs
+  // when the slider is nearby, and just for the active card and its neighbours.
+  useEffect(() => {
+    const track = sTrackRef.current;
+    if (!uid || !track || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setShowArtwork(entry.isIntersecting), {
+      rootMargin: "360px",
+    });
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [uid]);
 
   useEffect(() => {
     if (!routeActive || !uid || !needsVerification) return;
@@ -1012,7 +1036,7 @@ function TodayBoard({ ownerId, routeActive }) {
               <PhaseRing phase={phase} day={hasCycle && !showFirst ? cycle.cycleDay : 1} cycleLen={cycle.cycleLen} showMarker={hasCycle && !showFirst} size={248}>
                 {/* the real crafted bloom (RichBloomV2), per-user unique via the fingerprint colourway */}
                 <SwayBloom animate idx={2}>
-                  <RichBloomV2 form={cForm?.key || "peony"} color={heroCw.petal} color2={heroCw.tip} accent={T.gold} size={164} animate soft idx="today-hero" />
+                  <TodayBloom form={cForm?.key || "peony"} color={heroCw.petal} color2={heroCw.tip} accent={T.gold} size={164} animate soft idx="today-hero" />
                 </SwayBloom>
               </PhaseRing>
             </div>
@@ -1155,8 +1179,9 @@ function TodayBoard({ ownerId, routeActive }) {
           <div ref={sTrackRef} id="t-section-track" className="fw-hrow"
             onScroll={(e) => { if (programScroll.current) return; const i = Math.round(e.currentTarget.scrollLeft / (CARD_W + GAP)); setSActive(Math.max(0, Math.min(sLast, i))); }}
             style={{ display: "flex", gap: GAP, overflowX: "auto", scrollSnapType: "x mandatory", padding: "0 0 4px", WebkitOverflowScrolling: "touch", margin: "0 -2px" }}>
-            {CARDS.map((c) => (
-              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden} routeActive={verifiedActive} />
+            {CARDS.map((c, i) => (
+              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden}
+                artwork={showArtwork && Math.abs(i - sActive) <= 1} routeActive={verifiedActive} />
             ))}
             <div style={{ flex: `0 0 ${Math.max(0, COL - CARD_W - 36)}px` }} aria-hidden />
           </div>
@@ -1203,7 +1228,9 @@ function TodayBoard({ ownerId, routeActive }) {
 
       {verifiedActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
       {verifiedActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
-      {verifiedActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid}
+      {verifiedActive && calOpen && <LazyTool loader={loadTodayCalendar} name="calendar"
+        close={() => { calendarReturn.current = null; setCalOpen(false); }}
+        launch={calendarReturn.current} profile={profile} cycle={cycle} uid={uid}
         onOpenCycle={rememberCycle} restore={calendarReturn.current}
         onClose={() => { calendarReturn.current = null; setCalOpen(false); }} />}
       {ceremony && verifiedActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
@@ -1550,7 +1577,7 @@ function sNavBtn(disabled) {
 
 // ── (8) THE PER-SECTION CARD — the approved Option-2 card (Journal slider size, CARD_W 365) carrying
 //    a REAL synthesis of the user's own data + an INLINE action. ─────────────────────────────────────
-function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive }) {
+function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive, artwork }) {
   const a = card.accent;
   return (
     <section style={{
@@ -1561,17 +1588,19 @@ function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive }) {
       padding: 20, display: "flex", flexDirection: "column", minHeight: 470,
       boxShadow: "0 4px 20px rgba(58,44,26,0.12), 0 1px 4px rgba(58,44,26,0.08)",
     }}>
-      <Frame4 variant="sprig" color={a} size={46} opacity={0.6} />
+      {artwork && <Frame4 variant="sprig" color={a} size={46} opacity={0.6} />}
       <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 12 }}>
           {ICON_DISC(card.Icon, a)}
           <Eyebrow color={a}>{card.tag || card.section}</Eyebrow>
-          <span style={{ marginLeft: "auto" }}><FlowerGlyph variant={card.flower || "camellia"} size={30} color={a} idx={`mb-${card.key}`} /></span>
+          <span style={{ marginLeft: "auto", width: 30, minHeight: 30 }}>
+            {artwork && <FlowerGlyph variant={card.flower || "camellia"} size={30} color={a} idx={`mb-${card.key}`} />}
+          </span>
         </div>
         {card.visual && <div style={{ display: "flex", justifyContent: "center", margin: "2px 0 10px" }}>{card.visual}</div>}
         {card.bloom && (
-          <div style={{ display: "flex", justifyContent: "center", margin: "0 0 6px" }}>
-            <RichBloomV2 form={card.bloom.form} color={card.bloom.color} color2={lighten(card.bloom.color, 0.34)} accent={T.gold} size={104} animate soft idx={`sb-${card.key}`} />
+          <div style={{ display: "flex", justifyContent: "center", margin: "0 0 6px", minHeight: Math.round(104 * 1.05) }}>
+            {artwork && <TodayBloom form={card.bloom.form} color={card.bloom.color} color2={lighten(card.bloom.color, 0.34)} accent={T.gold} size={104} animate soft idx={`sb-${card.key}`} />}
           </div>
         )}
         <h3 style={{ fontFamily: SERIF, fontSize: 20, fontWeight: 600, color: T.ink, margin: "0 0 8px", lineHeight: 1.3, ...CLAMP3 }}>{card.hook}</h3>
@@ -1805,7 +1834,7 @@ function JumpSheet({ items, onPick, onClose }) {
 // ── (7) UNIFIED CALENDAR — REUSES the Planner page's cycle calendar (MonthRibbon) in a bottom sheet;
 // tapping a day opens the shared Day-Actions sheet; "Plan this day" opens the shared hour-by-hour
 // Planner day view. One calendar + day view across Today and Planner (not two designs).
-function TodayCalendarSheet({ profile, cycle, uid, onClose, onOpenCycle, restore }) {
+function TodayCalendarSheet({ profile, cycle, uid, onClose, onOpenCycle, restore, MonthRibbon, PlannerDayView, DayActionsSheet }) {
   const opener = useRef(restore?.opener || document.activeElement);
   const [dayActions, setDayActions] = useState(null);   // dateISO → the day-actions sheet
   const [planDay, setPlanDay] = useState(null);          // dateISO → the hour-by-hour day view
