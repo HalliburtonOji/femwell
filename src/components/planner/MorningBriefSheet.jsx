@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { settingsAccount } from "@/components/profile/profileData";
+import { readDaySchedule, scheduleTime } from "@/components/planner-elite/plannerDay";
+import { withTimeout } from "@/utils/safeEntity";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import { displayFirstName } from "@/utils/userProfile";
 import { ArrowRight, Check, ChevronDown, Frown, ListChecks, Meh, Moon, Smile, Utensils, X, Zap } from "lucide-react";
@@ -71,8 +74,9 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
   const [checkinState, setCheckinState] = useState("loading");
   const [expanded, setExpanded] = useState(false);
   const [plannerItems, setPlannerItems] = useState([]);
+  const glanceRequest = useRef(0);
   const [firstMeal, setFirstMeal] = useState(null);
-  const [glanceState, setGlanceState] = useState("loading");
+  const [glanceState, setGlanceState] = useState("idle");
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -90,8 +94,11 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
   }, []);
 
   async function readOwned() {
-    const rows = await base44.entities.DailyCheckins.filter({ user_id: uid, date }, "-updated_date", 1);
-    return rows?.find((row) => row?.id && row.user_id === uid && row.date === date) || null;
+    const rows = await withTimeout(base44.entities.DailyCheckins.filter({ user_id: uid, date }, "-updated_date", 2), 5000, "Today");
+    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !row?.id || row.user_id !== uid ||
+        row.date !== date || row.error || row.ok === false || row.success === false)) throw new Error("Check-in unavailable");
+    await settingsAccount(uid);
+    return rows[0] || null;
   }
 
   async function loadCheckin({ initial = false } = {}) {
@@ -133,25 +140,37 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
 
   async function loadGlance() {
     const generation = generationRef.current;
+    const request = ++glanceRequest.current;
+    const active = () => generation === generationRef.current && request === glanceRequest.current;
     setGlanceState("loading");
-    const [itemsResult, mealsResult] = await Promise.allSettled([
-      base44.entities.PlannerItems.filter({ user_id: uid, date_str: date }),
-      base44.entities.MealLog.filter({ user_id: uid, day_key: date }),
-    ]);
-    if (generation !== generationRef.current) return;
-    if (itemsResult.status === "fulfilled") setPlannerItems(Array.isArray(itemsResult.value) ? itemsResult.value.slice(0, 3) : []);
-    if (mealsResult.status === "fulfilled") {
+    try {
+      await settingsAccount(uid);
+      if (!active()) return;
+      const [items, meals] = await Promise.all([
+        readDaySchedule(uid, date, active),
+        withTimeout(base44.entities.MealLog.filter({ user_id: uid, day_key: date }, "-created_date", 100), 5000, "Meals"),
+      ]);
+      if (!Array.isArray(meals) || meals.length >= 100 || meals.some(row => !row?.id || row.user_id !== uid ||
+          row.day_key !== date || row.error || row.ok === false || row.success === false)) throw new Error("Meals unavailable");
+      await settingsAccount(uid);
+      if (!active()) return;
       const order = { breakfast: 0, lunch: 1, dinner: 2, snack: 3 };
-      const meals = Array.isArray(mealsResult.value) ? mealsResult.value : [];
-      setFirstMeal(meals.slice().sort((a, b) => (order[a?.meal_type] ?? 4) - (order[b?.meal_type] ?? 4))[0] || null);
+      setPlannerItems(items);
+      setFirstMeal([...meals].sort((a, b) => (order[a.meal_type] ?? 4) - (order[b.meal_type] ?? 4))[0] || null);
+      setGlanceState("ready");
+    } catch {
+      if (active()) {
+        setPlannerItems([]);
+        setFirstMeal(null);
+        setGlanceState("error");
+      }
     }
-    setGlanceState(itemsResult.status === "rejected" || mealsResult.status === "rejected" ? "error" : "ready");
   }
   useEffect(() => {
-    if (!uid) return;
     setPlannerItems([]);
     setFirstMeal(null);
-    loadGlance();
+    setGlanceState("idle");
+    return () => { glanceRequest.current++; };
   }, [uid, date]);
 
   function queueWrite() {
@@ -164,29 +183,30 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
       if (!fields.length) return;
       try {
         // The prop and current session must still refer to the same owner.
-        const currentUser = await base44.auth.me();
-        if (currentUser?.id !== uid || generation !== generationRef.current) throw new Error("owner_changed");
+        await settingsAccount(uid);
+        if (generation !== generationRef.current) throw new Error("owner_changed");
         let row = rowRef.current;
         const payload = payloadFor(uid, date, wanted, fields);
         try {
-          row = row?.id
-            ? await base44.entities.DailyCheckins.update(row.id, payload)
-            : await base44.entities.DailyCheckins.create(payload);
+          const write = row?.id
+            ? base44.entities.DailyCheckins.update(row.id, payload)
+            : base44.entities.DailyCheckins.create(payload);
+          row = await withTimeout(write, 6000, "Check-in");
         } catch {
           // A timed-out create may have committed. Reconcile; never blindly create twice.
           row = await readOwned();
           if (!row || !sameValues(row, wanted, fields)) throw new Error("unconfirmed_write");
         }
         if (generation !== generationRef.current) return;
-        if (!row?.id || row.user_id !== uid || row.date !== date || !sameValues(row, wanted, fields)) {
+        if (!row?.id || row.user_id !== uid || row.date !== date || row.error || row.ok === false || row.success === false || !sameValues(row, wanted, fields)) {
           row = await readOwned();
         }
-        if (!row?.id || row.user_id !== uid || row.date !== date || !sameValues(row, wanted, fields)) {
+        if (!row?.id || row.user_id !== uid || row.date !== date || row.error || row.ok === false || row.success === false || !sameValues(row, wanted, fields)) {
           throw new Error("unconfirmed_write");
         }
         // A session can change while a request is in flight, even without a prop rerender.
-        const afterUser = await base44.auth.me();
-        if (afterUser?.id !== uid || generation !== generationRef.current) throw new Error("owner_changed");
+        await settingsAccount(uid);
+        if (generation !== generationRef.current) throw new Error("owner_changed");
         rowRef.current = { ...rowRef.current, ...row };
         fields.forEach((field) => {
           if (desiredRef.current[field] === wanted[field]) delete dirtyRef.current[field];
@@ -264,10 +284,12 @@ export default function MorningBriefSheet({ user, profile, onDismiss }) {
             {checkinState === "error" && <><span>Couldn’t confirm this check-in.</span><button type="button" onClick={retryCheckin}>Retry</button></>}
           </div>
         </section>
-        <details className="fw-morning-glance">
+        <details className="fw-morning-glance" onToggle={event => {
+          if (event.currentTarget.open && glanceState === "idle") loadGlance();
+        }}>
           <summary>Today, at a glance <span>{plannerItems.length ? `${plannerItems.length} planned` : ""}</span></summary>
           <div className="fw-morning-glance-body">
-            {plannerItems.map((item) => <div className="fw-morning-glance-row" key={item.id}><ListChecks size={17} aria-hidden="true" /><span>{item.title || "Planner item"}{item.time ? ` · ${item.time}` : ""}</span></div>)}
+            {plannerItems.slice(0, 3).map((item) => <div className="fw-morning-glance-row" key={item.id}><ListChecks size={17} aria-hidden="true" /><span>{item.title || "Planner item"}{scheduleTime(item) ? ` · ${scheduleTime(item)}` : ""}</span></div>)}
             {firstMeal && <div className="fw-morning-glance-row"><Utensils size={17} aria-hidden="true" /><span>{firstMeal.meal_type || "Meal"} logged{mealText ? `: ${mealText}` : ""}</span></div>}
             {glanceState === "loading" && <p role="status">Looking at today…</p>}
             {glanceState === "error" && <p role="status">Today’s details couldn’t load. <button type="button" onClick={loadGlance}>Retry</button></p>}

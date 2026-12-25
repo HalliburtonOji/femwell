@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { checkGardenOwner } from "./gardenRecords";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import { withTimeout } from "@/utils/safeEntity";
 import { getCompanion, loadCompanionState, readCompanionRow, saveGardenCompanion } from "@/components/nurture/companion";
@@ -18,11 +19,26 @@ export default function useGardenIdentity() {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const saving = useRef(false);
+  const retry = useCallback(() => {
+    setUser(null);
+    setProfile(null);
+    setCompanion(null);
+    setMilestones([]);
+    setChapters([]);
+    setTier(null);
+    setLoading(true);
+    setAttempt(n => n + 1);
+  }, []);
   const refresh = useCallback(() => {
     if (!user?.id) return;
-    setCompanion(getCompanion(user.id));
-    setMilestones(localMilestones(user.id));
-    setChapters(localChapters(user.id));
+    const next = getCompanion(user.id);
+    setCompanion(current => current && current.name === next.name && current.form === next.form &&
+      current.formChosen === next.formChosen && current.tendedAt === next.tendedAt &&
+      current.tendNote === next.tendNote ? current : next);
+    const blooms = localMilestones(user.id);
+    setMilestones(current => current.length === blooms.length && current.every((key, i) => key === blooms[i]) ? current : blooms);
+    const history = localChapters(user.id);
+    setChapters(current => JSON.stringify(current) === JSON.stringify(history) ? current : history);
   }, [user?.id]);
 
   useEffect(() => {
@@ -30,8 +46,9 @@ export default function useGardenIdentity() {
     const load = async () => {
       setLoading(true);
       try {
-        const owner = await withTimeout(base44.auth.me(), 4000, "Garden");
-        if (!owner?.id || (user?.id && user.id !== owner.id)) throw new Error("Account changed");
+        const owner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Garden");
+        if (!active) return;
+        if (!owner?.id) throw new Error("Account changed");
         const uid = owner.id;
         const results = await Promise.allSettled([
           withTimeout(readProfileRows(uid), 6000, "Profile"),
@@ -40,6 +57,8 @@ export default function useGardenIdentity() {
           loadShareTier(uid),
         ]);
         if (!active) return;
+        await checkGardenOwner(uid);
+        if (!active) return;
         const [profiles, state, history, visibility] = results;
         if (state.status === "fulfilled") {
           await loadCompanionState(uid, state.value);
@@ -47,15 +66,15 @@ export default function useGardenIdentity() {
         }
         if (!active) return;
         setUser(owner);
-        if (profiles.status === "fulfilled" && Array.isArray(profiles.value)) {
-          setProfile(pickProfile(profiles.value.filter(row => row?.user_id === uid)));
-        }
+        const validProfile = profiles.status === "fulfilled" && Array.isArray(profiles.value) &&
+          profiles.value.every(row => row?.user_id === uid && row.id);
+        setProfile(validProfile ? pickProfile(profiles.value) : null);
         setCompanion(getCompanion(uid));
         setMilestones(localMilestones(uid));
         setChapters(history.value || localChapters(uid));
         setTier(visibility.value ?? null);
         const sources = ["profile", "companion", "chapters", "sharing"];
-        setFailed(sources.filter((name, index) => results[index].status === "rejected"));
+        setFailed(sources.filter((name, index) => results[index].status === "rejected" || (name === "profile" && !validProfile)));
       } catch {
         if (active) {
           setUser(null);
@@ -83,6 +102,6 @@ export default function useGardenIdentity() {
     }
   }, [user?.id, failed, refresh]);
 
-  return { user, profile, companion, milestones, chapters, tier, setTier, refresh, saveCompanion,
-    failed, loading, retry: () => setAttempt(n => n + 1) };
+  return useMemo(() => ({ user, profile, companion, milestones, chapters, tier, setTier, refresh, saveCompanion,
+    failed, loading, retry }), [user, profile, companion, milestones, chapters, tier, refresh, saveCompanion, failed, loading, retry]);
 }

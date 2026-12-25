@@ -44,6 +44,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("one Garden, one owned companion", () => {
+  it("withholds the first account's garden if the owner changes during a read and retries for the new owner", async () => {
+    api.owner.mockResolvedValueOnce({ id: owner }).mockResolvedValue({ id: "second" });
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(api.owner).toHaveBeenLastCalledWith({ fresh: true });
+    expect(screen.queryByText("Iris · your companion")).toBeNull();
+    expect(screen.getByRole("button", { name: "Tend" })).toBeDisabled();
+    api.companion.filter.mockResolvedValue([{ ...row, name: "Dahlia", user_id: "second" }]);
+    fireEvent.click(retry);
+    await screen.findByText("Dahlia · your companion");
+    expect(screen.queryByText("Iris · your companion")).toBeNull();
+  });
+
   it("shares the identity and history, keeps a failed draft and confirms a retry across both views", async () => {
     api.chapters.filter.mockResolvedValue([{ ...chapter, id: "chapter", user_id: owner }]);
     render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
@@ -100,6 +113,23 @@ describe("one Garden, one owned companion", () => {
     await Promise.all([saveGardenCompanion(owner, "rename", "Daisy"), detectMilestones(owner, { journalCount: 50 }).saved]);
     expect(api.companion.create).toHaveBeenCalledTimes(1);
     expect(saved).toMatchObject({ name: "Daisy", milestones: ["journal_50"] });
+  });
+
+  it("shows older months immediately, uploads one at a time and joins a repeated request", async () => {
+    let release;
+    api.chapters.create.mockImplementationOnce(body => new Promise(resolve => {
+      release = () => resolve({ ...body, id: "first" });
+    }));
+    api.chapters.create.mockImplementation(async body => ({ ...body, id: "second" }));
+    const next = { ...chapter, chapter_key: "2025-02", label: "February 2025" };
+    const uploads = [archiveChapter(owner, chapter), archiveChapter(owner, next), archiveChapter(owner, chapter)];
+    expect(localChapters(owner)).toEqual([next, chapter]);
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(api.chapters.filter).toHaveBeenCalledTimes(1);
+    release();
+    expect(await Promise.all(uploads)).toEqual([true, true, true]);
+    expect(api.chapters.create).toHaveBeenCalledTimes(2);
+    expect(pendingChapters(owner)).toEqual([]);
   });
 
   it("keeps a chapter on device and retries after the remote lookup fails", async () => {

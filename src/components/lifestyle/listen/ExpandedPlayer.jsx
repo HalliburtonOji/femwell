@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, Play, Pause, SkipBack, SkipForward, ExternalLink, Gauge, Moon } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
-import { FloraVisualiser } from '@/components/brand/expandCards';
+import { FloraVisualiser } from '@/components/brand/FloraVisualiser';
 import { useScrollLock } from '@/utils/useScrollLock';
 import { episodeSourceUrl } from './episode';
 import './ExpandedPlayer.css';
@@ -44,6 +44,11 @@ function PlayerSheet() {
   useEffect(() => {
     if (!player?.isExpanded) return;
     const returnFocus = document.activeElement;
+    let navigating = false;
+    const onHistory = () => {
+      navigating = true;
+      player.collapse();
+    };
     const siblings = [...(modalRef.current?.parentElement?.children || [])]
       .filter(element => element !== modalRef.current)
       .map(element => ({ element, inert: element.inert, hidden: element.getAttribute('aria-hidden') }));
@@ -64,17 +69,20 @@ function PlayerSheet() {
       }
     };
     window.addEventListener('keydown', handleKey);
+    window.addEventListener('popstate', onHistory);
     const closeBtn = modalRef.current?.querySelector('[data-expanded-close]');
     if (closeBtn) closeBtn.focus();
     return () => {
       window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('popstate', onHistory);
       siblings.forEach(({ element, inert, hidden }) => {
         element.inert = inert;
         if (hidden === null) element.removeAttribute('aria-hidden'); else element.setAttribute('aria-hidden', hidden);
       });
+      if (navigating) return;
       const target = returnFocus?.isConnected && returnFocus !== document.body
         ? returnFocus : document.querySelector('button[aria-label="Expand player"]');
-      target?.focus?.();
+      target?.focus?.({ preventScroll: true });
     };
   }, [player?.isExpanded]);
 

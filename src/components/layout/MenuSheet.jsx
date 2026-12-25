@@ -127,6 +127,16 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
     wasOpen.current = open;
   }, [open, returnFocusRef]);
 
+  // Keep the five-slot nav interactive, but exclude the page and persistent
+  // mini-player from keyboard navigation while the menu is covering them.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const siblings = [...(sheetRef.current?.parentElement?.children || [])].filter(element =>
+      element !== sheetRef.current && !element.matches('nav[aria-label="Primary"], [role="presentation"]') && !element.inert);
+    siblings.forEach(element => { element.inert = true; });
+    return () => siblings.forEach(element => { element.inert = false; });
+  }, [open]);
+
   useLayoutEffect(() => {
     if (open && confirmingSignOut !== previousConfirmation.current) {
       const target = confirmingSignOut ? cancelRef : signOutRef;
@@ -231,7 +241,7 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
         style={{
           // End the dim ABOVE the floating nav so the bottom nav stays visible
           // (and tappable) while the Menu is open — never cover it.
-          position: "fixed", inset: "0 0 var(--fw-nav-h) 0", zIndex: 80,
+          position: "fixed", inset: "0 0 var(--fw-nav-h) 0", zIndex: 92,
           backgroundColor: "rgba(25,21,16,0.48)",
         }}
       />
@@ -246,7 +256,7 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
         aria-modal="true"
         aria-label="Menu"
         style={{
-          position: "fixed", left: 0, right: 0, bottom: "var(--fw-nav-h)", zIndex: 81,
+          position: "fixed", left: 0, right: 0, bottom: "var(--fw-nav-h)", zIndex: 93,
           backgroundColor: C.ground,
           color: C.ink,
           borderRadius: "24px 24px 0 0",

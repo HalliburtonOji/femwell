@@ -369,7 +369,9 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
 
       <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 50, backgroundColor: "rgba(42,32,53,0.4)", backdropFilter: "blur(4px)" }} />
 
-      <div className="checkin-sheet" style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 51, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
+      <div role="dialog" aria-label="Log your day" className="checkin-sheet"
+        onKeyDown={event => { if (event.key === "Escape" && !saving) onClose(); }}
+        style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 51, backgroundColor: "var(--surface)", borderRadius: "28px 28px 0 0", boxShadow: "var(--shadow-lg)", maxHeight: "calc(90svh - env(safe-area-inset-bottom, 0px))", display: "flex", flexDirection: "column" }}>
 
         {/* Header */}
         <div style={{ flexShrink: 0, padding: "12px 20px 0" }}>
@@ -379,7 +381,7 @@ export default function CheckinModal({ existing, onClose, onSave, userId, dateSt
               <h2 style={{ fontSize: "18px", color: "var(--plum)", fontWeight: 600, margin: 0 }}>Log your day</h2>
               <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: 4 }}>Tap a section to log.</p>
             </div>
-            <button onClick={onClose} style={{ width: 28, height: 28, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
+            <button autoFocus aria-label="Close log" onClick={onClose} style={{ width: 44, height: 44, borderRadius: 9999, border: "none", backgroundColor: "var(--ivory-dark)", color: "var(--mauve)", fontSize: "18px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>x</button>
           </div>
           <div style={{ height: 1, backgroundColor: "var(--border-subtle)" }} />
         </div>

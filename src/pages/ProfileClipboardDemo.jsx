@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useNavigate, Link, useLocation, useNavigationType } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { daysSincePeriodStart } from "@/hooks/useCycleDay";
@@ -23,11 +23,11 @@ import FirstLaunchStagePicker from "../components/planner/FirstLaunchStagePicker
 // §6.8 signature top · §6.10 Clipboard Stack Slider · §6.7.6 quick-action popup.
 import { T as editorial, UI, SERIF, Script, Hand, Eyebrow, Heart as BrandHeart } from "@/components/journal/Editorial";
 import { FlowerGlyph, CardFrame, floraKeyframes, cwOf, Butterfly, SwayBloom, SprigDivider, lighten, RichBloomV2 } from "@/components/brand/flora";
-import BloomprintCard from "@/components/nurture/BloomprintCard";
 import { bloomprintSignature } from "@/components/nurture/bloomprint";
 import { ClipboardSlider, Clipboard } from "@/components/brand/ClipboardSlider";
 import { SpeciesBloom } from "@/components/brand/floraLibrary";
 
+const ProfileBloomprint = lazy(() => import("@/components/profile/ProfileBloomprint"));
 const T = { ...editorial, paper: C.sunk, paperHi: C.surface, paperDeep: C.hair, ink: C.ink, muted: C.slate };
 const PROFILE_CSS = `
 .fw-profile button, .fw-profile a { min-height: 44px; }
@@ -44,6 +44,7 @@ const PROFILE_CSS = `
 .fw-profile-sheet button[aria-pressed="true"] > div { color: #fff !important; }
 .fw-profile-sheet button[aria-pressed="false"] { color: ${C.ink} !important; border-color: ${C.hair} !important; }
 .fw-profile-bloom button { color: ${C.ink} !important; }
+.fw-profile[inert] * { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {
   .fw-profile *, .fw-profile *::before, .fw-profile *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
@@ -85,7 +86,7 @@ const PROFILE_BG = CLEAN_BG;
 // ── §6.8 SIGNATURE TOP — the flora hero (Profile char = blush/gold camellia, §5.3) ──────────────────
 // Holds the page-creature crown + identity (photo upload / name / email) + the live phase chips, so
 // the whole "who you are" fold sits in one screen instead of a scroll of separate cards.
-function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysToNextPeriod }) {
+function ProfileHero({ active, user, profile, onPhoto, uploadingPhoto, cycleInfo, daysToNextPeriod }) {
   const cw = cwOf("blush");
   const hour = (() => { try { return new Date().getHours(); } catch { return 10; } })();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -98,25 +99,25 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
       border: `1px solid rgba(168,137,63,.2)`, boxShadow: "0 12px 34px rgba(72,57,68,.07)",
     }}>
       <style>{`@keyframes fwPfGlow{0%,100%{opacity:.82;transform:translateX(-50%) scale(1)}50%{opacity:1;transform:translateX(-50%) scale(1.05)}}@media (prefers-reduced-motion:reduce){.fw-pf-glow{animation:none!important}}`}</style>
-      <CardFrame variant="sprig" color={cw.petal} size={58} opacity={0.62} />
+      {active && <CardFrame variant="sprig" color={cw.petal} size={58} opacity={0.62} />}
       {/* soft coloured glow behind the page-creature + a resting butterfly (§5.3 blush/gold camellia) */}
       <div aria-hidden className="fw-pf-glow" style={{ position: "absolute", top: -26, left: "50%", width: 300, height: 300, transform: "translateX(-50%)", borderRadius: "50%", background: `radial-gradient(circle, ${cw.petal}44 0%, ${T.gold}20 44%, transparent 70%)`, animation: "fwPfGlow 7s ease-in-out infinite", pointerEvents: "none", zIndex: 0 }} />
       <div aria-hidden style={{ position: "absolute", top: 10, right: 18, zIndex: 2, pointerEvents: "none" }}>
-        <Butterfly size={40} color={cw.petal} color2={T.gold} pattern="eyes" animate idx="pf-bf" />
+        {active && <Butterfly size={40} color={cw.petal} color2={T.gold} pattern="eyes" animate idx="pf-bf" />}
       </div>
       <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" }}>
         {/* the page-creature bloom — gently swaying inside a soft dashed halo (the Today bloom-in-ring language) */}
         <div style={{ position: "relative", width: 132, height: 132, display: "grid", placeItems: "center", marginBottom: 2 }}>
           <div aria-hidden style={{ position: "absolute", inset: -1, borderRadius: "50%", border: `1px solid ${T.paperDeep}` }} />
           <div aria-hidden style={{ position: "absolute", inset: 7, borderRadius: "50%", border: `1.5px dashed ${lighten(cw.petal, 0.1)}` }} />
-          <SwayBloom animate idx={3}><SpeciesBloom name="camellia" size={106} /></SwayBloom>
+          {active && <SwayBloom animate idx={3}><SpeciesBloom name="camellia" size={106} /></SwayBloom>}
         </div>
         <Eyebrow color={cw.accent} mb={2}>Your Femwell</Eyebrow>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <FlowerGlyph variant="lavender" size={20} color={cw.petal} color2={cw.tip} accent={cw.accent} idx="pf-l" />
-          <BrandHeart size={14} />
+          {active ? <FlowerGlyph variant="lavender" size={20} color={cw.petal} color2={cw.tip} accent={cw.accent} idx="pf-l" /> : <span style={{ width: 20 }} />}
+          {active ? <BrandHeart size={14} /> : <span style={{ width: 14 }} />}
           <Script size={36} color={T.ink}>{firstName ? `${greeting}, ${firstName}` : greeting}</Script>
-          <FlowerGlyph variant="camellia" size={20} color={T.gold} idx="pf-r" />
+          {active ? <FlowerGlyph variant="camellia" size={20} color={T.gold} idx="pf-r" /> : <span style={{ width: 20 }} />}
         </div>
         <Hand size={17} color={T.muted} style={{ marginTop: 8, maxWidth: 300, lineHeight: 1.4 }}>Your space. Make it feel like yours.</Hand>
         {/* identity — photo upload preserved, set in a soft framed sub-card */}
@@ -125,7 +126,7 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
             <div style={{ width: 56, height: 56, borderRadius: "50%", overflow: "hidden", border: `2px solid ${cw.petal}`, background: T.paperHi, display: "grid", placeItems: "center" }}>
               {profile?.avatar_url
                 ? <img src={profile.avatar_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                : user?.id
+                : active && user?.id
                   ? (() => { const s = bloomprintSignature(user.id); const f = ({ foxglove: "cosmos", fern: "camellia" })[s.form] || s.form; return <RichBloomV2 form={f} color={s.cw.petal} color2={s.cw.tip} accent={s.cw.accent} size={48} soft={false} headOnly animate={false} openness={0.95} idx="pfd-av" />; })()
                   : <span style={{ fontFamily: SERIF, fontSize: 23, fontWeight: 700, color: T.ink }}>{user?.full_name?.[0]?.toUpperCase() || "?"}</span>}
             </div>
@@ -161,7 +162,34 @@ function ProfileHero({ user, profile, onPhoto, uploadingPhoto, cycleInfo, daysTo
 }
 
 // ── ONE summary card (§6.8) — at-a-glance stats + this-week dots in a single board ──────────────────
-function ProfileSummary({ checkins, avgMood }) {
+function ProfileSummary({ ownerId, active, onInvalid }) {
+  const [checkins, setCheckins] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!active || checkins || failed) return;
+    let current = true;
+    async function load() {
+      const rows = await withTimeout(recentCheckins(ownerId), 8500, "Check-ins").catch(() => null);
+      if (!current) return;
+      try {
+        await settingsAccount(ownerId);
+        if (!current) return;
+        if (!rows) setFailed(true);
+        else setCheckins(rows.map(row => ({ date: row.date, mood: row.mood })));
+      } catch {
+        if (current) onInvalid();
+      }
+    }
+    load();
+    return () => { current = false; };
+  }, [active, ownerId, checkins, failed, onInvalid]);
+  if (failed) return <div role="alert" style={{ background: C.surface, padding: 16, borderRadius: 16 }}>
+    <p>Couldn’t load your check-ins.</p>
+    <button onClick={() => setFailed(false)}>Try again</button>
+  </div>;
+  if (!checkins) return <p role="status" style={{ minHeight: 185 }}>Opening your check-ins…</p>;
+  const moodLogs = checkins.filter(c => Number.isFinite(c.mood) && c.mood > 0);
+  const avgMood = moodLogs.length ? Math.round(moodLogs.reduce((sum, row) => sum + row.mood, 0) / moodLogs.length * 10) / 10 : null;
   const last7 = Array.from({ length: 7 }, (_, i) => format(subDays(new Date(), 6 - i), "yyyy-MM-dd"));
   const set = new Set(checkins.map(c => c.date));
   const loggedThisWeek = last7.filter(d => set.has(d)).length;
@@ -183,10 +211,10 @@ function ProfileSummary({ checkins, avgMood }) {
       background: "linear-gradient(165deg, #FFFFFF 0%, #F6FAF6 100%)",
       border: "1px solid rgba(143,175,143,.3)", boxShadow: "0 6px 20px rgba(72,57,68,.05)",
     }}>
-      <CardFrame variant="sprig" color={T.sage} size={42} opacity={0.5} />
+      {active && <CardFrame variant="sprig" color={T.sage} size={42} opacity={0.5} />}
       <div style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <Eyebrow color={T.sage} mb={0}>How you&apos;ve been</Eyebrow>
-        <FlowerGlyph variant="clover" size={22} color={T.sage} idx="pf-sum" />
+        {active ? <FlowerGlyph variant="clover" size={22} color={T.sage} idx="pf-sum" /> : <span style={{ height: 22 }} />}
       </div>
       <div style={{ position: "relative", display: "flex", gap: 8, marginBottom: 12 }}>
         {stats.map((s, i) => (
@@ -272,7 +300,7 @@ function ProfileStrip({ Icon, label, sub, accent = T.gold, href, onClick, value,
 
 // The controls stay mounted and measurable. Only the decorative SVGs wait
 // until their section approaches the viewport, then stay mounted on return.
-function useProfileArtwork(active = true) {
+function useProfileArtwork(active = true, rootMargin = "200px 0px") {
   const ref = useRef(null);
   const [ready, setReady] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
@@ -282,20 +310,20 @@ function useProfileArtwork(active = true) {
         observer.disconnect();
         setReady(true);
       }
-    }, { rootMargin: "200px 0px" });
+    }, { rootMargin });
     observer.observe(ref.current);
     return () => observer.disconnect();
-  }, [active, ready]);
+  }, [active, ready, rootMargin]);
   return [ref, ready];
 }
 
 // ── a clearly-labelled SEGMENT header (script title + small caption) so the page reads as distinct
 //    sections, not one undifferentiated list. ─────────────────────────────────────────────────────────
-function SegmentHeader({ title, sub, accent = T.gold }) {
-  const [ref, ready] = useProfileArtwork();
+function SegmentHeader({ title, sub, active, accent = T.gold }) {
+  const [ref, ready] = useProfileArtwork(active);
   return (
     <>
-      {ready ? <SprigDivider color={accent} my={18} /> : <div aria-hidden style={{ height: 26, margin: "18px 0" }} />}
+      {active && ready ? <SprigDivider color={accent} my={18} /> : <div aria-hidden style={{ height: 26, margin: "18px 0" }} />}
       <div ref={ref} style={{ display: "flex", alignItems: "baseline", gap: 9, margin: "0 2px 11px" }}>
         <span style={{ width: 7, height: 7, borderRadius: 999, background: accent, flexShrink: 0, transform: "translateY(-3px)" }} aria-hidden />
         <Script size={27} color={T.ink}>{title}</Script>
@@ -384,6 +412,11 @@ function ProfileEditPopup({ cfg, onClose, opener }) {
 export default function ProfileClipboardDemo({ routeActive = true }) {
   const { user } = useAuth();
   const [attempt, setAttempt] = useState(0);
+  const [visitedOwner, setVisitedOwner] = useState(routeActive ? user?.id : null);
+  useLayoutEffect(() => {
+    if (routeActive) setVisitedOwner(user?.id);
+  }, [routeActive, user?.id]);
+  if (!routeActive && (!user?.id || visitedOwner !== user.id)) return null;
   if (!user?.id) return <p role="status">Sign in to open your profile.</p>;
   return <ProfileBoard key={JSON.stringify([user.id, attempt])} ownerId={user.id} routeActive={routeActive}
     reset={() => setAttempt(value => value + 1)} />;
@@ -395,10 +428,11 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
   const [profile, setProfile] = useState(null);
   const [preferences, setPreferences] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [boardsRef, showBoardsArt] = useProfileArtwork(!loading && !!user);
-  const [closingRef, showClosingArt] = useProfileArtwork(!loading && !!user);
+  const [boardsRef, showBoardsArt] = useProfileArtwork(routeActive && !loading && !!user);
+  const [closingRef, showClosingArt] = useProfileArtwork(routeActive && !loading && !!user);
+  const [bloomRef, showBloom] = useProfileArtwork(routeActive && !loading && !!user, "0px");
   const [saving, setSaving] = useState(false);
-  const [checkins, setCheckins] = useState([]);
+  const rejectOwner = useCallback(() => setUser(null), []);
   const [saveToast, setSaveToast] = useState(null); // { ok, msg } — visible save confirmation / error
   const timer = useRef(null);
   const flash = (ok, msg) => {
@@ -439,7 +473,6 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
     const sources = [
       ["profile", () => readProfileRows(account.id), rows => setProfile(pickProfile(rows))],
       ["preferences", () => base44.entities.UserPreferences.filter({ user_id: account.id }), rows => setPreferences(rows[0] || null)],
-      ["check-ins", () => recentCheckins(account.id), setCheckins],
     ].filter(([key]) => !only || only.includes(key));
     const results = await Promise.allSettled(sources.map(async ([key, query]) => {
       const rows = await withTimeout(query(), 8500, key);
@@ -601,12 +634,6 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
     ? getCyclePhase(profile.last_period_start_date, profile.cycle_avg_length || 28, profile.period_length || 5)
     : null;
 
-  const avgMood = (() => {
-    const moodLogs = checkins.filter(c => Number.isFinite(c.mood) && c.mood > 0);
-    if (!moodLogs.length) return null;
-    return Math.round(moodLogs.reduce((s, c) => s + c.mood, 0) / moodLogs.length * 10) / 10;
-  })();
-
   const daysToNextPeriod = cycleInfo && profile?.cycle_avg_length ? profile.cycle_avg_length - cycleInfo.day + 1 : null;
   if (!loading && !user) return (
     <div className="fw-clean fw-profile" style={{ ...CLEAN_BG, padding: 24 }}>
@@ -668,6 +695,7 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       <div className="max-w-md mx-auto px-4" style={{ position: "relative", zIndex: 1, paddingTop: 28 }}>
         {/* §6.8 signature top */}
         <ProfileHero
+          active={verifiedActive}
           user={user} profile={profile} onPhoto={handlePhotoUpload} uploadingPhoto={uploadingPhoto}
           cycleInfo={cycleInfo} daysToNextPeriod={daysToNextPeriod}
         />
@@ -676,17 +704,21 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
           <button onClick={retry} disabled={retrying}>{retrying ? "Checking…" : "Try again"}</button>
         </div>}
         {profile === null && !failed.includes("profile") && <p>Your profile isn’t set up yet.</p>}
-        {!failed.includes("check-ins") && <ProfileSummary checkins={checkins} avgMood={avgMood} />}
+        <ProfileSummary ownerId={ownerId} active={verifiedActive} onInvalid={rejectOwner} />
 
         {/* Bloomprint — her personal flora identity (signature + earned shelf + disclosure tier) */}
-        <div className="fw-profile-bloom" style={{ margin: "0 0 14px" }}><BloomprintCard userId={user?.id} /></div>
+        <div ref={bloomRef} className="fw-profile-bloom" style={{ margin: "0 0 14px", minHeight: 310 }}>
+          {showBloom && <Suspense fallback={<p role="status">Opening your Bloomprint…</p>}>
+            <ProfileBloomprint ownerId={ownerId} active={verifiedActive} />
+          </Suspense>}
+        </div>
 
         {/* PERSONALISE — BOX tiles in a §6.10 clipboard slider (You · Account); each opens a §6.7.6 quick-edit popup */}
         <Hand size={15} color={T.muted} style={{ display: "block", margin: "0 2px 8px" }}>Two cards to tune you — slide between them; tap anything to change it.</Hand>
         <div ref={boardsRef} aria-hidden style={{ height: 0 }} />
         <ClipboardSlider hint="You · Account" accent={T.gold}>
           {/* Board 1 — You */}
-          <Clipboard showArt={showBoardsArt} title="You" sub="who you are · how Femwell speaks to you" accent={T.gold} flower="camellia" idx="cb-you">
+          <Clipboard showArt={verifiedActive && showBoardsArt} title="You" sub="who you are · how Femwell speaks to you" accent={T.gold} flower="camellia" idx="cb-you">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile disabled={!profile || saving} full Icon={Moon} label="Your Femwell stage" value={stage.label} sub={stage.hint} accent={T.gold} onClick={() => setShowStageModal(true)} />
               <ProfileTile disabled={!profile || saving} Icon={Sparkles} label="Assistant" value={profile?.ai_assistant_name || "Guide"} accent={T.gold} onClick={openAssistant} />
@@ -698,7 +730,7 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
           </Clipboard>
 
           {/* Board 2 — Account & data */}
-          <Clipboard showArt={showBoardsArt} title="Account" sub="your plan, your privacy, your data" accent={T.sage} flower="rose" idx="cb-acct">
+          <Clipboard showArt={verifiedActive && showBoardsArt} title="Account" sub="your plan, your privacy, your data" accent={T.sage} flower="rose" idx="cb-acct">
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <ProfileTile full Icon={Sparkles} label="Plan" value={profile?.plan ? `${profile.plan} Plan` : "Free Plan"} sub="Tap to see what's in the upgrade" accent={T.gold} onClick={() => navigate(createPageUrl("Upgrade"))} />
               <ProfileTile Icon={Shield} label="Anonymous preference" value={profile?.anonymous_mode ? "Saved" : "Off"} sub="Stored here; not applied to Community or analytics" accent={T.sage} onClick={toggleAnon} disabled={!profile || saving} />
@@ -711,28 +743,28 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
         {/* SURFACED — clearly-segmented STRIP rows. Halli's note: important things (Settings…) must NOT be
             hidden behind a "more" overlay. They now live as a visible, scannable list; Settings is the first
             row of its own segment. STRIP cards (full-width rows) mixed with the BOX tiles above. */}
-        <SegmentHeader title="Settings" sub="everything in plain sight" accent={T.gold} />
+        <SegmentHeader active={verifiedActive} title="Settings" sub="everything in plain sight" accent={T.gold} />
         <ProfileStrip Icon={Settings} label="Settings" sub="All app settings & preferences" accent={T.gold} href={createPageUrl("Settings")} />
         <ProfileStrip Icon={Moon} label="Cycle settings" sub={profile?.cycle_avg_length ? `${profile.cycle_avg_length}-day cycle` : "Set up your cycle"} accent={T.crimson} href={createPageUrl("CycleSettings")} />
         <ProfileStrip Icon={Bell} label="Reminders & notifications" sub="Check-in & session alerts" accent={T.gold} href={`${createPageUrl("Settings")}?section=notifications`} />
         <ProfileStrip Icon={Shield} label="Health & conditions" sub="Stage, conditions & flags" accent={T.sage} onClick={() => profile ? setShowCond(true) : retry()} />
         <ProfileStrip Icon={RefreshCw} label="Redo onboarding" sub="Run the setup again" accent={T.muted} href="/Onboarding?mode=redo" />
 
-        <SegmentHeader title="Health &amp; cycle" sub="your body, in your words" accent={T.crimson} />
+        <SegmentHeader active={verifiedActive} title="Health &amp; cycle" sub="your body, in your words" accent={T.crimson} />
         <ProfileStrip Icon={Activity} label="Pulse" sub="Weekly summaries & pattern charts" accent="#8E6E8E" href={createPageUrl("Pulse")} />
         <ProfileStrip Icon={Feather} label="Skin & Hair" sub="Phase patterns, breakouts & shedding" accent={T.blush} href={createPageUrl("SkinHair")} />
         <ProfileStrip Icon={Stethoscope} label="Doctor export" sub="A clinician-ready summary of your data" accent={T.sage} href={createPageUrl("DoctorExport")} />
         <ProfileStrip Icon={Heart} label="Pregnancy & Menopause support" sub="Daily tracking, setup & guidance" accent={T.crimson} href={createPageUrl("LifeStageCare")} />
         <ProfileStrip Icon={Users} label="Partner settings" sub="Share what you choose, with whom" accent={T.gold} href={createPageUrl("PartnerSettings")} />
 
-        <SegmentHeader title="Your spaces" sub="rooms, saved things, the good stuff" accent={T.blush} />
+        <SegmentHeader active={verifiedActive} title="Your spaces" sub="rooms, saved things, the good stuff" accent={T.blush} />
         <ProfileStrip Icon={Users} label="Community" sub="Anonymous, 18+ — a room everyone's in" accent={T.blush} href={createPageUrl("Community")} />
         <ProfileStrip Icon={Bookmark} label="Saved" sub="Advice, content & programs you kept" accent={T.gold} href={createPageUrl("Saved")} />
         <ProfileStrip Icon={Mail} label="Sealed letters" sub="Notes to your future self" accent={T.crimson} href={createPageUrl("SealedLetters")} />
         <ProfileStrip Icon={Ticket} label="Deals" sub="Coupon codes & offers" accent={T.gold} href={createPageUrl("Deals")} />
         <ProfileStrip Icon={CalendarDays} label="Events" sub="Free & paid listings near you" accent={T.sage} href={createPageUrl("Events")} />
 
-        <SegmentHeader title="Account" sub="yours, always" accent={T.sage} />
+        <SegmentHeader active={verifiedActive} title="Account" sub="yours, always" accent={T.sage} />
         <ProfileStrip Icon={LogOut} label="Sign out" sub="See you soon" danger onClick={handleLogout} />
         <div style={{ display: "flex", gap: 14, justifyContent: "center", margin: "12px 0 4px", fontFamily: UI, fontSize: 12, fontWeight: 600 }}>
           <Link to="/terms" style={{ color: T.muted, textDecoration: "none" }}>Terms</Link>
@@ -742,10 +774,10 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
 
         {/* soulful closing — editorial sign-off (one heart lives in the hero; here, just a sprig + a line) */}
         <div style={{ position: "relative", overflow: "hidden", marginTop: 22, padding: "20px 18px 18px", borderRadius: 20, textAlign: "center", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${cwOf("blush").petal}14 100%)`, border: `1px solid ${T.paperDeep}`, boxShadow: "0 4px 18px rgba(58,44,26,0.08)" }}>
-          {showClosingArt && <CardFrame variant="sprig" color={cwOf("blush").petal} size={44} opacity={0.5} />}
+          {verifiedActive && showClosingArt && <CardFrame variant="sprig" color={cwOf("blush").petal} size={44} opacity={0.5} />}
           <div ref={closingRef} style={{ position: "relative" }}>
             <div style={{ display: "flex", justifyContent: "center", marginBottom: 6, height: 28 }}>
-              {showClosingArt && <FlowerGlyph variant="camellia" size={28} color={cwOf("blush").petal} color2={cwOf("blush").tip} idx="pf-close" />}
+              {verifiedActive && showClosingArt && <FlowerGlyph variant="camellia" size={28} color={cwOf("blush").petal} color2={cwOf("blush").tip} idx="pf-close" />}
             </div>
             <Hand size={15} color={T.muted} style={{ display: "block", maxWidth: 300, margin: "0 auto", lineHeight: 1.5 }}>This is your corner of Femwell — kept private, shaped by you, here whenever you need it.</Hand>
           </div>
@@ -774,12 +806,12 @@ function ProfileBoard({ ownerId, routeActive, reset }) {
       {verifiedActive && editing && <ProfileEditPopup cfg={editing} opener={sheetOpener.current} onClose={() => setEditing(null)} />}
 
       {/* preserved data export / delete modals */}
-      <ProfileDataModals
-        showExport={verifiedActive && showDataExportModal}
-        showDelete={verifiedActive && showDataDeleteModal}
+      {verifiedActive && <ProfileDataModals
+        showExport={showDataExportModal}
+        showDelete={showDataDeleteModal}
         onCloseExport={() => setShowDataExportModal(false)}
         onCloseDelete={() => setShowDataDeleteModal(false)}
-      />
+      />}
 
     </div>
     </>

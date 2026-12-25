@@ -13,7 +13,7 @@
 // AgeGate. M2: OpenAI moderation (harmful→removed/declined, health-allowlisted,
 // borderline→flagged review queue) + Jess auto-support replies (judicious, tone-locked).
 
-import { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useContext } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   checkCommunityOwner, communityAuthor, confirmedPost, readConnectionPrefs, saveConnectionPrefs, updateMembership,
@@ -316,6 +316,46 @@ export function CrisisSheet({ onClose }) {
   );
 }
 
+const POSTS_PER_PAGE = 12;
+
+// Keep already-open threads mounted across a feed refresh. The filtered feed
+// remains authoritative, so hidden, removed or blocked IDs disappear at once.
+function PostList({ posts, autoOpenPostId, ...props }) {
+  const [expanded, setExpanded] = useState([]);
+  const retained = useRef(new Set());
+  const nextFocus = useRef(null);
+  const target = useRef(null);
+  const shown = new Set(expanded);
+  const visible = posts.filter((post, index) =>
+    index < POSTS_PER_PAGE || retained.current.has(post.id) || shown.has(post.id) || post.id === autoOpenPostId
+  );
+  const ids = new Set(visible.map(post => post.id));
+  const remaining = posts.filter(post => !ids.has(post.id));
+  useLayoutEffect(() => {
+    retained.current = ids;
+    if (!nextFocus.current || !target.current) return;
+    nextFocus.current = null;
+    target.current.focus();
+  });
+  const showMore = () => {
+    const next = remaining.slice(0, POSTS_PER_PAGE);
+    nextFocus.current = next[0]?.id;
+    setExpanded(next.map(post => post.id));
+  };
+  return <>
+    {visible.map(post => (
+      <div key={post.id} ref={nextFocus.current === post.id ? target : undefined}
+        tabIndex={-1} style={{ scrollMarginTop: 80 }}>
+        <PostCard {...props} post={post} autoOpen={autoOpenPostId === post.id} />
+      </div>
+    ))}
+    {remaining.length > 0 && <button type="button" onClick={showMore}
+      style={{ ...ghostBtn, minHeight: 44, width: "100%", justifyContent: "center" }}>
+      Show more posts ({remaining.length} left)
+    </button>}
+  </>;
+}
+
 // ── one post + its comments ──────────────────────────────────────────────────
 function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = null, autoOpen = false, onSeenReplies }) {
   const { blocked, ready, onReportConfirmed } = useContext(CommunitySafetyContext);
@@ -392,8 +432,6 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   const toggleComments = () => { const next = !open; setOpen(next); if (next && comments === null) loadComments(); };
   // reply-nudge: if the room routed us here ("a reply came in on your line"), auto-open the thread.
   useEffect(() => { if (autoOpen && !open) { setOpen(true); if (comments === null) loadComments(); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [autoOpen]);
-  // once my thread is on screen, mark its replies seen so the nudge clears next visit.
-  useEffect(() => { if (open && comments && onSeenReplies) { const n = comments.filter((c) => c.status !== "removed").length; onSeenReplies(post.id, n); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [open, comments]);
 
   const react = async (kind) => {
     if (hasReacted(post.id, kind)) return;
@@ -482,6 +520,10 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   ) : [];
   const cMuted = mutedWords();
   const cVisible = cList.filter(c => !matchesMuted(c.body, cMuted));
+  const seenCount = cVisible.filter(c => c.status !== "removed").length;
+  useEffect(() => {
+    if (open && comments && onSeenReplies) onSeenReplies(post.id, seenCount);
+  }, [open, comments, onSeenReplies, post.id, seenCount]);
   const topLevel = cVisible.filter((c) => !c.parent_id);
   const repliesByParent = cVisible.reduce((m, c) => { if (c.parent_id) { (m[c.parent_id] = m[c.parent_id] || []).push(c); } return m; }, {});
 
@@ -2004,9 +2046,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
           <Hand size={15} color={T.muted}>Join to leave the first word — lurking's welcome as long as you like.</Hand>
         </div>
       )}
-      {posts && posts.map((p) => (
-        <PostCard key={p.id} post={p} user={user} onCrisis={onCrisis} onChanged={load} enhanced myHash={myHash} />
-      ))}
+      {posts && <PostList posts={posts} user={user} onCrisis={onCrisis} onChanged={load} enhanced myHash={myHash} />}
     </div>
   );
 }
@@ -2256,9 +2296,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
       {posts && posts.length === 0 && (
         <Hand size={18} color={T.inkSoft}>Quiet in here so far. {joined ? "Leave the first word — Jess and the others come by." : "Join to leave the first word."}</Hand>
       )}
-      {posts && posts.map((p) => (
-        <PostCard key={p.id} post={p} user={user} onCrisis={onCrisis} onChanged={load} />
-      ))}
+      {posts && <PostList posts={posts} user={user} onCrisis={onCrisis} onChanged={load} />}
     </div>
   );
 }
@@ -2416,27 +2454,38 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
   void safetyTick;
 
   // ENGAGEMENT NUDGE — "a reply came in on your line". Bounded, client-only (no cold function):
-  // check reply counts for up to 8 of my recent posts in this room; if any grew since I last
-  // looked (per-device), surface a gentle banner that auto-opens that thread. Real push
-  // notifications would need a notify path (flagged, not built).
+  // Check only my eight newest visible posts in one request. Apply the same
+  // visibility rules as the thread before surfacing a reply notification.
+  const mine = enhanced && myHash ? feed.filter(p => p.author_hash === myHash).slice(0, 8).map(p => p.id) : [];
+  const mineKey = JSON.stringify(mine);
   useEffect(() => {
-    if (!enhanced || !myHash) return;
-    const mine = feed.filter((p) => p.author_hash === myHash).slice(0, 8);
-    if (!mine.length) return;
+    const ids = JSON.parse(mineKey);
+    if (!ready || !user?.id || !ids.length) { setReplyNudge(null); return; }
     let cancel = false;
     (async () => {
-      for (const p of mine) {
-        try {
-          const rows = await base44.entities.Comment.filter({ post_id: p.id, hidden: false }, "-created_date", 60);
-          const n = Array.isArray(rows) ? rows.filter((c) => c.status !== "removed").length : 0;
-          let seen = 0; try { seen = Number(localStorage.getItem("fw_seen_replies_" + p.id) || 0); } catch { /* ignore */ }
-          if (n > seen) { if (!cancel) setReplyNudge({ postId: p.id, n: n - seen }); return; }
-        } catch { /* ignore */ }
-      }
+      try {
+        const rows = await withTimeout(base44.entities.Comment.filter({
+          post_id: { $in: ids }, hidden: false,
+        }, "-created_date", 60 * ids.length), 6000, "Replies");
+        if (cancel || !Array.isArray(rows) || rows.error || rows.failed) return;
+        await checkCommunityOwner(user.id);
+        if (cancel) return;
+        const counts = new Map(ids.map(id => [id, 0]));
+        const words = mutedWords();
+        for (const row of rows) {
+          if (!counts.has(row?.post_id) || !publicPeerLine(row, blocked, words) ||
+              hasReported(row.id, user.id, "comment")) continue;
+          counts.set(row.post_id, Math.min(60, counts.get(row.post_id) + 1));
+        }
+        for (const [postId, count] of counts) {
+          const seen = Number(localStorage.getItem("fw_seen_replies_" + postId) || 0);
+          if (count > seen) { setReplyNudge({ postId, n: count - seen }); return; }
+        }
+        setReplyNudge(null);
+      } catch { if (!cancel) setReplyNudge(null); }
     })();
     return () => { cancel = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [myHash, enhanced, roomKey, rawFeed.length]);
+  }, [mineKey, ready, user?.id, blocked, safetyTick]);
   const markRepliesSeen = useCallback((postId, n) => { try { localStorage.setItem("fw_seen_replies_" + postId, String(n)); } catch { /* ignore */ } setReplyNudge((cur) => (cur && cur.postId === postId ? null : cur)); }, []);
 
   const onFirstPostMaybe = (postArg) => {
@@ -2596,10 +2645,8 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
         {!loading && !error && feed.length === 0 && (
           <Hand size={18} color={T.inkSoft}>Quiet in here right now. Leave the first word — someone always comes by.</Hand>
         )}
-        {!loading && !error && feed.map((p) => (
-          <PostCard key={p.id} post={p} user={user} onCrisis={onCrisis} onChanged={onReload} enhanced={enhanced} myHash={myHash}
-            autoOpen={autoOpenPostId === p.id} onSeenReplies={markRepliesSeen} />
-        ))}
+        {!error && <PostList posts={feed} user={user} onCrisis={onCrisis} onChanged={onReload}
+          enhanced={enhanced} myHash={myHash} autoOpenPostId={autoOpenPostId} onSeenReplies={markRepliesSeen} />}
         {enhanced && filteredN > 0 && (
           <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, textAlign: "center", marginTop: 10 }}>{filteredN} {filteredN === 1 ? "post is" : "posts are"} hidden by your mutes.</div>
         )}
@@ -3402,7 +3449,6 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
     setView(id);
     try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ }
   };
-  const [tick, setTick] = useState(0);
 
   const [lifeStage, setLifeStage] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -3414,38 +3460,27 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   // Connectivity deep-links: /Community?room=<feed-room>&seed=<text> opens that room with the
   // composer pre-filled (only the open feed rooms accept a seed); /Community?circle=<key> opens
   // that Circle directly (P6 interests → circle, P7 life-stage → circle).
+  // Watch changes to the query, not history keys. A same-URL Back still
+  // returns to the home view without reopening the current room.
   useEffect(() => {
-    try {
-      const sp = new URLSearchParams(location.search);
-      const room = sp.get("room");
-      const FEED_ROOMS = OPEN_ROOMS;
-      if (room && FEED_ROOMS.includes(room)) {
-        setView(room);
-        const seed = sp.get("seed");
-        if (seed) setRoomSeed(seed);
-      }
-      const circle = sp.get("circle");
-      if (circle && circleByKey(circle)) { setView("circles"); setInitialCircle(circle); }
-      const club = sp.get("club")?.replace(/^daily-read-/, "dailyread-");
-      if (club && (clubByKey(club) || isDailyReadClub(club))) {
-        setView("clubs"); setInitialClub(club);
-        const title = sp.get("title");
-        if (title) setClubTitle(title);
-      }
-      // /Community?view=bookclub → straight into the Book Club discussion (the club pick's
-      // own thread). Used by the reader's "Discuss this book in the Book Club" link.
-      if (sp.get("view") === "bookclub") setView("bookclub");
-      if (sp.get("view") === "mentor") setView("mentor");
-      if (sp.get("view") === "games") setView("games");
-    } catch { /* ignore */ }
-  }, []);
-
-  // Observe requested edition changes, not history keys: Community's existing
-  // same-URL Back trap must still return home instead of reopening this view.
-  useEffect(() => {
+    const sp = new URLSearchParams(location.search);
+    const direct = sp.get("view");
+    const room = sp.get("room");
+    const circle = sp.get("circle");
+    const club = sp.get("club")?.replace(/^daily-read-/, "dailyread-");
+    const validCircle = circle && circleByKey(circle);
+    const validClub = club && (clubByKey(club) || isDailyReadClub(club));
+    setRoomSeed(OPEN_ROOMS.includes(room) ? sp.get("seed") || "" : "");
+    setInitialCircle(validCircle ? circle : null);
+    setInitialClub(validClub ? club : null);
+    setClubTitle(validClub ? sp.get("title") || "" : "");
     setLibraryPick(null);
-    if (bookClubRequest.open) setView("bookclub");
-  }, [bookClubRequest.open, bookClubRequest.key]);
+    if (["bookclub", "mentor", "games", "qotd", "echo", "library"].includes(direct)) setView(direct);
+    else if (validClub) setView("clubs");
+    else if (validCircle) setView("circles");
+    else if (OPEN_ROOMS.includes(room)) setView(room);
+    else setView(initialView || "home");
+  }, [location.search, initialView]);
 
   // ── BACK-BUTTON FIX ──────────────────────────────────────────────────────────
   // Community sub-views are internal `view` STATE, not routes — so the browser/global
@@ -3571,7 +3606,6 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
     return presenceLine(active.size);
   }, [posts, loadErr, loading]);
 
-  const reload = useCallback(() => { setTick((t) => t + 1); load(); }, [load]);
 
   // The creation response omits author and visibility. Only a confirmed feed
   // read can put the new post on the public surface.
@@ -3674,7 +3708,7 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
               onOpenMessages={(cid) => { setDmInitial(cid || ""); setView("dm"); }} />
           : view === "quietly"
           ? <QuietlyHub onOpen={enterShelf} onBack={goBack} />
-          : <RoomView key={tick} roomKey={view} posts={posts} loading={loading} error={loadErr} user={user} onNav={setView} onHome={goBack} onCrisis={() => setCrisis(true)} onReload={reload} onPostCreated={onPostCreated} seed={roomSeed} initialCircle={initialCircle} profile={profile}
+          : <RoomView key={view} roomKey={view} posts={posts} loading={loading} error={loadErr} user={user} onNav={setView} onHome={goBack} onCrisis={() => setCrisis(true)} onReload={load} onPostCreated={onPostCreated} seed={roomSeed} initialCircle={initialCircle} profile={profile}
               onOpenHub={() => setHubOpen(true)} enhanced={homeVariant === "redesign"} lifeStage={lifeStage}
               onOpenCorner={(key, title) => { setInitialClub(key); setClubTitle(title || ""); setView("clubs"); }} />}
         {view === "home" && homeVariant === "classic" && (
