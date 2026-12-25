@@ -157,6 +157,9 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC44 Community | Classic route, CommunityHub and CommunityElite | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
+| Codex | LC44 Journal | JournalHub and JournalClassic sharing gate, Echo, Witness, Sealed Letters | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
+| Codex | LC44 consent | Peer consent, owner safety, gated deep links and direct return verification | 2026-12-25 | ACTIVE on codex/lifestyle-lc44. |
 | Codex | LC41 Today and Community | Today sharing, Community gate, Echo receipts and presentation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 settings | Settings, profileData, device reminders, notification response minimisation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 device privacy | Offline queue, account and auth, Books notes, Nutrition preferences, safeEntity | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
