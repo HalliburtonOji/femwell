@@ -80,6 +80,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   const [openRare, setOpenRare] = useState(null);        // a tapped rare bloom (detail sheet)
   const [localTier, setLocalTier] = useState(null);
   const tier = garden ? garden.tier : localTier;
+  const setTier = garden ? garden.setTier : setLocalTier;
   const shared = tier === "named" || tier === "my-flower";
   const [shareError, setShareError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -323,11 +324,25 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
     try {
       const confirmed = on ? await optIntoSharedGarden(uid, buildSnapshot(withName), withName)
         : await optOutOfSharedGarden(uid);
-      if (garden) garden.setTier(confirmed);
-      else setLocalTier(confirmed);
+      setTier(confirmed);
       if (meadowOpen) loadMeadow();
     } catch {
+      setTier(null);
       setShareError("We couldn’t confirm your sharing choice. Check it again before retrying.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const checkSharing = async () => {
+    if (!uid || busy) return;
+    setBusy(true);
+    try {
+      setTier(await loadShareTier(uid));
+      setShareError("");
+      if (meadowOpen) loadMeadow();
+    } catch {
+      setTier(null);
+      setShareError("Sharing details couldn’t load.");
     } finally {
       setBusy(false);
     }
@@ -625,7 +640,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
 
             {/* the opt-in toggle — explicit, off by default */}
             <div style={{ background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.gold}`, borderRadius: 14, padding: "13px 15px" }}>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer" }}>
+              {tier && <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer" }}>
                 <input type="checkbox" checked={shared} disabled={busy || !tier} onChange={(e) => toggleShare(e.target.checked, tier === "named")}
                   style={{ marginTop: 3, width: 16, height: 16, accentColor: T.crimson, cursor: "pointer", flexShrink: 0 }} />
                 <span style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.45 }}>
@@ -634,7 +649,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                     Only the bloom — its shape, season and colour — travels. Never your name, journal, cycle or anything personal.
                   </span>
                 </span>
-              </label>
+              </label>}
               {shared && (
                 <label style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", marginTop: 11, paddingTop: 11, borderTop: `1px solid ${T.paperDeep}` }}>
                   <input type="checkbox" checked={tier === "named"} disabled={busy || !tier} onChange={(e) => toggleShare(true, e.target.checked)}
@@ -646,7 +661,10 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
               )}
             </div>
 
-            {shareError && <p role="alert" style={{ color: C.ink }}>{shareError}</p>}
+            {!tier && <div role="alert" style={{ color: C.ink }}>
+              <p>{shareError || "Sharing status unavailable."}</p>
+              <button style={ghost} disabled={busy} onClick={checkSharing}>{busy ? "Checking…" : "Check sharing"}</button>
+            </div>}
             {!meadowOpen ? (
               <button onClick={openMeadow} style={{ ...ghost, marginTop: 14, width: "100%", justifyContent: "center" }}>
                 <Sprout size={13} /> Wander the meadow
