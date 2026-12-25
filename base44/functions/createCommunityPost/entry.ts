@@ -952,13 +952,38 @@ Deno.serve(async (req) => {
     const chapter_index = Number(p.chapter_index);
     if (!book_id || !Number.isFinite(chapter_index)) return Response.json({ error: 'book_id + chapter_index required' }, { status: 400 });
 
+    const prediction = action === 'readingActivity.prediction' || (action === 'readingActivity.record' && p.kind === 'prediction');
+    if (prediction && (user_id !== me.id || p.book_id !== book_id || p.chapter_index !== chapter_index ||
+        !Number.isSafeInteger(chapter_index) || chapter_index < 0)) {
+      return Response.json({ error: 'Invalid reading request' }, { status: 400 });
+    }
+
     if (action === 'readingActivity.record') {
       const kind = String(p.kind || '').trim();
       if (!author_hash || !READING_KINDS.includes(kind)) return Response.json({ error: 'author_hash + valid kind required' }, { status: 400 });
+      if (kind === 'prediction') {
+        if (!prediction || !await verifyIdentity(me.id, author_hash, p.device_secret) || !/^[a-f0-9]{64}$/.test(author_hash)) {
+          return Response.json({ error: 'Reading identity unavailable' }, { status: 403 });
+        }
+        if (typeof p.body !== 'string' || !p.body.trim() || p.body.length > 600) {
+          return Response.json({ error: 'Invalid hunch' }, { status: 400 });
+        }
+        const screen = localScreen(p.body);
+        if (screen.crisis) return Response.json({ ok: false, intercept: true });
+        if (!screen.ok) return Response.json({ ok: false, error: 'Hunch held' }, { status: 400 });
+      }
       const rbody = kind === 'progress' ? '' : String(p.body || '').slice(0, 600);
       const created = await withTimeout(sbr.entities.ReadingActivity.create({ author_hash: String(author_hash), book_id, chapter_index, kind, body: rbody, hidden: false }), 6000, 'ra-create')
         .catch((e: any) => { console.error('readingActivity.record failed:', e?.message || e); return null; });
       if (!created) return Response.json({ error: 'Write failed' }, { status: 500 });
+      if (kind === 'prediction') {
+        if (!created.id || created.error || created.ok === false || created.success === false || created.author_hash !== author_hash ||
+            created.kind !== kind || created.book_id !== book_id || created.chapter_index !== chapter_index ||
+            created.body !== rbody || created.hidden !== false) {
+          return Response.json({ error: 'Hunch unconfirmed' }, { status: 503 });
+        }
+        return Response.json({ ok: true, recorded: true, screened: true, book_id, chapter_index });
+      }
       return Response.json({ ok: true });
     }
     if (action === 'readingActivity.cohort') {
@@ -970,15 +995,31 @@ Deno.serve(async (req) => {
       const n = hashes.size;
       return Response.json({ ok: true, count: n >= READING_K_FLOOR ? n : null });
     }
-    // readingActivity.prediction
-    const rows = await withTimeout(sbr.entities.ReadingActivity.filter({ book_id, chapter_index, kind: 'prediction', hidden: false }, '-created_date', 400), 4000, 'ra-pred').catch(() => []);
-    const seen = new Set<string>(); const lines: string[] = [];
-    for (const r of (Array.isArray(rows) ? rows : [])) {
-      if (!r || !r.body || !r.author_hash) continue;
-      if (seen.has(String(r.author_hash))) continue;
-      seen.add(String(r.author_hash)); lines.push(String(r.body).slice(0, 600));
+    // Derive the block list from the signed-in reader, never from the request.
+    // Hold the reveal on failed reads, including an unverifiable preference row.
+    const [rows, prefs] = await Promise.all([
+      withTimeout(sbr.entities.ReadingActivity.filter({ book_id, chapter_index, kind: 'prediction', hidden: false }, '-created_date', 400), 4000, 'ra-pred'),
+      withTimeout(sbr.entities.ConnectionPref.filter({ user_id: me.id }, '-created_date', 1), 4000, 'ra-prefs'),
+    ]).catch(() => [null, null]);
+    const blocked = prefs?.[0]?.blocked_hashes ?? [];
+    if (!Array.isArray(rows) || !Array.isArray(prefs) || prefs.length > 1 ||
+        prefs.some((row: any) => !row?.id || row.user_id !== me.id || row.error || row.ok === false || row.success === false) ||
+        !Array.isArray(blocked) || blocked.some((hash: any) => typeof hash !== 'string' || !hash.trim())) {
+      return Response.json({ error: 'Reading room unavailable' }, { status: 503 });
     }
-    return Response.json({ ok: true, lines: lines.length >= READING_K_FLOOR ? lines : [] });
+    const hiddenAuthors = new Set(blocked);
+    const seen = new Set<string>(); const lines: string[] = [];
+    for (const r of rows) {
+      // Older guesses predate server screening. Apply the same rules on every read.
+      if (!r?.id || r.error || r.ok === false || r.success === false ||
+          r.kind !== 'prediction' || r.hidden !== false || r.book_id !== book_id ||
+          r.chapter_index !== chapter_index || typeof r.author_hash !== 'string' || !r.author_hash.trim() ||
+          hiddenAuthors.has(r.author_hash) || seen.has(r.author_hash) ||
+          typeof r.body !== 'string' || !r.body.trim() || r.body.length > 600 || !localScreen(r.body).ok) continue;
+      seen.add(r.author_hash);
+      lines.push(r.body);
+    }
+    return Response.json({ ok: true, screened: true, book_id, chapter_index, lines: lines.length >= READING_K_FLOOR ? lines : [] });
   }
 
   // ════════════════════════════════════════════════════════════════════════════════════════════
