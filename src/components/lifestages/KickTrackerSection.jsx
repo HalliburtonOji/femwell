@@ -1,16 +1,17 @@
-import { useState, useEffect, useRef } from "react";
-import { base44 } from "@/api/base44Client";
+import { useCallback, useState, useEffect, useRef } from "react";
+import { format } from "date-fns";
+import { stageRows, useStageRead, useStageWriter } from "./stageData";
+import StageStatus from "./StageStatus";
 import { toast } from "sonner";
 
 const KICK_GOAL = 10;
-const todayStr = new Date().toISOString().split("T")[0];
 
 function getWeekStart() {
   const d = new Date();
   const day = d.getDay();
   const diff = day === 0 ? -6 : 1 - day;
   d.setDate(d.getDate() + diff);
-  return d.toISOString().split("T")[0];
+  return format(d, "yyyy-MM-dd");
 }
 
 export default function KickTrackerSection({ user }) {
@@ -18,28 +19,25 @@ export default function KickTrackerSection({ user }) {
   const [sessionActive, setSessionActive] = useState(false);
   const [startTime, setStartTime] = useState(null);
   const [elapsed, setElapsed] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const [weeklySessions, setWeeklySessions] = useState([]);
+  const [endedAt, setEndedAt] = useState(null);
+  const { saving, error, save } = useStageWriter(user.id);
+  const load = useCallback(async () => {
+    const start = getWeekStart();
+    const rows = await stageRows("PregnancyKickSession", user.id, {}, "-day_key");
+    return rows.filter(row => row.day_key >= start);
+  }, [user.id]);
+  const history = useStageRead(user.id, load);
+  const weeklySessions = history.data || [];
   const timerRef = useRef(null);
 
   useEffect(() => {
-    if (user?.id) loadWeeklySessions();
-  }, [user]);
-
-  useEffect(() => {
-    if (sessionActive && startTime) {
+    if (sessionActive && startTime && !endedAt) {
       timerRef.current = setInterval(() => setElapsed(Math.floor((Date.now() - startTime) / 1000)), 1000);
     } else {
       clearInterval(timerRef.current);
     }
     return () => clearInterval(timerRef.current);
-  }, [sessionActive, startTime]);
-
-  const loadWeeklySessions = async () => {
-    const ws = getWeekStart();
-    const sessions = await base44.entities.PregnancyKickSession.filter({ user_id: user.id }).catch(() => []);
-    setWeeklySessions(sessions.filter(s => s.day_key >= ws));
-  };
+  }, [sessionActive, startTime, endedAt]);
 
   const startSession = () => {
     setKicks(0);
@@ -52,24 +50,26 @@ export default function KickTrackerSection({ user }) {
     if (!sessionActive) return;
     const newKicks = kicks + 1;
     setKicks(newKicks);
-    if (newKicks >= KICK_GOAL) toast.success(`${KICK_GOAL} kicks reached in ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`);
+    if (newKicks === KICK_GOAL) toast.success(`${KICK_GOAL} kicks reached in ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`);
   };
 
   const endAndSave = async () => {
     if (!sessionActive) return;
-    setSaving(true);
-    setSessionActive(false);
+    const end = endedAt || new Date().toISOString();
+    setEndedAt(end);
     clearInterval(timerRef.current);
-    await base44.entities.PregnancyKickSession.create({
-      user_id: user.id, day_key: todayStr,
+    save("PregnancyKickSession", {
+      day_key: format(new Date(startTime), "yyyy-MM-dd"),
       started_at: new Date(startTime).toISOString(),
-      ended_at: new Date().toISOString(),
+      ended_at: end,
       kicks, duration_seconds: elapsed,
-    }).catch(() => {});
-    toast.success("Kick session saved");
-    loadWeeklySessions(); // background refetch — don't gate the UI on the read
-    setSaving(false);
-    setKicks(0); setStartTime(null); setElapsed(0);
+    }, () => {
+      toast.success("Kick session saved");
+      history.retry();
+      setSessionActive(false);
+      setEndedAt(null);
+      setKicks(0); setStartTime(null); setElapsed(0);
+    });
   };
 
   const mins = Math.floor(elapsed / 60), secs = elapsed % 60;
@@ -94,15 +94,16 @@ export default function KickTrackerSection({ user }) {
                 <p style={{ fontSize: 10, color: "var(--mauve)" }}>elapsed</p>
               </div>
             </div>
-            <button onClick={addKick}
+            <button onClick={addKick} disabled={!!endedAt} aria-label="Add movement"
               style={{ width: 72, height: 72, borderRadius: "50%", backgroundColor: kicks >= KICK_GOAL ? "var(--sage)" : "var(--rose-dust)", color: "white", border: "none", cursor: "pointer", fontSize: 30, marginBottom: 14 }}>
               +
             </button>
             <br />
             <button onClick={endAndSave} disabled={saving}
               style={{ padding: "10px 24px", borderRadius: 9999, backgroundColor: "var(--plum)", color: "white", border: "none", cursor: "pointer", fontSize: 13, fontWeight: 600, }}>
-              {saving ? "Saving..." : "End + Save session"}
+              {saving ? "Saving..." : endedAt ? "Retry save" : "End + Save session"}
             </button>
+            {error && <p role="alert">{error}</p>}
           </>
         ) : (
           <button onClick={startSession}
@@ -119,6 +120,7 @@ export default function KickTrackerSection({ user }) {
         </p>
       </div>
 
+      <StageStatus state={history} label="movement history" />
       {weeklySessions.length > 0 && (
         <div style={card}>
           <p style={{ fontSize: 13, fontWeight: 700, color: "var(--plum)", marginBottom: 12 }}>This week</p>

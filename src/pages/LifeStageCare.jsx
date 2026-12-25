@@ -1,119 +1,125 @@
-import { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
-import { createPageUrl } from "@/utils";
-import { ChevronLeft } from "lucide-react";
-import PregnancySupportTab from "../components/lifestages/PregnancySupportTab";
-import MenopauseSupportTab from "../components/lifestages/MenopauseSupportTab";
+import { useCallback } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronLeft, ArrowRight } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { readSettingsProfile } from "@/components/profile/profileData";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import PregnancySupportTab from "@/components/lifestages/PregnancySupportTab";
+import MenopauseSupportTab from "@/components/lifestages/MenopauseSupportTab";
+import StageStatus from "@/components/lifestages/StageStatus";
+import { stageRows, useStageRead } from "@/components/lifestages/stageData";
+import { isValid, parseISO } from "date-fns";
+
+const stages = { pregnancy: "Pregnancy", menopause: "Menopause" };
+const menus = {
+  pregnancy: ["first", "second", "third", "postpartum"],
+  menopause: ["perimenopause", "menopause", "postmenopause"],
+};
+
+function initialStage(search, profile) {
+  const requested = search.get("tab") || search.get("stage");
+  if (requested === "pregnancy" || requested === "menopause") return requested;
+  return ["perimenopause", "menopause", "post-menopause", "postmenopause"].includes(profile?.life_stage)
+    ? "menopause" : "pregnancy";
+}
 
 export default function LifeStageCare() {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState("pregnancy");
-  const [pregnancyProfile, setPregnancyProfile] = useState(null);
-  const [pregnancyLogs, setPregnancyLogs] = useState([]);
-  const [menopauseProfile, setMenopauseProfile] = useState(null);
-  const [menopauseLogs, setMenopauseLogs] = useState([]);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const currentUser = await base44.auth.me();
-        setUser(currentUser);
-
-        const [pregProfiles, pregDaily, menoProfiles, menoDaily] = await Promise.all([
-          base44.entities.PregnancyProfile.filter({ user_id: currentUser.id }).catch(() => []),
-          base44.entities.PregnancyDailyLog.filter({ user_id: currentUser.id }, "-date", 30).catch(() => []),
-          base44.entities.MenopauseProfile.filter({ user_id: currentUser.id }).catch(() => []),
-          base44.entities.MenopauseDailyLog.filter({ user_id: currentUser.id }, "-date", 30).catch(() => []),
-        ]);
-
-        setPregnancyProfile(pregProfiles[0] || null);
-        setPregnancyLogs(pregDaily);
-        setMenopauseProfile(menoProfiles[0] || null);
-        setMenopauseLogs(menoDaily);
-      } catch (err) {
-        console.error("LifeStageCare init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--ivory)" }}>
-        <div className="w-10 h-10 rounded-full border-4 border-t-transparent animate-spin"
-          style={{ borderColor: "var(--rose-dust-light)", borderTopColor: "var(--rose-dust)" }} />
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="max-w-4xl mx-auto px-4">
-        <div className="pt-12 pb-5 flex items-center gap-3">
-          <a href={createPageUrl("Profile")}
-            className="w-9 h-9 rounded-full flex items-center justify-center"
-            style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
-            <ChevronLeft className="w-4 h-4" style={{ color: "var(--mauve)" }} />
-          </a>
-          <div>
-            <p className="text-sm" style={{ color: "var(--mauve)" }}>Personalised care</p>
-            <h1 className="fw-display" style={{ marginBottom: 4 }}>Care</h1>
-            <h2 className="fw-heading">Pregnancy & Menopause Support</h2>
-          </div>
-        </div>
-
-        <div style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 24, padding: 20, marginBottom: 16, boxShadow: "var(--shadow-sm)" }}>
-          <p className="text-sm leading-relaxed" style={{ color: "var(--plum)" }}>
-            A dedicated space for life-stage support with daily tracking, tailored setup, and gentle AI guidance for pregnancy and menopause.
-          </p>
-        </div>
-
-        <div className="flex gap-1 mb-5 rounded-2xl p-1" style={{ backgroundColor: "var(--ivory-dark)", border: "1px solid var(--border)" }}>
-          <button
-            onClick={() => setActiveTab("pregnancy")}
-            className="flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all"
-            style={activeTab === "pregnancy" ? { backgroundColor: "var(--rose-dust)", color: "white" } : { color: "var(--mauve)" }}
-          >
-            Pregnancy
-          </button>
-          <button
-            onClick={() => setActiveTab("menopause")}
-            className="flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all"
-            style={activeTab === "menopause" ? { backgroundColor: "var(--rose-dust)", color: "white" } : { color: "var(--mauve)" }}
-          >
-            Menopause
-          </button>
-        </div>
-
-        {/* Connectivity P7 — hand off to the matching whole-life Community Circle */}
-        <a href={createPageUrl(`Community?circle=${activeTab === "pregnancy" ? "pregnancy" : "menopause"}`)}
-          style={{ display: "block", textDecoration: "none", backgroundColor: "var(--surface)", border: "1px solid var(--rose-dust-light)", borderRadius: 18, padding: "13px 16px", marginBottom: 16 }}>
-          <p style={{ fontSize: "0.6rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.12em", color: "var(--mauve)", marginBottom: 3 }}>You're not alone in this</p>
-          <p style={{ fontSize: 14, color: "var(--plum)", lineHeight: 1.5 }}>
-            Find your people in the {activeTab === "pregnancy" ? "Pregnancy" : "Menopause & after"} circle — anonymous, 18+, women in your season. Step in &rarr;
-          </p>
-        </a>
-
-        {activeTab === "pregnancy" ? (
-          <PregnancySupportTab
-            user={user}
-            profile={pregnancyProfile}
-            setProfile={setPregnancyProfile}
-            logs={pregnancyLogs}
-            setLogs={setPregnancyLogs}
-          />
-        ) : (
-          <MenopauseSupportTab
-            user={user}
-            profile={menopauseProfile}
-            setProfile={setMenopauseProfile}
-            logs={menopauseLogs}
-            setLogs={setMenopauseLogs}
-          />
-        )}
-      </div>
-    </div>
-  );
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open life stage care.</p>;
+  return <CarePage key={user.id} user={user} />;
 }
+
+function CarePage({ user }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [search, setSearch] = useSearchParams();
+  const load = useCallback(() => readSettingsProfile(user.id), [user.id]);
+  const account = useStageRead(user.id, load);
+  const stage = initialStage(search, account.data);
+  const section = search.get("section") || search.get("tool") || "overview";
+  const change = (tab, tool) => {
+    setSearch({ tab, section: tool }, { replace: true, state: location.state });
+  };
+  const back = () => {
+    // The shared loggers also open this page with normal links, which begin
+    // a new router history at index zero.
+    const source = document.referrer ? new URL(document.referrer) : null;
+    const fromApp = source?.origin === window.location.origin && source.pathname !== location.pathname;
+    if (window.history.state?.idx > 0 || (fromApp && window.history.length > 1)) navigate(-1);
+    else navigate("/Profile", { replace: true });
+  };
+  const circle = stage === "pregnancy" ? "Pregnancy" : "Menopause & after";
+
+  return <main className="fw-clean fw-stage" style={{ ...CLEAN_BG, minHeight: "100vh" }}>
+    <style>{CLEAN_CSS}{stageCSS}</style>
+    <div className="fw-stage-content">
+      <header>
+        <button type="button" onClick={back} className="fw-stage-back" aria-label="Back"><ChevronLeft size={20} /></button>
+        <h1>Life stage care</h1>
+      </header>
+      <nav aria-label="Life stage" className="fw-stage-tabs">
+        {Object.entries(stages).map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={stage === key} onClick={() => change(key, "overview")}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {account.loading || account.failed ? <StageStatus state={account} label="profile" /> : (
+        <StagePanel key={stage} user={user} accountProfile={account.data} stage={stage}
+          section={section} onSection={tool => change(stage, tool)} />
+      )}
+      <Link className="fw-stage-circle" to={"/Community?circle=" + stage}>
+        <span>{circle} circle in Community · 18+</span>
+        <ArrowRight size={18} aria-hidden="true" />
+      </Link>
+    </div>
+  </main>;
+}
+
+function StagePanel({ user, accountProfile, stage, section, onSection }) {
+  const load = useCallback(async () => {
+    const name = stage === "pregnancy" ? "Pregnancy" : "Menopause";
+    const [profiles, logs] = await Promise.all([
+      stageRows(name + "Profile", user.id, {}, "-created_date", 2),
+      stageRows(name + "DailyLog", user.id, {}, "-date", 30),
+    ]);
+    const profile = profiles[0] || null;
+    const field = stage === "pregnancy" ? "trimester" : "stage";
+    if (profiles.length > 1 || (profile?.[field] && !menus[stage].includes(profile[field])) ||
+        (profile?.care_focus != null && !Array.isArray(profile.care_focus)) ||
+        logs.some(log => !/^\d{4}-\d{2}-\d{2}$/.test(log.date) || !isValid(parseISO(log.date)))) {
+      throw new Error("Care records unavailable");
+    }
+    return { profile, logs };
+  }, [stage, user.id]);
+  const state = useStageRead(user.id, load);
+  if (!state.data) return <StageStatus state={state} />;
+  const Tab = stage === "pregnancy" ? PregnancySupportTab : MenopauseSupportTab;
+  return <Tab user={user} accountProfile={accountProfile} initial={state.data} section={section} onSection={onSection} />;
+}
+
+const stageCSS = `
+.fw-stage {
+  --ivory: ${C.sunk}; --surface: ${C.surface}; --plum: ${C.ink}; --mauve: ${C.slate};
+  --border: ${C.hair}; --ivory-dark: #F2F0EB; --rose-dust: #7C475D;
+  --rose-dust-light: #E7D4DC; --rose-dust-subtle: #F9F4F6;
+  --sage: #456F5B; --shadow-sm: none;
+}
+.fw-stage-content { width: min(100%, 540px); margin: auto; padding: max(18px, env(safe-area-inset-top)) 16px calc(108px + env(safe-area-inset-bottom)); }
+.fw-stage-content > header, .fw-stage-circle { display: flex; align-items: center; gap: 12px; }
+.fw-stage h1 { font: 500 30px/1.2 'FemWell Editorial', Georgia, serif; color: ${C.ink}; margin: 0; }
+.fw-stage button, .fw-stage-circle { min-height: 44px; }
+.fw-stage .fw-stage-back { min-width: 44px; display: grid; place-items: center; background: white; border-radius: 50%; border: 1px solid ${C.hair}; }
+.fw-stage-tabs,.fw-stage-tools { display: flex; gap: 6px; margin: 16px 0; }
+.fw-stage-tabs button,.fw-stage-tools button { padding: 8px 14px; font-size: 14px; font-weight: 600; border-radius: 16px; background: white; border: 1px solid ${C.hair}; color: ${C.ink}; }
+.fw-stage-tabs button { flex: 1; }
+.fw-stage-tools { overflow-x: auto; scrollbar-width: thin; padding: 3px; }
+.fw-stage-tools button { flex-shrink: 0; }
+.fw-stage button[aria-pressed="true"] { background: #51444e; color: white; }
+.fw-stage .fw-stage-circle { justify-content: space-between; margin-top: 20px; color: ${C.ink}; font-size: 14px; }
+.fw-stage input:not([type="range"]), .fw-stage textarea, .fw-stage select { font-size: 16px !important; min-height: 44px; min-width: 0; }
+.fw-stage input[type="range"] { width: 100%; min-height: 36px; accent-color: #51444e; }
+.fw-stage [role="alert"] { color: #8a352c; margin: 12px 0; }
+.fw-stage [role="alert"] button { text-decoration: underline; }
+.fw-stage :focus-visible { outline: 2px solid ${C.ink} !important; outline-offset: 2px; }
+`;

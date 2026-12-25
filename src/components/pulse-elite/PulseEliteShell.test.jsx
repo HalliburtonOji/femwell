@@ -6,6 +6,7 @@ import { format, subDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import PulseEliteShell from "./PulseEliteShell";
+import Pulse from "@/pages/Pulse";
 
 vi.mock("@/lib/AuthContext", () => ({ useAuth: vi.fn() }));
 vi.mock("@/api/base44Client", () => ({
@@ -57,6 +58,91 @@ beforeEach(() => {
 });
 
 describe("Pulse reading boundaries", () => {
+  it("opens the Books section from the follicular reading and ignores a malformed cycle date", async () => {
+    entities.UserProfile.filter.mockResolvedValue([item("profile", { last_period_start_date: day(7) })]);
+    const mounted = render(page());
+    expect(await screen.findByRole("link", { name: "This week's books" })).toHaveAttribute("href", "/Lifestyle?section=books");
+    mounted.unmount();
+    entities.UserProfile.filter.mockResolvedValue([item("profile", { last_period_start_date: "not-a-date" })]);
+    render(page());
+    expect(await screen.findByRole("button", { name: "Log cycle data" })).toBeVisible();
+  });
+
+  it.each([["/Pulse?view=sleep", "Sleep quality"], ["/Pulse?view=energy", "Energy"], ["/PulseHub?view=mood", "Mood"]])(
+    "selects the requested check-in on %s", async (url, name) => {
+      render(<MemoryRouter initialEntries={[url]}>{url.includes("Hub") ? <Pulse /> : <PulseEliteShell />}</MemoryRouter>);
+      expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+
+  it.each(["/Pulse", "/PulseHub"])("opens the real book shelf and calendar from %s", async path => {
+    entities.WeeklyInsights.filter.mockResolvedValue([item("week", { week_start: day(0), insight_text: "A note", ai_suggestion: "Read" })]);
+    const router = createMemoryRouter([
+      { path, element: path === "/Pulse" ? <PulseEliteShell /> : <Pulse /> },
+      { path: "/Lifestyle", element: <p>Books</p> },
+    ], { initialEntries: [path] });
+    const log = vi.fn();
+    window.addEventListener("fw_open_calendar", log);
+    try {
+      render(<RouterProvider router={router} />);
+      await screen.findByText("A note");
+      fireEvent.click(screen.getAllByText("Log today")[0]);
+      expect(log.mock.calls[0][0].detail).toEqual({ logToday: true });
+      fireEvent.click(screen.getByText("Find a book"));
+      await screen.findByText("Books");
+      expect(router.state.location.search).toBe("?section=books");
+      await act(() => router.navigate(-1));
+      const link = await screen.findByText("Find a book");
+      await waitFor(() => expect(link).toHaveFocus());
+    } finally {
+      window.removeEventListener("fw_open_calendar", log);
+    }
+  });
+
+  it("restores the classic report and selected week when returning from the dedicated tracker", async () => {
+    entities.JournalEntries.filter.mockResolvedValue([item("entry", { session_date: day(1) })]);
+    entities.WeeklyInsights.filter.mockResolvedValue([item("one", { week_start: day(0), insight_text: "Newer" }),
+      item("two", { week_start: day(7), insight_text: "Earlier" })]);
+    const router = createMemoryRouter([
+      { path: "/PulseHub", element: <Pulse /> },
+      { path: "/SkinHairLegacy", element: <p>Tracker</p> },
+    ], { initialEntries: ["/PulseHub?view=mood#week"] });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Older summary" }));
+    fireEvent.click(screen.getByRole("button", { name: "6 months" }));
+    fireEvent.click(screen.getByRole("button", { name: "Energy" }));
+    expect(screen.getByRole("link", { name: "Full skin & hair trends" })).toBeVisible();
+    fireEvent.click(screen.getByRole("link", { name: "View skin and hair tracker" }));
+    await screen.findByText("Tracker");
+    await act(() => router.navigate(-1));
+    await screen.findByText("Earlier");
+    expect(entities.WeeklyInsights.filter).toHaveBeenCalledWith({ user_id: owner.id }, "-week_start", 12);
+    expect(screen.getByRole("button", { name: "6 months" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Energy" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getByRole("link", { name: "View skin and hair tracker" })).toHaveFocus());
+  });
+
+  it("drops stale classic reports on sign-out and never uses a foreign weekly record", async () => {
+    entities.WeeklyInsights.filter.mockResolvedValue([item("week", { user_id: "other", insight_text: "Private" })]);
+    const classic = () => <MemoryRouter><Pulse /></MemoryRouter>;
+    const mounted = render(classic());
+    await screen.findByText("Weekly summaries are unavailable.");
+    expect(screen.queryByText("Private")).toBeNull();
+    expect(summary()).toBeNull();
+    useAuth.mockReturnValue({ user: owner, isAuthenticated: false });
+    mounted.rerender(classic());
+    expect(screen.getByRole("status")).toHaveTextContent("Sign in");
+    expect(screen.queryByText("Weekly summary")).toBeNull();
+  });
+
+  it("does not expose an unverified classic account or trigger a read after a mismatch", async () => {
+    base44.auth.me.mockResolvedValue({ id: "other" });
+    render(<MemoryRouter><Pulse /></MemoryRouter>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("verify your account");
+    expect(entities.DailyCheckins.filter).not.toHaveBeenCalled();
+    expect(base44.integrations.Core.InvokeLLM).not.toHaveBeenCalled();
+  });
+
   it("restores the exact account’s selected metric and focus after returning from the tracker", async () => {
     entities.SymptomLogs.filter.mockResolvedValue([
       item("sym-1", { date: day(0), symptom_type: "Cramps", severity: 1 }),

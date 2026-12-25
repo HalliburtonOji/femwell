@@ -1,15 +1,18 @@
-import { useState, useEffect, useMemo } from "react";
-import { base44 } from "@/api/base44Client";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useAuth } from "@/lib/AuthContext";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import { openPulseLog, pulseView } from "@/components/pulse/pulseLinks";
+import { loadPulse } from "@/components/pulse/pulseData";
+import { groupPhases, habitRates, readings, validDate } from "@/components/trends/trendData";
 import { pickProfile } from "@/utils/userProfile";
 
-import { subMonths, subDays, parseISO, differenceInDays, format } from "date-fns";
+import { subMonths, parseISO, format } from "date-fns";
 import {
   BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, LineChart, Line,
 } from "recharts";
 import { ChevronLeft, ChevronRight, Activity } from "lucide-react";
-import { createPageUrl } from "@/utils";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import HealthOverviewSection from "../components/trends/HealthOverviewSection";
 import AIHealthSummaryCard from "../components/trends/AIHealthSummaryCard";
 import PredictiveAnalysisCard from "../components/trends/PredictiveAnalysisCard";
@@ -37,24 +40,6 @@ const CHECKIN_METRICS = [
   { id: "sleep_quality",     label: "Sleep Quality",      color: "#8C7B66" },
   { id: "pain",              label: "Pain",               color: "#1A140D" },
 ];
-
-function getPhase(dayOfCycle) {
-  if (!dayOfCycle || dayOfCycle <= 0) return null;
-  if (dayOfCycle <= 5)  return "Menstrual";
-  if (dayOfCycle <= 13) return "Follicular";
-  if (dayOfCycle <= 16) return "Ovulatory";
-  return "Luteal";
-}
-
-function getDayOfCycle(dateStr, periodStartDates) {
-  const date = parseISO(dateStr);
-  const pastStarts = periodStartDates
-    .map((d) => parseISO(d))
-    .filter((d) => d <= date)
-    .sort((a, b) => b - a);
-  if (!pastStarts.length) return null;
-  return differenceInDays(date, pastStarts[0]) + 1;
-}
 
 function renderInlineMarkdown(line) {
   const parts = line.split(/(\*\*.*?\*\*)/g);
@@ -84,126 +69,124 @@ function MarkdownBlock({ text }) {
 }
 
 export default function Pulse() {
-  // shared
-  const [user, setUser]                 = useState(null);
-  const [profile, setProfile]           = useState(null);
-  const [loading, setLoading]           = useState(true);
+  const { user, isAuthenticated } = useAuth();
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to see your Pulse.</p>;
+  return <PulseHub key={user.id} user={user} />;
+}
 
-  // weekly insight state
-  const [weeklyItems, setWeeklyItems]   = useState([]);
-  const [weeklyIndex, setWeeklyIndex]   = useState(0);
-  const [weekCheckins, setWeekCheckins] = useState([]);
-  const [weekStats, setWeekStats]       = useState({ journalCount: 0, habitCount: 0, mealCount: 0 });
-
-  // trends state
-  const [timeRange, setTimeRange]           = useState(3);
-  const [dataSource, setDataSource]         = useState("checkins");
-  const [selectedMetric, setSelectedMetric] = useState("cramps");
-  const [cycleEvents, setCycleEvents]       = useState([]);
-  const [checkins, setCheckins]             = useState([]);
-  const [symptomLogs, setSymptomLogs]       = useState([]);
-  const [symptomTypes, setSymptomTypes]     = useState([]);
-  const [habitLogs, setHabitLogs]           = useState([]);
-  const [habitNames, setHabitNames]         = useState([]);
+function PulseHub({ user }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    (async () => {
-      try {
-      const u = await base44.auth.me();
-      setUser(u);
-      const userProfiles = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-      setProfile(pickProfile(userProfiles));
-
-      const [events, ckins, slogs, hlogs, journalEntries, mealLogs, wiRecords] = await Promise.all([
-        base44.entities.CycleEvents.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.DailyCheckins.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.SymptomLogs.filter({ user_id: u.id }).catch(() => []),
-        base44.entities.HabitLogs.filter({ user_id: u.id }, "-date", 250).catch(() => []),
-        base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 30).catch(() => []),
-        base44.entities.MealLog.filter({ user_id: u.id }, "-logged_at", 100).catch(() => []),
-        base44.entities.WeeklyInsights.filter({ user_id: u.id }, "-week_start", 12).catch(() => []),
-      ]);
-
-      const wCutoffDate = format(subDays(new Date(), 7), "yyyy-MM-dd");
-      const weekJournalCount = journalEntries.filter(e => (e.session_date || e.created_date?.split('T')[0] || '') >= wCutoffDate).length;
-      const weekHabitCount = hlogs.filter(h => h.date >= wCutoffDate && h.completed === true).length;
-      const weekMealCount = mealLogs.filter(m => (m.logged_at || m.created_date || '') >= wCutoffDate + 'T00:00:00').length;
-      setWeekStats({ journalCount: weekJournalCount, habitCount: weekHabitCount, mealCount: weekMealCount });
-
-      setWeeklyItems(wiRecords);
-      const wCutoff = format(subDays(new Date(), 7), "yyyy-MM-dd");
-      setWeekCheckins(ckins.filter(c => c.date >= wCutoff));
-
-      setCycleEvents(events);
-      setCheckins(ckins);
-      setSymptomLogs(slogs);
-      setSymptomTypes([...new Set(slogs.map(s => s.symptom_type).filter(Boolean))]);
-      setHabitLogs(hlogs);
-      setHabitNames([...new Set(hlogs.map(h => h.habit_type || h.habit_name).filter(Boolean))]);
-      } catch (err) {
-        console.error("Pulse page init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  const periodStarts = cycleEvents
-    .filter((e) => e.event_type === "period_start")
-    .map((e) => e.date)
-    .sort();
-
-  const cutoffDate = subMonths(new Date(), timeRange).toISOString().split("T")[0];
-
-  const phaseData = PHASES.map((phase) => {
-    let values = [];
-    if (dataSource === "checkins") {
-      checkins
-        .filter((c) => c.date >= cutoffDate && c[selectedMetric] != null)
-        .forEach((c) => {
-          const day = getDayOfCycle(c.date, periodStarts);
-          if (day && getPhase(day) === phase.key) values.push(c[selectedMetric]);
-        });
-    } else {
-      symptomLogs
-        .filter((s) => s.date >= cutoffDate && s.symptom_type === selectedMetric && s.severity != null)
-        .forEach((s) => {
-          const day = getDayOfCycle(s.date, periodStarts);
-          if (day && getPhase(day) === phase.key) values.push(s.severity);
-        });
-    }
-    const avg = values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
-    return { phase: phase.label, avg: parseFloat(avg.toFixed(1)), count: values.length, color: phase.color };
-  });
-
-  const timeSeriesData = (() => {
-    const byDate = {};
-    const source = dataSource === "checkins"
-      ? checkins.filter((c) => c.date >= cutoffDate && c[selectedMetric] != null).map((c) => ({ date: c.date, val: c[selectedMetric] }))
-      : symptomLogs.filter((s) => s.date >= cutoffDate && s.symptom_type === selectedMetric && s.severity != null).map((s) => ({ date: s.date, val: s.severity }));
-
-    source.forEach(({ date, val }) => {
-      if (!byDate[date]) byDate[date] = [];
-      byDate[date].push(val);
+    let active = true;
+    loadPulse(user.id, 12).then(snapshot => {
+      if (active) setData(snapshot);
+    }).catch(() => {
+      if (active) setError(true);
     });
+    return () => { active = false; };
+  }, [user.id, attempt]);
 
-    return Object.entries(byDate)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, vals]) => ({
-        label: format(parseISO(date), "MMM d"),
-        value: parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)),
-        phase: getPhase(getDayOfCycle(date, periodStarts)),
-      }));
-  })();
+  function retry() {
+    setError(false);
+    setData(null);
+    setAttempt(n => n + 1);
+  }
 
-  const hasCycleData = periodStarts.length > 0;
+  return (
+    <div className="fw-clean fw-sheet-safe fw-pulse-hub min-h-screen" style={{ ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS + `
+        .fw-pulse-hub {
+          --ivory: ${C.ground};
+          --ivory-dark: ${C.sunk};
+          --surface: ${C.surface};
+          --border: ${C.hair};
+          --border-subtle: ${C.hair};
+          --plum: ${C.ink};
+          --mauve: ${C.slate};
+          --rose-dust: ${C.crimson};
+          --rose-dust-subtle: #fcf0ef;
+          --sage: #486849;
+          --sage-subtle: #eff5ee;
+          overflow-wrap: anywhere;
+        }
+        .fw-pulse-hub :is(button,a){min-height:44px;min-width:44px;scroll-margin:16px 0 var(--fw-sheet-safe)}
+        .fw-pulse-hub a{align-items:center}
+        .fw-pulse-hub :focus-visible{outline:3px solid ${C.crimson};outline-offset:3px}
+        .fw-pulse-hub .fw-display{filter:none;font-size:clamp(36px,10vw,48px)}
+        .fw-pulse-hub .recharts-wrapper{max-width:100%}
+        @media print { .no-print { display: none !important; } body { background: white; } }
+      `}</style>
+      <div className="max-w-3xl mx-auto px-4 pb-28">
+        {error && <p className="pt-12" role="alert">We couldn’t verify your account. <button onClick={retry}>Try again</button></p>}
+        {!data && !error && <p className="pt-12" role="status">Opening your Pulse…</p>}
+        {data && <PulseDetails user={user} data={data} retry={retry} />}
+      </div>
+    </div>
+  );
+}
+
+function PulseDetails({ user, data, retry }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const isReturn = useNavigationType() === "POP";
+  const previous = location.state?.pulseHubReturn;
+  const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
+  const root = useRef(null);
+  const view = useRef(pulseView(location.search, location.hash));
+  const metrics = useRef(null);
+  const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
+  const [dataSource, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
+  const [selection, setSelectedMetric] = useState(returning.current?.metric || view.current?.metric || "cramps");
+  const [weekIndex, setWeeklyIndex] = useState(() => Math.max(0,
+    data.weekly?.findIndex(row => row.id === returning.current?.weekId) ?? 0));
+
+  const failed = Object.values(data).includes(null);
+  const profile = pickProfile(data.profiles);
+  const weeklyItems = data.weekly || [];
+  const weeklyIndex = Math.min(weekIndex, weeklyItems.length - 1);
+  const checkins = data.checkins || [];
+  const cycleEvents = data.events || [];
+  const symptomLogs = data.symptoms || [];
+  const habitLogs = data.habits || [];
+  const weekCheckins = useMemo(() => checkins.filter(row => row.date >= data.week), [checkins, data.week]);
+  const weekStats = {
+    journalCount: data.journals,
+    mealCount: data.meals,
+    habitCount: habitLogs.filter(row => row.date >= data.week && (row.completed === true || row.is_completed === true)).length,
+  };
+  const symptomTypes = useMemo(() => [...new Set(symptomLogs.map(row => row.symptom_type)
+    .filter(value => typeof value === "string" && value.trim()))], [symptomLogs]);
+  const showSymptoms = dataSource === "symptoms" && symptomTypes.length > 0;
+  const selectedMetric = showSymptoms
+    ? (symptomTypes.includes(selection) ? selection : symptomTypes[0])
+    : (CHECKIN_METRICS.some(metric => metric.id === selection) ? selection : "cramps");
+  const cutoffDate = format(subMonths(new Date(), timeRange), "yyyy-MM-dd");
+  const { phaseData, timeSeriesData, hasCycleData } = useMemo(() => {
+    const rows = showSymptoms ? symptomLogs : checkins;
+    const series = readings(rows.filter(row => row.date >= cutoffDate),
+      showSymptoms ? "severity" : selectedMetric, showSymptoms ? selectedMetric : undefined);
+    const { groups, hasStarts } = groupPhases(series, cycleEvents);
+    return {
+      hasCycleData: hasStarts,
+      phaseData: groups.map(group => ({ phase: group.label, avg: group.average || 0, count: group.count, color: group.color })),
+      timeSeriesData: series.map(row => ({ label: format(parseISO(row.date), "MMM d"), value: row.value })),
+    };
+  }, [checkins, symptomLogs, cycleEvents, cutoffDate, selectedMetric, showSymptoms]);
+  const habitData = useMemo(() => habitRates(habitLogs.filter(row => row.date >= cutoffDate)), [habitLogs, cutoffDate]);
+  const sleepData = useMemo(() => checkins.filter(row => row.date >= cutoffDate &&
+    Number.isFinite(row.sleep_quality) && Number.isFinite(row.mood))
+    .slice(-30).map(row => ({ label: format(parseISO(row.date), "MMM d"), sleep: row.sleep_quality, mood: row.mood, energy: row.energy })),
+  [checkins, cutoffDate]);
   const hasPhaseData = phaseData.some((d) => d.count > 0);
 
   const currentMetricMeta = CHECKIN_METRICS.find((m) => m.id === selectedMetric);
-  const currentLabel = dataSource === "checkins"
+  const currentLabel = !showSymptoms
     ? (currentMetricMeta?.label || selectedMetric)
     : (selectedMetric?.replace(/_/g, " ") || "");
-  const currentColor = dataSource === "checkins" ? (currentMetricMeta?.color || "#2E261B") : "#2E261B";
+  const currentColor = !showSymptoms ? (currentMetricMeta?.color || "#2E261B") : "#2E261B";
 
   const patternInsight = (() => {
     if (!hasPhaseData) return null;
@@ -212,18 +195,18 @@ export default function Pulse() {
     const highest = [...withData].sort((a, b) => b.avg - a.avg)[0];
     const lowest  = [...withData].sort((a, b) => a.avg - b.avg)[0];
     if (highest === lowest) return null;
-    return { highest, lowest };
+    return highest.avg === lowest.avg ? null : { highest, lowest };
   })();
 
   const currentWeeklyItem = weeklyItems[weeklyIndex] || null;
 
   const weeklyPeriodLabel = useMemo(() => {
-    if (!currentWeeklyItem?.week_start) return "";
+    if (!validDate(currentWeeklyItem?.week_start)) return "";
     if (currentWeeklyItem.summary_type === 'monthly') {
       return format(parseISO(currentWeeklyItem.week_start), 'MMMM yyyy');
     }
     const start = parseISO(currentWeeklyItem.week_start);
-    const end = currentWeeklyItem.week_end ? parseISO(currentWeeklyItem.week_end) : null;
+    const end = validDate(currentWeeklyItem.week_end) ? parseISO(currentWeeklyItem.week_end) : null;
     return end
       ? `Week of ${format(start, "MMM dd")} \u2013 ${format(end, "MMM dd")}`
       : `Week of ${format(start, "MMM dd")}`;
@@ -251,20 +234,46 @@ export default function Pulse() {
     ).sort((a, b) => b[1] - a[1])[0][0];
   }, [weekCheckins]);
 
-  if (loading) return (
-    <div className="min-h-screen flex items-center justify-center"
-         style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
-           style={{ borderColor: "var(--rose-dust-light)",
-                    borderTopColor: "var(--rose-dust)" }} />
-    </div>
-  );
+  function remember(event) {
+    const link = event.target.closest("a");
+    if (!link || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || link.target) return;
+    navigate(location.pathname + location.search + location.hash, {
+      replace: true, preventScrollReset: true,
+      state: { ...location.state, pulseHubReturn: {
+        owner: user.id, months: timeRange, source: dataSource, metric: selectedMetric,
+        weekId: currentWeeklyItem?.id, link: link.dataset.pulseTrigger || link.getAttribute("href"),
+        scroll: window.scrollY, rail: metrics.current?.scrollLeft,
+      } },
+    });
+  }
+
+  useLayoutEffect(() => {
+    const entry = returning.current;
+    if (!entry && !view.current) return;
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      if (document.activeElement !== document.body) return;
+      if (!entry) {
+        const section = root.current.querySelector("[data-pulse-board='" + view.current.board + "']");
+        section?.focus({ preventScroll: true });
+        section?.scrollIntoView?.({ block: "start" });
+        if (view.current.metric) {
+          metrics.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }
+        return;
+      }
+      if (metrics.current && Number.isFinite(entry.rail)) metrics.current.scrollLeft = entry.rail;
+      const target = Array.from(root.current.querySelectorAll("a"))
+        .find(link => (link.dataset.pulseTrigger || link.getAttribute("href")) === entry.link);
+      target?.focus({ preventScroll: true });
+      if (target && Number.isFinite(entry.scroll) && window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   return (
-    <div className="min-h-screen pb-28" style={{ backgroundColor: "var(--ivory)" }}>
-      <div className="max-w-3xl mx-auto px-4">
-
-        <style>{`@media print { .no-print { display: none !important; } body { background: white; } }`}</style>
+    <div ref={root} onClickCapture={remember}>
+        {failed && <div className="pt-8" role="alert">Some Pulse details couldn’t load. <button onClick={retry}>Try again</button></div>}
 
         {/* Page header */}
         <div style={{ paddingTop: "32px", paddingBottom: "8px", display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
@@ -295,14 +304,14 @@ export default function Pulse() {
         </div>
 
         {/* ── EMPTY STATE (< 3 checkins) ── */}
-        {checkins.length < 3 && (
+        {data.checkins && checkins.length < 3 && (
           <div style={{ marginTop: 32, backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 24, padding: "36px 24px", textAlign: "center", boxShadow: "var(--shadow-sm)" }}>
             <div style={{ width: 48, height: 48, borderRadius: 16, backgroundColor: "var(--rose-dust-subtle)", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px" }}><Activity style={{ width: 22, height: 22, color: "var(--rose-dust)" }} /></div>
             <h3 style={{ fontSize: 20, fontWeight: 700, color: "var(--plum)", marginBottom: 8 }}>Check in daily to unlock insights</h3>
             <p style={{ fontSize: 14, color: "var(--mauve)", lineHeight: 1.6, marginBottom: 20 }}>After a few check-ins, you'll see patterns in your mood, energy and sleep</p>
-            <a href="/Today?open_log=1" style={{ backgroundColor: "var(--plum)", color: "white", borderRadius: 9999, padding: "12px 28px", fontSize: 14, fontWeight: 600, textDecoration: "none", display: "inline-block" }}>
-              Do today's check-in
-            </a>
+            <button onClick={openPulseLog} style={{ backgroundColor: "var(--plum)", color: "white", borderRadius: 9999, padding: "12px 28px", fontSize: 14, fontWeight: 600, textDecoration: "none", display: "inline-block" }}>
+              Log today
+            </button>
           </div>
         )}
 
@@ -314,38 +323,39 @@ export default function Pulse() {
         )}
 
         {/* ── PREDICTIVE ANALYSIS ── */}
-        <div style={{ marginTop: "16px" }}>
-          <PredictiveAnalysisCard profile={profile} checkins={checkins} />
-        </div>
+        {data.profiles && data.checkins && (
+          <div style={{ marginTop: "16px" }}>
+            <PredictiveAnalysisCard profile={profile} checkins={checkins} />
+          </div>
+        )}
 
         {/* ── AI PATTERN CARDS ── */}
-        {user && (
+        <div data-pulse-board="1" tabIndex={-1}>
           <div style={{ marginTop: "24px" }}>
             <PatternInsightCards userId={user.id} />
           </div>
-        )}
 
-        {/* ── CONDITION-SPECIFIC INSIGHTS ── */}
-        {user && profile && (
-          <div style={{ marginTop: "16px" }}>
-            <ConditionPulseCards
-              userId={user.id}
-              profile={profile}
-              symptomLogs={symptomLogs}
-              cycleEvents={cycleEvents}
-            />
-          </div>
-        )}
+          {/* ── CONDITION-SPECIFIC INSIGHTS ── */}
+          {profile && data.events && data.symptoms && (
+            <div style={{ marginTop: "16px" }}>
+              <ConditionPulseCards
+                userId={user.id}
+                profile={profile}
+                symptomLogs={symptomLogs}
+                cycleEvents={cycleEvents}
+              />
+            </div>
+          )}
 
-        {/* ── WEARABLE METRICS ── */}
-        {user && (
+          {/* ── WEARABLE METRICS ── */}
           <div style={{ marginTop: "16px" }}>
             <WearableWeekCard userId={user.id} />
           </div>
-        )}
+
+        </div>
 
         {/* ── THIS WEEK ── */}
-        <div style={{ marginTop: "32px", marginBottom: "14px" }}>
+        <div data-pulse-board="0" tabIndex={-1} style={{ marginTop: "32px", marginBottom: "14px" }}>
           <p style={{
             fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase",
             letterSpacing: "0.14em", color: "var(--rose-dust)",
@@ -356,7 +366,7 @@ export default function Pulse() {
           }}>Weekly summary</p>
         </div>
 
-        {weeklyItems.length === 0 ? (
+        {!data.weekly ? <p role="status">Weekly summaries are unavailable.</p> : weeklyItems.length === 0 ? (
           <div style={{
             backgroundColor: "var(--surface)",
             border: "1px solid var(--border)",
@@ -379,6 +389,7 @@ export default function Pulse() {
             {/* Navigator */}
             <div className="flex items-center justify-between" style={{ marginBottom: "16px" }}>
               <button
+                aria-label="Newer summary"
                 onClick={() => setWeeklyIndex(i => Math.max(0, i - 1))}
                 disabled={weeklyIndex === 0}
                 style={{
@@ -391,7 +402,7 @@ export default function Pulse() {
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <div style={{ textAlign: "center" }}>
+              <div aria-live="polite" style={{ textAlign: "center" }}>
                 {currentWeeklyItem?.summary_type === 'monthly' && (
                   <div style={{ marginBottom: 4 }}>
                     <span style={{ backgroundColor: "var(--sage-subtle)", color: "var(--sage)", borderRadius: 9999, padding: "3px 10px", fontSize: 10, fontWeight: 600, }}>Monthly summary</span>
@@ -405,6 +416,7 @@ export default function Pulse() {
                 }}>{weeklyPeriodLabel}</p>
               </div>
               <button
+                aria-label="Older summary"
                 onClick={() => setWeeklyIndex(i => Math.min(weeklyItems.length - 1, i + 1))}
                 disabled={weeklyIndex >= weeklyItems.length - 1}
                 style={{
@@ -426,7 +438,7 @@ export default function Pulse() {
               backgroundColor: "var(--ivory)",
               border: "1px solid var(--border-subtle)"
             }}>
-              <MarkdownBlock text={currentWeeklyItem.insight_text} />
+              <MarkdownBlock text={currentWeeklyItem.insight_text || currentWeeklyItem.ai_summary} />
             </div>
 
             {/* This week at a glance */}
@@ -477,7 +489,7 @@ export default function Pulse() {
                     </div>
                   )}
                   <Link
-                    to={createPageUrl("SkinHair")}
+                    to="/SkinHairLegacy" state={{ lifestyleSource: "/PulseHub" }}
                     style={{ backgroundColor: "var(--ivory-dark)", borderRadius: "12px", padding: "10px 14px", display: "flex", alignItems: "center", textDecoration: "none" }}
                   >
                     <p style={{ fontSize: "12px", fontWeight: 600, color: "var(--plum)", }}>Full skin & hair trends</p>
@@ -503,16 +515,19 @@ export default function Pulse() {
             <p style={{ fontSize: "14px", color: "var(--plum)", lineHeight: 1.6, marginBottom: "14px" }}>{currentWeeklyItem.ai_suggestion}</p>
             <div className="flex flex-wrap gap-2">
               {[
-                { label: "Find a book",      href: createPageUrl("Lifestyle") + "?tab=read&filter=books" },
-                { label: "Browse lifestyle", href: createPageUrl("Lifestyle") },
-                { label: "Log today",        href: createPageUrl("Today") },
+                { label: "Find a book",      href: "/Lifestyle?section=books" },
+                { label: "Browse lifestyle", href: "/Lifestyle" },
               ].map(chip => (
-                <a key={chip.label} href={chip.href} style={{
+                <Link key={chip.label} to={chip.href} className="inline-flex" style={{
                   backgroundColor: "var(--rose-dust-subtle)", color: "var(--rose-dust)",
                   borderRadius: "9999px", padding: "6px 14px", fontSize: "11px", fontWeight: 600,
                   textDecoration: "none",
-                }}>{chip.label}</a>
+                }}>{chip.label}</Link>
               ))}
+              <button onClick={openPulseLog} style={{
+                background: "var(--rose-dust-subtle)", color: "var(--rose-dust)",
+                borderRadius: "9999px", padding: "6px 14px", fontSize: "11px", fontWeight: 600,
+              }}>Log today</button>
             </div>
           </div>
         )}
@@ -521,7 +536,7 @@ export default function Pulse() {
         <div style={{ borderTop: "1px solid var(--border-subtle)", margin: "36px 0 32px" }} />
 
         {/* ── OVER TIME ── */}
-        <div style={{ marginBottom: "18px" }}>
+        <div data-pulse-board="2" tabIndex={-1} style={{ marginBottom: "18px" }}>
           <p style={{
             fontSize: "0.55rem", fontWeight: 700, textTransform: "uppercase",
             letterSpacing: "0.14em", color: "var(--rose-dust)",
@@ -537,6 +552,7 @@ export default function Pulse() {
           {[3, 6].map((m) => (
             <button
               key={m}
+              aria-pressed={timeRange === m}
               onClick={() => setTimeRange(m)}
               style={{
                 backgroundColor: timeRange === m ? "var(--plum)" : "var(--surface)",
@@ -552,15 +568,16 @@ export default function Pulse() {
           ))}
         </div>
 
-        <HealthOverviewSection
+        {data.checkins && data.symptoms && data.habits && <HealthOverviewSection
           checkins={checkins}
           symptomLogs={symptomLogs}
           habitLogs={habitLogs}
           cutoffDate={cutoffDate}
           timeRange={timeRange}
-        />
+        />}
 
         <AIHealthSummaryCard
+          unavailable={failed}
           timeRange={timeRange}
           checkins={checkins}
           symptomLogs={symptomLogs}
@@ -582,24 +599,26 @@ export default function Pulse() {
           backgroundColor: "var(--surface)", border: "1px solid var(--border)"
         }}>
           <button
+            aria-pressed={!showSymptoms}
             onClick={() => { setDataSource("checkins"); setSelectedMetric("cramps"); }}
             style={{
               flex: 1, padding: "8px", borderRadius: "12px",
               fontSize: "12px", fontWeight: 600, border: "none", cursor: "pointer",
-              backgroundColor: dataSource === "checkins" ? "var(--plum)" : "transparent",
-              color: dataSource === "checkins" ? "white" : "var(--mauve)",
+              backgroundColor: !showSymptoms ? "var(--plum)" : "transparent",
+              color: !showSymptoms ? "white" : "var(--mauve)",
               }}
           >
             Daily Check-ins
           </button>
           <button
+            aria-pressed={showSymptoms}
             onClick={() => { setDataSource("symptoms"); setSelectedMetric(symptomTypes[0] || ""); }}
             disabled={symptomTypes.length === 0}
             style={{
               flex: 1, padding: "8px", borderRadius: "12px",
               fontSize: "12px", fontWeight: 600, border: "none", cursor: "pointer",
-              backgroundColor: dataSource === "symptoms" ? "var(--plum)" : "transparent",
-              color: dataSource === "symptoms" ? "white" : "var(--mauve)",
+              backgroundColor: showSymptoms ? "var(--plum)" : "transparent",
+              color: showSymptoms ? "white" : "var(--mauve)",
               }}
           >
             Symptom Logs
@@ -609,16 +628,17 @@ export default function Pulse() {
         {/* Metric chips */}
         <div className="mb-5">
           <p style={{ fontSize: "12px", color: "var(--mauve)", marginBottom: "8px", }}>Select metric</p>
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {(dataSource === "checkins" ? CHECKIN_METRICS : symptomTypes.map((t) => ({ id: t, label: t.replace(/_/g, " "), color: "#2E261B" }))).map((m) => (
+          <div ref={metrics} className="flex gap-2 overflow-x-auto py-1">
+            {(!showSymptoms ? CHECKIN_METRICS : symptomTypes.map((t) => ({ id: t, label: t.replace(/_/g, " "), color: "#2E261B" }))).map((m) => (
               <button
                 key={m.id}
+                aria-pressed={selectedMetric === m.id}
                 onClick={() => setSelectedMetric(m.id)}
                 style={{
                   flexShrink: 0, borderRadius: "9999px", padding: "6px 12px",
                   fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap",
                   border: "none", cursor: "pointer", textTransform: "capitalize",
-                  backgroundColor: selectedMetric === m.id ? m.color : "var(--ivory-dark)",
+                  backgroundColor: selectedMetric === m.id ? C.ink : "var(--ivory-dark)",
                   color: selectedMetric === m.id ? "white" : "var(--mauve)",
                   }}
               >
@@ -629,14 +649,14 @@ export default function Pulse() {
         </div>
 
         {/* No cycle data */}
-        {!hasCycleData && (
+        {data.events && !hasCycleData && (
           <div style={{
             backgroundColor: "var(--surface)", border: "1px solid var(--border)",
             borderRadius: "20px", padding: "20px", marginBottom: "16px",
             boxShadow: "var(--shadow-sm)", textAlign: "center"
           }}>
             <p style={{ fontSize: "14px", fontWeight: 500, color: "var(--plum)", marginBottom: "4px", }}>No cycle data yet</p>
-            <p style={{ fontSize: "12px", color: "var(--mauve)", }}>Log your period in Today — Track to see phase correlations.</p>
+            <button className="underline" onClick={openPulseLog}>Log your period to see phase patterns</button>
           </div>
         )}
 
@@ -659,7 +679,7 @@ export default function Pulse() {
                     formatter={(val) => [val, currentLabel]}
                     contentStyle={{ borderRadius: "12px", border: "1px solid #D8CFBC", fontSize: 12 }}
                   />
-                  <Bar dataKey="avg" radius={[6, 6, 0, 0]}>
+                  <Bar isAnimationActive={false} dataKey="avg" radius={[6, 6, 0, 0]}>
                     {phaseData.map((entry, i) => (
                       <Cell key={i} fill={PHASES[i].color} />
                     ))}
@@ -723,6 +743,7 @@ export default function Pulse() {
                   contentStyle={{ borderRadius: "12px", border: "1px solid #D8CFBC", fontSize: 12 }}
                 />
                 <Line
+                  isAnimationActive={false}
                   type="monotone"
                   dataKey="value"
                   stroke={currentColor}
@@ -735,7 +756,7 @@ export default function Pulse() {
           </div>
         )}
 
-        {timeSeriesData.length === 0 && (
+        {(showSymptoms ? data.symptoms : data.checkins) && timeSeriesData.length === 0 && (
           <div style={{
             backgroundColor: "var(--surface)", border: "1px solid var(--border)",
             borderRadius: "20px", padding: "20px", marginBottom: "16px",
@@ -747,15 +768,7 @@ export default function Pulse() {
         )}
 
         {/* Habit Completion Rates */}
-        {habitNames.length > 0 && (() => {
-          const habitData = habitNames.map((name) => {
-            const logsInRange = habitLogs.filter((h) => (h.habit_type === name || h.habit_name === name) && h.date >= cutoffDate);
-            const completedDays = logsInRange.filter((h) => h.completed).length;
-            const uniqueDates = [...new Set(logsInRange.map(h => h.date))].length;
-            const pct = uniqueDates > 0 ? Math.round((completedDays / uniqueDates) * 100) : 0;
-            return { name: name.length > 16 ? name.slice(0, 16) + "…" : name, pct, full: name };
-          });
-          return (
+        {habitData.length > 0 && (
             <div style={{
               backgroundColor: "var(--surface)", border: "1px solid var(--border)",
               borderRadius: "20px", padding: "16px", marginBottom: "16px",
@@ -765,28 +778,22 @@ export default function Pulse() {
               <p style={{ fontSize: "12px", color: "var(--mauve)", marginBottom: "16px", }}>Last {timeRange} months</p>
               <div className="space-y-3">
                 {habitData.map((h) => (
-                  <div key={h.full}>
+                  <div key={h.name}>
                     <div className="flex justify-between items-center mb-1">
                       <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--plum)", textTransform: "capitalize", }}>{h.name}</span>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--rose-dust)", }}>{h.pct}%</span>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--rose-dust)", }}>{h.rate}%</span>
                     </div>
                     <div style={{ width: "100%", height: "8px", backgroundColor: "var(--rose-dust-subtle)", borderRadius: "4px", overflow: "hidden" }}>
-                      <div style={{ height: "100%", backgroundColor: "var(--rose-dust)", borderRadius: "4px", width: `${h.pct}%`, transition: "width 0.5s" }} />
+                      <div style={{ height: "100%", backgroundColor: "var(--rose-dust)", borderRadius: "4px", width: `${h.rate}%`, transition: "width 0.5s" }} />
                     </div>
                   </div>
                 ))}
               </div>
             </div>
-          );
-        })()}
+        )}
 
         {/* Sleep vs Mood Correlation */}
-        {checkins.filter(c => c.date >= cutoffDate && c.sleep_quality != null && c.mood != null).length > 3 && (() => {
-          const data = checkins
-            .filter(c => c.date >= cutoffDate && c.sleep_quality != null && c.mood != null)
-            .map(c => ({ label: format(parseISO(c.date), "MMM d"), sleep: c.sleep_quality, mood: c.mood, energy: c.energy }))
-            .slice(-30);
-          return (
+        {sleepData.length > 3 && (
             <div style={{
               backgroundColor: "var(--surface)", border: "1px solid var(--border)",
               borderRadius: "20px", padding: "16px", marginBottom: "16px",
@@ -795,14 +802,14 @@ export default function Pulse() {
               <h3 style={{ fontSize: "14px", fontWeight: 700, color: "var(--plum)", marginBottom: "2px", }}>Sleep Quality vs Mood & Energy</h3>
               <p style={{ fontSize: "12px", color: "var(--mauve)", marginBottom: "16px", }}>Last 30 data points</p>
               <ResponsiveContainer width="100%" height={180}>
-                <LineChart data={data} margin={{ top: 5, right: 5, left: -20, bottom: 5 }}>
+                <LineChart data={sleepData} margin={{ top: 5, right: 5, left: -20, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f0e4e8" />
                   <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#9B8B7A" }} interval="preserveStartEnd" />
                   <YAxis tick={{ fontSize: 11, fill: "#9B8B7A" }} domain={[0, 10]} />
                   <Tooltip contentStyle={{ borderRadius: "12px", border: "1px solid #D8CFBC", fontSize: 12 }} />
-                  <Line type="monotone" dataKey="sleep" stroke="#8C7B66" strokeWidth={2} dot={false} name="Sleep" />
-                  <Line type="monotone" dataKey="mood" stroke="#2E261B" strokeWidth={2} dot={false} name="Mood" />
-                  <Line type="monotone" dataKey="energy" stroke="#4A4030" strokeWidth={2} dot={false} name="Energy" />
+                  <Line isAnimationActive={false} type="monotone" dataKey="sleep" stroke="#8C7B66" strokeWidth={2} dot={false} name="Sleep" />
+                  <Line isAnimationActive={false} type="monotone" dataKey="mood" stroke="#2E261B" strokeWidth={2} dot={false} name="Mood" />
+                  <Line isAnimationActive={false} type="monotone" dataKey="energy" stroke="#4A4030" strokeWidth={2} dot={false} name="Energy" />
                 </LineChart>
               </ResponsiveContainer>
               <div className="flex gap-4 mt-2 justify-center">
@@ -814,8 +821,7 @@ export default function Pulse() {
                 ))}
               </div>
             </div>
-          );
-        })()}
+        )}
 
         {/* Skin & Hair tracker card */}
         <div
@@ -846,7 +852,8 @@ export default function Pulse() {
             </p>
           </div>
           <Link
-            to={createPageUrl("SkinHair")}
+            to="/SkinHairLegacy" state={{ lifestyleSource: "/PulseHub" }} data-pulse-trigger="tracker"
+            aria-label="View skin and hair tracker"
             style={{ backgroundColor: "var(--plum)", color: "white",
                      borderRadius: "9999px", padding: "8px 18px",
                      fontSize: "12px", fontWeight: 600,
@@ -856,7 +863,6 @@ export default function Pulse() {
           </Link>
         </div>
 
-      </div>
     </div>
   );
 }

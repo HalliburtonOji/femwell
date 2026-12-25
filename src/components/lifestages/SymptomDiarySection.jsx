@@ -1,10 +1,11 @@
-import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { useState, useCallback } from "react";
+import { format, subDays } from "date-fns";
+import { stageRows, useStageRead, useStageWriter } from "./stageData";
+import StageStatus from "./StageStatus";
 import { toast } from "sonner";
 
 const SYMPTOMS = ["Hot flush", "Night sweats", "Sleep issues", "Mood changes", "Anxiety", "Brain fog", "Joint pain", "Low libido", "Vaginal dryness", "Bleeding changes"];
 const TRIGGERS = ["Caffeine", "Alcohol", "Spicy food", "Stress", "Warm room", "Poor sleep", "Exercise", "Tight clothing"];
-const todayStr = new Date().toISOString().split("T")[0];
 const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, padding: 16, boxShadow: "var(--shadow-sm)" };
 const inp = { width: "100%", padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", backgroundColor: "var(--ivory)", color: "var(--plum)", fontSize: 13, outline: "none", resize: "none", boxSizing: "border-box" };
 
@@ -13,36 +14,27 @@ export default function SymptomDiarySection({ user }) {
   const [severity, setSeverity] = useState(3);
   const [selectedTriggers, setSelectedTriggers] = useState([]);
   const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [todayEntries, setTodayEntries] = useState([]);
-  const [weekEntries, setWeekEntries] = useState([]);
-
-  useEffect(() => {
-    if (user?.id) loadEntries();
-  }, [user]);
-
-  const loadEntries = async () => {
-    const ws = new Date(Date.now() - 7 * 86400000).toISOString().split("T")[0];
-    const all = await base44.entities.MenopauseSymptomEntry.filter({ user_id: user.id }).catch(() => []);
-    setTodayEntries(all.filter(e => e.day_key === todayStr));
-    setWeekEntries(all.filter(e => e.day_key >= ws));
-  };
+  const { saving, error, save: write } = useStageWriter(user.id);
+  const load = useCallback(() => stageRows("MenopauseSymptomEntry", user.id, {}, "-day_key"), [user.id]);
+  const history = useStageRead(user.id, load);
+  const todayStr = format(new Date(), "yyyy-MM-dd");
+  const start = format(subDays(new Date(), 7), "yyyy-MM-dd");
+  const todayEntries = history.data?.filter(e => e.day_key === todayStr) || [];
+  const weekEntries = history.data?.filter(e => e.day_key >= start) || [];
 
   const toggleTrigger = (t) => setSelectedTriggers(c => c.includes(t) ? c.filter(x => x !== t) : [...c, t]);
 
   const save = async () => {
     if (!selectedSymptom || !user?.id) return;
-    setSaving(true);
-    await base44.entities.MenopauseSymptomEntry.create({
-      user_id: user.id, day_key: todayStr,
+    write("MenopauseSymptomEntry", {
+      day_key: todayStr,
       symptom_type: selectedSymptom, severity_1_5: severity,
-      trigger_tags: selectedTriggers, notes: notes || undefined,
-      created_at: new Date().toISOString(),
-    }).catch(() => {});
-    toast.success("Symptom logged");
-    setSelectedSymptom(null); setSeverity(3); setSelectedTriggers([]); setNotes("");
-    loadEntries(); // background refetch — don't gate the UI on the read
-    setSaving(false);
+      trigger_tags: selectedTriggers, ...(notes ? { notes } : {}),
+    }, () => {
+      toast.success("Symptom logged");
+      setSelectedSymptom(null); setSeverity(3); setSelectedTriggers([]); setNotes("");
+      history.retry();
+    });
   };
 
   const symptomCounts = weekEntries.reduce((acc, e) => { acc[e.symptom_type] = (acc[e.symptom_type] || 0) + 1; return acc; }, {});
@@ -52,7 +44,7 @@ export default function SymptomDiarySection({ user }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={card}>
+      <fieldset disabled={saving} style={{ ...card, minWidth: 0 }}>
         <p style={{ fontSize: 13, fontWeight: 700, color: "var(--plum)", marginBottom: 12 }}>Log a symptom</p>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
           {SYMPTOMS.map(s => (
@@ -81,14 +73,15 @@ export default function SymptomDiarySection({ user }) {
               ))}
             </div>
             <textarea rows={2} placeholder="Notes (optional)" value={notes} onChange={e => setNotes(e.target.value)} style={{ ...inp, marginBottom: 10 }} />
+            {error && <p role="alert">{error}</p>}
             <button onClick={save} disabled={saving}
               style={{ width: "100%", padding: 11, borderRadius: 9999, backgroundColor: "var(--rose-dust)", color: "white", border: "none", cursor: "pointer", fontSize: 13, fontWeight: 600, }}>
               {saving ? "Saving..." : "Log symptom"}
             </button>
           </>
         )}
-      </div>
-
+      </fieldset>
+      <StageStatus state={history} label="symptom history" />
       {todayEntries.length > 0 && (
         <div style={card}>
           <p style={{ fontSize: 13, fontWeight: 700, color: "var(--plum)", marginBottom: 10 }}>Logged today</p>

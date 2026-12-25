@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
-import { base44 } from "@/api/base44Client";
+import { useState, useCallback } from "react";
+import { stageRows, legacyRows, useStageRead, useStageWriter } from "./stageData";
+import StageStatus from "./StageStatus";
 import { format, parseISO } from "date-fns";
-import { Flame, Plus, Loader2 } from "lucide-react";
+import { Flame, Loader2 } from "lucide-react";
 
 const SEVERITIES = ["mild", "moderate", "severe"];
 const TRIGGERS = [
@@ -41,51 +42,45 @@ const sLabel = {
 const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", borderRadius: 20, padding: 18, boxShadow: "var(--shadow-sm)", marginBottom: 14 };
 
 export default function HotFlashTracker({ user }) {
-  const [logs, setLogs] = useState([]);
   const [logging, setLogging] = useState(false);
   const [severity, setSeverity] = useState("moderate");
   const [trigger, setTrigger] = useState("");
   const [notes, setNotes] = useState("");
-  const [saving, setSaving] = useState(false);
+  const { saving, error, save } = useStageWriter(user.id);
   const [showForm, setShowForm] = useState(false);
 
-  useEffect(() => {
-    if (!user) return;
-    Promise.all([
-      base44.entities.MenopauseSymptomEntry.filter({ user_id: user.id, symptom_type: "Hot flush" }, "-created_at", 20).catch(() => []),
-      base44.entities.HotFlashLog.filter({ user_id: user.id }, "-logged_at", 20).catch(() => []),
-    ]).then(([mse, old]) => {
-      const merged = [...(mse || []), ...(old || [])]
+  const load = useCallback(async () => {
+    const [mse, old] = await Promise.all([
+      stageRows("MenopauseSymptomEntry", user.id, { symptom_type: "Hot flush" }, "-created_at", 20),
+      legacyRows("HotFlashLog", user.id, {}, "-logged_at", 20),
+    ]);
+    return [...mse, ...old]
         .map(normFlash)
-        .filter(Boolean)
+        .filter(row => row?.logged_at && Number.isFinite(Date.parse(row.logged_at)))
         .sort((a, b) => String(b.logged_at || "").localeCompare(String(a.logged_at || "")))
         .slice(0, 20);
-      setLogs(merged);
-    }).catch(() => {});
-  }, [user]);
+  }, [user.id]);
+  const history = useStageRead(user.id, load);
+  const logs = history.data || [];
 
   const logFlash = async () => {
-    setSaving(true);
-    // MERGE: write to MenopauseSymptomEntry (surviving entity); normalise the
-    // returned row back to the display shape this card uses.
-    const created = await base44.entities.MenopauseSymptomEntry.create({
-      user_id: user.id,
-      day_key: new Date().toISOString().split("T")[0],
+    save("MenopauseSymptomEntry", {
+      day_key: format(new Date(), "yyyy-MM-dd"),
       symptom_type: "Hot flush",
       severity_1_5: SEV_TO_NUM[severity] || 3,
       trigger_tags: trigger ? [trigger] : [],
-      notes: notes.trim() || undefined,
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+    }, () => {
+      history.retry();
+      setShowForm(false);
+      setSeverity("moderate");
+      setTrigger("");
+      setNotes("");
     });
-    setLogs(prev => [normFlash(created), ...prev]);
-    setShowForm(false);
-    setSeverity("moderate");
-    setTrigger("");
-    setNotes("");
-    setSaving(false);
   };
 
-  const todayStr = new Date().toISOString().split("T")[0];
-  const todayCount = logs.filter(l => l.logged_at?.startsWith(todayStr)).length;
+  const todayStr = format(new Date(), "yyyy-MM-dd");
+  const todayCount = logs.filter(l => format(parseISO(l.logged_at), "yyyy-MM-dd") === todayStr).length;
   const thisWeekCount = logs.filter(l => {
     const d = new Date(l.logged_at);
     const now = new Date();
@@ -102,7 +97,8 @@ export default function HotFlashTracker({ user }) {
     <div>
       <div style={card}>
         <p style={sLabel}>Hot Flash Tracker</p>
-        <div style={{ display: "flex", gap: 16, marginTop: 10, marginBottom: 14 }}>
+        <StageStatus state={history} label="hot flash history" />
+        {history.data && <div style={{ display: "flex", gap: 16, marginTop: 10, marginBottom: 14 }}>
           <div style={{ flex: 1, textAlign: "center", backgroundColor: "var(--rose-dust-subtle)", borderRadius: 14, padding: "10px 6px" }}>
             <p style={{ fontSize: 22, fontWeight: 700, color: "var(--rose-dust)", }}>{todayCount}</p>
             <p style={{ fontSize: 11, color: "var(--mauve)", }}>Today</p>
@@ -117,7 +113,7 @@ export default function HotFlashTracker({ user }) {
               <p style={{ fontSize: 11, color: "var(--mauve)", }}>Top trigger</p>
             </div>
           )}
-        </div>
+        </div>}
 
         <button onClick={() => setShowForm(true)}
           style={{ width: "100%", padding: "13px", borderRadius: 14, fontWeight: 700, fontSize: 14, border: "none", cursor: "pointer", backgroundColor: "var(--rose-dust)", color: "white", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
@@ -150,6 +146,7 @@ export default function HotFlashTracker({ user }) {
             </div>
             <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Notes (optional)"
               style={{ width: "100%", padding: "10px 14px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--ivory)", fontSize: 13, color: "var(--plum)", outline: "none", marginBottom: 14, boxSizing: "border-box" }} />
+            {error && <p role="alert">{error}</p>}
             <button onClick={logFlash} disabled={saving}
               style={{ width: "100%", padding: 13, borderRadius: 14, fontWeight: 700, fontSize: 14, border: "none", cursor: "pointer", backgroundColor: "var(--rose-dust)", color: "white", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
               {saving ? <Loader2 style={{ width: 16, height: 16 }} className="animate-spin" /> : null}

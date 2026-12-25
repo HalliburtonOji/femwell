@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { addDays, format, parseISO, differenceInDays } from "date-fns";
 import { Link } from "react-router-dom";
+import { validDate } from "./trendData";
 
 const PHASE_COLORS = {
   menstrual:  "#C4849A",
@@ -51,22 +52,22 @@ const SELF_CARE_BY_PHASE = {
   menstrual: {
     sessions: [{ title: "Gentle Yin Flow", type: "WORKOUT", route: "/Explore?type=WORKOUT" }, { title: "Body Scan Meditation", type: "MEDITATION", route: "/Explore?type=MEDITATION" }],
     nutrition: ["Iron-rich foods: lentils, leafy greens, dark chocolate", "Anti-inflammatory: turmeric, ginger, omega-3s", "Warm, easy-to-digest meals"],
-    content: [{ label: "Menstrual phase guide", route: "/Lifestyle?tab=femwell" }],
+    content: [{ label: "Browse phase articles", route: "/Lifestyle?section=read" }],
   },
   follicular: {
     sessions: [{ title: "Energising HIIT", type: "WORKOUT", route: "/Explore?type=WORKOUT" }, { title: "Breathwork Focus", type: "BREATHWORK", route: "/Explore?type=BREATHWORK" }],
     nutrition: ["Fermented foods for oestrogen metabolism", "Cruciferous vegetables: broccoli, cabbage", "High-protein breakfasts"],
-    content: [{ label: "This week's books", route: "/Lifestyle?tab=read&filter=books" }],
+    content: [{ label: "This week's books", route: "/Lifestyle?section=books" }],
   },
   ovulatory: {
     sessions: [{ title: "Peak Performance Workout", type: "WORKOUT", route: "/Explore?type=WORKOUT" }, { title: "5-Minute Grounding", type: "BREATHWORK", route: "/Explore?type=BREATHWORK" }],
     nutrition: ["Antioxidant-rich: berries, colourful veg", "Zinc-rich foods: pumpkin seeds, chickpeas", "Stay well-hydrated"],
-    content: [{ label: "Explore trending reads", route: "/Lifestyle?tab=read" }],
+    content: [{ label: "Explore trending reads", route: "/Lifestyle?section=read" }],
   },
   luteal: {
     sessions: [{ title: "Restorative Yoga", type: "WORKOUT", route: "/Explore?type=WORKOUT" }, { title: "Evening Wind-Down", type: "MEDITATION", route: "/Explore?type=MEDITATION" }],
     nutrition: ["Magnesium: nuts, seeds, dark chocolate", "Complex carbs for serotonin: oats, sweet potato", "Reduce caffeine and alcohol"],
-    content: [{ label: "Mindfulness & self care", route: "/Lifestyle?tab=for_you" }],
+    content: [{ label: "Mindfulness & self care", route: "/Lifestyle?section=good" }],
   },
 };
 
@@ -137,10 +138,12 @@ const card = {
 };
 
 export default function PredictiveAnalysisCard({ profile, checkins }) {
-  const cycleLen = profile?.cycle_avg_length || 28;
-  const lastPeriod = profile?.last_period_start_date;
+  const cycleLen = Number(profile?.cycle_avg_length ?? 28);
+  const start = profile?.last_period_start_date;
+  const lastPeriod = validDate(start) && start <= format(new Date(), "yyyy-MM-dd") &&
+    Number.isSafeInteger(cycleLen) && cycleLen > 0 ? start : null;
 
-  const { forecast, nextTransition, currentPhase, currentDay, phaseAvgs, upcomingHighDays } = useMemo(() => {
+  const { forecast, nextTransition, currentPhase, phaseAvgs, upcomingHighDays } = useMemo(() => {
     if (!lastPeriod) return {};
     const today = new Date();
     const last = parseISO(lastPeriod);
@@ -151,8 +154,8 @@ export default function PredictiveAnalysisCard({ profile, checkins }) {
     const nextTransition = getDaysUntilTransition(currentDay, cycleLen);
     const phaseAvgs = computePhaseAverages(checkins, lastPeriod, cycleLen);
     const upcomingHighDays = forecast.filter(d => d.burden >= 0.7 && d.daysFromNow > 0 && d.daysFromNow <= 10);
-    return { forecast, nextTransition, currentPhase, currentDay, phaseAvgs, upcomingHighDays };
-  }, [profile, checkins]);
+    return { forecast, nextTransition, currentPhase, phaseAvgs, upcomingHighDays };
+  }, [lastPeriod, cycleLen, checkins]);
 
   if (!lastPeriod) {
     return (
