@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { Bell, Check } from "lucide-react";
 import { saveSettingsProfile } from "@/components/profile/profileData";
-import { readPrefs, scheduleNotifications } from "@/utils/notifications";
+import { readPrefs, scheduleNotifications, validTime } from "@/utils/notifications";
 
 const C = {
   espresso: "#3A2C1A",
@@ -28,33 +28,48 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
   const [prefs, setPrefs] = useState(() => readPrefs(profile));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState("");
 
-  useEffect(() => { setPrefs(readPrefs(profile)); }, [profile?.id]);
+  useEffect(() => {
+    setPrefs(readPrefs(profile));
+    setSaved("");
+    setError("");
+  }, [profile?.id, user?.id]);
 
   function toggle(key) {
+    setSaved("");
+    setError("");
     setPrefs((p) => ({ ...p, [`${key}_enabled`]: !p[`${key}_enabled`] }));
   }
   function setTime(field, value) {
+    setSaved("");
+    setError("");
     setPrefs((p) => ({ ...p, [field]: value }));
   }
 
   async function save() {
-    if (!user) return;
+    if (!user?.id || saving) return;
     setError("");
-    setSaved(false);
+    setSaved("");
+    if (ROWS.some(row => row.time && prefs[`${row.key}_enabled`] && !validTime(prefs[row.time]))) {
+      setError("Choose a time for each reminder you’ve turned on.");
+      return;
+    }
     setSaving(true);
     try {
       const payload = { notification_prefs: prefs };
       const updated = await saveSettingsProfile(user, profile, payload);
       onProfileChange?.(updated);
-      const result = await scheduleNotifications(updated);
+      const result = await scheduleNotifications(updated, { ownerId: user.id, requestPermission: true });
       if (result?.error) {
-        setError("Your choices are saved. Try again to schedule reminders on this device.");
+        setError(result.error === "permission"
+          ? "Your choices are saved. Notifications aren’t available on this device. Check your permissions."
+          : "Your choices are saved. Try again to schedule reminders on this device.");
         return;
       }
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      setSaved(result.mode === "web-stored"
+        ? "Your times are saved. This browser can’t deliver scheduled reminders."
+        : "Saved");
     } catch {
       setError("Couldn’t confirm your changes. Try again.");
     } finally {
@@ -96,7 +111,7 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
                 <input
                   disabled={saving}
                   type="time"
-                  value={prefs[r.time] || "08:00"}
+                  value={prefs[r.time]}
                   onChange={(e) => setTime(r.time, e.target.value)}
                   aria-label={`${r.label} time`}
                   style={{
@@ -143,8 +158,8 @@ export default function RemindersCard({ user, profile, onProfileChange }) {
       <footer style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
         {error && <span role="alert" style={{ color: "#8D303B", fontSize: 14 }}>{error}</span>}
         {saved && (
-          <span style={{ fontSize: 12, color: C.sage, display: "inline-flex", alignItems: "center", gap: 4, }}>
-            <Check className="w-3.5 h-3.5" /> Saved
+          <span role="status" style={{ fontSize: 14, color: C.sage, display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <Check className="w-3.5 h-3.5" /> {saved}
           </span>
         )}
         <button

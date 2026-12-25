@@ -11,6 +11,9 @@
 //   }
 // All time fields are "HH:MM" strings.
 
+import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+
 const NOTIF_IDS = {
   CHECKIN: 1001,
   MED:     1002,
@@ -28,71 +31,93 @@ function defaultPrefs() {
 }
 
 export function readPrefs(profile) {
-  const raw = profile?.notification_prefs;
-  if (!raw) return defaultPrefs();
+  const prefs = defaultPrefs();
+  let raw = profile?.notification_prefs;
   if (typeof raw === "string") {
-    try { return { ...defaultPrefs(), ...JSON.parse(raw) }; }
-    catch { return defaultPrefs(); }
+    try { raw = JSON.parse(raw); }
+    catch { return prefs; }
   }
-  if (typeof raw === "object") return { ...defaultPrefs(), ...raw };
-  return defaultPrefs();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return prefs;
+  for (const key of Object.keys(prefs)) {
+    if (key.endsWith("_enabled")) prefs[key] = raw[key] === true;
+    else if (validTime(raw[key])) prefs[key] = raw[key];
+  }
+  return prefs;
+}
+
+export function validTime(value) {
+  return typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
 function hasCapacitor() {
   return typeof window !== "undefined" && !!window.Capacitor;
 }
 
-async function requestWebPermission() {
-  if (typeof Notification === "undefined") return false;
-  if (Notification.permission === "granted") return true;
-  if (Notification.permission === "denied") return false;
-  try {
-    const p = await Notification.requestPermission();
-    return p === "granted";
-  } catch { return false; }
+async function verifyOwner(ownerId) {
+  if (typeof ownerId !== "string" || !ownerId.trim()) throw new Error("Account unavailable");
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (user?.id !== ownerId) throw new Error("Account changed");
 }
 
 function nextOccurrence(hhmm) {
   // Returns a Date for the next occurrence of HH:MM (today if still future,
   // else tomorrow).
-  const [h, m] = String(hhmm || "08:00").split(":").map((n) => parseInt(n, 10));
+  const [h, m] = hhmm.split(":").map(Number);
   const now = new Date();
   const next = new Date();
-  next.setHours(h || 8, m || 0, 0, 0);
+  next.setHours(h, m, 0, 0);
   if (next <= now) next.setDate(next.getDate() + 1);
   return next;
 }
 
-async function scheduleNative(items) {
-  try {
-    // Vite-ignore via dynamic variable so the build doesn't try to resolve
-    // a Capacitor package that isn't installed in the web environment.
-    const pkg = "@capacitor/local-notifications";
-    const { LocalNotifications } = await import(/* @vite-ignore */ pkg);
-    await LocalNotifications.requestPermissions();
-    // Cancel any existing ones in our id-space first.
-    await LocalNotifications.cancel({
-      notifications: Object.values(NOTIF_IDS).map((id) => ({ id })),
-    }).catch(() => {});
-    if (items.length === 0) return { scheduled: 0 };
-    await LocalNotifications.schedule({ notifications: items });
-    return { scheduled: items.length };
-  } catch (e) {
-    return { error: String(e), scheduled: 0 };
+async function nativePlugin() {
+  const registered = window.Capacitor?.Plugins?.LocalNotifications;
+  if (registered) return registered;
+  const pkg = "@capacitor/local-notifications";
+  const { LocalNotifications } = await import(/* @vite-ignore */ pkg);
+  return LocalNotifications;
+}
+
+const scheduleKey = ownerId => "femwell_notif_schedule:" + ownerId;
+const nativeIds = Object.values(NOTIF_IDS).map(id => ({ id }));
+
+async function scheduleNative(items, ownerId, requestPermission) {
+  const plugin = await nativePlugin();
+  let permission = items.length ? (await plugin.checkPermissions())?.display : null;
+  if (items.length && requestPermission && ["prompt", "prompt-with-rationale"].includes(permission)) {
+    await verifyOwner(ownerId);
+    permission = (await plugin.requestPermissions())?.display;
   }
+  // Native notification IDs are device-wide. Clear previous reminders before
+  // installing this account's choices, including when permission is denied.
+  await verifyOwner(ownerId);
+  await plugin.cancel({ notifications: nativeIds });
+  if (!items.length) return { scheduled: 0 };
+  if (permission !== "granted") return { error: "permission", permission, scheduled: 0 };
+  await verifyOwner(ownerId);
+  await plugin.schedule({ notifications: items });
+  return { scheduled: items.length };
 }
 
-function scheduleWeb(items) {
-  // Browser doesn't expose a real scheduler — best-effort: store the
-  // intended times in localStorage and fire a notification on the next
-  // page load if a scheduled time has just passed in the last 5 min.
-  try {
-    localStorage.setItem("femwell_notif_schedule", JSON.stringify(items));
-    return { scheduled: items.length, mode: "web-stored" };
-  } catch { return { scheduled: 0 }; }
+async function scheduleWeb(items, ownerId, requestPermission) {
+  const key = scheduleKey(ownerId);
+  let permission = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+  if (items.length && requestPermission && permission === "default") {
+    await verifyOwner(ownerId);
+    permission = await Notification.requestPermission();
+  }
+  await verifyOwner(ownerId);
+  if (!items.length || permission !== "granted") {
+    localStorage.removeItem(key);
+    return items.length ? { error: "permission", permission, scheduled: 0 } : { scheduled: 0 };
+  }
+  // The browser can remember the intended times but cannot schedule delivery.
+  localStorage.setItem(key, JSON.stringify(items));
+  return { scheduled: 0, stored: items.length, mode: "web-stored" };
 }
 
-export async function scheduleNotifications(profile) {
+export async function scheduleNotifications(profile, { ownerId, requestPermission = false } = {}) {
+  if (!ownerId || ownerId !== profile?.user_id) return { error: "account", scheduled: 0 };
   const prefs = readPrefs(profile);
   const items = [];
 
@@ -134,22 +159,28 @@ export async function scheduleNotifications(profile) {
     }
   }
 
-  if (hasCapacitor()) return scheduleNative(items);
-  // Web: request permission first; on success, store the intent.
-  if (items.length > 0) await requestWebPermission();
-  return scheduleWeb(items);
+  try {
+    await verifyOwner(ownerId);
+    return hasCapacitor()
+      ? await scheduleNative(items, ownerId, requestPermission)
+      : await scheduleWeb(items, ownerId, requestPermission);
+  } catch {
+    return { error: "unavailable", scheduled: 0 };
+  }
 }
 
-export async function cancelAll() {
-  if (hasCapacitor()) {
-    try {
-      const pkg2 = "@capacitor/local-notifications";
-      const { LocalNotifications } = await import(/* @vite-ignore */ pkg2);
-      await LocalNotifications.cancel({
-        notifications: Object.values(NOTIF_IDS).map((id) => ({ id })),
-      });
-    } catch { /* silent */ }
-  } else {
-    try { localStorage.removeItem("femwell_notif_schedule"); } catch {}
+export async function cancelAll(ownerId) {
+  try {
+    if (hasCapacitor()) {
+      const plugin = await nativePlugin();
+      await verifyOwner(ownerId);
+      await plugin.cancel({ notifications: nativeIds });
+    } else {
+      await verifyOwner(ownerId);
+      localStorage.removeItem(scheduleKey(ownerId));
+    }
+    return { scheduled: 0 };
+  } catch {
+    return { error: "unavailable", scheduled: 0 };
   }
 }
