@@ -1183,6 +1183,10 @@ Halli approved a **small, nav-reachable House World test** while Today, Lifestyl
 # PART II — THE OPERATING BRAIN (how we build) · §11–§18
 > **§1–§10 above are THE BRAND — what FemWell *is* and looks like. §11–§18 are THE OPERATING BRAIN — the workflows, constraints and proof-standards a future session reads to understand how everything works and how to build.** All of it was earned on the Lifestyle page + its 11 whole-life boards: **Lifestyle is the reference implementation.** These sections are an INDEX, not a dump — where a detailed doc already exists, they point to it (see §18 THE DOC MAP), and only carry fresh prose where no canonical doc does. **§11** = the lifecycle (the process) · **§12–§15** = the standards each step meets (content · interaction · engineering · QA) · **§16–§17** = the data model + change discipline · **§18** = the index to everything.
 
+### 10.5.93 PARALLEL LIFESTYLE BUILDS AND PHONE PERFORMANCE — Halli, 25 December 2026
+
+Carry the approved Lifestyle look and flow across the app in parallel. Use the Director to apply recorded decisions, assign a single owner to each journey, and have independent reviewers check the integrated release. Bring Halli only material decisions. Measure performance on smaller phones during each build, preserve the complete working journeys and keep the four-hour scheduler paused. Halli authorised eight local Codex subagents. Fresh local runs can use all eight. Record actual concurrency and results, and adjust test workers to the laptop’s measured throughput.
+
 ### 10.5.17 HEADERS ACCEPTED; EVERY SECTION NEEDS ITS OWN DETAILED LIFE — Halli, 6 October 2026
 
 Halli accepts all six selected Lifestyle headers. Preserve their approved composition and section-specific title, heart, species, meaning, selectors and focused-action rule. Header acceptance is not blanket approval of the lower sections, main-page promotion or a claim of complete social/backend wiring.
