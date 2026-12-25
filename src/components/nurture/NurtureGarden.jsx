@@ -10,8 +10,9 @@
 
 import { useEffect, useMemo, useState, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import GardenSheet from "@/components/garden-elite/GardenSheet";
 import { format, differenceInCalendarDays } from "date-fns";
-import { X, Share2, Sprout, PenLine, Download } from "lucide-react";
+import { Share2, Sprout, PenLine, Download } from "lucide-react";
 import {
   T as editorial, UI, SERIF, Script, Hand, Eyebrow, Heart, PHASE_COLORS, PHASE_LABEL, useEditorialFonts,
 } from "@/components/journal/Editorial";
@@ -19,7 +20,7 @@ import { C } from "@/components/brand/cleanTokens";
 import { withTimeout } from "@/utils/safeEntity";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import {
-  getCompanion, FORM_LIST, renameCompanion, reshapeCompanion, tendCompanion, tendedToday, loadCompanionState,
+  getCompanion, FORM_LIST, saveGardenCompanion, tendedToday, loadCompanionState,
 } from "@/components/nurture/companion";
 import {
   currentChapterKey, chapterLabel, groupByMonth, seasonOf, seasonColor, AREA_NOUN, formKeyForChapter,
@@ -88,20 +89,19 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   const [meadow, setMeadow] = useState(null);            // OTHER companions (null = not loaded yet)
   const [meadowOpen, setMeadowOpen] = useState(false);   // the Garden of Gardens section expanded
   const shareBloomRef = useRef(null);
-
-  // scroll-lock the page while the share modal is open (full-cover, no bleed-through)
-  useEffect(() => {
-    if (!sharing) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = prev; };
-  }, [sharing]);
+  const [exportFailed, setExportFailed] = useState(false);
+  const [meadowError, setMeadowError] = useState(false);
+  const [ownerError, setOwnerError] = useState(false);
+  const opener = useRef(null);
 
   useEffect(() => {
     let alive = true;
     (async () => {
-      const me = garden?.user || await base44.auth.me().catch(() => null);
+      const me = garden?.user || await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
       const id = me?.id || null;
+      if (!alive) return;
+      if (!id) { setOwnerError(true); return; }
+      setOwnerError(false);
       // hydrate her cross-device choices (name/form/tend) from the entity, then re-resolve.
       // Fire-and-forget + fail-open: the local cache already renders instantly.
       if (id && !garden) loadCompanionState(id).then((changed) => { if (changed && alive) setVersion((v) => v + 1); }).catch(() => {});
@@ -149,10 +149,10 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       if (!alive) return;
       // A profile/engagement batch can finish after a different account signs in.
       // Do not render or archive the previous owner's Garden in that session.
-      const currentOwner = await base44.auth.me().catch(() => null);
+      const currentOwner = await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
       if (!alive) return;
       if ((currentOwner?.id || null) !== id) {
-        setUid(null); setProfile(null); setData(null);
+        setUid(null); setProfile(null); setData(null); setOwnerError(true);
         return;
       }
       const arr = (x) => (Array.isArray(x) ? x.filter(Boolean) : []);
@@ -249,13 +249,17 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
     return () => { alive = false; };
   }, [garden?.user?.id, activityAttempt]);
 
-  const phase = useMemo(() => { try { return profile?.last_period_start_date ? computeCycleDay(profile).phase : null; } catch { return null; } }, [profile]);
+  const phase = useMemo(() => {
+    const cycle = computeCycleDay(profile);
+    return Number.isFinite(cycle.cycleDay) && Date.parse(profile.last_period_start_date) <= Date.now() ? cycle.phase : null;
+  }, [profile]);
   const localCompanion = useMemo(() => getCompanion(uid), [uid, version]);
   const companion = garden?.companion || localCompanion;
   const visibleChapters = garden ? garden.chapters.filter(ch => ch.chapter_key < currentChapterKey()) : chapters;
   const visibleMilestones = garden ? garden.milestones : milestoneKeys;
   const tendedT = useMemo(() => (uid ? tendedToday(uid) : false), [uid, version, justTended, companion]);
 
+  if (ownerError) return <p role="alert">We couldn’t open your garden. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button></p>;
   if (data === null || !companion) {
     return <div style={{ display: "flex", justifyContent: "center", padding: compact ? "24px 0" : "60px 0" }}>
       <div className="w-7 h-7 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: T.paperDeep, borderTopColor: T.gold }} /></div>;
@@ -273,8 +277,8 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
     : (FORM_LIST.find((f) => f.key === formKeyForChapter(data.chapterTopArea, data.chapterActiveDays)) || companion.form);
   const resting = (data.gapDays == null) || (data.gapDays >= 5);
   const returning = data.gapDays != null && data.gapDays >= 5 && data.tended7 > 0;
-  const stateName = data.gapDays == null ? "Just planted" : (resting && !returning) ? "Resting" : stage.name;
-  const stateLine = data.gapDays == null ? `${companion.name} is ready for its first act of care.`
+  const stateName = activityError ? "Activity unavailable" : data.gapDays == null ? "Just planted" : (resting && !returning) ? "Resting" : stage.name;
+  const stateLine = activityError ? "Some of the details are still missing. Try again below." : data.gapDays == null ? `${companion.name} is ready for its first act of care.`
     : returning ? `Welcome back. ${companion.name} kept your place — waking up with you.`
     : (resting) ? `Resting season. Nothing is lost; ${companion.name} is waiting, soft and alive.`
     : stage.line;
@@ -287,9 +291,15 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   // ── COMMUNITY "Garden of Gardens" — opt-in, non-personal, presence not score ──
   // The snapshot is the ONLY thing that travels: form / stage / season / accent (+ name iff
   // she opts in to that). Never email / cycle / journal / mood / real name / user_id. The
-  // toggle is optimistic — the entity write is fire-and-forget inside opt-in/out. Loading the
-  // meadow is a guarded, fail-open read; never blocks the toggle.
-  const loadMeadow = () => { loadSharedGarden(uid).then((rows) => { if (rows) setMeadow(rows); }).catch(() => setMeadow([])); };
+  // Only confirmed disclosure choices update the companion and Bloomprint.
+  const loadMeadow = async () => {
+    setMeadowError(false);
+    try {
+      setMeadow(await loadSharedGarden(uid, 60, { strict: true }));
+    } catch {
+      setMeadowError(true);
+    }
+  };
   const buildSnapshot = (includeName) => ({
     form_key: currentForm.key, stage_key: stage.key, accent: companion.accent,
     season: seasonOf(data.chapterKey), display_name: includeName ? companion.name : "",
@@ -320,8 +330,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       if (garden) {
         if (!await garden.saveCompanion(action, value)) throw new Error("Save failed");
       } else {
-        const save = { tend: tendCompanion, rename: renameCompanion, reshape: reshapeCompanion }[action];
-        save(uid, value);
+        await saveGardenCompanion(uid, action, value);
         setVersion(v => v + 1);
       }
       if (action === "tend") {
@@ -338,12 +347,20 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   const doLeaveLine = () => changeCompanion("tend", lineDraft.trim());
   const saveName = () => changeCompanion("rename", draftName);
   const pickForm = key => changeCompanion("reshape", key);
-  const openShare = () => { setEditing(false); setLeaving(false); setSharing(true); };
+  const openShare = event => {
+    opener.current = event.currentTarget;
+    if (garden?.shareOpener) garden.shareOpener.current = event.currentTarget;
+    setExportFailed(false);
+    setEditing(false);
+    setLeaving(false);
+    setSharing(true);
+  };
 
   // SHARE as a real downloadable/shareable IMAGE — render a clean, self-contained SVG card
   // (cream bg + the live bloom markup + non-personal text) → raster to PNG → Web Share or
   // download. NOTHING personal travels with it: name + bloom + a gentle line only.
   const exportImage = async () => {
+    setExportFailed(false);
     try {
       // serialize the live bloom via a clone (valid XML, proper xmlns, no duplicate attrs —
       // an <img> loads the SVG with a STRICT XML parser, so outerHTML+regex would fail)
@@ -390,7 +407,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const dl = URL.createObjectURL(png);
       const a = document.createElement("a"); a.href = dl; a.download = file.name; document.body.appendChild(a); a.click();
       a.remove(); setTimeout(() => URL.revokeObjectURL(dl), 1500);
-    } catch { /* fail-open: the card is still on screen to screenshot */ }
+    } catch { setExportFailed(true); }
   };
 
   return (
@@ -416,7 +433,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
           home-screen glance; a true OS widget needs native work — see summary). One calm line. */}
       {!compact && (
         <div style={{ fontFamily: UI, fontSize: 11, fontWeight: 700, letterSpacing: 0.3, color: T.muted, marginTop: 10, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "5px 13px", maxWidth: 360, lineHeight: 1.45 }}>
-          {fedToday.length > 0 ? <>Today · {joinNouns(fedToday)} fed it</> : <>Today · resting is part of it</>}
+          {fedToday.length > 0 ? <>Today · {joinNouns(fedToday)} fed it</> : activityError ? <>Today · activity unavailable</> : <>Today · resting is part of it</>}
         </div>
       )}
 
@@ -432,7 +449,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
             <div style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.5 }}>
               {fedToday.length > 0
                 ? <>Today, <strong style={{ fontWeight: 600 }}>{joinNouns(fedToday)}</strong> fed it.</>
-                : <>Nothing today — and that&apos;s allowed. Rest is part of how it grows.</>}
+                : activityError ? <>Today’s activity is unavailable.</> : <>Nothing today — and that&apos;s allowed. Rest is part of how it grows.</>}
             </div>
             {fedWeek.length > 0 && (
               <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginTop: 8, lineHeight: 1.5 }}>
@@ -498,7 +515,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
               <Eyebrow mb={8}>Form</Eyebrow>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
                 {FORM_LIST.map((f) => (
-                  <button key={f.key} onClick={() => pickForm(f.key)} disabled={busy} style={{
+                  <button key={f.key} aria-pressed={companion.form.key === f.key} onClick={() => pickForm(f.key)} disabled={busy} style={{
                     fontFamily: UI, fontSize: 11.5, fontWeight: 700, cursor: "pointer", padding: "6px 11px", borderRadius: 999,
                     border: `1px solid ${companion.form.key === f.key ? T.gold : T.paperDeep}`,
                     background: companion.form.key === f.key ? T.gold : "transparent", color: companion.form.key === f.key ? T.paper : T.ink,
@@ -540,7 +557,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                   const fk = formKeyForChapter(ch.top_area, ch.active_days) || ch.form_key;
                   const form = FORM_LIST.find((f) => f.key === fk) || FORM_LIST[0];
                   return (
-                    <button key={ch.chapter_key} onClick={() => setOpenChapter(ch)}
+                    <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
                       style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
                       <Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} />
                       <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
@@ -570,7 +587,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                 {MILESTONES.filter((m) => visibleMilestones.includes(m.key)).map((m) => {
                   const form = FORM_LIST.find((f) => f.key === m.form) || FORM_LIST[0];
                   return (
-                    <button key={m.key} onClick={() => setOpenRare(m)}
+                    <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
                       style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
                       <Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} />
                       <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
@@ -623,7 +640,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
               </button>
             ) : (
               <div style={{ marginTop: 16 }}>
-                {meadow === null ? (
+                {meadowError ? <p role="alert">The meadow couldn’t load. <button onClick={loadMeadow}>Try again</button></p> : meadow === null ? (
                   <div style={{ fontFamily: UI, fontSize: 11, color: T.muted, textAlign: "center", padding: "12px 0" }}>Gathering the meadow…</div>
                 ) : meadow.length === 0 ? (
                   <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 13.5, color: T.inkSoft, lineHeight: 1.5 }}>
@@ -659,12 +676,8 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
           mood, cycle, email or any private data. "Save image" rasterises it to a real PNG
           (Web Share where supported, else download). */}
       {sharing && (
-        <div onClick={() => setSharing(false)} role="dialog" aria-modal="true"
-          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(11,8,5,0.9)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, overflowY: "auto" }}>
-          <div onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 340, background: T.paperHi, backgroundColor: T.paperHi, borderRadius: 24, padding: "28px 24px 22px", textAlign: "center", boxShadow: "0 24px 60px rgba(11,8,5,0.5)", position: "relative", border: `1px solid ${T.paperDeep}` }}>
-            <button onClick={() => setSharing(false)} aria-label="Close" style={{ position: "absolute", top: 12, right: 12, width: 44, height: 44, borderRadius: 999, background: T.paperHi, border: `1px solid ${T.paperDeep}`, color: T.ink, display: "grid", placeItems: "center", cursor: "pointer" }}><X size={16} /></button>
-            <Eyebrow color={T.muted} mb={10}>FemWell · my companion</Eyebrow>
+        <GardenSheet title="Share your companion" eyebrow="FemWell · my companion" onClose={() => setSharing(false)} opener={garden?.shareOpener || opener}>
+          <div style={{ textAlign: "center", overflowWrap: "anywhere" }}>
             <div ref={shareBloomRef} style={{ display: "flex", justifyContent: "center" }}>
               <Bloom form={currentForm} stageIdx={stageIdx} color={phaseColor} accent={companion.accent} resting={false} bright={false} size={160} />
             </div>
@@ -673,54 +686,45 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
             <div style={{ marginTop: 16, fontFamily: SERIF, fontSize: 14, color: T.inkSoft, fontStyle: "italic", lineHeight: 1.55, padding: "0 4px" }}>
               Grown gently, at my own pace.<br />No streaks, no scores.
             </div>
+            {exportFailed && <p role="alert">The image couldn’t be saved. Try again.</p>}
             <button onClick={exportImage}
               style={{ marginTop: 20, width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, background: T.ink, color: T.paper, border: "none", borderRadius: 12, padding: "13px 18px", cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>
               <Download size={15} /> Save image
             </button>
             <div style={{ marginTop: 12, fontFamily: UI, fontSize: 10.5, color: T.muted, letterSpacing: 0.3, lineHeight: 1.5 }}>
-              A keepsake — nothing personal travels with it.
+              The image includes your companion’s name, flower and stage. Your note stays private.
             </div>
           </div>
-        </div>
+        </GardenSheet>
       )}
 
       {/* A KEPT CHAPTER — tap a past plant to revisit that season (revisit, never relive) */}
       {openChapter && (
-        <div onClick={() => setOpenChapter(null)} role="dialog" aria-modal="true"
-          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(11,8,5,0.9)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, overflowY: "auto" }}>
-          <div onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 340, background: T.paperHi, borderRadius: 24, padding: "28px 24px 22px", textAlign: "center", boxShadow: "0 24px 60px rgba(11,8,5,0.5)", position: "relative", border: `1px solid ${T.paperDeep}` }}>
-            <button onClick={() => setOpenChapter(null)} aria-label="Close" style={{ position: "absolute", top: 12, right: 12, width: 44, height: 44, borderRadius: 999, background: T.paperHi, border: `1px solid ${T.paperDeep}`, color: T.ink, display: "grid", placeItems: "center", cursor: "pointer" }}><X size={16} /></button>
-            <Eyebrow color={T.muted} mb={10}>A chapter · {openChapter.season}</Eyebrow>
+        <GardenSheet title={openChapter.label} eyebrow="A kept chapter" onClose={() => setOpenChapter(null)} opener={opener}>
+          <div style={{ textAlign: "center", overflowWrap: "anywhere" }}>
             <div style={{ display: "flex", justifyContent: "center" }}>
               <Bloom form={FORM_LIST.find((f) => f.key === (formKeyForChapter(openChapter.top_area, openChapter.active_days) || openChapter.form_key)) || FORM_LIST[0]} stageIdx={Math.max(0, STAGES.findIndex((s) => s.key === openChapter.stage_key))} color={seasonColor(openChapter.season)} accent={openChapter.accent} resting={false} bright={false} size={150} />
             </div>
-            <Script size={32} color={T.ink} style={{ marginTop: 10, lineHeight: 1.1 }}>{openChapter.label}</Script>
             {[openChapter.life_stage, openChapter.season].filter(Boolean).length > 0 && (
               <Hand size={15} color={T.muted} style={{ marginTop: 6 }}>{[openChapter.life_stage, openChapter.season].filter(Boolean).join(" · ")}</Hand>
             )}
             <div style={{ marginTop: 14, fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55 }}>{openChapter.summary}</div>
             <div style={{ marginTop: 14, fontFamily: UI, fontSize: 10.5, color: T.muted, letterSpacing: 0.3 }}>Kept in your garden. Nothing is lost.</div>
           </div>
-        </div>
+        </GardenSheet>
       )}
 
       {/* A RARE BLOOM — tap one to read its warm "look what grew" note (collection, never score) */}
       {openRare && (
-        <div onClick={() => setOpenRare(null)} role="dialog" aria-modal="true"
-          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(11,8,5,0.9)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, overflowY: "auto" }}>
-          <div onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 340, background: T.paperHi, borderRadius: 24, padding: "28px 24px 22px", textAlign: "center", boxShadow: "0 24px 60px rgba(11,8,5,0.5)", position: "relative", border: `1px solid ${T.paperDeep}` }}>
-            <button onClick={() => setOpenRare(null)} aria-label="Close" style={{ position: "absolute", top: 12, right: 12, width: 44, height: 44, borderRadius: 999, background: T.paperHi, border: `1px solid ${T.paperDeep}`, color: T.ink, display: "grid", placeItems: "center", cursor: "pointer" }}><X size={16} /></button>
-            <Eyebrow color={T.muted} mb={10}>A rare bloom</Eyebrow>
+        <GardenSheet title={openRare.title} eyebrow="A rare bloom" onClose={() => setOpenRare(null)} opener={opener}>
+          <div style={{ textAlign: "center", overflowWrap: "anywhere" }}>
             <div style={{ display: "flex", justifyContent: "center" }}>
               <Bloom form={FORM_LIST.find((f) => f.key === openRare.form) || FORM_LIST[0]} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={openRare.rare} size={150} />
             </div>
-            <Script size={32} color={T.ink} style={{ marginTop: 10, lineHeight: 1.1 }}>{openRare.title}</Script>
             <div style={{ marginTop: 14, fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55 }}>{openRare.line}</div>
             <div style={{ marginTop: 14, fontFamily: UI, fontSize: 10.5, color: T.muted, letterSpacing: 0.3 }}>Grown through living — not a score. Kept in your garden.</div>
           </div>
-        </div>
+        </GardenSheet>
       )}
     </div>
   );

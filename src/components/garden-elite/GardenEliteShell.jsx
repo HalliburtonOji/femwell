@@ -16,7 +16,7 @@
 //   • Almanac "press to your journal" → JournalEntries.create (the live journal path).
 // One-line revert: pages.config "Garden" → Garden.
 import { useState, useRef, useMemo, memo } from "react";
-import { base44 } from "@/api/base44Client";
+import { saveGardenRecord } from "./gardenRecords";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import GardenSheet from "./GardenSheet";
@@ -38,9 +38,9 @@ import NurtureGarden from "@/components/nurture/NurtureGarden";
 import BloomprintCard from "@/components/nurture/BloomprintCard";
 import { GardenGrowth } from "@/components/growth/GrowthLive";
 // THE OMEN ENGINE (§10.2–10.5, AGREED canon) — makes the almanac board signal-driven + real.
-import { useOmen, OmenReveal } from "@/components/brand/OmenAlmanac";
+import { useOmen } from "@/components/brand/OmenAlmanac";
 import { buildOmenSignals } from "@/components/brand/floraOmen";
-import { getCurrentCyclePhase } from "@/utils/cyclePhase";
+
 
 const ELITE_MOTION = `
 .fw-elite-in{animation:fwEliteIn .5s ease-out both}
@@ -78,6 +78,7 @@ export default function GardenEliteShell() {
   const [tendOpen, setTendOpen] = useState(false);
   const sliderRef = useRef(null);
   const tender = useRef(null);
+  const shareOpener = useRef(null);
   const openTending = event => {
     tender.current = event.currentTarget;
     setTendOpen(true);
@@ -132,7 +133,7 @@ export default function GardenEliteShell() {
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
           <button onClick={openTending} disabled={!uid || loading || failed.includes("companion")} className="fw-elite-press" style={focusPill(crim)}><Feather size={16} /> Tend</button>
-          <button onClick={() => setShareOpen(true)} disabled={!uid || loading} className="fw-elite-press" style={focusPill("#51444e")}><Share2 size={16} /> Share</button>
+          <button onClick={event => { shareOpener.current = event.currentTarget; setShareOpen(true); }} disabled={!uid || loading} className="fw-elite-press" style={focusPill("#51444e")}><Share2 size={16} /> Share</button>
         </div>
 
         {/* THE LIVING ECOSYSTEM — the elite spine (3 StackedCard boards) */}
@@ -185,7 +186,7 @@ export default function GardenEliteShell() {
                   ]}
                   bottom={<Panel label="Why it matters" accent={gold}>
                     <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.55, margin: "0 0 12px" }}>A rose reads as a rose; an iris as an iris. Your garden draws its blooms, companions and chapters from the whole library — colour carries meaning, so no two gardens repeat.</p>
-                    <button onClick={() => navigate(createPageUrl("FloraLabDemo"))} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "8px 14px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink }}>See the full Flora Lab <BookOpen size={14} /></button>
+                    <button onClick={() => navigate(createPageUrl("FloraLabDemo"))} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 6, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "8px 14px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink }}>See the full Flora Lab <BookOpen size={14} /></button>
                   </Panel>} />
               </BoardBody>
             </Clipboard>
@@ -210,7 +211,7 @@ export default function GardenEliteShell() {
           {loading && <p role="status">Opening your garden…</p>}
           {uid && <>
             <div style={{ marginBottom: 14 }}><BloomprintCard garden={garden} userId={uid} /></div>
-            <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen }} />
+            <NurtureGarden garden={{ ...garden, shareOpen, setShareOpen, shareOpener }} />
             <div style={{ marginTop: 8 }}><GardenGrowth /></div>
           </>}
         </div>
@@ -240,7 +241,7 @@ function SeasonLens({ currentStage }) {
   const active = LIFECYCLE.find((l) => l.stage === open) || LIFECYCLE[1];
   return (
     <Panel label={currentStage ? "Where you are" : "Explore the stages"} accent={OXBLOOD}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 4 }}>
         {LIFECYCLE.map((l) => {
           const on = l.stage === open;
           return (
@@ -252,7 +253,7 @@ function SeasonLens({ currentStage }) {
           );
         })}
       </div>
-      <div style={{ ...subCard(T.crimson), marginTop: 12 }}>
+      <div style={{ ...subCard(T.crimson), background: C.sunk, marginTop: 12 }}>
         <Eyebrow color={T.crimson} mb={6}>{active.label}{active.stage === currentStage ? " · this week" : ""}</Eyebrow>
         <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.5, margin: 0 }}>{active.meaning}</p>
       </div>
@@ -265,14 +266,28 @@ function SeasonLens({ currentStage }) {
 // daily seed; tap → the 3-layer reveal (meaning · "they say…" · why now + nudge) → press to
 // the REAL journal (JournalEntries.create). Hope-only; one omen a day. NO new function. ──
 function AlmanacBoard({ uid, profile, crim, gold }) {
+  const cycle = useCycleDay(profile);
   const signals = useMemo(() => buildOmenSignals({
-    phaseKey: getCurrentCyclePhase(profile) || null, lifeStage: profile?.life_stage,
-  }), [profile]);
+    phaseKey: Number.isFinite(cycle.cycleDay) ? cycle.phase : null, lifeStage: profile?.life_stage,
+  }), [cycle, profile]);
   const omen = useOmen(signals, uid);
   const [open, setOpen] = useState(false);
+  const [pressState, setPressState] = useState("ready");
+  const press = async () => {
+    if (!uid || pressState === "saving") return;
+    setPressState("saving");
+    const identity = { session_date: new Date().toLocaleDateString("sv-SE"), text: omen.line, prompt: "From the garden almanac" };
+    try {
+      await saveGardenRecord("JournalEntries", { user_id: uid, ...identity, tags: ["garden", "almanac", "omen"],
+        card_type: "free", card_color: "cream" }, identity);
+      setPressState("saved");
+    } catch {
+      setPressState("failed");
+    }
+  };
   const c = cwOf(omen?.accent || "gold");
   const glyph = !omen ? null : omen.kind === "creature"
-    ? <Pollinator kind={omen.glyph} size={omen.glyph === "ladybird" ? 32 : 38} color={omen.glyph === "bee" ? T.gold : (omen.glyph === "ladybird" || omen.glyph === "robin") ? T.crimson : c.petal} color2={c.tip} animate idx={`g-omen-${omen.key}`} />
+    ? <Pollinator kind={omen.glyph} size={omen.glyph === "ladybird" ? 32 : 38} color={omen.glyph === "bee" ? T.gold : (omen.glyph === "ladybird" || omen.glyph === "robin") ? T.crimson : c.petal} color2={c.tip} idx={`g-omen-${omen.key}`} />
     : <FlowerGlyph variant={omen.glyph} size={38} color={c.petal} color2={c.tip} idx={`g-omen-${omen.key}`} />;
   return (
     <>
@@ -283,11 +298,24 @@ function AlmanacBoard({ uid, profile, crim, gold }) {
         {omen?.nudge && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 14, color: T.muted, textAlign: "center", margin: "8px 0 0", lineHeight: 1.5 }}>{omen.nudge}</p>}
       </Panel>}
       bottom={<Panel label="Keep it" accent={crim}>
-        <button onClick={() => setOpen(true)} className="fw-elite-press" style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, background: crim, color: T.paper, border: "none", borderRadius: 12, padding: "12px 16px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 0.3, textTransform: "uppercase" }}><Feather size={14} /> Read &amp; press to journal</button>
-        <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "12px 0 0", lineHeight: 1.5 }}>One real omen a day, hope-only, signal-driven — the rails hold. Tap to see why the garden chose this, then press it in.</p>
+        <button onClick={() => setOpen(true)} disabled={!uid || !omen} className="fw-elite-press" style={{ width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, background: "#51444e", color: C.surface, border: "none", borderRadius: 12, padding: "12px 16px", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 0.3, textTransform: "uppercase" }}><Feather size={14} /> Read &amp; press to journal</button>
+        <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, margin: "12px 0 0", lineHeight: 1.5 }}>One omen a day. See why it was chosen, then keep it in your journal.</p>
       </Panel>} />
-      {open && omen && <OmenReveal omen={omen} onClose={() => setOpen(false)}
-        onPressToJournal={(o) => { if (uid) base44.entities.JournalEntries.create({ user_id: uid, session_date: new Date().toISOString().slice(0, 10), text: o.line, tags: ["garden", "almanac", "omen"], prompt: "From the garden almanac", card_type: "free", card_color: "cream" }).catch(() => {}); }} />}
+      {open && omen && <GardenSheet title={omen.meaning} eyebrow="Today’s almanac" busy={pressState === "saving"} onClose={() => setOpen(false)}>
+        <div style={{ display: "grid", placeItems: "center", margin: "8px 0 12px" }}>{glyph}</div>
+        <p style={{ font: "italic 500 19px/1.5 Georgia, serif", textAlign: "center" }}>{omen.line}</p>
+        <div style={{ background: C.sunk, borderRadius: 16, padding: 14, margin: "14px 0", fontSize: 17 }}>
+          <h3 style={{ marginTop: 0 }}>Why now</h3>
+          <p>{omen.why}</p>
+          {omen.nudge && <p>{omen.nudge}</p>}
+        </div>
+        {pressState === "failed" && <p role="alert">We couldn’t confirm the journal entry. Try again.</p>}
+        {pressState === "saved" ? <p role="status">Pressed into your journal</p>
+          : <button style={{ ...focusPill("#51444e"), width: "100%" }} disabled={pressState === "saving"} onClick={press}>
+            <Feather size={15} /> {pressState === "saving" ? "Saving…" : pressState === "failed" ? "Try again" : "Press to your journal"}
+          </button>}
+        <p style={{ color: C.slate, font: "500 14px/1.5 system-ui", marginTop: 12 }}>One omen a day, hope-only. The garden just notices.</p>
+      </GardenSheet>}
     </>
   );
 }
