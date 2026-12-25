@@ -11,7 +11,7 @@
 // text input runs a crisis pre-check (UK resources) and posts via service-role
 // functions (created_by = service; only a device hash stored). Wrapped in the 18+
 // AgeGate. M2: OpenAI moderation (harmful→removed/declined, health-allowlisted,
-// borderline→flagged review queue) + Jess auto-support replies (judicious, tone-locked).
+// borderline→flagged review queue) + authored room welcomes and existing Jess replies.
 
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useContext } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { useAuth } from "@/lib/AuthContext";
 import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
 import { pickProfile, readProfileRows } from "@/utils/userProfile";
@@ -36,8 +37,8 @@ import {
 } from "@/components/journal/Editorial";
 import AgeGate from "@/components/safety/AgeGate";
 import {
-  communityHash, hasReacted, markReacted, unmarkReacted,
-  hasReported, markReported, answeredQotd, markQotd, botanicalAlias,
+  communityHash, reactedKinds, markReacted,
+  hasReported, reportedIds, markReported, answeredQotd, markQotd, botanicalAlias,
 } from "@/components/community/communityAnon";
 import {
   MASTHEAD, ROOMS, REACTIONS, POST_MAX, COMMENT_KINDNESS,
@@ -88,7 +89,7 @@ import DMView from "@/components/community/DMView";
 import MentorshipView from "@/components/community/MentorshipView";
 import ClubCreateSheet from "@/components/community/ClubCreateSheet";
 import NotifyOptIn from "@/components/community/NotifyOptIn";
-import { dmApi } from "@/components/community/dm";
+import { dmApi, readChatAccess, verifiedConversation } from "@/components/community/dm";
 import { togetherApi, participantsLabel } from "@/components/community/together";
 import { Clipboard, ClipboardSlider } from "@/components/brand/ClipboardSlider";
 import { SummaryCard, FwCard } from "@/components/brand/Card";
@@ -100,27 +101,6 @@ import MultiplayerArcade from "@/components/community/MultiplayerArcade";
 
 const PLUM = "#241a26"; // the single permitted dark surface
 const HANDFAM = '"Cormorant Garamond","Fraunces",Georgia,serif';
-
-// ── Jess support (M2): judicious client gate ─────────────────────────────────
-// Jess only ever leaves ONE reply, only on heavier/asking posts, and the server
-// re-checks heaviness + dedups + lets the model decline. The client mirrors a light
-// heaviness pre-check and a per-post-per-device "already asked" flag so we don't fire
-// a function call on every thread that opens.
-const JESS_CUES = [
-  "struggl", "lonely", "alone", "scared", "afraid", "anxious", "anxiety", "overwhelm",
-  "exhausted", "burnt out", "burnout", "cry", "tears", "breaking", "broken", "lost",
-  "hopeless", "numb", "empty", "guilt", "ashamed", "shame", "grief", "grieving", "loss",
-  "failed", "failing", "failure", "hurt", "pain", "low", "depress", "cope", "no one",
-  "nobody", "unseen", "invisible", "worthless", "help", "advice", "anyone else",
-  "does anyone", "is it normal", "worried", "frightened", "falling apart", "too much",
-];
-function clientHeavy(text) {
-  const t = (text || "").toLowerCase();
-  if ((text || "").trim().endsWith("?")) return true;
-  return JESS_CUES.some((w) => t.includes(w));
-}
-const jessAsked = (id) => { try { return localStorage.getItem("fw_jess_req_" + id) === "1"; } catch { return false; } };
-const markJessAsked = (id) => { try { localStorage.setItem("fw_jess_req_" + id, "1"); } catch { /* ignore */ } };
 
 // ── games (M3): per-device "answered this round" flag (anonymous, like QOTD) ──
 const gameAnswered = (id) => { try { return localStorage.getItem("fw_game_" + id) === "1"; } catch { return false; } };
@@ -150,18 +130,34 @@ function closesInLabel(closesAt) {
 const HIDDEN_KEY = "fw_cm_hidden_authors", MUTED_KEY = "fw_cm_muted_words";
 const readSet = (k) => { try { return new Set(JSON.parse(localStorage.getItem(k) || "[]")); } catch { return new Set(); } };
 const writeSet = (k, set) => { try { localStorage.setItem(k, JSON.stringify([...set])); } catch { /* ignore */ } };
-const isAuthorHidden = (h) => h && readSet(HIDDEN_KEY).has(h);
-const hideAuthor = (h) => { if (!h) return; const s = readSet(HIDDEN_KEY); s.add(h); writeSet(HIDDEN_KEY, s); };
-const mutedWords = () => [...readSet(MUTED_KEY)];
-const addMutedWord = (w) => { const t = String(w || "").trim().toLowerCase(); if (!t) return; const s = readSet(MUTED_KEY); s.add(t); writeSet(MUTED_KEY, s); };
-const removeMutedWord = (w) => { const s = readSet(MUTED_KEY); s.delete(w); writeSet(MUTED_KEY, s); };
+function filtersFor(key, owner) {
+  const scoped = JSON.stringify([key, owner]);
+  try {
+    // Older device-wide filters remain effective until this account edits them.
+    return readSet(localStorage.getItem(scoped) === null ? key : scoped);
+  } catch { return new Set(); }
+}
+const hiddenAuthors = owner => filtersFor(HIDDEN_KEY, owner);
+const mutedWords = owner => [...filtersFor(MUTED_KEY, owner)];
+function changeFilter(key, owner, value, remove = false) {
+  if (!owner || !value) return;
+  const storageKey = JSON.stringify([key, owner]);
+  const values = filtersFor(key, owner);
+  if (remove) values.delete(value);
+  else values.add(value);
+  writeSet(storageKey, values);
+}
 const matchesMuted = (text, words) => { const t = (text || "").toLowerCase(); return (words || []).some((w) => t.includes(w)); };
 
-function CommunitySheet({ title, onClose, children, busy = false }) {
+function CommunitySheet({ title, onClose, children, busy = false, returnTo }) {
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(25,21,16,.35)" }} />
       <Dialog.Content aria-describedby={undefined} className="fw-clean fw-community-sheet"
+        onCloseAutoFocus={returnTo ? event => {
+          event.preventDefault();
+          returnTo.current?.focus({ preventScroll: true });
+        } : undefined}
         style={{ position: "fixed", zIndex: 2001, bottom: 0, insetInline: 0, margin: "auto", maxWidth: 480,
           background: C.surface, borderRadius: "22px 22px 0 0", padding: "20px 18px max(28px, env(safe-area-inset-bottom))",
           overscrollBehavior: "contain", maxHeight: "88dvh", overflowY: "auto", overflowWrap: "anywhere" }}>
@@ -174,7 +170,7 @@ function CommunitySheet({ title, onClose, children, busy = false }) {
 }
 
 function useSpaceFeed(type, key, owner) {
-  const { ready, blocked } = useContext(CommunitySafetyContext);
+  const { ready, blocked, refresh } = useContext(CommunitySafetyContext);
   const [posts, setPosts] = useState(null);
   const sequence = useRef(0);
   const load = useCallback(async () => {
@@ -184,26 +180,34 @@ function useSpaceFeed(type, key, owner) {
       const rows = await withTimeout(base44.entities.CommunityPost.filter(
         { [type]: key, hidden: false }, "-created_date", 100,
       ), 7000, "Room");
-      if (!Array.isArray(rows)) throw new Error("Room unavailable");
+      if (!Array.isArray(rows) || rows.error || rows.failed || rows.partial) throw new Error("Room unavailable");
+      if (request !== sequence.current) return;
+      await checkCommunityOwner(owner).catch(() => {
+        if (request === sequence.current) refresh?.();
+        throw new Error("Account changed");
+      });
       if (request === sequence.current) setPosts(rows);
     } catch {
       if (request === sequence.current) setPosts(false);
     }
-  }, [key, type, ready, owner]);
+  }, [key, type, ready, owner, refresh]);
   useEffect(() => {
     setPosts(null);
     load();
     return () => { sequence.current++; };
   }, [load]);
-  const words = mutedWords();
+  const words = mutedWords(owner);
+  const hidden = hiddenAuthors(owner);
+  const reported = reportedIds(owner, "post");
   const visible = ready && owner && Array.isArray(posts) ? posts.filter(post =>
-    post?.id && post[type] === key && post.room === type + "s" &&
-    !post[type === "club" ? "circle" : "club"] && post.hidden === false && post.author_hash &&
+    typeof post?.id === "string" && post.id.trim() && post[type] === key && post.room === type + "s" &&
+    !post[type === "club" ? "circle" : "club"] && post.hidden === false &&
+    typeof post.author_hash === "string" && post.author_hash.trim() && typeof post.body === "string" && post.body.trim() &&
     !post.private && !post.is_private && (!post.visibility || post.visibility === "public") &&
     !["removed", "held", "declined", "blocked", "private"].includes(post.status) &&
     (!post.expires_at || Date.parse(post.expires_at) > Date.now()) &&
-    !blocked.has(post.author_hash) && !hasReported(post.id, owner, "post") &&
-    !isAuthorHidden(post.author_hash) && !matchesMuted(post.body, words)
+    !blocked.has(post.author_hash) && !reported.has(post.id) &&
+    !hidden.has(post.author_hash) && !matchesMuted(post.body, words)
   ) : ready && owner ? posts : false;
   return { posts: visible, setPosts, load };
 }
@@ -275,8 +279,8 @@ function roomRitualForWeek(roomKey) {
 }
 const roomSeenAbout = (k) => { try { return localStorage.getItem("fw_room_about_" + k) === "1"; } catch { return false; } };
 const markSeenAbout = (k) => { try { localStorage.setItem("fw_room_about_" + k, "1"); } catch { /* ignore */ } };
-const hasPostedEver = () => { try { return localStorage.getItem("fw_posted_ever") === "1"; } catch { return false; } };
-const markPostedEver = () => { try { localStorage.setItem("fw_posted_ever", "1"); } catch { /* ignore */ } };
+const hasPostedEver = owner => { try { return localStorage.getItem(JSON.stringify(["fw_posted_ever", owner])) === "1"; } catch { return false; } };
+const markPostedEver = owner => { try { localStorage.setItem(JSON.stringify(["fw_posted_ever", owner]), "1"); } catch { /* ignore */ } };
 
 const inputStyle = {
   width: "100%", background: T.paperHi, border: `1px solid ${T.paperDeep}`,
@@ -358,7 +362,15 @@ function PostList({ posts, autoOpenPostId, ...props }) {
 
 // ── one post + its comments ──────────────────────────────────────────────────
 function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = null, autoOpen = false, onSeenReplies }) {
-  const { blocked, ready, onReportConfirmed } = useContext(CommunitySafetyContext);
+  const { blocked, ready, refresh, onReportConfirmed } = useContext(CommunitySafetyContext);
+  const owner = user?.id;
+  const reads = useRef(0);
+  const active = useRef(false);
+  const sending = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; reads.current++; };
+  }, [post.id, owner]);
   const [comments, setComments] = useState(null);   // null = not loaded
   const [commentsErr, setCommentsErr] = useState(false);   // W5 — distinguish error from empty
   const [open, setOpen] = useState(false);
@@ -374,83 +386,129 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   const [askOpen, setAskOpen] = useState(false);     // "ask to chat privately" — request-to-chat composer
   const [askCtx, setAskCtx] = useState("");
   const [askBusy, setAskBusy] = useState(false);
-  const [askDone, setAskDone] = useState(false);
+  const [askDone, setAskDone] = useState("");
   const [askErr, setAskErr] = useState("");
+  const askRequest = useRef(null);
+  const askTrigger = useRef(null);
+  useLayoutEffect(() => {
+    setAskOpen(false);
+    setAskBusy(false);
+    setAskCtx("");
+    setAskDone("");
+    return () => { askRequest.current = null; };
+  }, [owner, post.id, post.author_hash]);
   const isOpen = post.comments_mode !== "reaction";
-  const jessTried = useRef(false);
-  const canAskToChat = enhanced && post.author_hash && (!myHash || post.author_hash !== myHash);
+  const canAskToChat = enhanced && ready && owner && post.author_hash && !blocked.has(post.author_hash) &&
+    (!myHash || post.author_hash !== myHash);
 
   // request-to-chat (no cold DMs): sends a PENDING request the recipient must accept. We do NOT
   // navigate — the thread only becomes real once she says yes; we point her to Quietly → Messages.
+  const closeAsk = () => {
+    if (askRequest.current) return;
+    setAskOpen(false);
+    setAskCtx("");
+  };
   const sendAsk = async () => {
-    if (askBusy) return;
+    if (!canAskToChat || askRequest.current) return;
+    const token = {};
+    askRequest.current = token;
+    const current = () => active.current && askRequest.current === token;
     setAskBusy(true); setAskErr("");
     try {
+      const access = await readChatAccess(owner);
+      if (!current()) return;
+      if (access.blocked.has(post.author_hash) || access.author === post.author_hash) {
+        setAskCtx("");
+        setAskOpen(false);
+        refresh?.();
+        return;
+      }
+      if (!access.messaging) {
+        setAskErr("Messaging is off in your connection settings.");
+        return;
+      }
       // Target her by POST id — the server resolves her identity + aliases; we never send a
       // harvested author_hash. Identity of the SENDER is proven server-side (device_secret).
-      const r = await dmApi.request(user, { target_post_id: post.id, context: askCtx.trim() });
-      const d = r || {};
-      if (d.intercept) { onCrisis?.(); setAskBusy(false); return; }
-      if (d.held) { setAskErr(d.reason === "unkind" ? "Let's keep that note kind — try rephrasing." : "That note couldn't be sent."); setAskBusy(false); return; }
-      if (d.error && !d.ok) { setAskErr(d.message || "Couldn't send that request just now."); setAskBusy(false); return; }
-      setAskDone(true);
-    } catch { setAskErr("Couldn't send that request just now — try again in a moment."); }
-    finally { setAskBusy(false); }
+      const result = await withTimeout(dmApi.request(user, { target_post_id: post.id, context: askCtx.trim() }), 8000, "Chat request");
+      await checkCommunityOwner(owner);
+      if (!current()) return;
+      if (result?.intercept) { setAskOpen(false); setAskCtx(""); onCrisis?.(); return; }
+      if (result?.held) { setAskErr("That note couldn’t be sent. Try rephrasing."); return; }
+      const conversation = result?.conversation;
+      if (result?.ok !== true || !verifiedConversation(conversation, access) || conversation.other_hash !== post.author_hash ||
+          (result.existed !== true && (conversation.status !== "pending" || conversation.is_initiator !== true))) {
+        throw new Error("Request unconfirmed");
+      }
+      setAskDone(result.existed === true ? "Already in Messages" : "Request sent");
+      setAskCtx("");
+    } catch (error) {
+      if (!current()) return;
+      if (error?.message === "Account changed") {
+        setAskCtx("");
+        setAskOpen(false);
+        refresh?.();
+      } else setAskErr("We couldn’t confirm your request. Check Messages before trying again.");
+    } finally {
+      if (current()) { askRequest.current = null; setAskBusy(false); }
+    }
   };
 
   const loadComments = useCallback(async () => {
-    let rows;
-    try { rows = await withTimeout(base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100), 6000, "Replies"); setCommentsErr(false); }
-    catch (e) { console.error("comments load failed:", e); setCommentsErr(true); setComments([]); return; }
-    if (!Array.isArray(rows)) { setCommentsErr(true); return; }
-    const list = rows.filter(c => c?.post_id === post.id && !c.hidden);
-    setComments(list);
-
-    // Judicious Jess: once per post per device, only if the thread is open + has no Jess reply.
-    // Fires when the post reads heavier/asking, OR — the "no post left unanswered" BACKSTOP —
-    // when a thread has sat with ZERO replies for a while (>15 min). The server re-gates + the
-    // model may decline, so a fired call can still come back empty; we just don't ask again.
-    const noReplies = list.length === 0;
-    const ageMin = (Date.now() - new Date(post.created_date || post.created_at || 0).getTime()) / 60000;
-    const heavy = clientHeavy(post.body);
-    const isBackstop = !heavy && noReplies && ageMin > 15;
-    if (!jessTried.current && isOpen && !list.some((c) => c.by === "jess")
-        && (heavy || isBackstop) && !jessAsked(post.id)) {
-      jessTried.current = true;
-      markJessAsked(post.id);
-      try {
-        const r = await base44.functions.invoke("jessSupport", { post_id: post.id, backstop: isBackstop });
-        const d = r?.data ?? r;
-        if (d?.comment) {
-          const rows2 = await base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100);
-          if (Array.isArray(rows2)) setComments(rows2);
-        }
-      } catch { /* Jess staying quiet is acceptable; never block the thread */ }
-    }
-  }, [post.id, isOpen, post.body]);
+    const request = ++reads.current;
+    const current = () => active.current && request === reads.current;
+    try {
+      const rows = await withTimeout(base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100), 6000, "Replies");
+      if (!current()) return;
+      if (!Array.isArray(rows) || rows.error || rows.failed || rows.partial || rows.ok === false || rows.success === false) {
+        throw new Error("Replies unavailable");
+      }
+      await checkCommunityOwner(owner).catch(() => {
+        if (current()) refresh?.();
+        throw new Error("Account changed");
+      });
+      if (!current()) return;
+      const seen = new Set();
+      const list = rows.filter(c => {
+        if (c?.post_id !== post.id || c.hidden || seen.has(c.id)) return false;
+        seen.add(c.id);
+        return true;
+      });
+      setCommentsErr(false);
+      setComments(list);
+    } catch { if (current()) setCommentsErr(true); }
+  }, [post.id, owner, refresh]);
 
   const toggleComments = () => { const next = !open; setOpen(next); if (next && comments === null) loadComments(); };
   // reply-nudge: if the room routed us here ("a reply came in on your line"), auto-open the thread.
   useEffect(() => { if (autoOpen && !open) { setOpen(true); if (comments === null) loadComments(); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [autoOpen]);
 
+  const [reacting, setReacting] = useState(null);
+  const reactions = reactedKinds(post.id, owner);
   const react = async (kind) => {
-    if (hasReacted(post.id, kind)) return;
-    markReacted(post.id, kind);   // optimistic — the pill visibly registers the tap immediately
+    if (reacting || reactions.has(kind)) return;
+    setReacting(kind);
     setReactErr(false);
-    onChanged?.();
     try {
-      const wh = await communityHash(user?.id);
-      // client-side timeout so a stalled call can't hang the tap silently
-      const r = await Promise.race([
-        base44.functions.invoke("createCommunityPost", { action: "react", user_id: user?.id, author_hash: wh, target_type: "post", target_id: post.id, kind }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000)),
-      ]);
-      if (!(r?.data ?? r)?.ok) throw new Error("react rejected");
-    } catch (e) {
-      // Roll the pill back AND surface a brief error so the failed tap isn't silent.
-      console.error("react failed:", e); unmarkReacted(post.id, kind); onChanged?.();
-      setReactErr(true); setTimeout(() => setReactErr(false), 3000);
+      const author_hash = await communityAuthor(owner);
+      if (!active.current) return;
+      const target = { author_hash, target_type: "post", target_id: post.id, kind };
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", {
+        action: "react", user_id: owner, ...target,
+      }), 8000, "Reaction");
+      const data = r?.data ?? r;
+      if (data?.ok !== true || data.error || data.partial || data.failed || data.success === false ||
+        Object.entries(target).some(([key, value]) => data[key] != null && data[key] !== value)) throw new Error("Reaction rejected");
+      const rows = await withTimeout(base44.entities.Reaction.filter(target, "-created_date", 2), 6000, "Reaction");
+      if (!Array.isArray(rows) || rows.length !== 1 || rows.error || rows.partial || rows.failed ||
+        !rows[0]?.id || Object.entries(target).some(([key, value]) => rows[0][key] !== value)) throw new Error("Reaction unconfirmed");
+      await checkCommunityOwner(owner);
+      if (active.current) markReacted(post.id, kind, owner);
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") refresh?.();
+      else setReactErr(true);
     }
+    finally { if (active.current) setReacting(null); }
   };
 
   const reportStatus = (type, id) => reports[type + ":" + id];
@@ -460,20 +518,23 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
     setReports(current => ({ ...current, [key]: "pending" }));
     try {
       await submitReport(user, target_type, target_id, async () => {
-        const author_hash = await communityHash(user.id);
+        const author_hash = await communityAuthor(owner);
         const response = await base44.functions.invoke("createCommunityPost", {
           action: "report", user_id: user.id, author_hash, target_type, target_id,
         });
         return response?.data ?? response;
       });
-    } catch {
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") { refresh?.(); return; }
       setReports(current => ({ ...current, [key]: "failed" }));
       return;
     }
-    markReported(target_id, user.id, target_type);
+    markReported(target_id, owner, target_type);
+    if (!active.current) return;
     setReports(current => ({ ...current, [key]: "confirmed" }));
     onReportConfirmed?.(target_type);
-    if (target_type === "post") onChanged?.();
+    if (target_type === "comment" && replyTo?.id === target_id) setReplyTo(null);
   };
 
   const reportFeedback = (type, id) => reportStatus(type, id) === "failed" ? (
@@ -484,48 +545,72 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
 
   const sendComment = async () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    if (!text || sending.current) return;
     if (crisisCheck(text).intercept) { onCrisis(); return; }
+    sending.current = true;
     setBusy(true);
     setCommentErr(false);
     try {
-      const wh = await communityAuthor(user?.id);
-      const r = await withTimeout(base44.functions.invoke("createCommunityPost", { action: "comment", user_id: user?.id, author_hash: wh, post_id: post.id, body: text, parent_id: replyTo?.id || undefined }), 8000, "Reply");
+      const wh = await communityAuthor(owner);
+      if (!active.current) return;
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", { action: "comment", user_id: owner, author_hash: wh, post_id: post.id, body: text, parent_id: replyTo?.id || undefined }), 8000, "Reply");
+      if (!active.current) return;
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
       // A failed comment must NOT hang the box — surface an error and unblock.
-      if (!d?.ok || !d.comment?.id || d.comment.post_id !== post.id) { setCommentErr(true); return; }
-      await checkCommunityOwner(user.id);
+      const c = d?.comment;
+      if (d?.ok !== true || d.error || d.partial || d.failed || d.success === false ||
+        typeof c?.id !== "string" || !c.id.trim() || c.post_id !== post.id ||
+        (c.parent_id || "") !== (replyTo?.id || "") || !["visible", "removed"].includes(c.status) ||
+        c.body !== (c.status === "removed" ? "" : text) || c.by !== "member" || c.hidden ||
+        (c.author_hash != null && c.author_hash !== wh) || (c.user_id != null && c.user_id !== owner)) {
+        setCommentErr(true);
+        return;
+      }
+      await checkCommunityOwner(owner);
+      if (!active.current) return;
       // Publish-then-screen: the comment is live now; screen it out-of-band (fire-and-forget).
       base44.functions.invoke("screenContent", { kind: "comment", id: d.comment.id }).catch(() => {});
       // Optimistic: append the returned comment immediately (chronological order) so it shows
       // in <1s; reconcile with a background refetch (NOT awaited — never gate on the sorted read).
-      setComments((prev) => [...(Array.isArray(prev) ? prev : []), { ...d.comment, author_hash: wh }]);
+      reads.current++;
+      setComments((prev) => [...(Array.isArray(prev) ? prev.filter(row => row.id !== c.id) : []), { ...c, author_hash: wh }]);
       setDraft("");
       setReplyTo(null);
-      loadComments();
-    } catch (e) { console.error("comment failed:", e); setCommentErr(true); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") refresh?.();
+      else setCommentErr(true);
+    }
+    finally { sending.current = false; if (active.current) setBusy(false); }
   };
 
   // threaded replies (Comment.parent_id): split into top-level + replies-by-parent (one level deep).
-  // SAFETY PARITY WITH POSTS: the device-local hide-a-voice + mute-a-word + report filters now apply
-  // to comments too (previously posts-only — a muted word or a hidden voice still showed in replies,
-  // a pile-on vector). Never filter Jess or your own line. Reading fresh each render (safetyTick).
-  const cList = ready && Array.isArray(comments) ? comments.filter(c =>
-    c?.id && c.post_id === post.id && !c.hidden && !c.private && !c.is_private &&
-    (!c.visibility || c.visibility === "public") && !["held", "declined", "blocked", "private"].includes(c.status) &&
-    !blocked.has(c.author_hash) &&
-    reportStatus("comment", c.id) !== "confirmed" && !hasReported(c.id, user?.id, "comment") && !isAuthorHidden(c.author_hash)
+  // Take one snapshot of the safety filters per thread, only when there are comments.
+  const hidden = comments?.length && hiddenAuthors(owner);
+  const reported = comments?.length && reportedIds(owner, "comment");
+  const cMuted = comments?.length && mutedWords(owner);
+  const cVisible = ready && comments?.length ? comments.filter(c =>
+    typeof c?.id === "string" && c.id.trim() && c.post_id === post.id && !c.hidden && !c.private && !c.is_private &&
+    (!c.visibility || c.visibility === "public") && (!c.status || ["visible", "removed"].includes(c.status)) &&
+    (!c.expires_at || Date.parse(c.expires_at) > Date.now()) &&
+    (c.by === "jess" || (typeof c.author_hash === "string" && c.author_hash.trim())) &&
+    (c.status === "removed" || (typeof c.body === "string" && c.body.trim() && !matchesMuted(c.body, cMuted))) &&
+    !blocked.has(c.author_hash) && !hidden.has(c.author_hash) &&
+    reportStatus("comment", c.id) !== "confirmed" && !reported.has(c.id)
   ) : [];
-  const cMuted = mutedWords();
-  const cVisible = cList.filter(c => !matchesMuted(c.body, cMuted));
-  const seenCount = cVisible.filter(c => c.status !== "removed").length;
+  const topLevel = cVisible.filter(c => !c.parent_id);
+  const parentIds = new Set(topLevel.map(c => c.id));
+  const repliesByParent = new Map();
+  for (const c of cVisible) {
+    if (!parentIds.has(c.parent_id)) continue;
+    if (!repliesByParent.has(c.parent_id)) repliesByParent.set(c.parent_id, []);
+    repliesByParent.get(c.parent_id).push(c);
+  }
+  const seenCount = cVisible.filter(c => c.status !== "removed" && (!c.parent_id || parentIds.has(c.parent_id))).length;
   useEffect(() => {
-    if (open && comments && onSeenReplies) onSeenReplies(post.id, seenCount);
-  }, [open, comments, onSeenReplies, post.id, seenCount]);
-  const topLevel = cVisible.filter((c) => !c.parent_id);
-  const repliesByParent = cVisible.reduce((m, c) => { if (c.parent_id) { (m[c.parent_id] = m[c.parent_id] || []).push(c); } return m; }, {});
+    if (open && comments && !commentsErr && onSeenReplies) onSeenReplies(post.id, seenCount);
+  }, [open, comments, commentsErr, onSeenReplies, post.id, seenCount]);
 
   const CommentBubble = (c, { isReply = false } = {}) => (
     c.status === "removed" ? (
@@ -543,7 +628,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
         {/* reply · report · hide — reply only on top-level; report/hide on any real member comment */}
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 3, flexWrap: "wrap" }}>
           {!isReply && isOpen && (
-            <button onClick={() => { setReplyTo({ id: c.id, alias: c.by === "jess" ? "Jess" : (myHash && c.author_hash === myHash ? "your line" : botanicalAlias(c.author_hash)) }); }}
+            <button disabled={busy} onClick={() => { setReplyTo({ id: c.id, alias: c.by === "jess" ? "Jess" : (myHash && c.author_hash === myHash ? "your line" : botanicalAlias(c.author_hash)) }); }}
               style={{ background: "transparent", border: "none", cursor: "pointer", color: T.gold, fontFamily: UI, fontSize: 11, fontWeight: 700, padding: 0, display: "inline-flex", alignItems: "center", gap: 5 }}>
               <MessageCircle size={11} /> Reply
             </button>
@@ -551,11 +636,12 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
           {enhanced && c.by !== "jess" && (!myHash || c.author_hash !== myHash) && (
             <>
               <button onClick={() => report("comment", c.id)} disabled={reportStatus("comment", c.id) === "pending"}
+                aria-description="Send this comment for review and hide it from your view once confirmed."
                 style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 600, padding: 0, display: "inline-flex", alignItems: "center", gap: 4 }}>
                 <Flag size={11} /> {reportStatus("comment", c.id) === "pending" ? "Reporting…" : "Report"}
               </button>
               {c.author_hash && (
-                <button onClick={() => { hideAuthor(c.author_hash); onChanged?.(); }}
+                <button onClick={() => { changeFilter(HIDDEN_KEY, owner, c.author_hash); onChanged?.(); }}
                   style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 600, padding: 0, display: "inline-flex", alignItems: "center", gap: 4 }}>
                   <EyeOff size={11} /> Hide
                 </button>
@@ -594,17 +680,17 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
           design, calm on the surface — protection stays, the friction goes). */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7, alignItems: "center" }}>
         {REACTIONS.map((k) => {
-          const on = hasReacted(post.id, k);
+          const on = reactions.has(k);
           return (
-            <button key={k} onClick={() => react(k)} style={{
+            <button key={k} onClick={() => react(k)} aria-pressed={on} disabled={!!reacting || on} style={{
               fontFamily: UI, fontSize: 11, fontWeight: 700, letterSpacing: 0.3, cursor: on ? "default" : "pointer",
               padding: "4px 10px", borderRadius: 999, border: `1px solid ${on ? T.gold : T.paperDeep}`,
               background: on ? T.paper : "transparent", color: on ? T.gold : T.muted,
-            }}>{k}</button>
+            }}>{reacting === k ? "Sending…" : k}</button>
           );
         })}
         <div style={{ marginLeft: "auto", position: "relative" }}>
-          <button onClick={() => setMenuOpen((o) => !o)} aria-label="More" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, display: "inline-flex", padding: 4 }}>
+          <button ref={askTrigger} onClick={() => setMenuOpen((o) => !o)} aria-label="More" aria-expanded={menuOpen} style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, display: "inline-flex", minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", padding: 4 }}>
             <MoreHorizontal size={16} />
           </button>
           {menuOpen && (
@@ -612,16 +698,16 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
               <div onClick={() => setMenuOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
               <div role="menu" style={{ position: "absolute", top: "100%", right: 0, zIndex: 41, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 10, boxShadow: "0 6px 20px rgba(58,44,26,0.16)", padding: 5, minWidth: 168 }}>
                 {canAskToChat && (
-                  <button onClick={() => { setMenuOpen(false); setAskOpen(true); setAskDone(false); setAskErr(""); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
+                  <button onClick={() => { askTrigger.current?.focus(); setMenuOpen(false); setAskOpen(true); setAskDone(""); setAskErr(""); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
                     <MessageCircle size={14} color={T.muted} /> Ask to chat privately
                   </button>
                 )}
                 {enhanced && post.author_hash && (!myHash || post.author_hash !== myHash) && (
-                  <button onClick={() => { setMenuOpen(false); hideAuthor(post.author_hash); onChanged?.(); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
+                  <button onClick={() => { setMenuOpen(false); changeFilter(HIDDEN_KEY, owner, post.author_hash); onChanged?.(); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
                     <EyeOff size={14} color={T.muted} /> Hide this voice
                   </button>
                 )}
-                <button disabled={reportStatus("post", post.id) === "pending"} onClick={() => { setMenuOpen(false); report("post", post.id); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
+                <button aria-description="Send this post for review and hide it from your view once confirmed." disabled={reportStatus("post", post.id) === "pending"} onClick={() => { setMenuOpen(false); report("post", post.id); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
                   <Flag size={14} color={T.muted} /> Report
                 </button>
               </div>
@@ -630,19 +716,17 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
         </div>
       </div>
       {reportFeedback("post", post.id)}
-      {reactErr && <div style={{ fontFamily: UI, fontSize: 11, color: T.crimson, marginTop: 5 }}>Couldn{"’"}t register that — try again.</div>}
+      {reactErr && <div role="alert" style={{ fontFamily: UI, fontSize: 13, color: T.crimson, marginTop: 5 }}>Couldn{"’"}t confirm that — try again.</div>}
 
       {/* Ask to chat privately — request-to-chat composer (no cold DMs; she must accept) */}
-      {askOpen && (
-        <>
-          <div onClick={() => setAskOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(20,14,8,0.42)" }} />
-          <div role="dialog" aria-label="Ask to chat privately" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 61, background: T.paperHi, borderTop: `1px solid ${T.paperDeep}`, borderRadius: "18px 18px 0 0", boxShadow: "0 -8px 30px rgba(58,44,26,0.22)", padding: "18px 18px calc(20px + env(safe-area-inset-bottom))", maxWidth: 460, margin: "0 auto" }}>
+      {askOpen && canAskToChat && (
+        <CommunitySheet title="Ask to chat privately" onClose={closeAsk} busy={askBusy} returnTo={askTrigger}>
             {askDone ? (
               <div style={{ textAlign: "center", padding: "6px 4px 2px" }}>
                 <div style={{ margin: "0 auto 12px", width: 46, height: 46, borderRadius: 999, background: `${T.sage || "#8FAF8F"}22`, display: "grid", placeItems: "center" }}><Check size={22} color={T.sage || "#8FAF8F"} /></div>
-                <div style={{ fontFamily: UI, fontSize: 16, fontWeight: 800, color: T.ink, marginBottom: 7 }}>Request sent</div>
-                <Hand size={15} color={T.muted}>She'll see a gentle request — no pressure, and she stays anonymous. If she says yes, your conversation opens in <b>Quietly → Messages</b>.</Hand>
-                <button onClick={() => setAskOpen(false)} style={{ width: "100%", marginTop: 14, background: "#7A1A12", color: "#fff", border: "none", borderRadius: 12, padding: "12px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: "pointer" }}>Done</button>
+                <div role="status" style={{ fontFamily: UI, fontSize: 16, fontWeight: 800, color: T.ink, marginBottom: 7 }}>{askDone}</div>
+                <Hand size={15} color={T.muted}>Find your conversation in <b>Quietly → Messages</b>.</Hand>
+                <button onClick={closeAsk} style={{ width: "100%", marginTop: 14, background: "#7A1A12", color: "#fff", border: "none", borderRadius: 12, padding: "12px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: "pointer" }}>Done</button>
               </div>
             ) : (
               <>
@@ -657,16 +741,15 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
                   <ShieldCheck size={15} color={T.gold} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.42 }}>You'll both stay anonymous — no names, no location. Every message is checked before it arrives, and you can block or leave any time.</span>
                 </div>
-                <textarea value={askCtx} onChange={(e) => { setAskCtx(e.target.value); if (askErr) setAskErr(""); }} maxLength={200} placeholder="Add a line about why you're reaching out (optional)…" style={{ ...inputStyle, minHeight: 62, fontSize: 16 }} />
-                {askErr && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>{askErr}</div>}
+                <textarea aria-label="Reason for asking, optional" disabled={askBusy} value={askCtx} onChange={(e) => { setAskCtx(e.target.value); if (askErr) setAskErr(""); }} maxLength={200} placeholder="Add a line about why you're reaching out (optional)…" style={{ ...inputStyle, minHeight: 62, fontSize: 16 }} />
+                {askErr && <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>{askErr}</div>}
                 <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
-                  <button onClick={() => setAskOpen(false)} style={{ ...ghostBtn, flex: 1, justifyContent: "center", padding: "12px" }}>Cancel</button>
+                  <button disabled={askBusy} onClick={closeAsk} style={{ ...ghostBtn, flex: 1, justifyContent: "center", padding: "12px" }}>Cancel</button>
                   <button disabled={askBusy} onClick={sendAsk} style={{ flex: 1.4, background: "#7A1A12", color: "#fff", border: "none", borderRadius: 999, padding: "12px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: askBusy ? "default" : "pointer", opacity: askBusy ? 0.7 : 1 }}>{askBusy ? "Sending…" : "Send request"}</button>
                 </div>
               </>
             )}
-          </div>
-        </>
+        </CommunitySheet>
       )}
 
       {/* comments */}
@@ -683,15 +766,15 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
 
         {isOpen && open && (
           <div style={{ marginTop: 10 }}>
-            {comments === null && <Hand size={16} color={T.muted}>Loading the kind voices…</Hand>}
+            {comments === null && !commentsErr && <Hand size={16} color={T.muted}>Loading the kind voices…</Hand>}
             {commentsErr && <Hand size={16} color={T.muted}>Couldn’t load replies just now. <button onClick={loadComments}>Try again</button></Hand>}
-            {!commentsErr && comments && comments.length === 0 && <Hand size={16} color={T.muted}>{COMMENT_EMPTY}</Hand>}
+            {!commentsErr && comments && topLevel.length === 0 && <Hand size={16} color={T.muted}>{COMMENT_EMPTY}</Hand>}
             {comments && topLevel.map((c) => {
-              const kids = repliesByParent[c.id] || [];
+              const kids = repliesByParent.get(c.id) || [];
               const isCol = collapsed[c.id];
               const shown = isCol ? [] : kids;
               return (
-                <div key={c.id}>
+                <div key={c.id} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 96px" }}>
                   {CommentBubble(c)}
                   {kids.length > 0 && (
                     <div style={{ marginLeft: 14 }}>
@@ -707,18 +790,19 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
               );
             })}
             <div style={{ marginTop: 8 }}>
+              {replyTo && !parentIds.has(replyTo.id) && <p role="alert">That comment is no longer available. Cancel the reply to keep your draft as a new comment.</p>}
               {replyTo && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, background: `${T.gold}12`, border: `1px solid ${T.paperDeep}`, borderRadius: 9, padding: "6px 10px", marginBottom: 6 }}>
                   <MessageCircle size={12} color={T.gold} />
                   <span style={{ fontFamily: UI, fontSize: 11.5, color: T.inkSoft, flex: 1 }}>Replying to <b>{replyTo.alias}</b></span>
-                  <button onClick={() => setReplyTo(null)} aria-label="Cancel reply" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 700, padding: 2 }}>Cancel</button>
+                  <button disabled={busy} onClick={() => setReplyTo(null)} aria-label="Cancel reply" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 700, padding: 2 }}>Cancel</button>
                 </div>
               )}
               <textarea disabled={busy} aria-label="Your reply" value={draft} onChange={(e) => { setDraft(e.target.value); if (commentErr) setCommentErr(false); }} maxLength={COMMENT_MAX} placeholder={replyTo ? `A kind word back to ${replyTo.alias}…` : "A kind word… you don't have to fix it."} style={{ ...inputStyle, minHeight: 56, fontSize: 16 }} />
-              {commentErr && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, lineHeight: 1.45, marginTop: 6 }}>Couldn{"’"}t add that just now — give it another try in a moment.</div>}
+              {commentErr && <div role="alert" style={{ fontFamily: UI, fontSize: 13, color: T.crimson, lineHeight: 1.45, marginTop: 6 }}>Couldn{"’"}t confirm that reply. Your words are still here.</div>}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6 }}>
                 <span style={{ fontFamily: UI, fontSize: 10.5, color: T.muted }}>{COMMENT_KINDNESS}</span>
-                <button onClick={sendComment} disabled={!draft.trim() || busy} style={{ ...primaryBtn, padding: "8px 14px", opacity: (!draft.trim() || busy) ? 0.5 : 1 }}>
+                <button onClick={sendComment} disabled={!draft.trim() || busy || commentsErr || !comments || (replyTo && !parentIds.has(replyTo.id))} style={{ ...primaryBtn, padding: "8px 14px", opacity: (!draft.trim() || busy) ? 0.5 : 1 }}>
                   <Send size={13} /> {busy ? "Sending…" : replyTo ? "Reply" : "Post"}
                 </button>
               </div>
@@ -735,6 +819,12 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
 // ── room composer ────────────────────────────────────────────────────────────
 function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, initialBody = "", sensitive = false }) {
   const [body, setBody] = useState(initialBody);
+  const { refresh } = useContext(CommunitySafetyContext);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [user?.id, room, circle, club]);
   const [mode, setMode] = useState("open");
   const [cw, setCw] = useState("");            // author-set content warning (sensitive circles)
   const [cwOpen, setCwOpen] = useState(false);
@@ -750,22 +840,28 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
     setErr(false);
     try {
       const wh = await communityAuthor(user?.id);
-      const r = await base44.functions.invoke("createCommunityPost", { user_id: user?.id, author_hash: wh, room, circle: circle || undefined, club: club || undefined, body: text, comments_mode: mode, content_warning: (cwOpen && cw.trim()) ? cw.trim() : undefined });
+      if (!active.current) return;
+      const payload = { user_id: user?.id, author_hash: wh, room, circle: circle || undefined, club: club || undefined, body: text, comments_mode: mode, content_warning: (cwOpen && cw.trim()) ? cw.trim() : undefined };
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", payload), 8000, "Post");
+      if (!active.current) return;
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
       if (d?.error === "rate") { setErr(true); return; }
       if (d?.removed) { setDeclined(true); setBusy(false); return; }  // local floor declined it
       // A failed create must NOT hang the composer — surface an error and unblock.
-      confirmedPost(d, room, circle, club);
+      confirmedPost(d, room, circle, club, payload);
       await checkCommunityOwner(user.id);
+      if (!active.current) return;
       // Publish-then-screen: the post is live now; screen it out-of-band (fire-and-forget,
       // never awaited). If OpenAI flags it, screenContent pulls it within moments.
       base44.functions.invoke("screenContent", { kind: "post", id: d.post.id }).catch(() => {});
-      // Optimistic: hand the created post up so it's inserted into the feed immediately —
-      // the composer close + the post appearing are NEVER gated on the slow feed refetch.
       onPosted?.(d.post);
-    } catch (e) { console.error("post failed:", e); setErr(true); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (!active.current) return;
+      if (error?.message === "Account changed") refresh?.();
+      else setErr(true);
+    }
+    finally { if (active.current) setBusy(false); }
   };
   return (
     <div style={{ background: T.paperHi, border: `1px solid ${T.gold}`, borderRadius: 4, padding: "15px 16px", marginBottom: 16 }}>
@@ -777,8 +873,8 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
         </div>
       )}
       {err && (
-        <div style={{ marginTop: 8, fontFamily: UI, fontSize: 12, color: T.crimson, lineHeight: 1.45 }}>
-          Couldn't post that just now — give it another try in a moment.
+        <div role="alert" style={{ marginTop: 8, fontFamily: UI, fontSize: 13, color: T.crimson, lineHeight: 1.45 }}>
+          We couldn’t confirm your post. Your words are still here. Check the room before trying again.
         </div>
       )}
       {/* sensitive circles: optional author-set content note (a "tap to read" veil for readers) */}
@@ -786,34 +882,34 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
         cwOpen ? (
           <div style={{ marginTop: 10, background: `${T.plum || "#8E6E8E"}0E`, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "10px 11px" }}>
             <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginBottom: 6 }}>A gentle heads-up for readers (optional) — one or two words.</div>
-            <input value={cw} onChange={(e) => setCw(e.target.value)} maxLength={40} placeholder="e.g. loss · fertility · surgery" style={{ ...inputStyle, minHeight: 0, padding: "9px 11px", fontSize: 14 }} />
+            <input value={cw} disabled={busy} onChange={(e) => setCw(e.target.value)} maxLength={40} placeholder="e.g. loss · fertility · surgery" style={{ ...inputStyle, minHeight: 0, padding: "9px 11px", fontSize: 14 }} />
           </div>
         ) : (
           <button onClick={() => setCwOpen(true)} style={{ ...ghostBtn, marginTop: 10, fontSize: 12 }}><ShieldAlert size={13} /> Add a content note</button>
         )
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 10 }}>
-        <button onClick={() => setMode(mode === "open" ? "reaction" : "open")} style={{ ...ghostBtn }}>
+        <button disabled={busy} onClick={() => setMode(mode === "open" ? "reaction" : "open")} style={{ ...ghostBtn }}>
           {mode === "open" ? <Unlock size={13} /> : <Lock size={13} />}
           {mode === "open" ? "Open to replies" : "Reactions only"}
         </button>
         <button onClick={send} disabled={!body.trim() || busy} style={{ ...primaryBtn, marginLeft: "auto", opacity: (!body.trim() || busy) ? 0.5 : 1 }}>
           <Send size={13} /> {busy ? "Posting…" : "Post"}
         </button>
-        <button onClick={onCancel} style={{ ...ghostBtn, border: "none" }}>Cancel</button>
+        <button disabled={busy} onClick={onCancel} style={{ ...ghostBtn, border: "none" }}>Cancel</button>
       </div>
     </div>
   );
 }
 
 // ── Question of the Day ──────────────────────────────────────────────────────
-function publicPeerLine(row, blocked, words) {
-  return row?.id && row.hidden === false && !row.circle && !row.club &&
+function publicPeerLine(row, blocked, words, hidden) {
+  return typeof row?.id === "string" && row.id.trim() && row.hidden === false && !row.circle && !row.club &&
     !row.private && !row.is_private && (!row.visibility || row.visibility === "public") &&
-    !["removed", "held", "declined", "blocked", "private"].includes(row.status) &&
+    (!row.status || row.status === "visible") &&
     (!row.expires_at || Date.parse(row.expires_at) > Date.now()) &&
     typeof row.author_hash === "string" && row.author_hash.trim() &&
-    !blocked.has(row.author_hash) && !isAuthorHidden(row.author_hash) &&
+    !blocked.has(row.author_hash) && !hidden.has(row.author_hash) &&
     typeof row.body === "string" && row.body.trim() && !matchesMuted(row.body, words);
 }
 
@@ -847,9 +943,10 @@ function QotdCard({ user, onCrisis }) {
       if (request === sequence.current) setAnswers(rows);
     } catch { if (request === sequence.current) setAnswers(false); }
   }, [qotd.day, ready, refresh, user?.id]);
-  const words = mutedWords();
+  const words = mutedWords(user?.id);
+  const hidden = hiddenAuthors(user?.id);
   const visibleAnswers = ready && Array.isArray(answers) ? answers.filter(row =>
-    row?.prompt_day === qotd.day && publicPeerLine(row, blocked, words)
+    row?.prompt_day === qotd.day && publicPeerLine(row, blocked, words, hidden)
   ) : [];
   useEffect(() => {
     if (answered) loadAnswers();
@@ -966,11 +1063,12 @@ function ClubCheckpointThread({ pickKey, cp, user, onCrisis }) {
     }
   }, [pickKey, cp.index, ready, user?.id]);
   useEffect(() => { load(); return () => { readSequence.current++; }; }, [load]);
-  const words = mutedWords();
+  const words = mutedWords(user?.id);
+  const hidden = hiddenAuthors(user?.id);
   const visible = notes?.filter(note =>
     note?.id && note.pick_key === pickKey && note.checkpoint_index === cp.index &&
     note.hidden === false && typeof note.author_hash === "string" && note.author_hash.trim() &&
-    !blocked.has(note.author_hash) && !isAuthorHidden(note.author_hash) &&
+    !blocked.has(note.author_hash) && !hidden.has(note.author_hash) &&
     !note.private && !note.is_private && (!note.visibility || note.visibility === "public") &&
     (!note.expires_at || Date.parse(note.expires_at) > Date.now()) &&
     (note.status === "removed" || (note.status === "visible" &&
@@ -1039,6 +1137,12 @@ function ClubCheckpointThread({ pickKey, cp, user, onCrisis }) {
 export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const fromBooks = location.pathname === "/Community" && location.state?.lifestyleSource === "/Lifestyle";
+  const stepsToBooks = () => (location.state?.lifestyleSteps || 1) + (window.history.state?.__fwCommunity === 1 ? 1 : 0);
+  const back = () => {
+    if (!fromBooks) return onBack?.();
+    returnToLifestyleSource(navigate, { lifestyleSource: "/Lifestyle", lifestyleSteps: stepsToBooks() }, "/Lifestyle?section=books");
+  };
   const [pick, setPick] = useState(null);
   const [checkpoints, setCheckpoints] = useState([]);
   const [reached, setReached] = useState(-1);
@@ -1072,47 +1176,51 @@ export function BookClubView({ user, onCrisis, onBack, requestedPickKey = null }
     }
   };
   return (
-    <div style={{ padding: "26px 18px 60px", color: CLUB_CLEAN.ink }}>
-      <button onClick={onBack} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
-      <Eyebrow color={T.gold} mb={8}>Book club · Jess hosts</Eyebrow>
+    <div className="fw-clean fw-book-club" style={{ ...CLEAN_BG, color: C.ink, maxWidth: 560, margin: "0 auto", padding: "26px 18px calc(112px + env(safe-area-inset-bottom))", overflowWrap: "anywhere" }}>
+      <style>{CLEAN_CSS}{".fw-book-club :is(button,input,textarea){min-height:44px}.fw-book-club :is(button,input,textarea):focus-visible{outline:2px solid #527364;outline-offset:3px}"}</style>
+      <button onClick={back} style={{ ...ghostBtn, background: C.surface, color: C.ink, borderColor: C.hair, borderRadius: 12, minHeight: 44, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> {fromBooks ? "Back to Books" : "Community"}</button>
+      <Eyebrow color={C.slate} mb={8}>Book club · Jess hosts</Eyebrow>
       {(loading || loadedRequest !== requestedPickKey && !error) && <div role="status"><Hand size={17} color={T.muted}>Finding the club book…</Hand></div>}
       {error && <div role="alert"><Hand size={17} color={T.muted}>{error}</Hand><button onClick={load} style={{...ghostBtn,minHeight:44,minWidth:44}}>Try again</button></div>}
       {!loading && !error && loadedRequest === requestedPickKey && !pick && <div role="status"><Hand size={17} color={T.muted}>This club edition isn’t available. Your plan still keeps its reference.</Hand></div>}
       {pick && loadedRequest === requestedPickKey && <>
-      <Script size={32} color={OXBLOOD} style={{ marginBottom: 2 }}>{pick.title}</Script>
-      <div style={{ fontFamily: UI, fontSize: 12.5, color: T.muted, marginBottom: 12 }}>{pick.author}{pick.cadence ? ` · ${pick.cadence}` : ""}</div>
-      <Hand size={17} color={T.inkSoft} style={{ marginBottom: 14 }}>{pick.host_intro}</Hand>
+      <h1 style={{ fontFamily: SERIF, fontSize: 34, lineHeight: 1.12, fontWeight: 600, margin: "0 0 8px", textShadow: "none" }}>{pick.title}</h1>
+      <div style={{ fontFamily: UI, fontSize: 14, color: C.slate, lineHeight: 1.5, marginBottom: 12 }}>{pick.author}{pick.cadence ? ` · ${pick.cadence}` : ""}</div>
+      <p style={{ fontFamily: SERIF, fontSize: 19, lineHeight: 1.65, color: C.ink, margin: "0 0 14px" }}>{pick.host_intro}</p>
 
       {Array.isArray(pick.trigger_warnings) && pick.trigger_warnings.length > 0 && (
-        <div style={{ background: CLUB_CLEAN.tint, border: `1px solid ${CLUB_CLEAN.line}`, borderRadius: 16, padding: "11px 13px", marginBottom: 14 }}>
-          <Eyebrow color={T.muted} mb={5}>A gentle heads-up</Eyebrow>
-          {pick.trigger_warnings.map((w, i) => <div key={i} style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>· {w}</div>)}
+        <div style={{ background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 16, padding: "14px 16px", marginBottom: 14 }}>
+          <Eyebrow color={C.slate} mb={5}>A gentle heads-up</Eyebrow>
+          {pick.trigger_warnings.map((w, i) => <div key={i} style={{ fontFamily: UI, fontSize: 14, color: C.ink, lineHeight: 1.5 }}>· {w}</div>)}
         </div>
       )}
 
       {pick.gutenberg_id && (
         <button onClick={() => navigate(createPageUrl(`BookReader?gutenberg_id=${encodeURIComponent(pick.gutenberg_id)}&appearance=calm&from=community-bookclub&club_pick=${encodeURIComponent(pick.pick_key)}`), {
-          state: { communityReturn: { ownerId: user?.id, source: location.pathname === "/CommunityHub" ? "CommunityHub" : "Community" } },
-        })} style={{ ...primaryBtn, background: CLUB_CLEAN.plum, color: CLUB_CLEAN.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
-          <MessageCircle size={14} /> Read it in the Library
+          state: {
+            communityReturn: { ownerId: user?.id, source: location.pathname === "/CommunityHub" ? "CommunityHub" : "Community" },
+            ...(fromBooks ? { lifestyleSource: "/Lifestyle", lifestyleSteps: stepsToBooks() + 1 } : {}),
+          },
+        })} style={{ ...primaryBtn, background: C.ink, color: C.surface, borderRadius: 13, minHeight: 44, marginBottom: 22 }}>
+          <BookOpen size={14} /> Read it in the Library
         </button>
       )}
 
-      <Eyebrow color={T.gold} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
+      <Eyebrow color={C.slate} mb={10}>Checkpoints — open one when you reach it</Eyebrow>
       {progressError && <p role="alert">{progressError}</p>}
       {checkpoints.length === 0 && <Hand size={17} color={T.muted}>This book’s checkpoints haven’t been published yet.</Hand>}
       {checkpoints.map((cp) => {
         const unlocked = reached >= cp.index;
         return (
-          <div key={`${pick.pick_key}:${cp.index}`} style={{ background: CLUB_CLEAN.surface, border: `1px solid ${unlocked ? T.gold : CLUB_CLEAN.line}`, borderRadius: 18, padding: "13px 14px", marginBottom: 12 }}>
+          <div key={`${pick.pick_key}:${cp.index}`} style={{ background: C.surface, border: `1px solid ${unlocked ? C.goldHair : C.hair}`, borderRadius: 18, padding: "16px", marginBottom: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {unlocked ? <MessageCircle size={14} style={{ color: T.gold }} /> : <Lock size={14} style={{ color: T.muted }} />}
-              <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontWeight: 700, fontSize: 17, color: unlocked ? T.ink : T.muted }}>{cp.label}</div>
+              <h2 style={{ fontFamily: SERIF, fontWeight: 600, fontSize: 21, lineHeight: 1.25, color: C.ink, margin: 0 }}>{cp.label}</h2>
             </div>
             {unlocked
               ? <ClubCheckpointThread key={user?.id} pickKey={pick.pick_key} cp={cp} user={user} onCrisis={onCrisis} />
               : <div style={{ marginTop: 8 }}>
-                  <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginBottom: 8 }}>Spoiler-safe: the discussion opens once you've read this far.</div>
+                  <div style={{ fontFamily: UI, fontSize: 14, lineHeight: 1.5, color: C.slate, marginBottom: 10 }}>Spoiler-safe: the discussion opens once you've read this far.</div>
                   <button onClick={() => attest(cp.index)} style={{ ...ghostBtn, background: CLUB_CLEAN.surface, borderColor: CLUB_CLEAN.line, borderRadius: 12, minHeight: 44 }}>I've read this far — open it</button>
                 </div>}
           </div>
@@ -1814,10 +1922,11 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
     setBusy(true); setErr("");
     try {
       const wh = await communityAuthor(user?.id);
-      const r = await base44.functions.invoke("createCommunityPost", { user_id: user?.id, author_hash: wh, room: "circles", circle: circleKey, body, comments_mode: "open" });
+      const payload = { user_id: user?.id, author_hash: wh, room: "circles", circle: circleKey, body, comments_mode: "open" };
+      const r = await withTimeout(base44.functions.invoke("createCommunityPost", payload), 8000, "Share");
       const d = r?.data ?? r;
       if (d?.intercept) { onClose?.(); onPosted?.({ crisis: true }); return; }
-      confirmedPost(d, "circles", circleKey);
+      confirmedPost(d, "circles", circleKey, null, payload);
       await checkCommunityOwner(user.id);
       base44.functions.invoke("screenContent", { kind: "post", id: d.post.id }).catch(() => {});
       onPosted?.(d.post);
@@ -1896,15 +2005,13 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     markCircleSeen(circleKey, posts.length, user?.id);
   }, [circleKey, posts?.length, user?.id]);
 
-  // guaranteed warm welcome: on her FIRST line in this circle, prompt Jess (existing fn, backstop)
-  // so a quiet circle never leaves her first post unanswered. Dedup + model taste still apply.
+  // Keep the first-post marker for the circle and the Garden.
   const onCirclePosted = (post) => {
     setComposing(false);
     if (post?.id) {
       setPosts((prev) => [post, ...(Array.isArray(prev) ? prev : [])]);
       if (!circlePostedEver(circleKey, user?.id)) {
         markCirclePosted(circleKey, user?.id);
-        base44.functions.invoke("jessSupport", { post_id: post.id, backstop: true }).catch(() => {});
       }
     }
     load();
@@ -2442,10 +2549,11 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
 
   const rawFeed = ready ? posts.filter(p => p.room === roomKey && !p.hidden && !p.circle && !p.club && !blocked.has(p.author_hash)) : [];
   // enhanced: apply the device-local safety filters (hide-a-voice + mute-a-word); never hide your own.
-  const words = enhanced ? mutedWords() : [];   // read fresh each render (safetyTick forces it)
-  const feed = enhanced
-    ? rawFeed.filter((p) => !hasReported(p.id, user?.id, "post") && ((p.author_hash === myHash) || (!isAuthorHidden(p.author_hash) && !matchesMuted(p.body, words))))
-    : rawFeed;
+  const words = mutedWords(user?.id);
+  const hidden = hiddenAuthors(user?.id);
+  const reported = reportedIds(user?.id, "post");
+  const feed = rawFeed.filter(p => !reported.has(p.id) &&
+    (p.author_hash === myHash || (!hidden.has(p.author_hash) && !matchesMuted(p.body, words))));
   const filteredN = rawFeed.length - feed.length;
   // enhanced: a per-room k-anon presence line + today's life-tinted prompt.
   const activeN = enhanced ? new Set(feed.filter((p) => Date.now() - new Date(p.created_date || 0).getTime() <= PRESENCE_WINDOW_HRS * 3600e3).map((p) => p.author_hash)).size : 0;
@@ -2471,14 +2579,16 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
         await checkCommunityOwner(user.id);
         if (cancel) return;
         const counts = new Map(ids.map(id => [id, 0]));
-        const words = mutedWords();
+        const words = mutedWords(user.id);
+        const hidden = hiddenAuthors(user.id);
+        const reported = reportedIds(user.id, "comment");
         for (const row of rows) {
-          if (!counts.has(row?.post_id) || !publicPeerLine(row, blocked, words) ||
-              hasReported(row.id, user.id, "comment")) continue;
+          if (!counts.has(row?.post_id) || !publicPeerLine(row, blocked, words, hidden) ||
+              reported.has(row.id)) continue;
           counts.set(row.post_id, Math.min(60, counts.get(row.post_id) + 1));
         }
         for (const [postId, count] of counts) {
-          const seen = Number(localStorage.getItem("fw_seen_replies_" + postId) || 0);
+          const seen = Number(localStorage.getItem(JSON.stringify(["fw_seen_replies", user.id, postId])) || 0);
           if (count > seen) { setReplyNudge({ postId, n: count - seen }); return; }
         }
         setReplyNudge(null);
@@ -2486,16 +2596,15 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
     })();
     return () => { cancel = true; };
   }, [mineKey, ready, user?.id, blocked, safetyTick]);
-  const markRepliesSeen = useCallback((postId, n) => { try { localStorage.setItem("fw_seen_replies_" + postId, String(n)); } catch { /* ignore */ } setReplyNudge((cur) => (cur && cur.postId === postId ? null : cur)); }, []);
+  const markRepliesSeen = useCallback((postId, n) => {
+    try { localStorage.setItem(JSON.stringify(["fw_seen_replies", user.id, postId]), String(n)); } catch { /* ignore */ }
+    setReplyNudge(cur => cur?.postId === postId ? null : cur);
+  }, [user?.id]);
 
   const onFirstPostMaybe = (postArg) => {
-    if (!hasPostedEver()) {
-      markPostedEver();
+    if (!hasPostedEver(user?.id)) {
+      markPostedEver(user?.id);
       setWelcomed(true);
-      // guaranteed warm welcome: prompt Jess (existing fn, backstop mode) to leave one kind reply
-      // on her first-ever line so it's never met with silence. Model stays tasteful; dedup prevents
-      // a double with PostCard's own backstop. Fire-and-forget — never blocks the post.
-      if (postArg?.id) base44.functions.invoke("jessSupport", { post_id: postArg.id, backstop: true }).catch(() => {});
     }
     (onPostCreated || onReload)(postArg);
   };
@@ -2535,7 +2644,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
             </span>
             {/* room options tucked into a quiet "…" (mute-a-word lives here — calm on the surface) */}
             <button onClick={() => setMuteOpen((o) => !o)} aria-label="Room options" title="Mute a word" style={{ marginLeft: "auto", background: "transparent", border: "none", cursor: "pointer", color: T.muted, display: "inline-flex", alignItems: "center", gap: 4, padding: 4 }}>
-              {mutedWords().length > 0 && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.gold }}>{mutedWords().length}</span>}
+              {words.length > 0 && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.gold }}>{words.length}</span>}
               <MoreHorizontal size={16} />
             </button>
           </div>
@@ -2545,12 +2654,12 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
             <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, marginBottom: 8, lineHeight: 1.5 }}>Hide any post that mentions a word — just for you, on this device. Nothing leaves your phone.</div>
             <div style={{ display: "flex", gap: 8 }}>
               <input value={muteDraft} onChange={(e) => setMuteDraft(e.target.value)} placeholder="a word to mute…" style={{ ...inputStyle, minHeight: 0, padding: "9px 11px", fontSize: 14 }} />
-              <button onClick={() => { addMutedWord(muteDraft); setMuteDraft(""); setSafetyTick((t) => t + 1); }} disabled={!muteDraft.trim()} style={{ ...primaryBtn, padding: "9px 14px", opacity: muteDraft.trim() ? 1 : 0.5 }}>Mute</button>
+              <button onClick={() => { changeFilter(MUTED_KEY, user.id, muteDraft.trim().toLowerCase()); setMuteDraft(""); setSafetyTick((t) => t + 1); }} disabled={!muteDraft.trim()} style={{ ...primaryBtn, padding: "9px 14px", opacity: muteDraft.trim() ? 1 : 0.5 }}>Mute</button>
             </div>
-            {mutedWords().length > 0 && (
+            {words.length > 0 && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-                {mutedWords().map((w) => (
-                  <button key={w} onClick={() => { removeMutedWord(w); setSafetyTick((t) => t + 1); }} style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, padding: "5px 11px", borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.inkSoft, cursor: "pointer" }}>{w} ×</button>
+                {words.map((w) => (
+                  <button key={w} onClick={() => { changeFilter(MUTED_KEY, user.id, w, true); setSafetyTick((t) => t + 1); }} style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, padding: "5px 11px", borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paper, color: T.inkSoft, cursor: "pointer" }}>{w} ×</button>
                 ))}
               </div>
             )}
@@ -2581,7 +2690,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
             <span style={{ flexShrink: 0, marginTop: 1 }}><Sparkles size={18} color={T.gold} /></span>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: SERIF, fontSize: 16, fontWeight: 700, color: T.ink, marginBottom: 3 }}>That's your first line here — welcome.</div>
-              <Hand size={14.5} color={T.inkSoft}>You've just added your voice to the room. Someone will come by — and if it's quiet, Jess will make sure your line isn't left alone. You can react, reply, or just read from here.</Hand>
+              <Hand size={14.5} color={T.inkSoft}>You've just added your voice to the room. You can react, reply, or just read from here.</Hand>
             </div>
             <button onClick={() => setWelcomed(false)} aria-label="Dismiss" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 2, flexShrink: 0 }}><X size={15} /></button>
           </div>
@@ -2640,13 +2749,13 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
 
         {loading && <Hand size={18} color={T.muted}>Opening the room…</Hand>}
         {!loading && error && (
-          <Hand size={18} color={T.muted}>Couldn{"’"}t reach the rooms just now. Check your connection and try again.</Hand>
+          <Hand size={18} color={T.muted}>Couldn{"’"}t reach the rooms just now. <button onClick={onReload}>Try again</button></Hand>
         )}
         {!loading && !error && feed.length === 0 && (
-          <Hand size={18} color={T.inkSoft}>Quiet in here right now. Leave the first word — someone always comes by.</Hand>
+          <Hand size={18} color={T.inkSoft}>Quiet in here right now. Leave the first word when you’re ready.</Hand>
         )}
-        {!error && <PostList posts={feed} user={user} onCrisis={onCrisis} onChanged={onReload}
-          enhanced={enhanced} myHash={myHash} autoOpenPostId={autoOpenPostId} onSeenReplies={markRepliesSeen} />}
+        <PostList posts={feed} user={user} onCrisis={onCrisis} onChanged={onReload}
+          enhanced={enhanced} myHash={myHash} autoOpenPostId={autoOpenPostId} onSeenReplies={markRepliesSeen} />
         {enhanced && filteredN > 0 && (
           <div style={{ fontFamily: UI, fontSize: 11.5, color: T.muted, textAlign: "center", marginTop: 10 }}>{filteredN} {filteredN === 1 ? "post is" : "posts are"} hidden by your mutes.</div>
         )}
@@ -2749,7 +2858,7 @@ function ShareToSheet({ user, onClose, onCrisis }) {
       if (data?.intercept) { onClose(); onCrisis?.(); return; }
       if (data?.removed) { setError("Please reword this before sharing."); return; }
       if (data?.error === "rate") { setError("You’ve reached today’s posting limit."); return; }
-      const post = confirmedPost(data, dest.type + "s", payload.circle, payload.club);
+      const post = confirmedPost(data, dest.type + "s", payload.circle, payload.club, payload);
       await checkCommunityOwner(user.id);
       base44.functions.invoke("screenContent", { kind: "post", id: post.id }).catch(() => {});
       setDone(true);
@@ -3064,7 +3173,11 @@ const QUIETLY_SURFACES = [
     driver: "Set your boundaries once; we’ll hold them.", cta: "Open your settings" },
 ];
 
-function QuietlyHub({ onOpen, onBack }) {
+function QuietlyHub({ onOpen, onBack, restoreMessages }) {
+  const messages = useRef(null);
+  useLayoutEffect(() => {
+    if (restoreMessages) messages.current?.focus();
+  }, [restoreMessages]);
   return (
     <div style={{ padding: "26px 18px 60px", maxWidth: 460, margin: "0 auto" }}>
       {onBack && <button onClick={onBack} style={{ ...ghostBtn, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>}
@@ -3087,7 +3200,7 @@ function QuietlyHub({ onOpen, onBack }) {
             <span style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.45 }}>{s.safe}</span>
           </div>
           <div style={{ fontFamily: HANDFAM, fontStyle: "italic", fontSize: 15, color: T.inkSoft, marginBottom: 11 }}>{s.driver}</div>
-          <button onClick={() => onOpen(s.key)} style={{ ...primaryBtn, padding: "9px 15px" }}>{s.cta} <ChevronRight size={13} /></button>
+          <button ref={s.key === "dm" ? messages : null} onClick={() => onOpen(s.key)} style={{ ...primaryBtn, padding: "9px 15px" }}>{s.cta} <ChevronRight size={13} /></button>
         </div>
       ); })}
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: 20, gap: 8 }}>
@@ -3371,7 +3484,7 @@ function RedesignHome({ presence, lifeStage, user, onEnter, onCrisis, onOpenHub 
                 { Icon: ShieldAlert, cw: "sage", label: "Kind + safe", text: "Every line screened; heavy stuff routes to real help" },
               ]}
               sheetSections={[
-                { Icon: MessagesSquare, cw: "crimson", title: "What the room's for", body: <>This is the whole of your life, not just your cycle — the love and the laugh, the money question, the late-night vent. Health is one room here, never the house. No handles, no DMs, no likes, no leaderboards.</> },
+                { Icon: MessagesSquare, cw: "crimson", title: "What the room's for", body: <>This is the whole of your life, not just your cycle — the love and the laugh, the money question, the late-night vent. Health is one room here, never the house. Private chats by request. No handles, likes or leaderboards.</> },
                 { Icon: HeartHandshake, cw: "sage", title: "You're looked after here", body: <>You're anonymous — no name, ever. Kindness is kept quietly in the background so you don't have to think about it: react, reply, or just lurk. And if you're ever really struggling, help is a tap away.</> },
                 { Icon: Sparkles, cw: "gold", title: "Today, together", body: ritual.text, action: <button onClick={ritual.go} style={{ ...ghostBtn }}><ChevronRight size={13} /> {ritual.label}</button> },
               ]}
@@ -3427,7 +3540,7 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   const [view, setView] = useState(() => {
     const direct = new URLSearchParams(location.search).get("view");
     if (initialView) return initialView;
-    if (["qotd", "echo", "library"].includes(direct)) return direct;
+    if (["qotd", "echo", "library", "dm"].includes(direct)) return direct;
     return bookClubRequest.open ? "bookclub" : "home";
   });
   const [posts, setPosts] = useState([]);
@@ -3435,13 +3548,16 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   const [loadErr, setLoadErr] = useState(false);
   const [crisis, setCrisis] = useState(false);
   const [shareTo, setShareTo] = useState(false);
-  const [letterOpen, setLetterOpen] = useState(false);   // sealed-letter pen-pal (ported from elite)
+  const [letterOpen, setLetterOpen] = useState(false);
+  const letterOpener = useRef(null);
   const [connectOpen, setConnectOpen] = useState(false); // connection prefs + block (ported from elite)
   const [echoOpen, setEchoOpen] = useState(false);
   const [echoVersion, setEchoVersion] = useState(0);
   const echoOrigin = useRef(null);
   const [hubOpen, setHubOpen] = useState(false);
   const [dmInitial, setDmInitial] = useState("");   // conversation_id to deep-open in DMView (e.g. from mentorship)
+  const dmSource = useRef(null);
+  const [restoreMessages, setRestoreMessages] = useState(null);
   const navigate = useNavigate();
   const onHubSelect = (id) => {
     if (id === "witness") { navigate(createPageUrl("Journal?open=witness")); return; }
@@ -3475,7 +3591,7 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
     setInitialClub(validClub ? club : null);
     setClubTitle(validClub ? sp.get("title") || "" : "");
     setLibraryPick(null);
-    if (["bookclub", "mentor", "games", "qotd", "echo", "library"].includes(direct)) setView(direct);
+    if (["bookclub", "mentor", "games", "qotd", "echo", "library", "dm"].includes(direct)) setView(direct);
     else if (validClub) setView("clubs");
     else if (validCircle) setView("circles");
     else if (OPEN_ROOMS.includes(room)) setView(room);
@@ -3495,6 +3611,11 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   const hasHome = useRef(false);
   const fromToday = !embedded && location.state?.fromToday === true && !hasHome.current &&
     ["qotd", "echo"].includes(view);
+  // A direct discussion already has a return entry with the listing's filters
+  // and focus. Keep Doors available without inserting a second history entry.
+  const listingRoom = { Events: "lounge", Deals: "style" }[location.state?.fromListing];
+  const fromListing = !embedded && !hasHome.current && !!listingRoom && view === listingRoom &&
+    new URLSearchParams(location.search).get("room") === listingRoom;
 
   useEffect(() => {
     if (view === "home") {
@@ -3509,10 +3630,18 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
       }
       return;
     }
-    if (!embedded && !fromToday && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
-  }, [view, fromToday, embedded]);
+    if (!embedded && !fromToday && !fromListing && !trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
+  }, [view, fromToday, fromListing, embedded]);
   useEffect(() => {
-    const onPop = () => { if (trapped.current) { trapped.current = false; setView("home"); } /* else: at home → let the browser leave */ };
+    const onPop = () => {
+      if (trapped.current) {
+        trapped.current = false;
+        dmSource.current = null;
+        setDmInitial("");
+        setRestoreMessages(null);
+        setView("home");
+      }
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -3577,7 +3706,7 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
       const rows = await withTimeout(base44.entities.CommunityPost.filter({
         hidden: false, room: { $in: OPEN_ROOMS },
       }, "-created_date", 200), 6500, "Community");
-      if (!Array.isArray(rows)) throw new Error("Feed unavailable");
+      if (!Array.isArray(rows) || rows.error || rows.failed || rows.partial || rows.ok === false || rows.success === false) throw new Error("Feed unavailable");
       if (request.current !== current) return;
       try {
         await checkCommunityOwner(user.id);
@@ -3586,9 +3715,15 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
         return;
       }
       if (request.current !== current) return;
-      const words = mutedWords();
-      setPosts(rows.filter(post => publicPeerLine(post, blocked, words) &&
-        OPEN_ROOMS.includes(post.room) && !hasReported(post.id, user.id, "post")));
+      const reported = reportedIds(user.id, "post");
+      const hidden = hiddenAuthors(user.id);
+      const unique = new Set();
+      setPosts(rows.filter(post => {
+        if (!publicPeerLine(post, blocked, [], hidden) || !OPEN_ROOMS.includes(post.room) ||
+            reported.has(post.id) || unique.has(post.id)) return false;
+        unique.add(post.id);
+        return true;
+      }));
       setLoadErr(false);
     } catch {
       if (request.current === current) setLoadErr(true);
@@ -3616,15 +3751,33 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
   const enterShelf = useCallback((dest) => {
     if (dest === "share") { setShareTo(true); return; }
     if (dest === "quietlyhub") { setView("quietly"); try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ } return; }
-    if (dest === "sealed") { setLetterOpen(true); return; }        // sealed-letter pen-pal (ported)
+    if (dest === "sealed") {
+      letterOpener.current = document.activeElement;
+      setLetterOpen(true);
+      return;
+    }
     if (dest === "connect") { setConnectOpen(true); return; }      // connection prefs + block (ported)
     if (dest === "witness") { navigate(createPageUrl("Journal?open=witness")); return; }
     if (dest === "twin") { navigate(createPageUrl("Journal?open=twin")); return; }
+    if (dest === "dm") {
+      setDmInitial("");
+      setRestoreMessages(null);
+      dmSource.current = view === "quietly" ? { view, owner: user?.id } : null;
+    }
     setView(dest);
     try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ }
-  }, [navigate]);
+  }, [navigate, view, user?.id]);
 
-  if (access === "failed" || access === "loading") return <div className="fw-clean fw-community" style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }}>
+  const returnFromMessages = () => {
+    const source = dmSource.current;
+    dmSource.current = null;
+    setDmInitial("");
+    if (!source || source.owner !== user?.id) return goBack();
+    setRestoreMessages({ ...source, conversation: dmInitial });
+    setView(source.view);
+  };
+
+  if (access !== "ready" || (ownerId && user?.id !== ownerId)) return <div className="fw-clean fw-community" style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }}>
     <style>{CLEAN_CSS}{COMMUNITY_CSS}</style>
     {access === "failed" ? <p role="alert">Your Community settings couldn’t load. <button onClick={refresh}>Try again</button></p>
       : <p role="status">Opening Community…</p>}
@@ -3640,8 +3793,8 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
       <InkFilter />
       {reportNotice && (
         <div role="status" style={{ position: "sticky", top: 0, zIndex: 12, background: T.paperHi, color: T.ink, fontFamily: UI, padding: "8px 16px" }}>
-          Your report was received. The {reportNotice} has been hidden.
-          <button onClick={() => setReportNotice(null)} style={ghostBtn}>Dismiss</button>
+          Your report was received. The {reportNotice} is hidden from your view.
+          <button onClick={() => setReportNotice(null)} style={{ ...ghostBtn, minHeight: 44 }}>Dismiss</button>
         </div>
       )}
       <div style={{ maxWidth: 460, margin: "0 auto", padding: view === "home" ? "30px 18px 50px" : "0 0 50px" }}>
@@ -3702,13 +3855,20 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
                 }} />}
             </div>
           : view === "dm"
-          ? <DMView user={user} onBack={goBack} onCrisis={() => setCrisis(true)} initialConversationId={dmInitial} />
+          ? <DMView user={user} onBack={returnFromMessages} onCrisis={() => setCrisis(true)} initialConversationId={dmInitial} />
           : view === "mentor"
           ? <MentorshipView user={user} lifeStage={lifeStage} onBack={goBack} onCrisis={() => setCrisis(true)}
-              onOpenMessages={(cid) => { setDmInitial(cid || ""); setView("dm"); }} />
+              restoreMessages={restoreMessages?.owner === user?.id ? restoreMessages?.conversation : null}
+              onOpenMessages={(cid) => {
+                if (!cid?.trim()) return;
+                setRestoreMessages(null);
+                dmSource.current = { view: "mentor", owner: user.id };
+                setDmInitial(cid);
+                setView("dm");
+              }} />
           : view === "quietly"
-          ? <QuietlyHub onOpen={enterShelf} onBack={goBack} />
-          : <RoomView key={view} roomKey={view} posts={posts} loading={loading} error={loadErr} user={user} onNav={setView} onHome={goBack} onCrisis={() => setCrisis(true)} onReload={load} onPostCreated={onPostCreated} seed={roomSeed} initialCircle={initialCircle} profile={profile}
+          ? <QuietlyHub onOpen={enterShelf} onBack={goBack} restoreMessages={restoreMessages?.owner === user?.id && restoreMessages?.view === "quietly"} />
+          : <RoomView key={view} roomKey={view} posts={posts} loading={loading} error={loadErr} user={user} onNav={setView} onHome={fromListing ? () => setView("home") : goBack} onCrisis={() => setCrisis(true)} onReload={load} onPostCreated={onPostCreated} seed={roomSeed} initialCircle={initialCircle} profile={profile}
               onOpenHub={() => setHubOpen(true)} enhanced={homeVariant === "redesign"} lifeStage={lifeStage}
               onOpenCorner={(key, title) => { setInitialClub(key); setClubTitle(title || ""); setView("clubs"); }} />}
         {view === "home" && homeVariant === "classic" && (
@@ -3721,7 +3881,9 @@ export function CommunityInner({ initialView = null, embedded = false, onEmbedde
       </div>
       {crisis && <CrisisSheet onClose={() => setCrisis(false)} />}
       {shareTo && <ShareToSheet user={user} onCrisis={() => setCrisis(true)} onClose={() => setShareTo(false)} />}
-      {letterOpen && <SealedLetterComposeSheet open onClose={() => setLetterOpen(false)} onSealed={() => setLetterOpen(false)} />}
+      {letterOpen && <SealedLetterComposeSheet open onClose={() => setLetterOpen(false)}
+        restoreFocus={() => letterOpener.current?.focus({ preventScroll: true })}
+        onSealed={() => setLetterOpen(false)} />}
       {connectOpen && <ConnectPrefsSheet user={user} onClose={() => {
         setConnectOpen(false);
         const target = openFrom.current;

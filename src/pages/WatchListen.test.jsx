@@ -1,16 +1,18 @@
 import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { playableEpisode, episodeSourceUrl } from '@/components/lifestyle/listen/episode';
 
-const calls = vi.hoisted(() => ({ filter: vi.fn(), audio: vi.fn(), me: vi.fn() }));
+const calls = vi.hoisted(() => ({ filter: vi.fn(), audio: vi.fn(), me: vi.fn(), player: vi.fn() }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
+vi.mock("@/hooks/usePodcastPlayer", () => ({ usePodcastPlayer: calls.player }));
 vi.mock('@/api/base44Client', () => ({ base44: { auth: { me: calls.me }, entities: { LifestyleItems: { filter: calls.filter } } } }));
 vi.mock('@/components/brand/PageTop', () => ({ FwFloraHero: () => <h1>Listen & watch</h1> }));
 vi.mock('@/components/brand/FloraCover', () => ({ default: () => <div /> }));
 vi.mock('@/components/brand/expandCards', () => ({
   FloraAudio: props => { calls.audio(props); return <button type="button">Play audio</button>; },
-  FloraYouTube: () => <div />,
+  FloraYouTube: ({ item }) => <button type="button" aria-label={`Play ${item.title}`}>Play</button>,
   decodeEntities: value => value,
 }));
 
@@ -25,10 +27,43 @@ const row = {
 
 const renderDirectory = (url = "/WatchListen?appearance=calm&from=lifestyle-main&mode=listen") =>
   render(<MemoryRouter initialEntries={[url]}><WatchListen /></MemoryRouter>);
-beforeEach(() => { calls.filter.mockReset(); calls.audio.mockClear(); calls.me.mockReset().mockResolvedValue({ id: "owner" }); });
+beforeEach(() => { calls.filter.mockReset(); calls.audio.mockClear(); calls.player.mockReset(); calls.me.mockReset().mockResolvedValue({ id: "owner" }); });
 afterEach(cleanup);
 
 describe('opened Listen directory', () => {
+  it("returns to the Saved link with the active episode, filters and window intact", async () => {
+    const active = { ...row, duration_seconds: 420 };
+    calls.player.mockReturnValue({ currentEpisode: active });
+    calls.filter.mockImplementation(async query => query.media_type === "PODCAST" ? [active] : []);
+    function Journey() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return location.pathname === "/Saved" ? <button onClick={() => navigate(-1)}>Return</button> : <WatchListen />;
+    }
+    render(<MemoryRouter initialEntries={["/WatchListen?mode=listen&length=mid&limit=12"]}><Journey /></MemoryRouter>);
+    const link = await screen.findByRole("link", { name: "Saved" });
+    expect(link).toHaveAttribute("href", "/Saved?tab=LIFESTYLE&from=watch-listen&mode=listen&length=mid&limit=12&item=podcast-one");
+    fireEvent.click(link);
+    fireEvent.click(screen.getByRole("button", { name: "Return" }));
+    const restored = await screen.findByRole("link", { name: "Saved" });
+    await waitFor(() => expect(restored).toHaveFocus());
+    expect(screen.getByRole("button", { name: "5–15 min" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("recovers an exact published episode outside the catalogue windows", async () => {
+    calls.filter.mockImplementation(async query => query.id === row.id ? [row] : []);
+    renderDirectory("/WatchListen?mode=listen&item=podcast-one");
+    expect(await screen.findByText(row.title)).toBeVisible();
+    expect(calls.filter).toHaveBeenCalledWith({ id: row.id, status: "PUBLISHED" }, "-created_date", 2);
+  });
+  it("remembers the selected real watch without auto-starting a video on return", async () => {
+    const video = { id: "watch-one", title: "A short watch", media_type: "VIDEO", status: "PUBLISHED", video_id: "fixture0011" };
+    calls.filter.mockImplementation(async query => query.media_type === "VIDEO" ? [video] : []);
+    renderDirectory("/WatchListen?mode=watch");
+    fireEvent.click(await screen.findByRole("button", { name: "Play A short watch" }));
+    expect(screen.getByRole("link", { name: "Saved" })).toHaveAttribute("href",
+      "/Saved?tab=LIFESTYLE&from=watch-listen&mode=watch&item=watch-one");
+  });
   it("filters personal, conflicting and unsafe sources before handing catalogue items to a player", async () => {
     const rows = [
       row, { ...row, id: "mine", title: "Mine", tags: ["user:owner"] },

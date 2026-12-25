@@ -21,8 +21,13 @@ export function CalmOptional({ enabled, title, children }) {
 }
 
 // Keep the whole source list available without making every item compete on first view.
-export function CalmMore({ enabled, title, children }) {
-  return enabled ? <details className="fw-calm-more"><summary>{title}</summary><div className="fw-calm-more-content">{children}</div></details> : children;
+export function CalmMore({ enabled, title, children, onReveal }) {
+  return enabled ? <details className="fw-calm-more" onToggle={onReveal && (event => {
+    if (event.currentTarget.open) onReveal();
+  })}>
+    <summary onClick={onReveal}>{title}</summary>
+    <div className="fw-calm-more-content">{children}</div>
+  </details> : children;
 }
 
 // Native modal retains its mounted children's drafts/results after first use.

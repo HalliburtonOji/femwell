@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { settingsAccount, readSettingsProfile } from "@/components/profile/profileData";
+import { settingsAccount } from "@/components/profile/profileData";
 import { confirmCreate } from "@/components/planner-elite/plannerDay";
-import { hasAiConsent } from "@/utils/consent";
+import { requireAiConsent } from "@/utils/aiConsent";
 import { withTimeout } from "@/utils/safeEntity";
 
 export async function stageRows(entity, ownerId, fields = {}, sort = "-created_date", limit = 100) {
@@ -10,9 +10,10 @@ export async function stageRows(entity, ownerId, fields = {}, sort = "-created_d
   const query = { ...fields, user_id: ownerId };
   const rows = await withTimeout(base44.entities[entity].filter(query, sort, limit), 6000, "Care");
   if (!Array.isArray(rows) || rows.length > limit || rows.error || rows.failed || rows.partial ||
-      rows.ok === false || rows.success === false || rows.some(row => !row?.id || row.user_id !== ownerId ||
-      row.error || row.partial || row.failed || row.ok === false || row.success === false ||
-      Object.entries(fields).some(([key, value]) => row[key] !== value))) {
+      rows.ok === false || rows.success === false ||
+      rows.some(row => typeof row?.id !== "string" || !row.id.trim() || row.user_id !== ownerId ||
+        row.error || row.failed || row.partial || row.ok === false || row.success === false ||
+        Object.entries(fields).some(([key, value]) => row[key] !== value))) {
     throw new Error("Couldn’t verify your records");
   }
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Duplicate records");
@@ -35,19 +36,26 @@ export async function legacyRows(...args) {
   }
 }
 
-export async function aiPermission(ownerId) {
-  await settingsAccount(ownerId);
-  const profile = await readSettingsProfile(ownerId);
-  if (!hasAiConsent(profile)) throw new Error("AI insights are off");
-  return profile;
+export function aiPermission(ownerId, check) {
+  return requireAiConsent(ownerId, () => {
+    check();
+    return true;
+  }, ["consent_health_data"]);
 }
 
 export async function careInsight(ownerId, prompt, check) {
-  await aiPermission(ownerId);
+  if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Insight unavailable");
+  await aiPermission(ownerId, check);
   check();
   const response = await withTimeout(base44.integrations.Core.InvokeLLM({ prompt }), 15000, "Care insight");
+  check();
   const text = typeof response === "string" ? response : response?.text || response?.content;
-  if (typeof text !== "string" || !text.trim()) throw new Error("Insight unavailable");
+  if (response?.error || response?.failed || response?.partial || response?.ok === false ||
+      response?.success === false || typeof text !== "string" || !text.trim()) {
+    throw new Error("Insight unavailable");
+  }
+  await aiPermission(ownerId, check);
+  check();
   return text;
 }
 
@@ -68,18 +76,22 @@ export function useStageRead(ownerId, load) {
 }
 
 export function useStageAction(ownerId, message = "We couldn’t confirm that save. Your draft is still here.") {
-  const active = useRef(false);
+  const active = useRef(null);
   const busy = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useLayoutEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
+    active.current = { ownerId };
+    busy.current = false;
+    setSaving(false);
+    setError("");
+    return () => { active.current = null; };
   }, [ownerId]);
   const run = useCallback(async (task, apply) => {
-    if (busy.current || !active.current || !ownerId) return;
+    const session = active.current;
+    if (busy.current || !ownerId || session?.ownerId !== ownerId) return;
     const check = () => {
-      if (!active.current) throw new Error("Care closed");
+      if (active.current !== session) throw new Error("Care closed");
     };
     busy.current = true;
     setSaving(true);
@@ -92,10 +104,12 @@ export function useStageAction(ownerId, message = "We couldn’t confirm that sa
       check();
       apply(result);
     } catch {
-      if (active.current) setError(message);
+      if (active.current === session) setError(message);
     } finally {
-      busy.current = false;
-      if (active.current) setSaving(false);
+      if (active.current === session) {
+        busy.current = false;
+        setSaving(false);
+      }
     }
   }, [ownerId, message]);
   return { saving, error, run };

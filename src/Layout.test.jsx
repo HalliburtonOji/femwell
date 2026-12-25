@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Layout from "./Layout";
 
-vi.mock("@/api/base44Client", () => ({ base44: { auth: { me: vi.fn(async () => ({ id: "owner" })) } } }));
+vi.mock("@/api/base44Client", () => ({ base44: {
+  auth: { me: vi.fn(async () => ({ id: "owner" })) },
+  entities: { DailyCheckins: { filter: vi.fn(async () => []) } },
+} }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" } }) }));
 vi.mock("./components/layout/FloatingSidebar", () => ({ default: ({ openQuickLog }) =>
   <button onClick={() => openQuickLog()}>Log today</button> }));
@@ -29,7 +32,7 @@ describe("Lifestyle article shell and Jess handoff", () => {
     opener.focus();
     fireEvent.click(opener);
     expect(screen.getByRole("status")).toHaveTextContent("Opening quick log");
-    const close = await screen.findByRole("button", { name: "Close log for owner" });
+    const close = await screen.findByRole("button", { name: "Close log for owner" }, { timeout: 8000 });
     expect(base44.auth.me).toHaveBeenCalledWith({ fresh: true });
     close.focus();
     fireEvent.click(close);

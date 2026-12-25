@@ -308,7 +308,7 @@ function Session({ ownerId, contentId, contentKey }) {
         )}
 
         {/* Manual complete card — shown for video/audio content */}
-        {!locked && !isBreathwork && !isWorkout && (
+        {!locked && !isBreathwork && !isWorkout && !isGuideType && (
           <div className="mt-3 rounded-2xl p-4 flex flex-wrap gap-2 items-center justify-between"
             style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "var(--shadow-sm)" }}>
             <div>

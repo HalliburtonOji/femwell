@@ -51,6 +51,47 @@ afterEach(() => {
 });
 
 describe("Data export", () => {
+  it("limits parallel requests and exports all pages and the freshly checked email", async () => {
+    let inflight = 0;
+    let highest = 0;
+    const entries = Array.from({ length: 1101 }, (_, id) => ({ ...entry, id: String(id) }));
+    api.filter.mockImplementation(async (name, query, sort, limit, skip) => {
+      inflight++;
+      highest = Math.max(highest, inflight);
+      await Promise.resolve();
+      inflight--;
+      return name === "JournalEntries" ? entries.slice(skip, skip + limit) : [];
+    });
+    render(<DataExportCard user={{ ...user, email: "stale@example.invalid" }} />);
+    prepare();
+    await screen.findByText(/your export is ready/i);
+    expect(highest).toBeLessThanOrEqual(3);
+    const payload = JSON.parse(await readText(downloads[0]));
+    expect(payload.account).toEqual(user);
+    expect(payload.data.JournalEntries).toEqual(entries);
+  });
+
+  it("rejects explicitly partial responses, including an otherwise valid final page", async () => {
+    api.filter.mockImplementation(async name => name === "JournalEntries" ? Object.assign([entry], { partial: true }) : []);
+    render(<DataExportCard user={user} />);
+    prepare();
+    await screen.findByRole("alert");
+    expect(downloads).toHaveLength(0);
+  });
+
+  it("stops paging when the export closes or changes account", async () => {
+    let finish;
+    api.filter.mockImplementation(name => name === "DailyCheckins"
+      ? new Promise(resolve => { finish = resolve; }) : Promise.resolve([]));
+    const view = render(<DataExportCard user={user} />);
+    prepare();
+    await act(async () => {});
+    view.unmount();
+    await act(async () => finish(Array.from({ length: 100 }, (_, id) => ({ ...entry, id: String(id) }))));
+    expect(api.filter.mock.calls.filter(([name]) => name === "DailyCheckins")).toHaveLength(1);
+    expect(downloads).toHaveLength(0);
+  });
+
   it("blocks both files on a failed read and rebuilds both from fresh data on retry", async () => {
     api.filter.mockImplementation(async name => {
       if (name === "JournalEntries") throw new Error("Read failed");

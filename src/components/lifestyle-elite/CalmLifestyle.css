@@ -244,6 +244,10 @@ dialog.fw-calm-dialog.fw-sheet-safe{padding-bottom:0!important}
 .fw-calm-chooser[data-room=good] .fw-calm-chooser-head:after{background-image:url('/images/flora-dream/specimen-marigold-v2.webp')}
 .fw-calm-chooser[data-room=yours] .fw-calm-chooser-head:after{background-image:url('/images/flora-dream/specimen-forget-me-not-v2.webp')}
 .fw-calm-chooser-head h2{display:block;font:400 clamp(39px,9vw,48px)/1.1 Ephesis,cursive;color:#7a1a12;margin:0}
+.fw-calm-chooser[data-room=books] .fw-calm-chooser-head h2{font:600 30px/1.16 "FemWell Editorial","Cormorant Garamond",Georgia,serif;color:#191510;text-shadow:none;overflow-wrap:anywhere}
+.fw-calm-chooser[data-room=books] .fw-calm-chooser-item{font-weight:500;text-shadow:none}
+.fw-calm-chooser[data-room=books]>.fw-calm-chooser-head{position:sticky;top:0;z-index:1}
+.fw-calm-chooser[data-room=books]>button[aria-label="Close section actions"]{position:sticky!important;top:10px;z-index:2;float:right;margin:-62px 10px 0 0}
 .fw-calm-chooser-head p:not(.sr-only){font:500 15px/1.5 "FemWell Editorial","Cormorant Garamond",Georgia,serif;color:#51444e;margin:7px 0 0}
 .fw-calm-chooser>button[aria-label="Close section actions"]{border:1px solid #eae7e0!important;border-radius:50%;background:#fff!important;color:#191510;cursor:pointer}
 .fw-calm-chooser-body{padding:10px 22px 22px}

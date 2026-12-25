@@ -461,13 +461,14 @@ function JessGlanceSwipe({ accent, glancePanel, jessPanel }) {
 const V2QuickRow = QuickRow;
 
 // ════════════════════════════════════════════════════════════════════════════
-export default function NutritionV2Shell() {
+export default function NutritionV2Shell({ tab, navigationKey, onClosePlanLink }) {
   const { user, isAuthenticated } = useAuth();
   if (!isAuthenticated || !user?.id) return <p role="status">Sign in to open your kitchen.</p>;
-  return <NutritionKitchen key={user.id} owner={user.id} />;
+  return <NutritionKitchen key={user.id} owner={user.id} tab={tab} navigationKey={navigationKey}
+    onClosePlanLink={onClosePlanLink} />;
 }
 
-function NutritionKitchen({ owner }) {
+function NutritionKitchen({ owner, tab, navigationKey, onClosePlanLink }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [nutritionProfile, setNutritionProfile] = useState(null);
@@ -515,6 +516,33 @@ function NutritionKitchen({ owner }) {
   const [jumpOpen, setJumpOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const sliderRef = useRef(null);
+  const planButton = useRef(null);
+  const mealButton = useRef(null);
+  const waterButton = useRef(null);
+  const linkedPlan = useRef(false);
+  useEffect(() => {
+    if (loading || !user) return;
+    if (linkedPlan.current) setPlannerOpen(false);
+    linkedPlan.current = tab === "plan";
+    if (linkedPlan.current) {
+      setHeroCard(0);
+      planButton.current?.focus({ preventScroll: true });
+      setPlannerOpen(true);
+      return;
+    }
+    const target = tab === "today" ? mealButton.current : tab === "hydration" ? waterButton.current : null;
+    if (!target) return;
+    // A link brings the action into view. Logging still takes an explicit tap.
+    target.closest(".fw-v2-swipe").scrollLeft = 0;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }, [loading, user, tab, navigationKey]);
+
+  function closePlanner() {
+    setPlannerOpen(false);
+    if (linkedPlan.current) onClosePlanLink?.();
+    linkedPlan.current = false;
+  }
 
   const [numbersOff, setNumbersOff] = useState(false);
   const [condition, setCondition] = useState("pcos");
@@ -690,8 +718,12 @@ function NutritionKitchen({ owner }) {
     const request = Symbol(name);
     requests.current[name] = request;
     try {
-      const rows = await withTimeout(query(), 6500, name);
-      if (!Array.isArray(rows)) throw new Error("Couldn’t load " + name);
+      const rows = await withTimeout(query(() => requests.current[name] === request), 6500, name);
+      if (!Array.isArray(rows) || rows.partial || rows.failed || rows.error || rows.ok === false ||
+          rows.success === false || rows.some(row => !row?.id || row.error || row.partial || row.failed ||
+            row.ok === false || row.success === false) || new Set(rows.map(row => row.id)).size !== rows.length) {
+        throw new Error("Couldn’t load " + name);
+      }
       if (requests.current[name] !== request) return;
       apply(rows.filter(Boolean));
       setFailed(previous => previous.filter(key => key !== name));
@@ -710,14 +742,17 @@ function NutritionKitchen({ owner }) {
       day.setDate(day.getDate() - 6 + i);
       return format(day, "yyyy-MM-dd");
     });
-    return read("meals", async () => {
+    return read("meals", async current => {
       const query = { user_id: u.id, day_key: { $gte: days[0], $lte: end } };
       const rows = [];
       const ids = new Set();
       // Page a busy week rather than presenting a partial prior day as complete.
       for (let page = 0; page < 8; page++) {
         const result = await base44.entities.MealLog.filter(query, "-logged_at", 250, rows.length);
-        if (!Array.isArray(result) || result.length > 250) throw new Error("Incomplete week");
+        if (!current() || !Array.isArray(result) || result.length > 250 ||
+            result.error || result.failed || result.partial || result.success === false || result.ok === false) {
+          throw new Error("Incomplete week");
+        }
         for (const row of result) {
           if (!row?.id || ids.has(row.id)) throw new Error("Incomplete week");
           ids.add(row.id);
@@ -857,13 +892,27 @@ function NutritionKitchen({ owner }) {
       try {
         const u = await verifyNutritionOwner(owner);
         if (!alive) return;
-        await loadData(u);
+        // The first screen needs owned preferences, totals and the active plan.
+        // A slow insight or pantry request must not hold those controls back.
+        await loadData(u, ["profile", "preferences", "measurements", "meals", "water", "saved weeks", "recents"]);
         await verifyNutritionOwner(owner);
         if (!alive) return;
         hydratePreferences(profileRef.current);
         setUser(u);
-        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => loadWater(u)); } catch { /* manual refresh available */ }
-        try { unsubMeals = base44.entities.MealLog.subscribe(() => { loadMeals(u); loadRecents(u); }); } catch { /* manual refresh available */ }
+        loadData(u, ["shopping", "recipes", "insights", "pantry"]);
+        const refresh = new Set();
+        const queueRefresh = name => {
+          if (!alive || refresh.has(name)) return;
+          refresh.add(name);
+          queueMicrotask(() => {
+            refresh.delete(name);
+            if (!alive) return;
+            if (name === "water") loadWater(u);
+            else { loadMeals(u); loadRecents(u); }
+          });
+        };
+        try { unsubHydration = base44.entities.HydrationLog.subscribe(() => queueRefresh("water")); } catch { /* manual refresh available */ }
+        try { unsubMeals = base44.entities.MealLog.subscribe(() => queueRefresh("meals")); } catch { /* manual refresh available */ }
       } catch {
         if (alive) setUser(null);
       } finally {
@@ -1411,7 +1460,7 @@ function NutritionKitchen({ owner }) {
               <div className="fw-hero-ctl" style={{ display: "flex", gap: 8, overflowX: "auto", padding: "12px 2px 2px", justifyContent: "center" }}>
                 <style>{`.fw-hero-ctl{scrollbar-width:none}.fw-hero-ctl::-webkit-scrollbar{display:none}`}</style>
                 {HERO_CARDS.map((c, i) => { const on = i === heroCard; const col = cwOf(c.cw).petal; return (
-                  <button key={c.id} onClick={() => setHeroCard(i)} aria-pressed={on} className="fw-elite-press" style={{ flex: "0 0 72px", height: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 14, cursor: "pointer", background: on ? `linear-gradient(160deg, ${T.paperHi} 0%, ${col}20 100%)` : T.paperHi, border: `1px solid ${on ? col : T.paperDeep}`, boxShadow: on ? `0 0 0 1px ${col}, 0 2px 8px ${col}30` : "0 1px 3px rgba(58,44,26,0.08)", transform: on ? "translateY(-1px)" : "none", transition: "border-color .15s, box-shadow .15s, transform .15s" }}>
+                  <button key={c.id} ref={i === 0 ? planButton : null} onClick={() => setHeroCard(i)} aria-pressed={on} className="fw-elite-press" style={{ flex: "0 0 72px", height: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 14, cursor: "pointer", background: on ? `linear-gradient(160deg, ${T.paperHi} 0%, ${col}20 100%)` : T.paperHi, border: `1px solid ${on ? col : T.paperDeep}`, boxShadow: on ? `0 0 0 1px ${col}, 0 2px 8px ${col}30` : "0 1px 3px rgba(58,44,26,0.08)", transform: on ? "translateY(-1px)" : "none", transition: "border-color .15s, box-shadow .15s, transform .15s" }}>
                     <span style={{ width: 27, height: 27, borderRadius: 8, background: `${col}1F`, display: "grid", placeItems: "center" }}><c.Icon size={15} color={col} /></span>
                     <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: on ? col : T.muted }}>{c.label}</span>
                   </button>
@@ -1459,8 +1508,8 @@ function NutritionKitchen({ owner }) {
                   <FwCard snap={false} minHeight={SWIPE_H} accent={gold} Icon={Flame} eyebrow="Today, at a glance" flower="marigold" idx="v2-glance"
                     action={<div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, width: "100%" }}>
                       <button onClick={() => openLogger("say")} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Say a meal</button>
-                      <button onClick={() => openLogger()} className="fw-elite-press" style={focusPill(T.crimson)}><UtensilsCrossed size={16} /> Add a meal</button>
-                      <button onClick={() => addWater(WATER_GLASS_ML)} className="fw-elite-press" style={focusPill(sky)}><Droplet size={16} /> Add water</button>
+                      <button ref={mealButton} onClick={() => openLogger()} className="fw-elite-press" style={focusPill(T.crimson)}><UtensilsCrossed size={16} /> Add a meal</button>
+                      <button ref={waterButton} onClick={() => addWater(WATER_GLASS_ML)} className="fw-elite-press" style={focusPill(sky)}><Droplet size={16} /> Add water</button>
                       <button onClick={busy ? undefined : logYesterday} className="fw-elite-press" style={focusPill(sage)}><Repeat size={16} /> Same as yesterday</button>
                     </div>}>
                     <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 2 }}>{glanceRows.map((r) => (
@@ -1618,7 +1667,7 @@ function NutritionKitchen({ owner }) {
       {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
       {plannerOpen && (
         <GeneratorOverlay
-          onClose={() => setPlannerOpen(false)}
+          onClose={closePlanner}
           setup={{
             goal: planGoal, onGoal: setPlanGoalP, cuisine: planCuisine, onCuisine: setPlanCuisineP,
             dietary: planDietary, onToggleDietary: togglePlanDietary, allergens: planAllergens, onAddAllergen: addAllergen, onRemoveAllergen: removeAllergen,
@@ -1628,7 +1677,7 @@ function NutritionKitchen({ owner }) {
             requestScope: mealScope(mealRequest), onLibrary: canUseLibrary ? () => generatePlan(true) : null,
           }}
           mealPlan={mealPlan} planResult={planResult} history={planHistory} activeId={mealPlan?.id} numbersOff={numbersOff}
-          onUsePlan={usePlan} onOpenWeek={() => { setPlannerOpen(false); setCalOpen(true); }}
+          onUsePlan={usePlan} onOpenWeek={() => { closePlanner(); setCalOpen(true); }}
           onBuildShopping={buildShoppingFromPlan} isAllowed={isAllowed} toast={toast} onLogMeal={reLog} onSwapMeal={swapMeal} onShopMeal={shopMeal} onLogDay={logPlanDay} busy={busy}
         />
       )}
@@ -1708,10 +1757,11 @@ function PlateLens({ kcal, target, kcalLeft, macros, proteinTarget, fibreTarget,
   );
 }
 function LoggedLens({ numbersOff, meals, onRemove, onLog }) {
+  const [visible, setVisible] = useState(12);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
       {meals.length === 0 && <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "2px 0 10px", lineHeight: 1.45 }}>Nothing logged yet — tap below to add your first.</p>}
-      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{meals.map((m) => (
+      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>{meals.slice(0, visible).map((m) => (
         <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 9, ...subCard(cwOf("gold").petal), padding: "9px 11px" }}>
           {m.slot && <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: cwOf("gold").petal, width: 62, flexShrink: 0 }}>{m.slot}</span>}
           <span style={{ flex: 1, minWidth: 0, fontFamily: SERIF, fontSize: 14.5, color: T.ink, lineHeight: 1.25 }}>{m.title}</span>
@@ -1719,6 +1769,8 @@ function LoggedLens({ numbersOff, meals, onRemove, onLog }) {
           <button onClick={() => onRemove(m)} aria-label="Remove" className="fw-elite-press" style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, flexShrink: 0 }}><X size={15} /></button>
         </div>
       ))}</div>
+      {visible < meals.length && <button type="button" style={{ minHeight: 44, color: T.inkSoft }}
+        onClick={() => setVisible(value => value + 12)}>Show more meals</button>}
       <div style={{ marginTop: "auto", paddingTop: 10 }}><Pill Icon={Plus} cw="crimson" filled onClick={onLog}>Log another meal</Pill></div>
     </div>
   );

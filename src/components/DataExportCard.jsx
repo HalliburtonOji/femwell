@@ -1,7 +1,4 @@
-// V3 sprint Task 5 — full GDPR data export. Queries 21 entities in
-// parallel, assembles a single JSON object grouped by category, also
-// emits an HTML summary. Both files trigger browser downloads via
-// Blob URLs (Capacitor Filesystem path included as a feature-check).
+// The account export includes these 21 categories and a count-only HTML summary.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Check, Loader2 } from "lucide-react";
@@ -21,11 +18,35 @@ function fmtDateStamp() {
   return new Date().toISOString().slice(0, 10);
 }
 
-async function fetchAllForUser(userId) {
-  const entries = await Promise.all(DATA_ENTITIES.map(async (name) => {
-    return [name, await readExportRows(name, userId)];
-  }));
-  return Object.fromEntries(entries);
+async function fetchAllForUser(userId, active) {
+  const data = Object.fromEntries(DATA_ENTITIES.map(name => [name, null]));
+  let next = 0;
+  async function readBatch() {
+    while (next < DATA_ENTITIES.length && active()) {
+      const name = DATA_ENTITIES[next++];
+      data[name] = await readExportRows(name, userId, active);
+    }
+  }
+  await Promise.all([readBatch(), readBatch(), readBatch()]);
+  return data;
+}
+
+// Avoid serialising the entire account into one large temporary string.
+function jsonExport(account, data) {
+  const metadata = JSON.stringify({ exported_at: new Date().toISOString(), account });
+  const parts = [metadata.slice(0, -1), ',"data":{'];
+  for (const [index, name] of DATA_ENTITIES.entries()) {
+    if (index) parts.push(",");
+    parts.push(JSON.stringify(name), ":[");
+    const rows = data[name];
+    for (let start = 0; start < rows.length; start += 100) {
+      if (start) parts.push(",");
+      parts.push(JSON.stringify(rows.slice(start, start + 100)).slice(1, -1));
+    }
+    parts.push("]");
+  }
+  parts.push("}}");
+  return new Blob(parts, { type: "application/json" });
 }
 
 function escapeHtml(value) {
@@ -84,23 +105,27 @@ function triggerDownload(blob, filename, accountId, isCurrent) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  try {
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
 }
 
 export default function DataExportCard({ user }) {
   const [status, setStatus] = useState("idle"); // idle | preparing | done | error
   const activeExport = useRef(null);
-  const mountedOwner = useRef(null);
+  const ownerSession = useRef(null);
 
   useLayoutEffect(() => {
-    mountedOwner.current = user?.id;
+    ownerSession.current = {};
     setStatus("idle");
     return () => {
       // A pending read must never download after an account change or unmount.
       activeExport.current = null;
-      mountedOwner.current = null;
+      ownerSession.current = null;
     };
   }, [user?.id]);
 
@@ -112,31 +137,31 @@ export default function DataExportCard({ user }) {
 
   async function prepare() {
     if (!user?.id || activeExport.current) return;
-    const account = { id: user.id, email: user.email };
-    activeExport.current = account;
+    const request = {};
+    const session = ownerSession.current;
+    const active = () => activeExport.current === request;
+    activeExport.current = request;
     setStatus("preparing");
     try {
-      await settingsAccount(account.id);
-      if (activeExport.current !== account) return;
-      const data = await fetchAllForUser(account.id);
-      await settingsAccount(account.id);
-      if (activeExport.current !== account) return;
+      await settingsAccount(user.id);
+      if (!active()) return;
+      const data = await fetchAllForUser(user.id, active);
+      if (!active()) return;
+      const verified = await settingsAccount(user.id);
+      if (!active()) return;
+      const account = { id: verified.id, email: verified.email };
       const stamp = fmtDateStamp();
-      const exportPayload = {
-        exported_at: new Date().toISOString(),
-        account,
-        data,
-      };
-      const jsonBlob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
+      const jsonBlob = jsonExport(account, data);
       const htmlBlob = new Blob([buildHtml(account, data)], { type: "text/html" });
-      const isCurrent = () => mountedOwner.current === account.id;
+      const isCurrent = () => ownerSession.current === session;
       triggerDownload(jsonBlob, `femwell-export-${stamp}.json`, account.id, isCurrent);
+      if (!active()) return;
       triggerDownload(htmlBlob, `femwell-export-${stamp}.html`, account.id, isCurrent);
-      setStatus("done");
+      if (active()) setStatus("done");
     } catch {
-      if (activeExport.current === account) setStatus("error");
+      if (active()) setStatus("error");
     } finally {
-      if (activeExport.current === account) activeExport.current = null;
+      if (active()) activeExport.current = null;
     }
   }
 
@@ -159,7 +184,7 @@ export default function DataExportCard({ user }) {
         </h2>
       </header>
       <p style={{ fontSize: 14, color: C.slate, margin: "0 0 12px", lineHeight: 1.5 }}>
-        Download your journal, logs, habits and profile as a JSON file with an HTML summary.
+        Download your journal, logs, habits and profile across 21 categories as a JSON file with an HTML summary.
       </p>
       <button
         type="button"

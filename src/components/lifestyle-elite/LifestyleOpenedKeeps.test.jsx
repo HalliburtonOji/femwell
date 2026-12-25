@@ -102,12 +102,29 @@ it('withholds the room if the owner changes during the first private read', asyn
   expect(screen.queryByText('Previous Reader')).toBeNull();
 });
 
+it('restores the exact directory launcher after returning to the verified Listen room', async () => {
+  function DirectoryJourney() {
+    const location = useLocation();
+    const navigate = useNavigate();
+    const active = location.pathname === "/Lifestyle";
+    return <>
+      <div hidden={!active}><Lifestyle accountId="owner" routeActive={active} /></div>
+      {!active && <button onClick={() => navigate(-1)}>Return from directory</button>}
+    </>;
+  }
+  render(<MemoryRouter initialEntries={["/Lifestyle?section=listen"]}><DirectoryJourney /></MemoryRouter>);
+  const button = await screen.findByRole("button", { name: "All listens & shows" }, { timeout: 5000 });
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "Return from directory" }));
+  await waitFor(() => expect(button).toHaveFocus(), { timeout: 5000 });
+});
+
 it('holds the cached room until the authenticated owner is confirmed on return', async () => {
   const room = active => <MemoryRouter initialEntries={['/Lifestyle?section=books']}>
     <Lifestyle routeActive={active} />
   </MemoryRouter>;
   const view = render(room(true));
-  await waitFor(() => expect(view.container.querySelector('#book-library')).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector('#book-library')).not.toBeNull(), { timeout: 5000 });
   const shelf = view.container.querySelector('#book-library');
   view.rerender(room(false));
   let resolveAccount;

@@ -72,6 +72,27 @@ describe("Profile owned edits and returns", () => {
     expect(api.entities.UserProfile.update).not.toHaveBeenCalled();
   });
 
+  it("opens the profile while tone preferences are pending, then enables verified choices", async () => {
+    let finish;
+    api.entities.UserPreferences.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    show();
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    expect(button(/^Tone/i)).toBeDisabled();
+    await act(async () => finish([prefs]));
+    expect(button(/^Tone/i)).toHaveTextContent("Gentle");
+    expect(button(/^Tone/i)).toBeEnabled();
+  });
+
+  it("only retries the preference read after a failed tone lookup", async () => {
+    api.entities.UserPreferences.filter.mockRejectedValueOnce(new Error("Offline"));
+    show();
+    const unavailable = await screen.findByRole("button", { name: /Tone.*Unavailable/i });
+    fireEvent.click(unavailable);
+    await screen.findByRole("button", { name: /Tone.*Gentle/i });
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+    expect(api.entities.UserPreferences.filter).toHaveBeenCalledTimes(2);
+  });
+
   it("only starts account reads for an owner who visits the profile", async () => {
     const view = render(page(false));
     expect(api.auth.me).not.toHaveBeenCalled();

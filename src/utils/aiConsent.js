@@ -6,7 +6,7 @@ import { withTimeout } from "@/utils/safeEntity";
 
 // Manual logs remain available. Only the outbound analysis and its derived
 // writes need a fresh decision, including after a long-running request.
-export async function requireAiConsent(owner, active = () => true) {
+export async function requireAiConsent(owner, active = () => true, requiredFlags = []) {
   if (typeof owner !== "string" || !owner.trim() || !active()) throw new Error("Account unavailable");
   const account = await settingsAccount(owner);
   if (account.failed || account.partial) throw new Error("Account unavailable");
@@ -21,6 +21,9 @@ export async function requireAiConsent(owner, active = () => true) {
   }
   const profile = pickProfile(profiles);
   if (!profiles.every(hasAiConsent)) throw new Error("AI insights are off");
+  if (requiredFlags.some(flag => !profiles.every(row => row[flag] === true))) {
+    throw new Error("Required permissions are off");
+  }
   const fresh = await settingsAccount(owner);
   if (fresh.failed || fresh.partial) throw new Error("Account unavailable");
   if (!active()) throw new Error("Account changed");

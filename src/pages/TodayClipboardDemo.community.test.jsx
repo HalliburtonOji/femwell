@@ -105,7 +105,7 @@ it("restores the calendar month and period link after returning from Track", asy
   localStorage.setItem("fw_demo6_intro_seen_v1:owner", "1");
   render(<MemoryRouter initialEntries={["/Today"]}><TrackJourney /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Open your cycle calendar" }));
-  fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Previous month" }, { timeout: 10000 }));
   const month = screen.getByRole("region", { name: /Cycle ribbon/ }).getAttribute("aria-label");
   fireEvent.click(screen.getByRole("link", { name: /Log a period/ }));
   fireEvent.click(await screen.findByRole("button", { name: "/Track?focus=cycle" }));

@@ -11,15 +11,17 @@ const daySources = {
   Sessions: "ContentHistory",
 };
 
-async function rowsFor(entity, user_id, fields) {
+export async function rowsFor(entity, user_id, fields) {
   const query = { user_id, ...fields };
   const rows = new Map();
   const size = query.id ? 2 : 100;
   for (let skip = 0; skip < 2000; skip += size) {
     const page = await withTimeout(base44.entities[entity].filter(query, "-created_date", size, skip), 5000, entity);
-    if (!Array.isArray(page) || page.length > size) throw new Error("Incomplete history");
+    if (!Array.isArray(page) || page.length > size || page.error || page.failed || page.partial ||
+        page.ok === false || page.success === false) throw new Error("Incomplete history");
     for (const row of page) {
-      if (!row?.id || rows.has(row.id) || Object.entries(query).some(([key, value]) => row[key] !== value)) {
+      if (!row?.id || row.error || row.failed || row.partial || row.ok === false || row.success === false ||
+          rows.has(row.id) || Object.entries(query).some(([key, value]) => row[key] !== value)) {
         throw new Error("Unverified history");
       }
       rows.set(row.id, row);
@@ -71,8 +73,8 @@ export async function createTrackEntry(entity, fields, pending, active) {
     return rows;
   };
   const matches = row => Object.entries(fields).every(([name, value]) => row[name] === value);
-  if (entity === "CycleEvents" && !pending.has(key)) {
-    const existing = (await read()).filter(row => row.type === fields.type);
+  if ((entity === "CycleEvents" || entity === "DailyCheckins") && !pending.has(key)) {
+    const existing = (await read()).filter(row => entity === "DailyCheckins" || row.type === fields.type);
     if (existing.length > 1 || (existing.length && !matches(existing[0]))) {
       throw new Error("A different event is already logged for this day.");
     }
@@ -86,7 +88,7 @@ export async function createTrackEntry(entity, fields, pending, active) {
     const profile = await readSettingsProfile(owner);
     if (!active()) throw new Error("Closed");
     if (profile && (!profile.last_period_start_date || profile.last_period_start_date < date)) {
-      await confirmProfileEdit("UserProfile", profile, { last_period_start_date: date });
+      await confirmProfileEdit("UserProfile", profile, { last_period_start_date: date }, { active });
     }
     if (profile && (!profile.last_period_start_date || profile.last_period_start_date <= date)) {
       window.dispatchEvent(new Event("femwell:profile-updated"));
@@ -117,7 +119,11 @@ export async function changeTrackEntry(entity, original, patch, pending, active)
   if (!active()) throw new Error("Closed");
   pending.set(id, true);
   const source = base44.entities[entity];
-  await withTimeout(patch ? source.update(id, patch) : source.delete(id), 6000, "Save");
+  const result = await withTimeout(patch ? source.update(id, patch) : source.delete(id), 6000, "Save");
+  if (result === false || result?.error || result?.failed || result?.partial || result?.ok === false ||
+      result?.success === false || (result?.id && result.id !== id) || (result?.user_id && result.user_id !== owner)) {
+    throw new Error("Change unconfirmed");
+  }
   const after = await read();
   if (patch ? !matches(after) : after) throw new Error("Change unconfirmed");
   pending.delete(id);

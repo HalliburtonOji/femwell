@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { format } from "date-fns";
 import NutritionV2Shell from "./NutritionV2Shell";
+import NutritionElite from "@/pages/NutritionElite";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 const api = vi.hoisted(() => {
-  const empty = { filter: vi.fn().mockResolvedValue([]) };
   const entities = Object.fromEntries([
     "UserProfile", "NutritionProfile", "BodyMetrics", "MealPlans", "MealTemplates",
     "ShoppingList", "PantryItem", "WeeklyInsights", "NutritionInsight",
-  ].map(name => [name, empty]));
+  ].map(name => [name, { filter: vi.fn().mockResolvedValue([]) }]));
   for (const name of ["MealPlans", "ShoppingList", "PantryItem", "MealTemplates", "JournalEntries"]) {
     entities[name] = { filter: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
   }
@@ -50,6 +51,27 @@ beforeEach(() => {
 });
 
 describe("Nutrition, opened kitchen", () => {
+  it.each([["?tab=hydration", "Add water"], ["?log=hydration", "Add water"], ["?tab=today", "Add a meal"]])(
+    "takes %s to the existing kitchen action without logging", async (query, name) => {
+      render(<MemoryRouter initialEntries={["/Nutrition" + query]}><NutritionElite /></MemoryRouter>);
+      const target = await screen.findByRole("button", { name });
+      await waitFor(() => expect(target).toHaveFocus());
+      expect(api.entities.HydrationLog.create).not.toHaveBeenCalled();
+      expect(api.entities.MealLog.create).not.toHaveBeenCalled();
+    });
+
+  it("opens the weekly planner and closes to the kitchen, retaining unrelated link parameters", async () => {
+    function Location() { return <output>{useLocation().search}</output>; }
+    render(<MemoryRouter initialEntries={["/Nutrition?tab=plan&mode=preview"]}>
+      <NutritionElite /><Location />
+    </MemoryRouter>);
+    const dialog = await screen.findByRole("dialog", { name: "Plan your week" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close plan your week" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("?mode=preview")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Plan" })).toHaveFocus());
+  });
+
   it("keeps legacy preferences untouched and restores only choices made under the active account", async () => {
     const legacy = {
       fw_nutri_numbers_off: "1", fw_nutri_condition: "endo", fw_nutri_glp1: "1",
@@ -117,6 +139,30 @@ describe("Nutrition, opened kitchen", () => {
     fireEvent.click(within(planner).getByRole("button", { name: "Generate my varied week" }));
     expect(api.entities.NutritionProfile.create).not.toHaveBeenCalled();
     expect(api.functions.invoke).not.toHaveBeenCalled();
+  });
+
+  it("opens kitchen actions before a slow background insight and combines same-turn events", async () => {
+    let resolve;
+    api.entities.WeeklyInsights.filter.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    render(<NutritionV2Shell />);
+    expect(await screen.findByRole("button", { name: "Add water" })).toBeVisible();
+    expect(resolve).toBeDefined();
+    const notify = api.entities.MealLog.subscribe.mock.calls.at(-1)[0];
+    await act(async () => {
+      notify();
+      notify();
+      notify();
+      resolve([]);
+    });
+    expect(api.entities.MealLog.filter).toHaveBeenCalledTimes(4);
+    expect(api.entities.HydrationLog.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not present a partial meal page as a complete daily total", async () => {
+    api.entities.MealLog.filter.mockResolvedValueOnce(Object.assign([meal], { partial: true }));
+    render(<NutritionV2Shell />);
+    expect(await screen.findByText("Meals unavailable")).toBeVisible();
+    expect(screen.queryByText(/330 of 2000 kcal/)).toBeNull();
   });
 
   it("keeps denied AI generation separate from a deliberate library choice", async () => {
@@ -215,6 +261,9 @@ describe("Nutrition, opened kitchen", () => {
     });
     render(<NutritionV2Shell />);
     await screen.findByText(/82830 of 2000 kcal/);
+    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(12);
+    fireEvent.click(screen.getByRole("button", { name: "Show more meals" }));
+    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(24);
     expect(filter).toHaveBeenCalledWith(expect.objectContaining({ user_id: "owner" }), "-logged_at", 250, 250);
     filter.mockResolvedValue(fullPage);
     const onUpdate = api.entities.MealLog.subscribe.mock.calls.at(-1)[0];

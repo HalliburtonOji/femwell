@@ -6,7 +6,8 @@ const undelivered = new Map();
 const RETRY_WINDOW_MS = 5 * 60 * 1000;
 
 export function confirmedReport(result, id) {
-  return !!id && result?.ok === true && result.reported === true &&
+  return typeof id === "string" && !!id.trim() && result?.ok === true && result.reported === true &&
+    !result.failed && !result.partial && !result.partialFailure &&
     result.confirmed === true && result.target_id === id && result.success !== false && !result.error;
 }
 
@@ -23,7 +24,8 @@ export async function submitReport(user, kind, id, send) {
         await checkCommunityOwner(owner);
         if (user.id !== owner) throw new Error("Account changed");
         result = await send();
-        if (!confirmedReport(result, id)) throw new Error("Unconfirmed report");
+        if (!confirmedReport(result, id) || (result.target_type != null && result.target_type !== kind) ||
+          (result.user_id != null && result.user_id !== owner)) throw new Error("Unconfirmed report");
         // A late success can arrive between the timeout and the next tap.
         // Keep it only until delivered, and never across accounts or types.
         const expiry = setTimeout(() => undelivered.delete(key), RETRY_WINDOW_MS);

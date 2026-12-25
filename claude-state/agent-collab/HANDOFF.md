@@ -162,6 +162,32 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC56 Streaks | Habit and daily action paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
 | Codex | LC56 Continuity | Direct navigation and failure recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
 | Codex | LC56 Review | Independent pixel, account and data checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc56. |
+| Codex | LC55 Community | Private member controls and pending reports | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Connections | Gated sharing and verified room exits | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Events | Member events, interests and filters | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Letters | Delivery and cross-account recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Neighbourhood | Verified recommendations and visibility | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC55 Review | Recheck shared guidance and approved scope | 2026-12-25 | ACTIVE on codex/lifestyle-lc55. |
+| Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Proof | Account changes and daily data volume | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Navigation | Menu and QuickSwitch | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Shelves | Good life and Watch detail | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Review | Director and pixel checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC52 Launch | Startup performance and session bounded reads | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Garden | Engagement and secondary mounts | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Listen | First paint and offscreen layout | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Today | Cold loads and shared account data | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Proof | Mobile lab and regression recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Voice | Guide and session requests | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Routes | Legacy media and device continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
+| Codex | LC51 Evidence | Director and independent verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |

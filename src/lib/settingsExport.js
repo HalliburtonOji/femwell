@@ -5,10 +5,13 @@ export function downloadBlob(content, filename, mimeType) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try {
+    document.body.appendChild(a);
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 export function todayStamp() {
@@ -18,8 +21,10 @@ export function todayStamp() {
 // Escape a single value for CSV output
 function csvCell(v) {
   if (v === null || v === undefined) return "";
-  const s = String(v);
-  if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  // Spreadsheet programs may execute a text field as a formula, even inside quotes.
+  const text = String(v);
+  const s = typeof v === "string" && (/^\s*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) ? "'" + text : text;
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
 
@@ -42,10 +47,18 @@ export function cycleDayFor(dateStr, lastPeriodStart, cycleLen = 28) {
 // Filter a list of date-bearing records to the last N months
 export function withinLastMonths(items, months, dateField = "date") {
   const cutoff = new Date();
+  const today = cutoff.getDate();
+  cutoff.setDate(1);
   cutoff.setMonth(cutoff.getMonth() - months);
+  const lastDay = new Date(cutoff.getFullYear(), cutoff.getMonth() + 1, 0).getDate();
+  cutoff.setDate(Math.min(today, lastDay));
+  const start = Date.UTC(cutoff.getFullYear(), cutoff.getMonth(), cutoff.getDate());
   return items.filter((it) => {
     const v = it[dateField];
-    if (!v) return false;
-    return new Date(v) >= cutoff;
+    const stamp = Date.parse(v);
+    if (!Number.isFinite(stamp) || !/^\d{4}-\d{2}-\d{2}$/.test(v) || new Date(stamp).toISOString().slice(0, 10) !== v) {
+      throw new Error("Invalid log date");
+    }
+    return stamp >= start;
   });
 }

@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC51 PRIVACY, EXPORTS AND ACTIVITY HISTORY LIVE
+>
+> - **Done:** Base44 deployed afa14d3 as index-DPbFwdde.js on both domains. [LC51 checks](critique/lifestyle-lc51-2026-12-25.md) cover 2,626 distinct tests, Director and review agents, and three-width fixtures. Settings verifies the account, consent and export scope, the app confirms session history changes and Health distinguishes separate dates.
+> - **Next:** Recheck deferred mobile rendering, shared navigation and day sheets. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC50 SKY, NUTRITION, VOICE AND CHECKOUT SAFEGUARDS LIVE
 >
 > - **Done:** Base44 deployed 2d4f6da as index-DKJYHHg0.js on both domains. [LC50 checks](critique/lifestyle-lc50-2026-12-25.md) cover 2,588 distinct tests, Director and review agents, and three-width fixtures. Sky and meal generation require deliberate requests and fresh permission. The receipt and voice paths now verify the active account.

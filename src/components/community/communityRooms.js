@@ -4,7 +4,8 @@ import { communityHash } from "./communityAnon";
 
 export async function checkCommunityOwner(userId) {
   const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!userId || account?.id !== userId) throw new Error("Account changed");
+  if (!userId || account?.id !== userId || account.error || account.failed || account.partial ||
+    account.ok === false || account.success === false) throw new Error("Account changed");
 }
 
 export async function communityAuthor(userId) {
@@ -31,10 +32,17 @@ export async function updateMembership(userId, type, key, joining, consented = f
   await checkCommunityOwner(userId);
 }
 
-export function confirmedPost(data, room, circle, club) {
+export function confirmedPost(data, room, circle, club, payload) {
   const post = data?.post;
-  if (data?.ok !== true || !post?.id || post.room !== room ||
-      (post.circle || "") !== (circle || "") || (post.club || "") !== (club || "")) {
+  if (data?.ok !== true || data.error || data.failed || data.partial || data.success === false ||
+      typeof post?.id !== "string" || !post.id.trim() || post.room !== room || post.hidden ||
+      post.private || post.is_private || (post.visibility && post.visibility !== "public") ||
+      (post.status && post.status !== "visible") ||
+      (post.circle || "") !== (circle || "") || (post.club || "") !== (club || "") ||
+      (payload && (post.body !== payload.body || post.comments_mode !== payload.comments_mode ||
+        (post.content_warning || "") !== (payload.content_warning || "") ||
+        (post.author_hash != null && post.author_hash !== payload.author_hash) ||
+        (post.user_id != null && post.user_id !== payload.user_id)))) {
     throw new Error("Post unconfirmed");
   }
   return post;

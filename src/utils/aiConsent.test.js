@@ -39,7 +39,7 @@ it.each([
 
 it("rejects a partial account receipt", async () => {
   api.me.mockResolvedValue({ id: "owner", failed: true });
-  await expect(requireAiConsent("owner")).rejects.toThrow("Account unavailable");
+  await expect(requireAiConsent("owner")).rejects.toThrow("Account changed");
   expect(api.filter).not.toHaveBeenCalled();
 });
 

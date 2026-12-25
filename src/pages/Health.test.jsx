@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import Health from "./Health";
-import { format } from "date-fns";
+import { format, subDays } from "date-fns";
 
 const api = vi.hoisted(() => ({
   account: { id: "first" },
@@ -49,6 +49,69 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Health and GP drafts", () => {
+  it("opens no private sources for an anonymous viewer", () => {
+    api.account = null;
+    render(show());
+    expect(screen.getByRole("status")).toHaveTextContent("Sign in to open Health");
+    expect(api.auth.me).not.toHaveBeenCalled();
+    for (const entity of Object.values(api.entities)) expect(entity.filter).not.toHaveBeenCalled();
+  });
+
+  it("opens the verified GP list and cycle while a hydration read remains pending", async () => {
+    let finish;
+    api.entities.HydrationLog.filter.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    sessionStorage.setItem("gp_questions:first", JSON.stringify([note]));
+    render(show());
+    await ready();
+    expect(screen.getByText("Opening your hydration log…")).toBeVisible();
+    expect(openList().getByText(/Private words/)).toBeVisible();
+    await act(async () => finish([]));
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a one-off symptom without describing same-day entries as a pattern", async () => {
+    const date = format(new Date(), "yyyy-MM-dd");
+    api.entities.SymptomLogs.filter.mockResolvedValue([
+      { user_id: "first", date, symptom_type: "headache" },
+      { user_id: "first", date, symptom_type: "Headache" },
+      { user_id: "first", date, symptom_type: " headache " },
+      { user_id: "first", date: "2099-05-05", symptom_type: "headache" },
+      { user_id: "first", symptom_type: "headache" },
+    ]);
+    render(show());
+    await ready();
+    expect(screen.getByText("×1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Body & Skin" }));
+    expect(screen.getByText(/logged headache recently/)).toBeVisible();
+    expect(screen.queryByText(/more than once recently|a few times recently|logging consistently/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Your Care" }));
+    expect(screen.queryByText(/on these specific days over the past month/)).toBeNull();
+  });
+
+  it("keeps repeat guidance for distinct dates and excludes old entries from the fortnight", async () => {
+    api.entities.SymptomLogs.filter.mockResolvedValue([0, 4, 18].map(days => ({
+      user_id: "first", date: format(subDays(new Date(), days), "yyyy-MM-dd"), symptom_type: "headache",
+    })));
+    render(show());
+    await ready();
+    expect(screen.getByText("×2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Body & Skin" }));
+    expect(screen.getByText(/logged headache more than once recently/)).toBeVisible();
+    expect(screen.getByText(/logged headache a few times recently/)).toBeVisible();
+  });
+
+  it("does not describe one day of check-ins or drinks as a multiweek pattern", async () => {
+    const date = format(new Date(), "yyyy-MM-dd");
+    api.entities.DailyCheckins.filter.mockResolvedValue(Array.from({ length: 7 }, () => ({ user_id: "first", date, mood: 1 })));
+    api.entities.HydrationLog.filter.mockResolvedValue([{ user_id: "first", day_key: date, amount_ml: 200 }]);
+    render(show());
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Mind & Sleep" }));
+    expect(screen.queryByText(/Your mood has been on the low side for a few weeks/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to Nourishment & Gut" }));
+    expect(screen.queryByText(/Your average hydration this fortnight/)).toBeNull();
+  });
+
   it("shows each day once and a single today marker for a short cycle", async () => {
     api.entities.UserProfile.filter.mockResolvedValue([{
       ...profile("first"), cycle_avg_length: 21, period_length: 5,
@@ -141,6 +204,9 @@ describe("Health and GP drafts", () => {
     expect(screen.queryByText(/0.0L/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No drinks logged this week yet.")).toBeVisible();
+    expect(api.entities.HydrationLog.filter).toHaveBeenCalledTimes(2);
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+    expect(api.entities.DailyCheckins.filter).toHaveBeenCalledTimes(1);
   });
 
   it("retains an unconfirmed health note in the owner’s tab until the profile readback succeeds", async () => {
