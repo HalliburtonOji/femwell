@@ -157,6 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
+| Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC49 Notifications | Live notification activity, ownership and return paths | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
+| Codex | LC49 Integration | Routing, receipts and independent reviews | 2026-12-25 | ACTIVE on codex/lifestyle-lc49. |
 | Codex | LC46 Jess | Jess and Assistant chat return, consent and scoped history | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
 | Codex | LC46 Voice | Jess input, voice, audio and cancel | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
 | Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
