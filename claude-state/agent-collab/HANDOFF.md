@@ -157,10 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
-| Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
-| Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
-| Codex | LC54 Proof | Account changes and daily data volume | 2026-12-25 | ACTIVE on codex/lifestyle-lc54. |
+| Codex | LC54 Planner | Day sheets and exact receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
+| Codex | LC54 Health | Care insights and menopause summaries | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
+| Codex | LC54 Food | Shopping and insights on legacy entrypoints | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
+| Codex | LC54 Proof | Account changes and daily data volume | 2026-12-25 | RELEASED. codex/lifestyle-lc54 integrated in 363264e. Live on both origins. |
 | Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
 | Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
 | Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
