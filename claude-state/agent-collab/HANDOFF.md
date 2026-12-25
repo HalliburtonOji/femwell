@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
-| Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
-| Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
-| Codex | LC48 Lifestyle | Hidden tabs and media performance | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
-| Codex | LC48 Performance | Mobile matrix and independent QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc48. |
+| Codex | LC48 Startup | Routing and chunk distribution | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
+| Codex | LC48 Chrome | Shell, nav and global overlays | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
+| Codex | LC48 Plants | Today, Health and Garden ornamental rendering | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
+| Codex | LC48 Lifestyle | Hidden tabs and media performance | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
+| Codex | LC48 Performance | Mobile matrix and independent QA | 2026-12-25 | RELEASED. codex/lifestyle-lc48 integrated in 5fc0f37. Live on both origins. |
 | Codex | LC47 Books | BookReader, daily story and fiction | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
 | Codex | LC47 Positions | Article, reader and garden device position | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
 | Codex | LC47 Keeps | Saved and Lifestyle exact shelf handoff | 2026-12-25 | RELEASED. codex/lifestyle-lc47 integrated in e2572a7. Live on both origins. |
