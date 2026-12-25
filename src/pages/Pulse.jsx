@@ -1,8 +1,8 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { openPulseLog, pulseView } from "@/components/pulse/pulseLinks";
-import { loadPulse } from "@/components/pulse/pulseData";
+import { usePulseReport } from "@/components/pulse/usePulseReport";
 import { groupPhases, habitRates, readings, validDate } from "@/components/trends/trendData";
 import { pickProfile } from "@/utils/userProfile";
 
@@ -75,25 +75,8 @@ export default function Pulse() {
 }
 
 function PulseHub({ user }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    loadPulse(user.id, 12).then(snapshot => {
-      if (active) setData(snapshot);
-    }).catch(() => {
-      if (active) setError(true);
-    });
-    return () => { active = false; };
-  }, [user.id, attempt]);
-
-  function retry() {
-    setError(false);
-    setData(null);
-    setAttempt(n => n + 1);
-  }
+  const { data, error, retry } = usePulseReport(user.id, 12);
+  const selectionRef = useRef(null);
 
   return (
     <div className="fw-clean fw-sheet-safe fw-pulse-hub min-h-screen" style={{ ...CLEAN_BG, color: C.ink }}>
@@ -122,26 +105,27 @@ function PulseHub({ user }) {
       <div className="max-w-3xl mx-auto px-4 pb-28">
         {error && <p className="pt-12" role="alert">We couldn’t verify your account. <button onClick={retry}>Try again</button></p>}
         {!data && !error && <p className="pt-12" role="status">Opening your Pulse…</p>}
-        {data && <PulseDetails user={user} data={data} retry={retry} />}
+        {data && <PulseDetails user={user} data={data} retry={retry} selectionRef={selectionRef} />}
       </div>
     </div>
   );
 }
 
-function PulseDetails({ user, data, retry }) {
+function PulseDetails({ user, data, retry, selectionRef }) {
   const location = useLocation();
   const navigate = useNavigate();
   const isReturn = useNavigationType() === "POP";
   const previous = location.state?.pulseHubReturn;
-  const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
+  const returning = useRef(!selectionRef.current && isReturn && previous?.owner === user.id ? previous : null);
+  const initial = selectionRef.current || returning.current;
   const root = useRef(null);
   const view = useRef(pulseView(location.search, location.hash));
   const metrics = useRef(null);
-  const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
-  const [dataSource, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
-  const [selection, setSelectedMetric] = useState(returning.current?.metric || view.current?.metric || "cramps");
+  const [timeRange, setTimeRange] = useState(initial?.months === 6 ? 6 : 3);
+  const [dataSource, setDataSource] = useState(initial?.source === "symptoms" ? "symptoms" : "checkins");
+  const [selection, setSelectedMetric] = useState(initial?.metric || view.current?.metric || "cramps");
   const [weekIndex, setWeeklyIndex] = useState(() => Math.max(0,
-    data.weekly?.findIndex(row => row.id === returning.current?.weekId) ?? 0));
+    data.weekly?.findIndex(row => row.id === initial?.weekId) ?? 0));
 
   const failed = Object.values(data).includes(null);
   const profile = pickProfile(data.profiles);
@@ -199,6 +183,9 @@ function PulseDetails({ user, data, retry }) {
   })();
 
   const currentWeeklyItem = weeklyItems[weeklyIndex] || null;
+  useLayoutEffect(() => {
+    selectionRef.current = { months: timeRange, source: dataSource, metric: selection, weekId: currentWeeklyItem?.id };
+  }, [selectionRef, timeRange, dataSource, selection, currentWeeklyItem]);
 
   const weeklyPeriodLabel = useMemo(() => {
     if (!validDate(currentWeeklyItem?.week_start)) return "";

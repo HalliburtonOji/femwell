@@ -47,6 +47,35 @@ describe("Listen source action", () => {
     expect(screen.getByText("Old recording")).toBeVisible();
   });
 
+  it("keeps the exact in-flight audio and offers its replacement separately", () => {
+    const open = vi.fn();
+    player.currentEpisode = { id: "same", title: "Original source", audio_url: "https://example.test/first.mp3" };
+    const replacement = { id: "same", title: "Replacement", type: "audio", duration: 90, audioSrc: "https://example.test/new.mp3" };
+    try {
+      render(<ListenFocus calmLayout directPlayer presentation="folio" audioCards={[replacement]} onOpen={open} />);
+      expect(screen.getByText("Original source")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Episode notes & tools" }));
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ audioSrc: player.currentEpisode.audio_url, saveable: false }));
+      fireEvent.click(screen.getByRole("button", { name: /Replacement.*Listen/ }));
+      expect(open).toHaveBeenLastCalledWith(replacement);
+    } finally {
+      player.currentEpisode = null;
+    }
+  });
+
+  it.each([false, true])("only exposes a keep for a verified catalogue-backed active source (%s)", catalogued => {
+    const open = vi.fn();
+    player.currentEpisode = { id: "playing", title: "Current episode", audio_url: "https://example.test/episode.mp3",
+      ...(catalogued ? { status: "PUBLISHED" } : { save_progress: false }) };
+    try {
+      render(<ListenFocus calmLayout directPlayer presentation="folio" onOpen={open} />);
+      fireEvent.click(screen.getByRole("button", { name: "Episode notes & tools" }));
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ saveable: catalogued }));
+    } finally {
+      player.currentEpisode = null;
+    }
+  });
+
   it("keeps an in-progress episode above a new feed and skips untimed alternatives", () => {
     player.currentEpisode = { id:"current", title:"Current episode", audio_url:"https://example.test/current.mp3" };
     player.isPlaying = true;

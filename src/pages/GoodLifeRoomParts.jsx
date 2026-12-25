@@ -2,7 +2,26 @@ import React from "react";
 import { T, SERIF } from "@/components/journal/Editorial";
 import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard } from "@/components/brand/expandCards";
-import { Link, useInRouterContext } from "react-router-dom";
+import { Link, useInRouterContext, useLocation, useNavigate } from "react-router-dom";
+
+function RoutedGoodLifeLink({ href, children, onClick, ...props }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const origin = location.state?.goodLifeReturn;
+  const returning = href === "/Lifestyle?section=good" && location.key !== "default" && origin?.room &&
+    location.pathname === `/${origin.room}` && ["/Lifestyle", "/LifestyleElite", "/CalmLifestyleDemo"].includes(origin.source);
+  const destination = returning
+    ? `${origin.source}?${new URLSearchParams({ section: "good", room: origin.room, topic: origin.topic || "all" })}`
+    : href;
+  const follow = event => {
+    onClick?.(event);
+    if (!returning || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+      (props.target && props.target !== "_self")) return;
+    event.preventDefault();
+    navigate(-1);
+  };
+  return <Link to={destination} onClick={follow} {...props}>{children}</Link>;
+}
 
 // Keep the exact link destination while letting routed rooms retain the app shell.
 // Standalone previews/tests and genuine external publisher links remain anchors.
@@ -10,7 +29,7 @@ export function GoodLifeRouteLink({ href, children, ...props }) {
   const routed = useInRouterContext();
   const internal = typeof href === "string" && href.startsWith("/") && !href.startsWith("//");
   return routed && internal
-    ? <Link to={href} {...props}>{children}</Link>
+    ? <RoutedGoodLifeLink href={href} {...props}>{children}</RoutedGoodLifeLink>
     : <a href={href} {...props}>{children}</a>;
 }
 

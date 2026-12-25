@@ -11,8 +11,8 @@
 //   UserProfile. Real feature components kept: PeriodCountdownCard · PredictiveAnalysisCard ·
 //   PatternInsightCards · ConditionPulseCards · WearableWeekCard · HealthOverviewSection · AIHealthSummaryCard ·
 //   ContentActionBar. Over-time charts (metric-by-phase · time-series · habit completion · sleep/mood) ported.
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { loadPulse } from "@/components/pulse/pulseData";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
+import { usePulseReport } from "@/components/pulse/usePulseReport";
 import { pickProfile } from "@/utils/userProfile";
 import { useAuth } from "@/lib/AuthContext";
 import { validDate } from "@/components/trends/trendData";
@@ -109,9 +109,7 @@ function PulseReport({ user }) {
   const previous = location.state?.pulseTrackerReturn;
   const view = useRef(pulseView(location.search, location.hash));
   const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
-  const [data, setData] = useState(null);
-  const [failedAccount, setFailedAccount] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const { data, error: failedAccount, retry } = usePulseReport(user.id);
   // over-time controls
   const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
   const [source, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
@@ -157,22 +155,6 @@ function PulseReport({ user }) {
     return () => cancelAnimationFrame(frame);
   }, [data]);
 
-  useEffect(() => {
-    let active = true;
-    loadPulse(user.id).then(snapshot => {
-      if (active) setData(snapshot);
-    }).catch(() => {
-      if (active) setFailedAccount(true);
-    });
-    return () => { active = false; };
-  }, [user.id, attempt]);
-
-  function retry() {
-    setData(null);
-    setFailedAccount(false);
-    setAttempt(n => n + 1);
-  }
-
   const failed = !!data && Object.values(data).includes(null);
   const profile = useMemo(() => pickProfile(data?.profiles), [data]);
   const cycleEvents = data?.events || [];
@@ -208,7 +190,7 @@ function PulseReport({ user }) {
   const ph = phaseMeta(phaseKey);
 
   const periodStarts = useMemo(() => periodStartDates(cycleEvents), [cycleEvents]);
-  const cutoffDate = useMemo(() => format(subMonths(new Date(), timeRange), "yyyy-MM-dd"), [timeRange]);
+  const cutoffDate = useMemo(() => format(subMonths(new Date(), timeRange), "yyyy-MM-dd"), [timeRange, data?.week]);
   const hasCycleData = periodStarts.length > 0;
 
   // Use the same filtered observations for both charts. The previous phase

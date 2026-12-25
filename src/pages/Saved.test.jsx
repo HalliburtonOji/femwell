@@ -107,6 +107,17 @@ describe("Saved identity and truthful exact returns",()=>{
     fireEvent.click(await screen.findByRole("button", { name: "Back to Listen & watch" }));
     expect(screen.getByText("/WatchListen?mode=listen&length=mid&limit=12&item=pod-7")).toBeVisible();
   });
+  it("preserves the exact directory selection on a copied Saved episode link", async () => {
+    mock.profiles.mockResolvedValue([profile]);
+    mock.lifestyle.mockResolvedValue([{ id: "find", title: "An earlier episode", media_type: "PODCAST", status: "PUBLISHED" }]);
+    render(<MemoryRouter initialEntries={["/Saved?tab=LIFESTYLE&from=watch-listen&mode=listen&length=mid&limit=12&item=pod-7&next=evil"]}>
+      <Saved />
+    </MemoryRouter>);
+    const link = await screen.findByRole("link", { name: "Open An earlier episode" });
+    const url = new URL(link.getAttribute("href"), window.location.origin);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ id: "find", appearance: "calm", via: "saved",
+      saved_tab: "LIFESTYLE", from: "watch-listen", mode: "listen", length: "mid", limit: "12", item: "pod-7" });
+  });
   it("uses the route tab and keeps the exact saved source for a legacy direct link", async () => {
     mock.profiles.mockResolvedValue([profile]);
     function Location() { return <output aria-label="Location">{useLocation().search}</output>; }

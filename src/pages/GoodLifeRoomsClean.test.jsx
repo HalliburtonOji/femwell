@@ -395,12 +395,25 @@ it("shows Outside's failed read separately and retries", async () => {
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+it.each([Kindred, Delight, Money, Curious, Nest, Outside, Mirror, Move])("does not expose foreign profile data in %s", async Room => {
+  api.profiles.mockResolvedValue([
+    { id: "owned", user_id: "reader-a" },
+    { id: "foreign", user_id: "different", display_name: "ForeignName", last_period_start_date: isoDay() },
+  ]);
+  const { container } = render(<Room />);
+  await waitFor(() => expect(api.profiles).toHaveBeenCalledWith({ user_id: "reader-a" }));
+  await waitFor(() => expect(api.me).toHaveBeenCalledWith({ fresh: true }));
+  expect(container).not.toHaveTextContent("ForeignName");
+  expect(container.querySelector(".fw-good-hero")).not.toBeNull();
+});
+
 it("keeps a Money intention only after current-owner acknowledgement and exact read-back", async () => {
   const rows = [];
   api.goals.mockImplementation(async () => [...rows]);
   api.createGoal.mockImplementation(async data => { const row = { id: "goal-one", ...data }; rows.push(row); return row; });
   render(<Money />);
   const keep = await screen.findByRole("button", { name: /Build a tiny buffer/ });
+  await waitFor(() => expect(keep).toBeEnabled());
   fireEvent.click(keep);
   await waitFor(() => expect(keep).toHaveAttribute("aria-pressed", "true"));
   expect(api.createGoal).toHaveBeenCalledTimes(1);
@@ -415,6 +428,7 @@ it("does not invent a kept Money goal or duplicate an uncertain create", async (
   api.createGoal.mockRejectedValueOnce(new Error("unknown create outcome"));
   render(<Money />);
   const keep = await screen.findByRole("button", { name: /Build a tiny buffer/ });
+  await waitFor(() => expect(keep).toBeEnabled());
   fireEvent.click(keep);
   expect(await screen.findByRole("alert")).toHaveTextContent("isn't confirmed yet");
   expect(keep).toHaveAttribute("aria-pressed", "false");
@@ -427,13 +441,17 @@ it("does not create an earlier owner's Money goal after an account switch during
   let active = "reader-a", release;
   api.me.mockImplementation(async () => ({ id: active, email: `${active}@example.test` }));
   api.goals.mockResolvedValueOnce([]).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-  render(<Money />);
+  const view = render(<Money />);
   await waitFor(() => expect(api.goals).toHaveBeenCalledTimes(1));
   const keep = screen.getByRole("button", { name: /Build a tiny buffer/ });
   fireEvent.click(keep);
   await waitFor(() => expect(release).toBeTypeOf("function"));
   active = "reader-b";
   release([]);
+  expect(await screen.findByRole("alert")).toHaveTextContent("couldn't be checked");
+  expect(keep).toBeDisabled();
+  account.id = "reader-b";
+  view.rerender(<Money />);
   await waitFor(() => expect(screen.getByRole("button", { name: /Build a tiny buffer/ })).not.toBeDisabled());
   expect(api.createGoal).not.toHaveBeenCalled();
   expect(keep).toHaveAttribute("aria-pressed", "false");

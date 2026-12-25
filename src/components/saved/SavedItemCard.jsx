@@ -2,7 +2,7 @@ import { BookmarkCheck, ExternalLink, Trash2 } from "lucide-react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { parseSavedMeta } from "@/lib/savedItems";
-import { calmLifestyleDestination } from "@/lib/lifestyleAppearance";
+import { calmLifestyleDestination, mediaDirectoryParams } from "@/lib/lifestyleAppearance";
 
 const FALLBACK_ROUTES = {
   ADVICE: createPageUrl("Assistant"),
@@ -22,6 +22,10 @@ export function calmSavedDestination(href, options) {
       if (url.pathname === "/ReaderMarginDemo") url.pathname = "/BookReader";
       url.searchParams.set("appearance", "calm");
       if (options.fromPreview) url.searchParams.set("from", "lifestyle-ideas");
+      if (url.pathname === "/LifestyleDetail" && options.watchParams) {
+        url.searchParams.set("from", "watch-listen");
+        for (const [key, value] of mediaDirectoryParams(options.watchParams)) url.searchParams.set(key, value);
+      }
       url.searchParams.set("via", "saved");
       url.searchParams.set("saved_tab", options.savedTab);
     }
@@ -39,11 +43,11 @@ function shortPreview(value) {
   return `${text.slice(0, 105).replace(/\s+\S*$/, "").trim()}…`;
 }
 
-export default function SavedItemCard({ item, onRemove, disabled = false, calm = false, returnToMain = false, fromPreview = false }) {
+export default function SavedItemCard({ item, onRemove, disabled = false, calm = false, returnToMain = false, fromPreview = false, watchParams = null }) {
   const routed = useInRouterContext();
   const meta = parseSavedMeta(item);
   const href = meta.route || meta.url || meta.content_url || FALLBACK_ROUTES[item.item_type] || "#";
-  const openHref = calm ? calmSavedDestination(href, { returnToMain, fromPreview, savedTab: item.item_type }) : href;
+  const openHref = calm ? calmSavedDestination(href, { returnToMain, fromPreview, watchParams, savedTab: item.item_type }) : href;
   const internal = routed && openHref.startsWith("/");
   const OpenLink = internal ? Link : "a";
   const preview = calm ? shortPreview(item.preview_text) : item.preview_text;

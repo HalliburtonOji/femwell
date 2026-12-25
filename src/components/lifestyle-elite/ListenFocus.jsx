@@ -11,6 +11,7 @@ import { C } from "@/components/brand/cleanTokens";
 import { Eyebrow, Title, Card as CleanCard, Summary, Foot } from "@/components/brand/cleanKit";
 import { SelectedRoomDetail } from "./SelectedLifestyleHeader";
 import { usePodcastPlayer } from "@/hooks/usePodcastPlayer";
+import { episodeOwner, mediaUrl } from "@/components/lifestyle/listen/episode";
 import { CalmFindRow, CalmMore } from "./CalmLifestyle";
 import { knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import { playableListenChoices } from "@/data/listenEditorial";
@@ -58,21 +59,28 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
     setBrowsed(open);
   };
   const current = presentation ? player?.currentEpisode : null;
-  const active = current && !knownUnplayableAudio(current) && (audioCards.find(card=>card.id===current.id) || (current.audio_url ? {
+  const matching = current && audioCards.find(card => card.id === current.id);
+  const source = current?._raw || current;
+  const active = current && episodeOwner(current) !== false && mediaUrl(current.audio_url) && !knownUnplayableAudio(current) &&
+    (matching?.audioSrc === current.audio_url ? matching : {
     id:current.id,type:"audio",title:current.title,audioSrc:current.audio_url,duration:current.duration_seconds,
     sourceName:current.source_name,imageUrl:current.image_url,_raw:current,
+    // A local short listen or a replaced enclosure has no stable catalogue
+    // destination for a new keep. Its existing player remains available.
+    saveable: !matching && current.save_progress !== false && source?.status === "PUBLISHED" &&
+      source.id === current.id && source.audio_url === current.audio_url && !source.partial && !source.failed,
     meta:[["Headphones",current.source_name || "Podcast"]],body:[],
     actions:/^https?:\/\/\S+$/i.test(String(current.episode_url || "")) ? [{
       label:"At publisher",primary:false,onClick:()=>window.open(current.episode_url,"_blank","noopener,noreferrer"),
     }] : [],
-  } : null));
+  });
   // Use the same eligibility as the first Listen action. Active playback takes
   // precedence even when the feed no longer carries that episode or its length.
   const playable = calmLayout ? playableListenChoices(audioCards) : [];
   const featured = active || (calmLayout
     ? (!editorialPreview && playable.find(isCheckedRoundtable)) || playable[0] || videoCards[0] || audioCards.find(card => card.showDirectory || (card.external && !card.audioSrc))
     : audioCards[0] || videoCards[0]) || null;
-  const restAudio = audioCards.filter(card=>card.id!==featured?.id);
+  const restAudio = audioCards.filter(card => card !== featured);
   const watches = presentation && featured === videoCards[0] ? videoCards.slice(1) : videoCards;
   const hasAny = featured || restAudio.length || videoCards.length;
 
@@ -93,13 +101,13 @@ export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, 
 
   if (calmLayout) {
     const externalLead = featured?.type === "audio" && featured.external && !featured.audioSrc;
-    const nextEpisode = playable.find(card => card.id !== featured?.id);
+    const nextEpisode = playable.find(card => card !== featured);
     const alternate = featured?.type === "video"
       ? nextEpisode || watches[0]
       : watches[0] || nextEpisode;
-    const used = new Set([featured?.id, alternate?.id]);
-    const moreAudio = restAudio.filter(item => !used.has(item.id));
-    const moreWatches = watches.filter(item => !used.has(item.id));
+    const used = new Set([featured, alternate]);
+    const moreAudio = restAudio.filter(item => !used.has(item));
+    const moreWatches = watches.filter(item => !used.has(item));
     const moreCount = moreAudio.length + moreWatches.length;
     const alternateSourceAction = alternate?.type === "video" && (alternate.actions || []).find(action => typeof action?.onClick === "function" && /open|watch/i.test(action.label || ""));
     return <ListenCard className="fw-selected-listening-choice" style={directPlayer && featured?.audioSrc ? { paddingTop: 8 } : undefined} eyebrow={!featured ? "The listening desk" : active ? player?.isPlaying ? "On air" : "Pick up your listen" : featured?.type === "video" ? "Watch here" : externalLead ? "Listen elsewhere" : isCheckedRoundtable(featured) ? "From the listening desk" : "Worth your headphones"} title={!featured ? "Browse the library" : directPlayer && featured.audioSrc ? undefined : featured.type === "video" ? "Put this on" : externalLead ? "Choose a show" : "Press play"} accent="sage">

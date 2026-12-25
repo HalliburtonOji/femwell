@@ -1,5 +1,6 @@
 import { base44 } from "@/api/base44Client";
 import { withTimeout } from "@/utils/safeEntity";
+import { eligiblePublishedRead } from "@/lib/editorialRelease";
 
 function incomplete(row) {
   return row?.error || row?.failed || row?.partial || row?.ok === false || row?.success === false;
@@ -30,6 +31,9 @@ export function storyScope(item, ownerId) {
       (item.status && item.status !== "PUBLISHED") || item.hidden || item.is_hidden ||
       item.is_active === false || item.deleted || item.is_deleted || item.archived ||
       (item.tags != null && !Array.isArray(item.tags))) return null;
+  // The same publication gate applies to catalogue, direct and related reads.
+  // A reviewed news edition can still be opened from the archive after it ages.
+  if (item.provider === "FEMWELL_EDITORIAL" && !eligiblePublishedRead(item)) return null;
   const tags = ownerTags(item);
   if (tags.length > 1) return null;
   const ids = [item.user_id, item.owner_id, ...tags.map(tag => tag.slice(5))].filter(value => value != null);

@@ -65,7 +65,7 @@ import { FirstFoldNavigation, FirstFoldSummary } from "@/components/lifestyle-el
 import ListenFocus from "@/components/lifestyle-elite/ListenFocus";
 import ReadFocus from "@/components/lifestyle-elite/ReadFocus";
 import GoodLifeFocus from "@/components/lifestyle-elite/GoodLifeFocus";
-import FocusedLifestyleRooms from "./FocusedLifestyleRooms";
+import FocusedLifestyleRooms, { validGoodLifeRoom } from "./FocusedLifestyleRooms";
 import FocusedLifestyleSheet from "./FocusedLifestyleSheet";
 import FocusedReadingSheet from "./FocusedReadingSheet";
 import YoursFocus from "@/components/lifestyle-elite/YoursFocus";
@@ -676,7 +676,24 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
   const [readingOpen, setReadingOpen] = useState(false);
   const [expanded, setExpanded] = useState(null);   // the tap-to-expand card item (§6.7.7)
   const roomArrival = new URLSearchParams(routeSearch ?? window.location.search);
-  const [roomsOpen, setRoomsOpen] = useState(() => contentRoute === "/CalmLifestyleDemo" && roomArrival.get("section") === "good" && !!roomArrival.get("room"));
+  const [roomsOpen, setRoomsOpen] = useState(false);
+  const roomOrigin = useRef(null);
+  const openFullRoom = (room, topic, scrollTop) => {
+    if (!routeActive || !validGoodLifeRoom(room)) return;
+    roomOrigin.current = { key: routeKey, source: routePathname, owner: user?.id };
+    // Preview routes unmount on navigation. Keep their selection on the original
+    // entry so browser Back and the in-page link land on the same room.
+    if (["/LifestyleElite", "/CalmLifestyleDemo"].includes(routePathname)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("tab");
+      url.searchParams.set("section", "good");
+      url.searchParams.set("room", room);
+      url.searchParams.set("topic", topic);
+      const state = window.history.state;
+      window.history.replaceState({ ...state, usr: { ...state?.usr, goodLifeRestore: { room, topic, scrollTop } } }, "", url);
+    }
+    navigate(`/${room}`, { state: { goodLifeReturn: { source: routePathname, room, topic } } });
+  };
   const [bookChoicesRevision, setBookChoicesRevision] = useState(0);
   const [focusedRaw, setFocusedRaw] = useState(null);
   // good-life bottom shelf (piece E) — a tapped permission/joy slip opens IN-BOARD via the
@@ -1862,7 +1879,15 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     if (!enableFocus || !routeActive) return; // cached Lifestyle also receives fresh route arrivals
     try {
       const q = new URLSearchParams(routeSearch ?? window.location.search);
-      const requested = String(q.get("tab") || q.get("section") || "").toLowerCase();
+      const origin = roomOrigin.current;
+      const returning = origin && origin.key === routeKey && origin.source === routePathname && origin.owner === user?.id;
+      roomOrigin.current = null;
+      const requested = returning ? "good" : String(q.get("tab") || q.get("section") || "").toLowerCase();
+      if (!returning) {
+        const direct = focusedPreview && ["good", "good_life"].includes(requested) &&
+          q.getAll("room").length === 1 && validGoodLifeRoom(q.get("room"));
+        setRoomsOpen(direct);
+      }
       // Returning through the persistent Lifestyle tab's bare URL keeps the
       // selected room. An explicit section/all deep link still takes priority.
       if (!requested && focusSection) {
@@ -1882,7 +1907,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     } catch { /* a malformed URL just lands on the landing, as before */ }
     // React Router arrivals may change the query without remounting this kept-alive page.
     // In-room taps use replaceState and leave routeSearch unchanged, so they keep their draft.
-  }, [enableFocus, routeSearch, routeActive]);
+  }, [enableFocus, routeSearch, routeActive, routeKey]);
 
   const focus = (enableFocus && focusSection) ? (FOCUS_MAP[focusSection] || null) : null;
   const selectRoom = (section, index = heroCards.findIndex(card => card.id === section), forceCurrent = false) => {
@@ -1965,7 +1990,10 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
     const h = new Date().getHours();
     const timeOfDay = h < 12 ? "morning" : h < 18 ? "afternoon" : "evening";
     return <div className={selectedPresentation ? "fw-living-content fw-selected-room--good" : livingDemo ? "fw-living-content" : undefined} style={{ marginTop: goodLifeFirst ? 10 : 18 }}>
-      <GoodLifeFocus calmLayout={calmLayout} ideasEdition={goodLifeFirst} onOpenRooms={focusedPreview ? ()=>setRoomsOpen(true) : undefined} onNavigate={navigate} presentation={selectedPresentation} timeOfDay={timeOfDay}
+      <GoodLifeFocus calmLayout={calmLayout} ideasEdition={goodLifeFirst} onOpenRooms={focusedPreview ? event => {
+        event.currentTarget.focus({ preventScroll: true });
+        setRoomsOpen(true);
+      } : undefined} onNavigate={navigate} presentation={selectedPresentation} timeOfDay={timeOfDay}
         timeLens={<TimePickerLens initialBand={roomArrival.get("band")} presentation={selectedPresentation} calmLayout={calmLayout} ideasEdition={goodLifeFirst} pickFor={pickFor} isSaved={isSaved} onSave={toggleSave} onOpen={openItem} onTry={saveTryThis} />}
         joys={goodLifeJoys} onPlan={(it)=>glTick(it.id,it.doable?.title || it.title,it.doable?.kind)} onSlip={openJoy} />
     </div>;
@@ -2453,7 +2481,16 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeState, rout
           Save is CONTROLLED → real persistence + the feed's learning loop. */}
       {expanded && <ExpandDetailCard item={expanded} active={routeActive} presentation={focusedPreview ? "focused" : selectedPresentation} room={expanded.__goodIdeas ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={() => setExpanded(null)} saved={isCardSaved(expanded)} onSave={onCardSave} ownerId={user?.id} />}
       {focusedRaw && <ExpandDetailCard item={{...rowCard(focusedRaw,CARD_TYPE_OF(focusedRaw)),...(focusedRaw.release_href && !returnToMain ? {kind:"Published original"} : focusedRaw.editorial_local && !returnToMain ? {kind:`${focusSection === "read" ? "Read" : "Ideas draft"} · ${/STORY|FICTION/i.test(String(focusedRaw.content_type || "")) ? "Fiction" : /NEWS/i.test(String(focusedRaw.content_type || "")) ? "News" : /GUIDE/i.test(String(focusedRaw.content_type || "")) ? "Guide" : "Essay"}${focusSection === "read" ? "" : " · unreviewed"}`} : goodLifeFirst && /^FEMWELL_AI/i.test(String(focusedRaw.provider || "")) ? {kind:/FICTION|STORY/.test(String(focusedRaw.content_type || "")) ? "Generated fiction · archive" : "Archive · source review pending"} : {})}} active={routeActive} presentation="focused" room={goodLifeFirst && focusedRaw.release_href ? "read-ideas" : goodLifeFirst ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={()=>{ const readPlace = focusedRaw.provider === "FEMWELL_EDITORIAL" && focusSection === "read"; setFocusedRaw(null); if (readPlace) loadContinue(); restoreReadingOrigin(); }} saved={isSaved(focusedRaw.id)} onSave={onCardSave} ownerId={user?.id}/>}
-      {roomsOpen && <FocusedLifestyleRooms initialRoom={roomArrival.get("room")} initialTopic={roomArrival.get("topic")} active={routeActive} onClose={()=>setRoomsOpen(false)} onNavigate={navigate} user={user} profile={profile} phaseKey={phaseKey} editorialPreview={calmLayout && !returnToMain} visualEdition={calmLayout && !!selectedPresentation} shellItems={items} horoscope={horoscope} toCard={(raw)=>rowCard(raw,CARD_TYPE_OF(raw))} isSaved={isCardSaved} onSave={onCardSave} onStory={openTodaysChapter} onSky={()=>setReadingOpen(true)}/>}
+      {roomsOpen && <FocusedLifestyleRooms initialRoom={roomArrival.get("room")} initialTopic={roomArrival.get("topic")} initialReturn={routeState?.goodLifeRestore} active={routeActive} onClose={()=>{
+        setRoomsOpen(false);
+        const url = new URL(window.location.href);
+        if (url.pathname === routePathname && url.searchParams.has("room")) {
+          url.searchParams.delete("room");
+          url.searchParams.delete("topic");
+          const state = window.history.state;
+          window.history.replaceState({ ...state, usr: { ...state?.usr, goodLifeRestore: null } }, "", url);
+        }
+      }} onNavigate={navigate} onFullRoom={openFullRoom} user={user} profile={profile} phaseKey={phaseKey} editorialPreview={calmLayout && !returnToMain} visualEdition={calmLayout && !!selectedPresentation} shellItems={items} horoscope={horoscope} toCard={(raw)=>rowCard(raw,CARD_TYPE_OF(raw))} isSaved={isCardSaved} onSave={onCardSave} onStory={openTodaysChapter} onSky={()=>setReadingOpen(true)}/>}
       {/* These sheets' buttons used to be no-ops that just closed — a button that lies is worse
           than no button. Each now does the real thing. */}
       {chapterOpen && (
