@@ -163,6 +163,20 @@ describe("promoted main preserves the existing daily-reading fallback",()=>{
     await waitFor(()=>expect(result.current.error).toContain("try again"));act(()=>result.current.requestReading());await waitFor(()=>expect(result.current.reading?.id).toBe("made-a"));
     expect(mock.invoke.mock.calls).toEqual([["generateHoroscopeReading",{user_id:"a"}],["generateHoroscopeReading",{user_id:"a"}]]);expect(result.current.error).toBe("");
   });
+  it("withholds a newly generated reading and its subscription copy after consent withdrawal", async () => {
+    const pending = deferred();
+    mock.charts.mockResolvedValue([chart]);
+    mock.invoke.mockReturnValue(pending.promise);
+    const {result} = renderHook(() => useSelectedSkyChart(undefined,null,true));
+    await requestReading(result);
+    await waitFor(() => expect(mock.invoke).toHaveBeenCalled());
+    mock.profiles.mockResolvedValue([{...consented,consent_ai_processing:false}]);
+    act(() => mock.subscribe.mock.calls.at(-1)[0]({ type:"create", data:reading() }));
+    await act(async () => pending.resolve({data:{ok:true,reading:reading()}}));
+    await waitFor(() => expect(result.current.error).toContain("Enable AI insights"));
+    expect(result.current.reading).toBeNull();
+    expect(result.current.astro).toEqual(chart);
+  });
   it("does not let a former owner's delayed generation overwrite the next account",async()=>{
     const pending=deferred();mock.charts.mockImplementation(({user_id})=>Promise.resolve([{...chart,user_id}]));
     mock.invoke.mockImplementation((_,{user_id})=>user_id==="a" ? pending.promise : Promise.resolve({reading:{...reading(),id:"made-b",user_id:"b"}}));

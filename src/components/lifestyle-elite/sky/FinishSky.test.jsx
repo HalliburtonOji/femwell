@@ -156,6 +156,18 @@ describe("complete observed reading and existing client contracts",()=>{
     expect(mock.invoke).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Your question for the sky")).toHaveValue("A question.");
   });
+  it("withholds the answer when consent changes after the provider responds", async () => {
+    mock.invoke.mockImplementation(async () => {
+      mock.profiles.mockResolvedValue([{id:"profile",user_id:"a",consent_ai_processing:false}]);
+      return {data:{ok:true,answer:"Late private answer.",thread_id:null}};
+    });
+    render(<AskTheSky userId="a" complete celestial human/>);
+    fireEvent.change(screen.getByLabelText("Your question for the sky"),{target:{value:"A question."}});
+    fireEvent.click(screen.getByRole("button",{name:"Ask the sky",exact:true}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enable AI insights");
+    expect(screen.queryByText("Late private answer.")).toBeNull();
+    expect(screen.getByLabelText("Your question for the sky")).toHaveValue("A question.");
+  });
   it("shows an answer without claiming a foreign message pair was kept",async()=>{
     const message = {id:"question",thread_id:"sky",user_id:"a",role:"user",content:"A question."};
     mock.invoke.mockResolvedValue({data:{ok:true,answer:"A useful answer.",thread_id:"sky",

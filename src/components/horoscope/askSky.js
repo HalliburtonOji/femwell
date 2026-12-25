@@ -40,20 +40,23 @@ export async function readSkyHistory(userId, active) {
 
 export async function askSky(userId, question, active) {
   if (!question || question.length > 2000) throw new Error("Please keep your question within 2,000 characters.");
-  try {
-    await requireAiConsent(userId, active);
-  } catch (error) {
-    throw new Error(error.message === "AI insights are off"
-      ? "Enable AI insights in Settings to ask the sky."
-      : "We couldn’t verify your AI settings. Try again.");
-  }
+  const verify = async () => {
+    try {
+      await requireAiConsent(userId, active);
+    } catch (error) {
+      throw new Error(error.message === "AI insights are off"
+        ? "Enable AI insights in Settings to ask the sky."
+        : "We couldn’t verify your AI settings. Try again.");
+    }
+  };
+  await verify();
   if (!active()) return null;
   const response = await withTimeout(base44.functions.invoke("askStars", { user_id: userId, question }), 30000, "Ask the sky");
-  await settingsAccount(userId);
+  await verify();
   if (!active()) return null;
   const data = response?.data || response;
   const answer = data?.answer;
-  if (typeof answer !== "string" || !answer.trim() || data.ok === false || data.error) {
+  if (typeof answer !== "string" || !answer.trim() || data.ok === false || data.error || data.partial || data.failed) {
     throw new Error("No answer came through. Try again.");
   }
   const thread = data.thread_id;

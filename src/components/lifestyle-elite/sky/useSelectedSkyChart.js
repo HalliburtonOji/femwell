@@ -76,8 +76,11 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
           await requireAiConsent(user.id, current);
           if (!current()) return;
           const response=await withTimeout(base44.functions.invoke("generateHoroscopeReading",{user_id:user.id}), 45000, "Sky reading");
-          if (!await stillOwned()) return;
-          const next=response?.data?.reading || response?.reading;
+          await requireAiConsent(user.id, () => !cancelled && owner.current === user.id);
+          if (cancelled || owner.current !== user.id) return;
+          const data = response?.data ?? response;
+          if (data?.error || data?.partial || data?.failed || data?.ok === false) throw new Error("Reading unavailable");
+          const next=data?.reading;
           if(!next?.id || next.user_id!==user.id || !validReadingDate(next.reading_date))throw new Error("Reading wasn't confirmed");
           if(next.reading_date!==checkedDay){if(next.reading_date===dayKey()){setNewDay(next.reading_date);return;}throw new Error("Reading wasn't confirmed");}
           setState(previous=>previous.user?.id===user.id && previous.readingRequest===null && previous.checkedDay===checkedDay ? {...previous,reading:newestOwnedReading(previous.reading,next,user.id,liveReading.current!==liveAtStart)} : previous);
@@ -108,6 +111,9 @@ export default function useSelectedSkyChart(providedProfile, requestedReadingId 
     const unsubscribe=base44.entities.HoroscopeReading.subscribe(event=>{
       const row=event.data;
       if(!active || owner.current!==userId || currentState.current.readingRequest!==null || currentState.current.checkedDay!==checkedDay || !["create","update"].includes(event.type) || row?.user_id!==userId || typeof row.id!=="string" || !row.id.trim() || !validReadingDate(row.reading_date))return;
+      // A notification for our own pending generation must not bypass the
+      // response's final permission check. The verified response owns display.
+      if (currentState.current.generatingReading) return;
       if(row.reading_date===checkedDay){
         const live=liveReading.current?.owner===userId && liveReading.current?.day===checkedDay ? liveReading.current.reading : null;
         const latest=live ? newestOwnedReading(live,currentState.current.reading,userId,true) : currentState.current.reading;
