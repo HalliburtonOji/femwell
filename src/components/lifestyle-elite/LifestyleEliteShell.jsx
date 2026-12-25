@@ -522,6 +522,21 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     setSkyArrival(current => current.pathname === pathname && (!search || current.search === search) ? current : {pathname,search});
   }, [routeActive, routePathname, routeSearch]);
   const returnToMain = contentRoute === "/Lifestyle";
+  const bookReturn = useRef(null);
+  useEffect(() => {
+    const pending = bookReturn.current;
+    if (!pending || routePathname === "/BookReader") return;
+    bookReturn.current = null;
+    if (!routeActive || routePathname !== pending.source) return;
+    // The kept-alive room owns this button. Leave scroll restoration to App
+    // and avoid overriding an intentional focus change on the new page.
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active !== document.body && active !== pending.button) return;
+      if (pending.button?.isConnected) pending.button.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [routeActive, routePathname]);
   const savedHref = `/Saved?tab=LIFESTYLE${calmLayout ? "&appearance=calm" : ""}${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
   const watchHref = `/WatchListen?appearance=calm${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
   const foldVariant = clean && (["living", "garden", "almanac", "canopy"].includes(firstFoldVariant) || isLivingDirection(firstFoldVariant)) ? firstFoldVariant : null;
@@ -946,9 +961,18 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     if (!it) return;
     recordAction(it, "open");
     const raw = it._raw || it;
-    if (it._book === "gutenberg" || it.gutenbergId) { const href=gutenbergReaderHref(it); if(href)navigate(focusedPreview ? `${href}&appearance=calm&from=${returnToMain ? "lifestyle-main" : "lifestyle-ideas"}` : href);else flash("This book’s reader couldn’t open. Try another edition."); return; }
+    if (it._book === "gutenberg" || it.gutenbergId) {
+      const href = gutenbergReaderHref(it);
+      if (!href) { flash("This book’s reader couldn’t open. Try another edition."); return; }
+      const destination = focusedPreview ? `${href}&appearance=calm&from=${returnToMain ? "lifestyle-main" : "lifestyle-ideas"}` : href;
+      if (returnToMain && routePathname === contentRoute) {
+        bookReturn.current = { source: routePathname, button: document.activeElement };
+        navigate(destination, { state: { lifestyleSource: routePathname } });
+      } else navigate(destination);
+      return;
+    }
     setBookReader(raw);
-  }, [recordAction,navigate,focusedPreview,returnToMain]);
+  }, [recordAction, navigate, focusedPreview, returnToMain, routePathname, contentRoute]);
 
   // open the exact item full-screen (deep-link parity with live Lifestyle: LifestyleDetail / readers)
   const openItem = useCallback((it) => {

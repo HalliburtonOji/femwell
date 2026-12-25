@@ -28,6 +28,17 @@ beforeEach(()=>{
   });
 });
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
+it('returns the reader to the exact Books chooser and original history entry', async () => {
+  render(<MemoryRouter initialEntries={['/Lifestyle?section=books&from=fixture']}><KeptAlive/></MemoryRouter>);
+  const chooser = await screen.findByRole('button', { name: 'Choose a book' });
+  fireEvent.click(chooser);
+  const sheet = await screen.findByRole('dialog', { name: 'Choose a book' });
+  fireEvent.click(within(sheet).getByRole('button', { name: /Pride and Prejudice/ }));
+  await screen.findByRole('heading', { name: 'Pride and Prejudice' });
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+  await waitFor(() => expect(screen.getByLabelText('Current route')).toHaveTextContent('/Lifestyle?section=books&from=fixture'));
+  await waitFor(() => expect(chooser).toHaveFocus());
+});
 it('opens an exact numeric classic from actual Books and refreshes Yours after the real reader writes and same-document Back',async()=>{
   localStorage.setItem('fw_reader_pos_1342',JSON.stringify({chapterIndex:0,paragraphIndex:1,pageInChapter:1,ts:1}));
   const view=render(<MemoryRouter initialEntries={['/Lifestyle?section=books']} future={{v7_startTransition:true,v7_relativeSplatPath:true}}><KeptAlive/></MemoryRouter>);
