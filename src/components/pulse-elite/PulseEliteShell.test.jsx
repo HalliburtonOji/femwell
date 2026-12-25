@@ -1,6 +1,6 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { format, subDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
@@ -57,6 +57,37 @@ beforeEach(() => {
 });
 
 describe("Pulse reading boundaries", () => {
+  it("restores the exact account’s selected metric and focus after returning from the tracker", async () => {
+    entities.SymptomLogs.filter.mockResolvedValue([
+      item("sym-1", { date: day(0), symptom_type: "Cramps", severity: 1 }),
+      item("sym-2", { date: day(1), symptom_type: "Fatigue", severity: 2 }),
+    ]);
+    const router = createMemoryRouter([
+      { path: "/Pulse", element: <PulseEliteShell /> },
+      { path: "/SkinHairLegacy", element: <p>Tracker</p> },
+    ], { initialEntries: ["/Pulse"] });
+    render(<RouterProvider router={router} />);
+    const trigger = await screen.findByRole("button", { name: "Open Skin & Hair" });
+    fireEvent.click(screen.getByRole("button", { name: "6 months" }));
+    fireEvent.click(screen.getByRole("button", { name: "Symptoms" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fatigue" }));
+    fireEvent.click(trigger);
+    await screen.findByText("Tracker");
+    await act(() => router.navigate(-1));
+    const back = await screen.findByRole("button", { name: "Open Skin & Hair" });
+    expect(screen.getByRole("button", { name: "6 months" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Fatigue" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(back).toHaveFocus());
+  });
+
+  it("ignores a return from another account", async () => {
+    render(<MemoryRouter initialEntries={[{ pathname: "/Pulse", state: {
+      pulseTrackerReturn: { owner: "other", months: 6, source: "symptoms", metric: "Private label" },
+    } }]}><PulseEliteShell /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: "3 months" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Private label")).toBeNull();
+  });
+
   it("loads all weekly records, includes legacy dates and excludes future or stale entries", async () => {
     const records = (name, count, fields) => Array.from({ length: count }, (_, i) => item(name + i, fields));
     const journals = [...records("j", 101, { session_date: day(6) }),

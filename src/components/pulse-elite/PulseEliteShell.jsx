@@ -11,7 +11,7 @@
 //   UserProfile. Real feature components kept: PeriodCountdownCard · PredictiveAnalysisCard ·
 //   PatternInsightCards · ConditionPulseCards · WearableWeekCard · HealthOverviewSection · AIHealthSummaryCard ·
 //   ContentActionBar. Over-time charts (metric-by-phase · time-series · habit completion · sleep/mood) ported.
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
 import { useAuth } from "@/lib/AuthContext";
@@ -24,7 +24,7 @@ import {
   CalendarDays, Sparkles, TrendingUp, Brain, Heart, Moon, Activity, Watch, ScanLine, Stethoscope,
   ChevronRight, Gauge, FileDown,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import { withTimeout } from "@/utils/safeEntity";
@@ -172,17 +172,50 @@ export default function PulseEliteShell() {
 
 function PulseReport({ user }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isReturn = useNavigationType() === "POP";
+  const previous = location.state?.pulseTrackerReturn;
+  const returning = useRef(isReturn && previous?.owner === user.id ? previous : null);
   const [data, setData] = useState(null);
   const [failedAccount, setFailedAccount] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // over-time controls
-  const [timeRange, setTimeRange] = useState(3);
-  const [dataSource, setDataSource] = useState("checkins");
-  const [selectedMetric, setSelectedMetric] = useState("cramps");
+  const [timeRange, setTimeRange] = useState(returning.current?.months === 6 ? 6 : 3);
+  const [dataSource, setDataSource] = useState(returning.current?.source === "symptoms" ? "symptoms" : "checkins");
+  const [selectedMetric, setSelectedMetric] = useState(returning.current?.metric || "cramps");
   // chrome
   const [jumpOpen, setJumpOpen] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const sliderRef = useRef(null);
+  const trackerRef = useRef(null);
+
+  function openTracker() {
+    const tracks = sliderRef.current.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+    navigate(location.pathname + location.search + location.hash, {
+      replace: true, preventScrollReset: true,
+      state: { ...location.state, pulseTrackerReturn: {
+        owner: user.id, months: timeRange, source: dataSource, metric: selectedMetric,
+        scroll: window.scrollY, rails: Array.from(tracks, track => track.scrollLeft),
+      } },
+    });
+    navigate("/SkinHairLegacy", { state: { lifestyleSource: "/Pulse" } });
+  }
+
+  useLayoutEffect(() => {
+    const entry = returning.current;
+    if (!data || !entry || !trackerRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      returning.current = null;
+      if (document.activeElement !== document.body) return;
+      const tracks = sliderRef.current?.querySelectorAll(".fw-clipboard-track, .fw-deck-track");
+      tracks?.forEach((track, index) => {
+        if (Number.isFinite(entry.rails?.[index])) track.scrollLeft = entry.rails[index];
+      });
+      trackerRef.current?.focus({ preventScroll: true });
+      if (Number.isFinite(entry.scroll) && window.scrollY !== entry.scroll) window.scrollTo(0, entry.scroll);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data]);
 
   useEffect(() => {
     let active = true;
@@ -423,7 +456,7 @@ function PulseReport({ user }) {
                   bottom={[
                     <Panel key="habits" label="Habit completion" Icon={Activity} accent={sage}>{data.habits ? <HabitLens habitData={habitData} timeRange={timeRange} /> : <Unavailable />}</Panel>,
                     <Panel key="sleepmood" label="Sleep · mood · energy" Icon={Moon} accent={plum}>{data.checkins ? <SleepMoodChart data={sleepMood} /> : <Unavailable />}</Panel>,
-                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens navigate={navigate} /></Panel>,
+                    <Panel key="skin" label="Skin & hair" Icon={ScanLine} accent={cwOf("blush").petal}><SkinHairLens onOpen={openTracker} triggerRef={trackerRef} /></Panel>,
                   ]} />
               </BoardBody>
             </Clipboard>
@@ -589,11 +622,11 @@ function SleepMoodChart({ data }) {
     </div>
   );
 }
-function SkinHairLens({ navigate }) {
+function SkinHairLens({ onOpen, triggerRef }) {
   return (
     <div>
       <p style={{ fontFamily: SERIF, fontSize: 14.5, color: T.muted, lineHeight: 1.55, margin: "0 0 12px" }}>A dedicated tracker for phase-by-phase breakouts, shedding patterns and more.</p>
-      <button onClick={() => navigate("/SkinHairLegacy", { state: { lifestyleSource: "/Pulse" } })} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
+      <button ref={triggerRef} onClick={onOpen} className="fw-elite-press" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: "#fff", border: "none", borderRadius: 12, padding: "12px 18px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: "pointer" }}><ScanLine size={16} /> Open Skin & Hair</button>
     </div>
   );
 }
