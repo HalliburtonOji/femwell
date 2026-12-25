@@ -88,15 +88,32 @@ function markMorningBriefSeen(uid) {
   try { window.localStorage.setItem(k, "seen"); } catch { /* swallow */ }
 }
 
+function confirmedStartupRecord(row) {
+  return typeof row?.id === "string" && !!row.id.trim() && !row.error && !row.failed &&
+    !row.partial && row.ok !== false && row.success !== false;
+}
+
+function confirmedStartupRows(rows, ownerId) {
+  return Array.isArray(rows) && !rows.error && !rows.failed && !rows.partial &&
+    rows.ok !== false && rows.success !== false &&
+    rows.every(row => confirmedStartupRecord(row) && row.user_id === ownerId) &&
+    new Set(rows.map(row => row.id)).size === rows.length;
+}
+
+async function verifyStartupOwner(ownerId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (!confirmedStartupRecord(account) || account.id !== ownerId) throw new Error("Account unavailable");
+  return account;
+}
+
 async function loadMorningBrief(authUser) {
   const user = authUser;
-  if (!user?.id || hasSeenMorningBrief(user.id)) return null;
+  if (!confirmedStartupRecord(user) || hasSeenMorningBrief(user.id)) return null;
   // A newer, empty profile row can sit above the user's completed one.
-  const profiles = await readProfileRows(user.id).catch(() => []);
-  if (!Array.isArray(profiles) || profiles.some(profile => profile?.user_id !== user.id)) return null;
-  const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (verified?.id !== user.id) return null;
-  return { user, profile: pickProfile(profiles) };
+  const profiles = await withTimeout(readProfileRows(user.id), 6000, "Profile");
+  if (!confirmedStartupRows(profiles, user.id)) return null;
+  const verified = await verifyStartupOwner(user.id);
+  return { user: verified, profile: pickProfile(profiles) };
 }
 
 const AuthenticatedApp = () => {
@@ -202,7 +219,7 @@ const AuthenticatedApp = () => {
   }, [isLoadingAuth, authError, onboarding, briefVisible, briefOwner, briefDay, authUser]);
   // Shared links and public pages must not replay a viewer's queued records
   // or schedule device notifications. Only the signed-in app runs these tasks.
-  const startupOwner = !isLoadingAuth && !isLoadingPublicSettings && !authError &&
+  const startupOwner = confirmedStartupRecord(authUser) && !isLoadingAuth && !isLoadingPublicSettings && !authError &&
     location.pathname !== "/PartnerView" ? authUser?.id : null;
   useEffect(() => {
     if (!startupOwner) return;
@@ -217,8 +234,7 @@ const AuthenticatedApp = () => {
     let cancelled = false;
     async function schedule() {
       const profiles = await readProfileRows(startupOwner);
-      if (cancelled || !Array.isArray(profiles) || profiles.error || profiles.partial ||
-          profiles.some(row => !row?.id || row.user_id !== startupOwner)) return;
+      if (cancelled || !confirmedStartupRows(profiles, startupOwner)) return;
       const profile = pickProfile(profiles);
       if (profile) await scheduleNotifications(profile, { ownerId: startupOwner, requestPermission: false });
     }
@@ -240,16 +256,14 @@ const AuthenticatedApp = () => {
       try {
         const user = authUser;
         const profiles = await profileRequest;
-        if (cancelled || !Array.isArray(profiles) || profiles.error || profiles.partial ||
-            profiles.some(row => !row?.id || row.user_id !== user.id)) return;
+        if (cancelled || !confirmedStartupRows(profiles, user.id)) return;
         const isComplete = profiles.some(p => p?.onboarding_complete === true);
         const checkins = isComplete ? [] : await withTimeout(
           base44.entities.DailyCheckins.filter({ user_id: user.id }, "-date", 1)
         );
-        if (cancelled || !Array.isArray(checkins) || checkins.error || checkins.partial ||
-            checkins.some(row => !row?.id || row.user_id !== user.id)) return;
-        const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-        if (cancelled || account?.id !== user.id) return;
+        if (cancelled || !confirmedStartupRows(checkins, user.id)) return;
+        await verifyStartupOwner(user.id);
+        if (cancelled) return;
         const hasData = checkins.length > 0;
         if (isComplete || hasData) {
           const primary = pickProfile(profiles);
@@ -257,10 +271,9 @@ const AuthenticatedApp = () => {
             const saved = await withTimeout(primary
               ? base44.entities.UserProfile.update(primary.id, { onboarding_complete: true })
               : base44.entities.UserProfile.create({ user_id: user.id, onboarding_complete: true }));
-            if (cancelled || !saved?.id || saved.user_id !== user.id || (primary && primary.id !== saved.id) ||
+            if (cancelled || !confirmedStartupRecord(saved) || saved.user_id !== user.id || (primary && primary.id !== saved.id) ||
                 saved.onboarding_complete !== true) return;
-            const current = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-            if (current?.id !== user.id) return;
+            await verifyStartupOwner(user.id);
           }
           if (!cancelled) sessionStorage.setItem(key, '1');
         } else {

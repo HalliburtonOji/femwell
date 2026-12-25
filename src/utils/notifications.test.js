@@ -99,6 +99,30 @@ describe("Account-scoped device reminders", () => {
     expect(await scheduleNotifications(profile, options)).toMatchObject({ error: "unavailable", scheduled: 0 });
   });
 
+  it.each([{ error: "unavailable" }, { ok: false }, { success: false }, { partial: true }, { failed: true }])(
+    "keeps the previous schedule when the matching account has a failed receipt %j", async failure => {
+      localStorage.setItem(key, "previous");
+      auth.me.mockResolvedValueOnce(user).mockResolvedValueOnce({ ...user, ...failure });
+      expect(await scheduleNotifications(profile, options)).toEqual({ error: "unavailable", scheduled: 0 });
+      expect(localStorage.getItem(key)).toBe("previous");
+      expect(await scheduleNotifications({ ...profile, ...failure }, options)).toEqual({ error: "unavailable", scheduled: 0 });
+      expect(localStorage.getItem(key)).toBe("previous");
+    },
+  );
+
+  it("stops after an unconfirmed native cancellation and reports an unconfirmed schedule", async () => {
+    const plugin = {
+      checkPermissions: vi.fn().mockResolvedValue({ display: "granted" }),
+      cancel: vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue(undefined),
+      schedule: vi.fn().mockResolvedValue({ success: false }),
+    };
+    vi.stubGlobal("Capacitor", { Plugins: { LocalNotifications: plugin } });
+    expect(await scheduleNotifications(profile, options)).toEqual({ error: "unavailable", scheduled: 0 });
+    expect(plugin.schedule).not.toHaveBeenCalled();
+    expect(await scheduleNotifications(profile, options)).toEqual({ error: "unavailable", scheduled: 0 });
+    expect(plugin.schedule).toHaveBeenCalledOnce();
+  });
+
   it("does not prompt for native permissions at startup or schedule after rejection", async () => {
     const plugin = {
       checkPermissions: vi.fn().mockResolvedValue({ display: "prompt" }),

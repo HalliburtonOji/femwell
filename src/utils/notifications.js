@@ -53,9 +53,17 @@ function hasCapacitor() {
   return typeof window !== "undefined" && !!window.Capacitor;
 }
 
+function checkReceipt(value) {
+  // The native plugin normally resolves void. Explicit failures must still stop
+  // the next step, especially when cancelling another account's device reminders.
+  if (value === false || value?.error || value?.failed || value?.partial ||
+      value?.ok === false || value?.success === false) throw new Error("Reminder unavailable");
+  return value;
+}
+
 async function verifyOwner(ownerId) {
   if (typeof ownerId !== "string" || !ownerId.trim()) throw new Error("Account unavailable");
-  const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  const user = checkReceipt(await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account"));
   if (user?.id !== ownerId) throw new Error("Account changed");
 }
 
@@ -95,19 +103,19 @@ const nativeIds = Object.values(NOTIF_IDS).map(id => ({ id }));
 
 async function scheduleNative(items, ownerId, requestPermission) {
   const plugin = await nativePlugin();
-  let permission = items.length ? (await plugin.checkPermissions())?.display : null;
+  let permission = items.length ? checkReceipt(await plugin.checkPermissions())?.display : null;
   if (items.length && requestPermission && ["prompt", "prompt-with-rationale"].includes(permission)) {
     await verifyOwner(ownerId);
-    permission = (await plugin.requestPermissions())?.display;
+    permission = checkReceipt(await plugin.requestPermissions())?.display;
   }
   // Native notification IDs are device-wide. Clear previous reminders before
   // installing this account's choices, including when permission is denied.
   await verifyOwner(ownerId);
-  await plugin.cancel({ notifications: nativeIds });
+  checkReceipt(await plugin.cancel({ notifications: nativeIds }));
   if (!items.length) return { scheduled: 0 };
   if (permission !== "granted") return { error: "permission", permission, scheduled: 0 };
   await verifyOwner(ownerId);
-  await plugin.schedule({ notifications: items });
+  checkReceipt(await plugin.schedule({ notifications: items }));
   return { scheduled: items.length };
 }
 
@@ -130,6 +138,11 @@ async function scheduleWeb(items, ownerId, requestPermission) {
 
 export async function scheduleNotifications(profile, { ownerId, requestPermission = false } = {}) {
   if (!ownerId || ownerId !== profile?.user_id) return { error: "account", scheduled: 0 };
+  try {
+    checkReceipt(profile);
+  } catch {
+    return { error: "unavailable", scheduled: 0 };
+  }
   const prefs = readPrefs(profile);
   const items = [];
 
@@ -186,7 +199,7 @@ export async function cancelAll(ownerId) {
     if (hasCapacitor()) {
       const plugin = await nativePlugin();
       await verifyOwner(ownerId);
-      await plugin.cancel({ notifications: nativeIds });
+      checkReceipt(await plugin.cancel({ notifications: nativeIds }));
     } else {
       await verifyOwner(ownerId);
       localStorage.removeItem(scheduleKey(ownerId));
