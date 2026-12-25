@@ -236,6 +236,10 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
     try {
       const result = await withTimeout(dmApi.respond(user, conv.id, accept), 8000, "Request");
       if (!result?.ok || result.status !== (accept ? "active" : "declined")) throw new Error("Request unconfirmed");
+      const confirmed = await withTimeout(dmApi.messages(user, conv.id), 8000, "Request confirmation");
+      if (!confirmed?.ok || confirmed.conversation?.id !== conv.id || confirmed.conversation.status !== result.status) {
+        throw new Error("Request unconfirmed");
+      }
       await checkCommunityOwner(user?.id);
       onConvChanged?.();
       if (accept) await load();
@@ -248,12 +252,18 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
     try {
       const result = await withTimeout(dmApi[kind](user, conv.id), 8000, "Conversation");
       if (!result?.ok) throw new Error("Unconfirmed");
-      await checkCommunityOwner(user?.id);
       if (kind !== "report") {
+        const confirmed = await withTimeout(dmApi.messages(user, conv.id), 8000, "Conversation confirmation");
+        const saved = confirmed?.conversation;
+        if (!confirmed?.ok || saved?.id !== conv.id || (kind === "block" ? !saved.i_blocked : !saved.i_left)) {
+          throw new Error("Unconfirmed");
+        }
+        await checkCommunityOwner(user?.id);
         onBack();
         return;
       }
-      setHeld("Thank you — this has been sent to us to review. You can also block or leave from this menu.");
+      await checkCommunityOwner(user?.id);
+      setHeld("Your report request was received. You can also block or leave from this menu.");
     } catch { setHeld("Couldn’t confirm this change. Try again."); } finally { setSending(false); }
   };
 

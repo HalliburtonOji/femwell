@@ -46,7 +46,7 @@ function ticketUrl(value) {
 }
 
 async function checkOwner(owner) {
-  if (!owner || (await base44.auth.me())?.id !== owner) throw new Error("Account changed");
+  if (!owner || (await base44.auth.me({ fresh: true }))?.id !== owner) throw new Error("Account changed");
 }
 
 // The old unscoped keys cannot tell us whose plans they contain.

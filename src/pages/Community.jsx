@@ -3318,7 +3318,7 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
       }
       const circle = sp.get("circle");
       if (circle && circleByKey(circle)) { setView("circles"); setInitialCircle(circle); }
-      const club = sp.get("club");
+      const club = sp.get("club")?.replace(/^daily-read-/, "dailyread-");
       if (club && (clubByKey(club) || isDailyReadClub(club))) {
         setView("clubs"); setInitialClub(club);
         const title = sp.get("title");

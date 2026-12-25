@@ -7,13 +7,17 @@
 // accountability fields — everything here is anonymous alias only.
 import { base44 } from "@/api/base44Client";
 import { communityHash, communitySecret } from "./communityAnon";
+import { checkCommunityOwner } from "./communityRooms";
+import { withTimeout } from "@/utils/safeEntity";
 
 async function mentor(action, payload, user) {
+  await checkCommunityOwner(user?.id);
   const author_hash = await communityHash(user?.id);
   const device_secret = communitySecret();
-  const r = await base44.functions.invoke("createCommunityPost", {
+  const r = await withTimeout(base44.functions.invoke("createCommunityPost", {
     action, user_id: user?.id, author_hash, device_secret, ...payload,
-  });
+  }), 10000, "Mentorship");
+  await checkCommunityOwner(user.id);
   return r?.data ?? r ?? {};
 }
 
