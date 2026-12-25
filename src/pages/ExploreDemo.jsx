@@ -7,6 +7,8 @@
 // SPECIFIC deep-link to the real surface. Whole-life rule baked in. Brand held constant.
 
 import { useState, useEffect, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
 import {
   T, SERIF, UI, PAPER_BG, Heart, Eyebrow, Script, Hand, InkFilter, useEditorialFonts,
 } from "@/components/journal/Editorial";
@@ -40,6 +42,8 @@ const CARDS = [
 
 export default function ExploreDemo() {
   useEditorialFonts();
+  const navigate = useNavigate();
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   const [q, setQ] = useState("");
@@ -56,7 +60,9 @@ export default function ExploreDemo() {
   }, []);
 
   const shown = useMemo(() => CARDS.filter((c) => filter === "all" || c.domain === filter), [filter]);
-  const go = () => { const s = q.trim(); try { window.location.href = s ? `/Search?q=${encodeURIComponent(s.slice(0, 80))}` : "/Search"; } catch { window.location.href = "/Search"; } };
+  const go = () => navigate("/Search", {
+    state: { searchReturn: { owner: user?.id, query: q.trim().slice(0, 80) } },
+  });
 
   if (loading) return <Loader />;
 
