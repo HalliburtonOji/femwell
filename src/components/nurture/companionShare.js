@@ -10,25 +10,53 @@
 // hash is the dedupe key (one share per device), so toggling on UPDATES her own row and
 // toggling off HIDES it.
 //
-// Persistence mirrors companion.js / garden.js / readingActivity.js EXACTLY: an opt-in flag
-// is written to localStorage FIRST (synchronous, optimistic), then a guarded, FIRE-AND-FORGET
-// entity write — NEVER awaited on the interaction path, so a wedged backend can never block
-// or break the toggle [[base44-fetch-no-timeout-hangs]]. Reads fail open (.catch(() => [])).
+// Preserve the device identity and disclosure choices. Only a confirmed
+// read or write can change the displayed tier for the signed-in account.
 
 import { base44 } from "@/api/base44Client";
 import { communityHash } from "@/components/community/communityAnon";
+import { withTimeout } from "@/utils/safeEntity";
 
-const OPTIN_KEY = "fw_companion_shared_v1";       // "1" when she's opted in (device-local)
-const NAME_OPTIN_KEY = "fw_companion_share_name_v1"; // "1" when she chose to include the name
+const tiers = new Map();
+const writes = new Map();
 
-// ── opt-in flags (synchronous, device-local) ────────────────────────────────
-export function isShared() { try { return localStorage.getItem(OPTIN_KEY) === "1"; } catch { return false; } }
-export function isNameShared() { try { return localStorage.getItem(NAME_OPTIN_KEY) === "1"; } catch { return false; } }
-function setSharedFlag(on) { try { on ? localStorage.setItem(OPTIN_KEY, "1") : localStorage.removeItem(OPTIN_KEY); } catch { /* ignore */ } }
-function setNameFlag(on) { try { on ? localStorage.setItem(NAME_OPTIN_KEY, "1") : localStorage.removeItem(NAME_OPTIN_KEY); } catch { /* ignore */ } }
+export function isShared(userId) {
+  return ["my-flower", "named"].includes(tiers.get(userId));
+}
 
-// remember our own row id so a re-share UPDATES instead of duplicating
-let myRowId = null;
+export function isNameShared(userId) {
+  return tiers.get(userId) === "named";
+}
+
+async function ownerHash(userId) {
+  if (!userId || (await withTimeout(base44.auth.me(), 3500, "Account"))?.id !== userId) {
+    throw new Error("Account unavailable");
+  }
+  const key = await communityHash(userId);
+  if (!key) throw new Error("Sharing unavailable");
+  return key;
+}
+
+async function readRows(author_hash) {
+  const rows = await withTimeout(
+    base44.entities.CompanionShare.filter({ author_hash }, "-created_date", 50),
+    5000, "Garden sharing",
+  );
+  if (!Array.isArray(rows) || rows.some(row => !row?.id || row.author_hash !== author_hash)) {
+    throw new Error("Sharing status unavailable");
+  }
+  return rows;
+}
+
+export async function loadShareTier(userId) {
+  const key = await ownerHash(userId);
+  const rows = await readRows(key);
+  const shared = rows.filter(row => row.opted_in === true);
+  const tier = shared.some(row => row.display_name) ? "named" : shared.length ? "my-flower" : "veiled";
+  if (await ownerHash(userId) !== key) throw new Error("Account changed");
+  tiers.set(userId, tier);
+  return tier;
+}
 
 // Build the NON-personal snapshot. This is the ONLY data that ever leaves the device.
 // Defensive: we whitelist exactly the harmless fields and nothing else can be passed in.
@@ -44,48 +72,43 @@ function snapshot(author_hash, { form_key, stage_key, accent, season, display_na
   };
 }
 
-// ── OPT IN — add (or refresh) my companion in the shared garden ──────────────
-// Optimistic: flip the local flag FIRST, then a guarded fire-and-forget upsert. `withName`
-// controls whether the chosen name travels (default off). Never awaited.
-export function optIntoSharedGarden(userId, snap, withName) {
-  setSharedFlag(true);
-  setNameFlag(!!withName);
-  if (!userId) return;
-  (async () => {
-    try {
-      const ah = await communityHash(userId);
-      if (!ah) return;
-      const body = snapshot(ah, snap || {}, !!withName);
-      // dedupe by author_hash: update my existing row, else create one
-      const found = myRowId
-        ? null
-        : await base44.entities.CompanionShare.filter({ author_hash: ah }, "-created_date", 1).catch(() => []);
-      const existing = myRowId || (Array.isArray(found) && found[0] && found[0].id);
-      if (existing) { myRowId = existing; await base44.entities.CompanionShare.update(existing, body).catch(() => {}); }
-      else { const created = await base44.entities.CompanionShare.create(body).catch(() => null); if (created?.id) myRowId = created.id; }
-    } catch { /* fail-open — the local flag already reflects her choice */ }
-  })();
+async function changeShare(userId, snap, withName) {
+  if (writes.has(userId)) throw new Error("Sharing update in progress");
+  writes.set(userId, true);
+  try {
+    const key = await ownerHash(userId);
+    const rows = await readRows(key);
+    if (await ownerHash(userId) !== key) throw new Error("Account changed");
+
+    if (!snap) {
+      for (const row of rows.filter(row => row.opted_in || row.display_name)) {
+        await withTimeout(base44.entities.CompanionShare.update(row.id, {
+          opted_in: false, display_name: "",
+        }), 6000, "Hide bloom");
+      }
+    } else {
+      const body = snapshot(key, snap, withName);
+      if (withName && !body.display_name) throw new Error("Choose a name first");
+      if (rows.length > 1) throw new Error("Multiple shares found");
+      if (rows[0]) await withTimeout(base44.entities.CompanionShare.update(rows[0].id, body), 6000, "Share bloom");
+      else await withTimeout(base44.entities.CompanionShare.create(body), 6000, "Share bloom");
+    }
+
+    const tier = await loadShareTier(userId);
+    const expected = !snap ? "veiled" : withName ? "named" : "my-flower";
+    if (tier !== expected) throw new Error("Sharing update unconfirmed");
+    return tier;
+  } finally {
+    writes.delete(userId);
+  }
 }
 
-// ── OPT OUT — remove my companion from the shared garden ─────────────────────
-// Optimistic: flip the flag off FIRST, then a guarded fire-and-forget HIDE (opted_in:false)
-// of my row. We mark opted_in false (and clear name) rather than relying on delete RLS, so a
-// client can always retract its OWN presence even when delete is admin-locked.
+export function optIntoSharedGarden(userId, snap, withName) {
+  return changeShare(userId, snap || {}, !!withName);
+}
+
 export function optOutOfSharedGarden(userId) {
-  setSharedFlag(false);
-  setNameFlag(false);
-  if (!userId) return;
-  (async () => {
-    try {
-      const ah = await communityHash(userId);
-      if (!ah) return;
-      const found = myRowId
-        ? [{ id: myRowId }]
-        : await base44.entities.CompanionShare.filter({ author_hash: ah }, "-created_date", 1).catch(() => []);
-      const row = Array.isArray(found) && found[0];
-      if (row && row.id) { await base44.entities.CompanionShare.update(row.id, { opted_in: false, display_name: "" }).catch(() => {}); }
-    } catch { /* fail-open — the local flag already reflects her choice */ }
-  })();
+  return changeShare(userId, null, false);
 }
 
 // ── READ the meadow — other companions, growing alongside (fail-open) ────────
