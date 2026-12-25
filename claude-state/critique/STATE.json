@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC35 Today calendar, hourly schedule and logger reviewed. Next separate Planner page and wider Lifestyle journeys.",
-    "status": "Main fef0517 deployed as index-MpCtFN25.js on both origins. 1,074 tests passed. Signed-in calendar date, hour, focus and return verified. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc35-2026-12-24.md"
+    "atom": "LC36 Planner and Lifestyle live. Next Planner secondary tools, player and readers, Health, Pulse and Nutrition in parallel.",
+    "status": "Main 6710f92 deployed as index-tQHi0Uuk.js on both origins. Full suite 1,100, final affected checks 212. Planner, calendar and Lifestyle return reviewed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc36-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

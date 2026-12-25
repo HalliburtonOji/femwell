@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC36 PLANNER AND LIFESTYLE LIVE
+>
+> - **Done:** `6710f92` deployed on both domains as `index-tQHi0Uuk.js`. [LC36 verification](critique/lifestyle-lc36-2026-12-25.md) covers Planner day/hour, confirmed edits and single-task review, the clipboard preview, global calendar, Saved and Listen. Full regression suite 1,100 passed and final affected checks 212 passed. Signed-in Planner opened 26 December at 10:00 with Event name focused. Escape restored the hour and closing the schedule and day restored 26 December. Listen retained Over 15 min and the episode focus after Back, then browser Back returned to Lifestyle Listen.
+> - **Next:** finish Planner secondary tools, media and reader interiors alongside Health, Pulse and Nutrition. Follow the [whole-app ledger](critique/LEGACY_SURFACES.md). Physical iPhone verification remains open. Scheduler paused.
+>
 > ### CURRENT STATE - 2026-12-24 - LC35 LIVE
 >
 > - **Done:** Base44 deployed `fef0517` at 23:30 UTC. Both origins serve `index-MpCtFN25.js`. Signed-in Today opened 25 December 2026 at 10 AM with the correct date and start, focused Event name, returned to the same hour on Escape and the chosen date on Back. No live event was created. [Verification](critique/lifestyle-lc35-2026-12-24.md).

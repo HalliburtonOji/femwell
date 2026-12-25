@@ -2,6 +2,8 @@
 
 Owner: Codex. Halli's staged-delivery instruction, 7 October 2026. Forward queue only: STATUS.md remains authoritative for what actually shipped; critique/STATE.json holds the precise resumable cursor. Revise this plan with evidence and decisions, preserving completed outcomes in STATUS/reports.
 
+**LC36, 25 December.** [Planner and Lifestyle](critique/lifestyle-lc36-2026-12-25.md) shipped. Halli requested the Lifestyle look and flow across the whole app with parallel builds. Follow the [routed journey ledger](critique/LEGACY_SURFACES.md). Next work in parallel on Planner secondary tools, Lifestyle player and reader interiors, and Health, Pulse and Nutrition. Keep a single owner for shared surfaces.
+
 **LC35, 24 December.** [Today calendar and hourly plan](critique/lifestyle-lc35-2026-12-24.md). The selected day, time and return path passed review. Next check the separate Planner page, its editing paths and the wider Lifestyle journeys. Keep the existing layout and paused schedule.
 
 **LC34 manual review, 24 December.** [Candidate and verification](critique/lifestyle-lc34-2026-12-24.md). Good life and Listen source checks, Today sheets, exact returns and nine baseline failures addressed. The [Product Director](../.claude/agents/femwell-director.md) applies Halli's decisions and coordinates independent checks in parallel. Next verify authenticated streaming and keeps, then the shared Planner interiors and Today ground. Preserve the approved main layout, the separate House World choice and paused schedule.

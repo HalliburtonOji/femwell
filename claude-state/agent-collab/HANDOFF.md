@@ -157,9 +157,9 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC36 Planner | Planner route, clipboard shell and Planner-specific children and tests | 2026-12-24 | ACTIVE on codex/lc36-planner. Today agent. |
-| Codex | LC36 Lifestyle | Saved and WatchListen, saved cards, specific journeys and tests | 2026-12-24 | ACTIVE on codex/lc36-lifestyle. Listen agent. |
-| Codex | LC36 integration | Layout, Ideas, release verification, shared memory, whole-app migration ledger | 2026-12-24 | ACTIVE on codex/lifestyle-lc36. Director and independent review. |
+| Codex | LC36 Planner | Planner route, clipboard shell and Planner-specific children and tests | 2026-12-24 | RELEASED. Elite and clipboard day journeys reviewed. Sources 899ec77, 8ecf4a7, d46b771 and 5290b7c. |
+| Codex | LC36 Lifestyle | Saved and WatchListen, saved cards, specific journeys and tests | 2026-12-24 | RELEASED. Sources 4f193d5, 2669bff and 074b85a. Direct and filtered returns verified. |
+| Codex | LC36 integration | Layout, Ideas, release verification, shared memory, whole-app migration ledger | 2026-12-24 | RELEASED. 6710f92 deployed as index-tQHi0Uuk.js on both origins. Director and independent review complete for tested paths. |
 | Codex | LC35 Today calendar and schedule | TodayClipboardDemo, Layout, PlannerDayView, UnifiedTabLogger, UniversalLogger, associated tests, Ideas and shared memory | 2026-12-24 | RELEASED. Main fef0517 deployed, index-MpCtFN25.js on both origins. Calendar and hourly plan reviewed with fixtures and signed-in return verified. |
 
 | Codex | LC34 manual Lifestyle review and baseline regression repairs | Good life rooms, article previews and exact return, Listen tools, Today secondary surfaces, relevant existing tests, Ideas status, STATUS, BUILD_PLAN and critique/STATE.json | 2026-12-24 | REVIEWED on codex/lifestyle-lc34. Source 59ceb34 and d3a41e8, Director 1122406. Released claim. Staged only, live index-hSMNbVru.js. Signed-in playback and publication pending. No automation, schema or paid work. |
