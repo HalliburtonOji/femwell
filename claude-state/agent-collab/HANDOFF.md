@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC43 Calendar and Logger | Lazy tool mounting, calendar event and Logger state, owner checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
-| Codex | LC43 Growth | GrowthLive intention and Day Off | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
-| Codex | LC43 Skin | SkinHairLegacy routine and tracker | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
-| Codex | LC43 return | LifestylePlanSheet, Almanac and calendar returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
-| Codex | LC43 Today | Today Clipboard action forms, owner proofs and responsive return | 2026-12-25 | ACTIVE on codex/lifestyle-lc43. |
+| Codex | LC43 Calendar and Logger | Lazy tool mounting, calendar event and Logger state, owner checks | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Growth | GrowthLive intention and Day Off | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Skin | SkinHairLegacy routine and tracker | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 return | LifestylePlanSheet, Almanac and calendar returns | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
+| Codex | LC43 Today | Today Clipboard action forms, owner proofs and responsive return | 2026-12-25 | RELEASED. codex/lifestyle-lc43 integrated in aca0748. Live on both origins. |
 | Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
