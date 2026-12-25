@@ -7,6 +7,7 @@ import { ChevronLeft, HeartHandshake, ShieldCheck, EyeOff, Flag, MessageCircle, 
 import { UI, Hand } from "@/components/journal/Editorial";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { mentorApi } from "./mentor";
+import { confirmedReport } from "./communityReport";
 
 const card = { background: C.surface, border: `1px solid ${C.hair}`, boxShadow: CLEAN_SHADOW, borderRadius: 16, padding: 22 };
 const ghostBtn = {
@@ -110,7 +111,7 @@ function MentorshipSession({ user, lifeStage, onBack, onOpenMessages }) {
       } else {
         const result = await mentorApi.report(user, pair.id);
         if (current !== request.current) return;
-        if (result?.ok !== true || result.reported !== true || result.error) throw new Error();
+        if (!confirmedReport(result, pair.id)) throw new Error();
         setFeedback({ text: "Your report request was received." });
       }
     } catch {

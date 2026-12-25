@@ -18,6 +18,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   checkCommunityOwner, communityAuthor, confirmedPost, readConnectionPrefs, saveConnectionPrefs, updateMembership,
 } from "@/components/community/communityRooms";
+import { submitReport } from "@/components/community/communityReport";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import {
   Grid2x2, MessageCircle, Send, Lock, Unlock, Plus, Flag,
@@ -199,7 +200,7 @@ function useSpaceFeed(type, key, owner) {
     !post.private && !post.is_private && (!post.visibility || post.visibility === "public") &&
     !["removed", "held", "declined", "blocked", "private"].includes(post.status) &&
     (!post.expires_at || Date.parse(post.expires_at) > Date.now()) &&
-    !blocked.has(post.author_hash) && !hasReported(post.id) &&
+    !blocked.has(post.author_hash) && !hasReported(post.id, owner, "post") &&
     !isAuthorHidden(post.author_hash) && !matchesMuted(post.body, words)
   ) : ready && owner ? posts : false;
   return { posts: visible, setPosts, load };
@@ -315,7 +316,7 @@ function CrisisSheet({ onClose }) {
 
 // ── one post + its comments ──────────────────────────────────────────────────
 function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = null, autoOpen = false, onSeenReplies }) {
-  const { blocked, ready } = useContext(CommunitySafetyContext);
+  const { blocked, ready, onReportConfirmed } = useContext(CommunitySafetyContext);
   const [comments, setComments] = useState(null);   // null = not loaded
   const [commentsErr, setCommentsErr] = useState(false);   // W5 — distinguish error from empty
   const [open, setOpen] = useState(false);
@@ -325,6 +326,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   const [busy, setBusy] = useState(false);
   const [commentErr, setCommentErr] = useState(false);
   const [reactErr, setReactErr] = useState(false);
+  const [reports, setReports] = useState({});
   const [menuOpen, setMenuOpen] = useState(false);   // tucked "…" menu (report/hide) — calm on the surface
   const [revealed, setRevealed] = useState(false);   // content-warning veil (Circles) — tap to read
   const [askOpen, setAskOpen] = useState(false);     // "ask to chat privately" — request-to-chat composer
@@ -411,15 +413,34 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
     }
   };
 
-  const report = async () => {
-    if (hasReported(post.id)) return;
-    markReported(post.id);
+  const reportStatus = (type, id) => reports[type + ":" + id];
+  const report = async (target_type, target_id) => {
+    const key = target_type + ":" + target_id;
+    if (!target_id || hasReported(target_id, user?.id, target_type) || reports[key] === "pending") return;
+    setReports(current => ({ ...current, [key]: "pending" }));
     try {
-      const wh = await communityHash(user?.id);
-      await base44.functions.invoke("createCommunityPost", { action: "report", user_id: user?.id, author_hash: wh, target_type: "post", target_id: post.id });
-      onChanged?.();
-    } catch (e) { console.error("report failed:", e); }
+      await submitReport(user, target_type, target_id, async () => {
+        const author_hash = await communityHash(user.id);
+        const response = await base44.functions.invoke("createCommunityPost", {
+          action: "report", user_id: user.id, author_hash, target_type, target_id,
+        });
+        return response?.data ?? response;
+      });
+    } catch {
+      setReports(current => ({ ...current, [key]: "failed" }));
+      return;
+    }
+    markReported(target_id, user.id, target_type);
+    setReports(current => ({ ...current, [key]: "confirmed" }));
+    onReportConfirmed?.(target_type);
+    if (target_type === "post") onChanged?.();
   };
+
+  const reportFeedback = (type, id) => reportStatus(type, id) === "failed" ? (
+    <div role="alert" style={{ fontFamily: UI, fontSize: 13, color: T.crimson }}>
+      We couldn't confirm your report. <button onClick={() => report(type, id)}>Retry report</button>
+    </div>
+  ) : reportStatus(type, id) === "pending" ? <div role="status">Sending your report…</div> : null;
 
   const sendComment = async () => {
     const text = draft.trim();
@@ -447,17 +468,6 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
     finally { setBusy(false); }
   };
 
-  // report a single comment/reply (server supports target_type:"comment" → auto-hide at threshold).
-  const reportComment = async (commentId) => {
-    if (!commentId || hasReported(commentId)) return;
-    markReported(commentId);
-    onChanged?.();
-    try {
-      const wh = await communityHash(user?.id);
-      await base44.functions.invoke("createCommunityPost", { action: "report", user_id: user?.id, author_hash: wh, target_type: "comment", target_id: commentId });
-    } catch (e) { console.error("comment report failed:", e); }
-  };
-
   // threaded replies (Comment.parent_id): split into top-level + replies-by-parent (one level deep).
   // SAFETY PARITY WITH POSTS: the device-local hide-a-voice + mute-a-word + report filters now apply
   // to comments too (previously posts-only — a muted word or a hidden voice still showed in replies,
@@ -466,7 +476,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
     c?.id && c.post_id === post.id && !c.hidden && !c.private && !c.is_private &&
     (!c.visibility || c.visibility === "public") && !["held", "declined", "blocked", "private"].includes(c.status) &&
     !blocked.has(c.author_hash) &&
-    !hasReported(c.id) && !isAuthorHidden(c.author_hash)
+    reportStatus("comment", c.id) !== "confirmed" && !hasReported(c.id, user?.id, "comment") && !isAuthorHidden(c.author_hash)
   ) : [];
   const cMuted = mutedWords();
   const cVisible = cList.filter(c => !matchesMuted(c.body, cMuted));
@@ -496,9 +506,9 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
           )}
           {enhanced && c.by !== "jess" && (!myHash || c.author_hash !== myHash) && (
             <>
-              <button onClick={() => reportComment(c.id)} disabled={hasReported(c.id)}
-                style={{ background: "transparent", border: "none", cursor: hasReported(c.id) ? "default" : "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 600, padding: 0, display: "inline-flex", alignItems: "center", gap: 4, opacity: hasReported(c.id) ? 0.6 : 1 }}>
-                <Flag size={11} /> {hasReported(c.id) ? "Reported" : "Report"}
+              <button onClick={() => report("comment", c.id)} disabled={reportStatus("comment", c.id) === "pending"}
+                style={{ background: "transparent", border: "none", cursor: "pointer", color: T.muted, fontFamily: UI, fontSize: 11, fontWeight: 600, padding: 0, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <Flag size={11} /> {reportStatus("comment", c.id) === "pending" ? "Reporting…" : "Report"}
               </button>
               {c.author_hash && (
                 <button onClick={() => { hideAuthor(c.author_hash); onChanged?.(); }}
@@ -509,10 +519,12 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
             </>
           )}
         </div>
+        {reportFeedback("comment", c.id)}
       </div>
     )
   );
 
+  if (reportStatus("post", post.id) === "confirmed") return null;
   return (
     <div style={{ background: `linear-gradient(165deg, ${T.paperHi} 0%, ${T.paperDeep}22 100%)`, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "15px 16px", marginBottom: 13, boxShadow: "0 2px 12px rgba(58,44,26,0.08), 0 1px 3px rgba(58,44,26,0.05)" }}>
       {/* enhanced: a warm botanical alias (derived from the anon hash — no identity) */}
@@ -565,7 +577,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
                     <EyeOff size={14} color={T.muted} /> Hide this voice
                   </button>
                 )}
-                <button onClick={() => { setMenuOpen(false); report(); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
+                <button disabled={reportStatus("post", post.id) === "pending"} onClick={() => { setMenuOpen(false); report("post", post.id); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", background: "transparent", border: "none", cursor: "pointer", color: T.ink, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "9px 10px", borderRadius: 7, textAlign: "left" }}>
                   <Flag size={14} color={T.muted} /> Report
                 </button>
               </div>
@@ -573,6 +585,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
           )}
         </div>
       </div>
+      {reportFeedback("post", post.id)}
       {reactErr && <div style={{ fontFamily: UI, fontSize: 11, color: T.crimson, marginTop: 5 }}>Couldn{"’"}t register that — try again.</div>}
 
       {/* Ask to chat privately — request-to-chat composer (no cold DMs; she must accept) */}
@@ -773,7 +786,7 @@ function QotdCard({ user, onCrisis }) {
   }, [qotd.day]);
   const visibleAnswers = ready && Array.isArray(answers) ? answers.filter(row =>
     !blocked.has(row.author_hash) && !isAuthorHidden(row.author_hash) &&
-    !hasReported(row.id) && !matchesMuted(row.body, mutedWords())
+    !matchesMuted(row.body, mutedWords())
   ) : [];
   useEffect(() => { if (answered) loadAnswers(); }, [answered, loadAnswers]);
 
@@ -2307,7 +2320,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
   // enhanced: apply the device-local safety filters (hide-a-voice + mute-a-word); never hide your own.
   const words = enhanced ? mutedWords() : [];   // read fresh each render (safetyTick forces it)
   const feed = enhanced
-    ? rawFeed.filter((p) => !hasReported(p.id) && ((p.author_hash === myHash) || (!isAuthorHidden(p.author_hash) && !matchesMuted(p.body, words))))
+    ? rawFeed.filter((p) => !hasReported(p.id, user?.id, "post") && ((p.author_hash === myHash) || (!isAuthorHidden(p.author_hash) && !matchesMuted(p.body, words))))
     : rawFeed;
   const filteredN = rawFeed.length - feed.length;
   // enhanced: a per-room k-anon presence line + today's life-tinted prompt.
@@ -3382,7 +3395,9 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
   const refresh = useCallback(() => setAccessAttempt(n => n + 1), []);
   const request = useRef(0);
   const ready = access === "ready";
-  const safety = useMemo(() => ({ blocked, ready, refresh }), [blocked, ready, refresh]);
+  const [reportNotice, setReportNotice] = useState(null);
+  const safety = useMemo(() => ({ blocked, ready, refresh, onReportConfirmed: setReportNotice }), [blocked, ready, refresh]);
+  useEffect(() => { setReportNotice(null); }, [view]);
   useEffect(() => {
     let active = true;
     setAccess(user?.id ? "refreshing" : "loading");
@@ -3418,8 +3433,8 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     if (["removed", "held", "declined", "blocked", "private"].includes(post.status)) return false;
     if (post.expires_at && !(Date.parse(post.expires_at) > Date.now())) return false;
     return !blocked.has(post.author_hash) && !isAuthorHidden(post.author_hash) &&
-      !hasReported(post.id) && !matchesMuted(post.body, mutedWords());
-  }, [blocked]);
+      !hasReported(post.id, user?.id, "post") && !matchesMuted(post.body, mutedWords());
+  }, [blocked, user?.id]);
 
   const load = useCallback(async () => {
     if (!ready) return;
@@ -3482,6 +3497,12 @@ export function CommunityInner({ initialView = null, embedded = false, ownerId, 
     <div className="fw-clean fw-community" style={embedded ? { minHeight: 0, background: "transparent" } : { minHeight: "100vh", overflowX: "clip", ...CLEAN_BG }}>
       <style>{CLEAN_CSS}{COMMUNITY_CSS}</style>
       <InkFilter />
+      {reportNotice && (
+        <div role="status" style={{ position: "sticky", top: 0, zIndex: 12, background: T.paperHi, color: T.ink, fontFamily: UI, padding: "8px 16px" }}>
+          Your report was received. The {reportNotice} has been hidden.
+          <button onClick={() => setReportNotice(null)} style={ghostBtn}>Dismiss</button>
+        </div>
+      )}
       <div style={{ maxWidth: 460, margin: "0 auto", padding: view === "home" ? "30px 18px 50px" : "0 0 50px" }}>
         {hasHome.current && <div hidden={view !== "home"} onClickCapture={event => {
           const opener = event.target.closest("button");

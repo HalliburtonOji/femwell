@@ -25,6 +25,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { findSavedItem, saveItem, removeSavedItem } from "@/lib/savedItems";
 import { communityHash, botanicalAlias } from "@/components/community/communityAnon";
 import { joinPod, reportPod } from "@/components/community/eventExtras";
+import { confirmedReport } from "./communityReport";
 
 const button = {
   display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
@@ -301,11 +302,8 @@ function PodSheet({ ev, user, onClose, flash, onCheckin }) {
     setReporting(row.id);
     setErr("");
     try {
-      await checkOwner(user.id);
-      if (!active.current) return;
       const result = await reportPod(user, row.id);
-      if (!result?.ok || result.error) throw new Error();
-      await checkOwner(user.id);
+      if (!confirmedReport(result, row.id)) throw new Error();
       if (active.current) setReported(current => new Set(current).add(row.id));
     } catch {
       if (active.current) setErr("We couldn't confirm your report. Please try again.");
@@ -343,7 +341,7 @@ function PodSheet({ ev, user, onClose, flash, onCheckin }) {
             <strong style={{ flex: 1 }}>{p.author_hash === myHash ? "You" : (p.alias || "A woman going")}</strong>
             {p.author_hash !== myHash &&
               <button onClick={() => report(p)} disabled={!myHash || !!reporting || reported.has(p.id)} style={quiet}>
-                {reported.has(p.id) ? "Reported" : "Report"}
+                {reported.has(p.id) ? "Reported" : reporting === p.id ? "Reporting…" : "Report"}
               </button>}
           </div>
           {p.note && <Body>{p.note}</Body>}

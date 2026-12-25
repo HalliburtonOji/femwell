@@ -8,16 +8,20 @@
 import { base44 } from "@/api/base44Client";
 import { communityHash, communitySecret } from "./communityAnon";
 import { checkCommunityOwner } from "./communityRooms";
+import { submitReport } from "./communityReport";
 import { withTimeout } from "@/utils/safeEntity";
 
 async function mentor(action, payload, user) {
-  await checkCommunityOwner(user?.id);
+  // submitReport owns the timeout and account checks for a shared report.
+  const reporting = action === "mentor.report";
+  if (!reporting) await checkCommunityOwner(user?.id);
   const author_hash = await communityHash(user?.id);
   const device_secret = communitySecret();
-  const r = await withTimeout(base44.functions.invoke("createCommunityPost", {
+  const request = base44.functions.invoke("createCommunityPost", {
     action, user_id: user?.id, author_hash, device_secret, ...payload,
-  }), 10000, "Mentorship");
-  await checkCommunityOwner(user.id);
+  });
+  const r = reporting ? await request : await withTimeout(request, 10000, "Mentorship");
+  if (!reporting) await checkCommunityOwner(user.id);
   return r?.data ?? r ?? {};
 }
 
@@ -31,7 +35,7 @@ export const mentorApi = {
   // end my pairing (closes the linked conversation too)
   end: (user, pair_id, reason) => mentor("mentor.end", { pair_id, reason }, user),
   // flag a pairing for human review (never auto-deleted)
-  report: (user, pair_id) => mentor("mentor.report", { pair_id }, user),
+  report: (user, pair_id) => submitReport(user, "mentor", pair_id, () => mentor("mentor.report", { pair_id }, user)),
 };
 
 export default mentorApi;

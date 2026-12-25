@@ -6,6 +6,7 @@
 // sees the anonymous host_alias. club.create screens name+line+intro before the club can exist.
 import { base44 } from "@/api/base44Client";
 import { communityHash, communitySecret } from "./communityAnon";
+import { submitReport } from "./communityReport";
 
 async function club(action, payload, user) {
   const author_hash = await communityHash(user?.id);
@@ -21,7 +22,7 @@ export const clubApi = {
   create: (user, { name, line, intro, category } = {}) =>
     club("club.create", { name, line, intro, category }, user),
   // flag a whole club for review (auto-hides at the report threshold)
-  report: (user, club_id) => club("club.report", { club_id }, user),
+  report: (user, club_id) => submitReport(user, "club", club_id, () => club("club.report", { club_id }, user)),
   // the owner (or an admin) removes their club
   remove: (user, club_id) => club("club.remove", { club_id }, user),
 };

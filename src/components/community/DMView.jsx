@@ -23,6 +23,7 @@ import { checkCommunityOwner } from "./communityRooms";
 import PresenceBloom from "@/components/brand/PresenceBloom";
 import { communityHash } from "./communityAnon";
 import { dmApi } from "./dm";
+import { submitReport } from "./communityReport";
 
 const T = { ...editorial, paper: C.ground, paperHi: C.surface, paperDeep: C.hair, muted: C.slate, ink: C.ink };
 const OXBLOOD = "#51444e";
@@ -248,23 +249,26 @@ function Thread({ user, myHash, conv, onBack, onCrisis, onConvChanged }) {
     finally { setSending(false); }
   };
   const endThread = async (kind) => {
-    setMenuOpen(false); setSending(true);
+    if (sending) return;
+    setMenuOpen(false); setSending(true); setHeld(null);
     try {
-      const result = await withTimeout(dmApi[kind](user, conv.id), 8000, "Conversation");
-      if (!result?.ok) throw new Error("Unconfirmed");
-      if (kind !== "report") {
-        const confirmed = await withTimeout(dmApi.messages(user, conv.id), 8000, "Conversation confirmation");
-        const saved = confirmed?.conversation;
-        if (!confirmed?.ok || saved?.id !== conv.id || (kind === "block" ? !saved.i_blocked : !saved.i_left)) {
-          throw new Error("Unconfirmed");
-        }
-        await checkCommunityOwner(user?.id);
-        onBack();
+      if (kind === "report") {
+        await submitReport(user, "dm", conv.id, () => dmApi.report(user, conv.id));
+        setHeld("Your report request was received. You can also block or leave from this menu.");
         return;
       }
+      const result = await withTimeout(dmApi[kind](user, conv.id), 8000, "Conversation");
+      if (!result?.ok) throw new Error("Unconfirmed");
+      const confirmed = await withTimeout(dmApi.messages(user, conv.id), 8000, "Conversation confirmation");
+      const saved = confirmed?.conversation;
+      if (!confirmed?.ok || saved?.id !== conv.id || (kind === "block" ? !saved.i_blocked : !saved.i_left)) {
+        throw new Error("Unconfirmed");
+      }
       await checkCommunityOwner(user?.id);
-      setHeld("Your report request was received. You can also block or leave from this menu.");
-    } catch { setHeld("Couldn’t confirm this change. Try again."); } finally { setSending(false); }
+      onBack();
+    } catch {
+      setHeld(kind === "report" ? "Couldn’t confirm your report. Try again." : "Couldn’t confirm this change. Try again.");
+    } finally { setSending(false); }
   };
 
   // group messages by day

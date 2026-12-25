@@ -5,6 +5,7 @@
 // send). External ticket feeds (Ticketmaster/Skiddle) would need a fn + creds — FLAGGED, not built.
 import { base44 } from "@/api/base44Client";
 import { crisisCheck } from "@/components/community/communityConfig";
+import { submitReport } from "./communityReport";
 
 // ── go-together pods (EventPod) — the note is SCREENED SERVER-SIDE before it's stored (crisis +
 // banned + OpenAI, via the note.create dispatcher, asServiceRole; the entity's create is admin-only
@@ -29,8 +30,10 @@ export async function joinPod(user, event_id, alias, note) {
 // report a pod note (server +1s report_count → auto-hides past the threshold).
 export async function reportPod(user, row_id) {
   try {
-    const r = await base44.functions.invoke("createCommunityPost", { action: "note.report", note_kind: "pod", user_id: user?.id, row_id: String(row_id || "") });
-    return r?.data ?? r ?? {};
+    return await submitReport(user, "pod", row_id, async () => {
+      const r = await base44.functions.invoke("createCommunityPost", { action: "note.report", note_kind: "pod", user_id: user.id, row_id });
+      return r?.data ?? r;
+    });
   } catch { return { error: true }; }
 }
 export async function podFor(event_id) {
