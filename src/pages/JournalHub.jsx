@@ -177,7 +177,10 @@ function onThisDayEntries(entries, profile, todayCycleDay) {
 export default function JournalHub() {
   useEditorialFonts();
   const navigate = useNavigate();
-  const { search } = useLocation();
+  const { search, state } = useLocation();
+  const searchResult = state?.searchResult;
+  const fromSearch = searchResult?.kind === "journal" && searchResult.id &&
+    new URLSearchParams(search).get("entry") === searchResult.id;
 
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -602,7 +605,11 @@ export default function JournalHub() {
         {/* ── Entry reader (reused, with the proven delete/pin/share paths) ── */}
         <EntryReader key={readEntry?.id || "closed"}
           entry={readEntry} profile={profile} phase={phase}
-          onClose={() => { setReaderError(""); setReadEntry(null); }}
+          onClose={() => {
+            setReaderError("");
+            setReadEntry(null);
+            if (fromSearch && readEntry?.id === searchResult.id) navigate(-1);
+          }}
           onEdit={handleEditFromReader}
           managed busy={savingEntry} error={readerError} restoreFocus={restoreFocus}
           onDelete={entry => changeFromReader(entry, null)}

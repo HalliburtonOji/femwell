@@ -1,0 +1,69 @@
+import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { communityHash } from "./communityAnon";
+
+export async function checkCommunityOwner(userId) {
+  const account = await withTimeout(base44.auth.me(), 4000, "Account");
+  if (!userId || account?.id !== userId) throw new Error("Account changed");
+}
+
+export async function communityAuthor(userId) {
+  await checkCommunityOwner(userId);
+  const author = await communityHash(userId);
+  if (!author) throw new Error("Community identity unavailable");
+  return author;
+}
+
+export async function updateMembership(userId, type, key, joining, consented = false) {
+  const author_hash = await communityAuthor(userId);
+  const circle = type === "circle";
+  const action = joining ? "join" : "leave";
+  const name = circle ? "joinCircle" : joining ? "joinClub" : "leaveClub";
+  const field = circle ? "circle_key" : "club_key";
+  const result = await withTimeout(base44.functions.invoke(name, {
+    user_id: userId, author_hash, [field]: key,
+    ...(circle ? { action, consented } : {}),
+  }), 8000, "Membership");
+  const data = result?.data ?? result;
+  const confirmed = joining ? data?.already === true || data?.joined?.[field] === key
+    : Number.isInteger(data?.left) && data.left >= 0;
+  if (data?.ok !== true || !confirmed) throw new Error("Membership unconfirmed");
+  await checkCommunityOwner(userId);
+}
+
+export function confirmedPost(data, room, circle, club) {
+  const post = data?.post;
+  if (data?.ok !== true || !post?.id || post.room !== room ||
+      (post.circle || "") !== (circle || "") || (post.club || "") !== (club || "")) {
+    throw new Error("Post unconfirmed");
+  }
+  return post;
+}
+
+export async function readConnectionPrefs(userId) {
+  await checkCommunityOwner(userId);
+  const rows = await withTimeout(base44.entities.ConnectionPref.filter(
+    { user_id: userId }, "-created_date", 1,
+  ), 6000, "Connection preferences");
+  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
+    !row?.id || row.user_id !== userId || (row.blocked_hashes != null && !Array.isArray(row.blocked_hashes)))) {
+    throw new Error("Preferences unavailable");
+  }
+  return rows[0] || null;
+}
+
+export async function saveConnectionPrefs(userId, original, patch) {
+  const before = await readConnectionPrefs(userId);
+  if (original?.id !== before?.id) throw new Error("Preferences changed");
+  const updated_at = new Date().toISOString();
+  const action = before
+    ? base44.entities.ConnectionPref.update(before.id, { ...patch, updated_at })
+    : base44.entities.ConnectionPref.create({ user_id: userId, ...patch, created_at: updated_at, updated_at });
+  const result = await withTimeout(action, 6000, "Update preferences");
+  const after = await readConnectionPrefs(userId);
+  if (!after || after.id !== (before?.id || result?.id) ||
+      Object.entries(patch).some(([field, value]) => after[field] !== value)) {
+    throw new Error("Preferences unconfirmed");
+  }
+  return after;
+}

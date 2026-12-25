@@ -13,7 +13,13 @@
 // AgeGate. M2: OpenAI moderation (harmful→removed/declined, health-allowlisted,
 // borderline→flagged review queue) + Jess auto-support replies (judicious, tone-locked).
 
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { C, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
+import {
+  checkCommunityOwner, communityAuthor, confirmedPost, readConnectionPrefs, saveConnectionPrefs, updateMembership,
+} from "@/components/community/communityRooms";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import {
   Grid2x2, MessageCircle, Send, Lock, Unlock, Plus, Flag,
@@ -64,7 +70,6 @@ import {
   POOL_MOMENTS, REVEAL_K_FLOOR, weekKey, closePromptForWeek, closedThisWeek, markClosedWeek,
 } from "@/components/community/ritualsConfig";
 import { createPageUrl } from "@/utils";
-import { useScrollLock } from "@/utils/useScrollLock";
 // ── canonical page template (§6.8.2) — the redesign home is built from these ──
 import {
   Heart, Briefcase, Sparkles, Moon, Stethoscope, Dices, BookOpen, HelpCircle,
@@ -158,6 +163,55 @@ const addMutedWord = (w) => { const t = String(w || "").trim().toLowerCase(); if
 const removeMutedWord = (w) => { const s = readSet(MUTED_KEY); s.delete(w); writeSet(MUTED_KEY, s); };
 const matchesMuted = (text, words) => { const t = (text || "").toLowerCase(); return (words || []).some((w) => t.includes(w)); };
 
+function CommunitySheet({ title, onClose, children, busy = false }) {
+  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(25,21,16,.35)" }} />
+      <Dialog.Content aria-describedby={undefined} className="fw-clean fw-community-sheet"
+        style={{ position: "fixed", zIndex: 2001, bottom: 0, insetInline: 0, margin: "auto", maxWidth: 480,
+          background: C.surface, borderRadius: "22px 22px 0 0", padding: "20px 18px max(28px, env(safe-area-inset-bottom))",
+          overscrollBehavior: "contain", maxHeight: "88dvh", overflowY: "auto", overflowWrap: "anywhere" }}>
+        <style>{CLEAN_CSS}{".fw-community-sheet button{min-height:44px;min-width:44px}.fw-community-sheet textarea{font-size:16px}"}</style>
+        <Dialog.Title className="sr-only">{title}</Dialog.Title>
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+function useSpaceFeed(type, key, owner) {
+  const { ready, blocked } = useContext(CommunitySafetyContext);
+  const [posts, setPosts] = useState(null);
+  const sequence = useRef(0);
+  const load = useCallback(async () => {
+    if (!ready || !owner) return;
+    const request = ++sequence.current;
+    try {
+      const rows = await withTimeout(base44.entities.CommunityPost.filter(
+        { [type]: key, hidden: false }, "-created_date", 100,
+      ), 7000, "Room");
+      if (!Array.isArray(rows)) throw new Error("Room unavailable");
+      if (request === sequence.current) setPosts(rows);
+    } catch {
+      if (request === sequence.current) setPosts(false);
+    }
+  }, [key, type, ready, owner]);
+  useEffect(() => {
+    setPosts(null);
+    load();
+    return () => { sequence.current++; };
+  }, [load]);
+  const words = mutedWords();
+  const visible = ready && owner && Array.isArray(posts) ? posts.filter(post =>
+    post?.id && post[type] === key && post.room === type + "s" &&
+    !post[type === "club" ? "circle" : "club"] && !post.hidden && post.status !== "removed" &&
+    (!post.expires_at || Date.parse(post.expires_at) > Date.now()) &&
+    !blocked.has(post.author_hash) && !hasReported(post.id) &&
+    !isAuthorHidden(post.author_hash) && !matchesMuted(post.body, words)
+  ) : ready && owner ? posts : false;
+  return { posts: visible, setPosts, load };
+}
+
 // (3) DAILY ROOM PROMPT — one lightweight, whole-life, life-stage-TINTED ritual prompt
 // per room (seeded deterministic per day+room, like QOTD). The research's #1 warmth
 // mechanic + first-post care: a warm reason to post. "Answer this" pre-fills the
@@ -246,10 +300,8 @@ const ghostBtn = {
 
 // ── crisis sheet (UK resources) ──────────────────────────────────────────────
 function CrisisSheet({ onClose }) {
-  useScrollLock(true);   // lock the background page while the sheet is open
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(36,26,38,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div role="dialog" aria-modal="true" aria-label="Support resources" onClick={(e) => e.stopPropagation()} style={{ background: T.paperHi, width: "100%", maxWidth: 480, borderRadius: "16px 16px 0 0", padding: "24px 22px 30px", maxHeight: "88vh", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}>
+    <CommunitySheet title="Support resources" onClose={onClose}>
         <div style={{ background: PLUM, borderRadius: 12, padding: "18px 18px 20px", marginBottom: 16 }}>
           <ShieldAlert size={22} style={{ color: T.blush, marginBottom: 8 }} />
           <Hand size={20} color="#F5E6D3" carve={false}>This reads as heavy — and a room of strangers isn{"’"}t the right shape for it. These people are there now, any time.</Hand>
@@ -264,13 +316,13 @@ function CrisisSheet({ onClose }) {
           </div>
         ))}
         <button onClick={onClose} style={{ ...primaryBtn, width: "100%", justifyContent: "center", marginTop: 8 }}>Close</button>
-      </div>
-    </div>
+    </CommunitySheet>
   );
 }
 
 // ── one post + its comments ──────────────────────────────────────────────────
 function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = null, autoOpen = false, onSeenReplies }) {
+  const { blocked, ready } = useContext(CommunitySafetyContext);
   const [comments, setComments] = useState(null);   // null = not loaded
   const [commentsErr, setCommentsErr] = useState(false);   // W5 — distinguish error from empty
   const [open, setOpen] = useState(false);
@@ -311,9 +363,10 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
 
   const loadComments = useCallback(async () => {
     let rows;
-    try { rows = await base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100); setCommentsErr(false); }
+    try { rows = await withTimeout(base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100), 6000, "Replies"); setCommentsErr(false); }
     catch (e) { console.error("comments load failed:", e); setCommentsErr(true); setComments([]); return; }
-    const list = Array.isArray(rows) ? rows : [];
+    if (!Array.isArray(rows)) { setCommentsErr(true); return; }
+    const list = rows.filter(c => c?.post_id === post.id && !c.hidden);
     setComments(list);
 
     // Judicious Jess: once per post per device, only if the thread is open + has no Jess reply.
@@ -332,7 +385,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
         const r = await base44.functions.invoke("jessSupport", { post_id: post.id, backstop: isBackstop });
         const d = r?.data ?? r;
         if (d?.comment) {
-          const rows2 = await base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100).catch(() => []);
+          const rows2 = await base44.entities.Comment.filter({ post_id: post.id, hidden: false }, "created_date", 100);
           if (Array.isArray(rows2)) setComments(rows2);
         }
       } catch { /* Jess staying quiet is acceptable; never block the thread */ }
@@ -415,12 +468,12 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
   // SAFETY PARITY WITH POSTS: the device-local hide-a-voice + mute-a-word + report filters now apply
   // to comments too (previously posts-only — a muted word or a hidden voice still showed in replies,
   // a pile-on vector). Never filter Jess or your own line. Reading fresh each render (safetyTick).
-  const cList = Array.isArray(comments) ? comments : [];
-  const cMuted = enhanced ? mutedWords() : [];
-  const cVisible = enhanced
-    ? cList.filter((c) => c.by === "jess" || (myHash && c.author_hash === myHash)
-        || (!hasReported(c.id) && !isAuthorHidden(c.author_hash) && !matchesMuted(c.body, cMuted)))
-    : cList;
+  const cList = ready && Array.isArray(comments) ? comments.filter(c =>
+    c?.id && c.post_id === post.id && !c.hidden && !blocked.has(c.author_hash) &&
+    !hasReported(c.id) && !isAuthorHidden(c.author_hash)
+  ) : [];
+  const cMuted = mutedWords();
+  const cVisible = cList.filter(c => !matchesMuted(c.body, cMuted));
   const topLevel = cVisible.filter((c) => !c.parent_id);
   const repliesByParent = cVisible.reduce((m, c) => { if (c.parent_id) { (m[c.parent_id] = m[c.parent_id] || []).push(c); } return m; }, {});
 
@@ -578,7 +631,7 @@ function PostCard({ post, user, onCrisis, onChanged, enhanced = false, myHash = 
         {isOpen && open && (
           <div style={{ marginTop: 10 }}>
             {comments === null && <Hand size={16} color={T.muted}>Loading the kind voices…</Hand>}
-            {commentsErr && <Hand size={16} color={T.muted}>Couldn{"’"}t load replies just now. Try again in a moment.</Hand>}
+            {commentsErr && <Hand size={16} color={T.muted}>Couldn’t load replies just now. <button onClick={loadComments}>Try again</button></Hand>}
             {!commentsErr && comments && comments.length === 0 && <Hand size={16} color={T.muted}>{COMMENT_EMPTY}</Hand>}
             {comments && topLevel.map((c) => {
               const kids = repliesByParent[c.id] || [];
@@ -643,14 +696,15 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
     setDeclined(false);
     setErr(false);
     try {
-      const wh = await communityHash(user?.id);
+      const wh = await communityAuthor(user?.id);
       const r = await base44.functions.invoke("createCommunityPost", { user_id: user?.id, author_hash: wh, room, circle: circle || undefined, club: club || undefined, body: text, comments_mode: mode, content_warning: (cwOpen && cw.trim()) ? cw.trim() : undefined });
       const d = r?.data ?? r;
       if (d?.intercept) { onCrisis(); return; }
-      if (d?.error === "rate") { setBusy(false); return; }
+      if (d?.error === "rate") { setErr(true); return; }
       if (d?.removed) { setDeclined(true); setBusy(false); return; }  // local floor declined it
       // A failed create must NOT hang the composer — surface an error and unblock.
-      if (!d?.post?.id) { setErr(true); setBusy(false); return; }
+      confirmedPost(d, room, circle, club);
+      await checkCommunityOwner(user.id);
       // Publish-then-screen: the post is live now; screen it out-of-band (fire-and-forget,
       // never awaited). If OpenAI flags it, screenContent pulls it within moments.
       base44.functions.invoke("screenContent", { kind: "post", id: d.post.id }).catch(() => {});
@@ -663,7 +717,7 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
   return (
     <div style={{ background: T.paperHi, border: `1px solid ${T.gold}`, borderRadius: 4, padding: "15px 16px", marginBottom: 16 }}>
       <Eyebrow mb={8}>Add to the room</Eyebrow>
-      <textarea value={body} onChange={(e) => { setBody(e.target.value); if (declined) setDeclined(false); if (err) setErr(false); }} maxLength={POST_MAX} placeholder="Say it plainly — silly to serious, no names." style={{ ...inputStyle, minHeight: 90 }} />
+      <textarea disabled={busy} aria-label="Message for this room" value={body} onChange={(e) => { setBody(e.target.value); if (declined) setDeclined(false); if (err) setErr(false); }} maxLength={POST_MAX} placeholder="Say it plainly — silly to serious, no names." style={{ ...inputStyle, minHeight: 90 }} />
       {declined && (
         <div style={{ marginTop: 8, fontFamily: UI, fontSize: 12, color: T.crimson, lineHeight: 1.45 }}>
           Jess held this one back — it reads as unkind for the room. Reword it and it'll go up.
@@ -1576,20 +1630,24 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setEntries(null); setPicked(null); setText("");
     let alive = true;
     (async () => {
-      if (!user?.id) { setEntries([]); return; }
       try {
-        const rows = await base44.entities.JournalEntries.filter({ user_id: user.id }, "-created_date", 40);
+        await checkCommunityOwner(user?.id);
+        const rows = await withTimeout(base44.entities.JournalEntries.filter({ user_id: user.id }, "-created_date", 40), 6000, "Journal");
+        if (!Array.isArray(rows)) throw new Error("Journal unavailable");
+        await checkCommunityOwner(user.id);
         // ONLY her own free-text reflections — never mood-score or todo cards, never tags/cycle data.
         const safe = (Array.isArray(rows) ? rows : []).filter((e) =>
-          typeof e.text === "string" && e.text.trim().length >= 12 && !["mood", "todo"].includes(e.card_type));
+          e?.id && e.user_id === user.id && typeof e.text === "string" && e.text.trim().length >= 12 && !["mood", "todo"].includes(e.card_type));
         if (alive) setEntries(safe.slice(0, 12));
-      } catch { if (alive) setEntries([]); }
+      } catch { if (alive) setEntries(false); }
     })();
     return () => { alive = false; };
-  }, [user?.id]);
+  }, [user?.id, attempt]);
 
   const pick = (e) => { setPicked(e); setText(String(e.text || "").slice(0, POST_MAX)); setErr(""); };
 
@@ -1599,11 +1657,12 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
     if (crisisCheck(body).intercept) { onClose?.(); onPosted?.({ crisis: true }); return; }
     setBusy(true); setErr("");
     try {
-      const wh = await communityHash(user?.id);
+      const wh = await communityAuthor(user?.id);
       const r = await base44.functions.invoke("createCommunityPost", { user_id: user?.id, author_hash: wh, room: "circles", circle: circleKey, body, comments_mode: "open" });
       const d = r?.data ?? r;
       if (d?.intercept) { onClose?.(); onPosted?.({ crisis: true }); return; }
-      if (!d?.post?.id) { setErr("Couldn't share that just now — try again in a moment."); setBusy(false); return; }
+      confirmedPost(d, "circles", circleKey);
+      await checkCommunityOwner(user.id);
       base44.functions.invoke("screenContent", { kind: "post", id: d.post.id }).catch(() => {});
       onPosted?.(d.post);
       onClose?.();
@@ -1612,9 +1671,7 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
   };
 
   return (
-    <>
-      <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(20,14,8,0.42)" }} />
-      <div role="dialog" aria-label="Whisper from your journal" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 61, background: T.paperHi, borderTop: `1px solid ${T.paperDeep}`, borderRadius: "18px 18px 0 0", boxShadow: "0 -8px 30px rgba(58,44,26,0.22)", padding: "18px 18px calc(20px + env(safe-area-inset-bottom))", maxWidth: 460, margin: "0 auto", maxHeight: "82vh", overflowY: "auto" }}>
+    <CommunitySheet title="Whisper from your journal" onClose={onClose} busy={busy}>
         <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 4 }}>
           <span style={{ width: 30, height: 30, borderRadius: 999, background: `${T.plum || "#8E6E8E"}1F`, display: "grid", placeItems: "center", flexShrink: 0 }}><Feather size={15} color={T.plum || "#8E6E8E"} /></span>
           <div>
@@ -1629,6 +1686,7 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
 
         {!picked ? (
           <>
+            {entries === false && <div role="alert">Couldn’t open your journal. <button onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
             {entries === null && <Hand size={15} color={T.muted}>Opening your journal…</Hand>}
             {entries && entries.length === 0 && (
               <Hand size={15} color={T.muted}>No written reflections to whisper from yet. When you write a free reflection in your Journal, it'll show here — or just add a line to the circle directly.</Hand>
@@ -1644,23 +1702,22 @@ function WhisperFromJournalSheet({ circleKey, circleName, user, onClose, onPoste
         ) : (
           <>
             <div style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, color: T.muted, marginBottom: 6 }}>Edit before you share — make it exactly what you want the circle to see:</div>
-            <textarea value={text} onChange={(e) => { setText(e.target.value); if (err) setErr(""); }} maxLength={POST_MAX} style={{ ...inputStyle, minHeight: 120, fontSize: 16 }} />
+            <textarea disabled={busy} aria-label="Reflection to share" value={text} onChange={(e) => { setText(e.target.value); if (err) setErr(""); }} maxLength={POST_MAX} style={{ ...inputStyle, minHeight: 120, fontSize: 16 }} />
             {err && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 6 }}>{err}</div>}
             <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
-              <button onClick={() => setPicked(null)} style={{ ...ghostBtn, flex: 1, justifyContent: "center", padding: "12px" }}>Back</button>
+              <button disabled={busy} onClick={() => setPicked(null)} style={{ ...ghostBtn, flex: 1, justifyContent: "center", padding: "12px" }}>Back</button>
               <button disabled={busy || !text.trim()} onClick={share} style={{ flex: 1.4, background: OXBLOOD, color: "#fff", border: "none", borderRadius: 999, padding: "12px", fontFamily: UI, fontSize: 14, fontWeight: 800, cursor: (busy || !text.trim()) ? "default" : "pointer", opacity: (busy || !text.trim()) ? 0.7 : 1 }}>{busy ? "Sharing…" : "Whisper it in"}</button>
             </div>
           </>
         )}
-      </div>
-    </>
+    </CommunitySheet>
   );
 }
 
 function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav = null }) {
   const circle = circleByKey(circleKey);
   const [joined, setJoined] = useState(() => isJoined(circleKey));
-  const [posts, setPosts] = useState(null);
+  const { posts, setPosts, load } = useSpaceFeed("circle", circleKey, user?.id);
   const [composing, setComposing] = useState(false);
   const [needConsent, setNeedConsent] = useState(false);
   const [joinErr, setJoinErr] = useState(false);
@@ -1676,18 +1733,12 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
   // k-anon "who's here" — distinct recent author_hashes in this circle (bucketed, never a count).
   const activeN = Array.isArray(posts) ? new Set(posts.filter((p) => Date.now() - new Date(p.created_date || 0).getTime() <= PRESENCE_WINDOW_HRS * 3600e3).map((p) => p.author_hash)).size : 0;
 
-  const load = useCallback(async () => {
-    try {
-      const rows = await base44.entities.CommunityPost.filter({ circle: circleKey, hidden: false }, "-created_date", 100);
-      const list = Array.isArray(rows) ? rows : [];
-      setPosts(list);
-      // "your circle has been active" — has it grown since I last looked? (per-device, no backend)
-      const seen = circleSeenCount(circleKey);
-      if (seen > 0 && list.length > seen) setActiveNudge(true);
-      markCircleSeen(circleKey, list.length);
-    } catch (e) { console.error("circle feed failed:", e); setPosts(false); }
-  }, [circleKey]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!Array.isArray(posts)) return;
+    const seen = circleSeenCount(circleKey);
+    if (seen > 0 && posts.length > seen) setActiveNudge(true);
+    markCircleSeen(circleKey, posts.length);
+  }, [circleKey, posts?.length]);
 
   // guaranteed warm welcome: on her FIRST line in this circle, prompt Jess (existing fn, backstop)
   // so a quiet circle never leaves her first post unanswered. Dedup + model taste still apply.
@@ -1707,11 +1758,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     if (busy) return;
     setBusy(true); setJoinErr(false);
     try {
-      const wh = await communityHash(user?.id);
-      await Promise.race([
-        base44.functions.invoke("joinCircle", { user_id: user?.id, author_hash: wh, circle_key: circleKey, consented: !!consented }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000)),
-      ]);
+      await updateMembership(user?.id, "circle", circleKey, true, consented);
       markJoined(circleKey); setJoined(true); setNeedConsent(false);
     } catch (e) { console.error("join failed:", e); setJoinErr(true); }   // visible error instead of a silent hang
     finally { setBusy(false); }
@@ -1721,10 +1768,9 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
     if (busy) return;
     setBusy(true);
     try {
-      const wh = await communityHash(user?.id);
-      await base44.functions.invoke("joinCircle", { action: "leave", user_id: user?.id, author_hash: wh, circle_key: circleKey });
+      await updateMembership(user?.id, "circle", circleKey, false);
       clearJoined(circleKey); setJoined(false);
-    } catch (e) { console.error("leave failed:", e); }
+    } catch { setJoinErr(true); }
     finally { setBusy(false); }
   };
 
@@ -1817,7 +1863,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
             : <button onClick={onJoinClick} disabled={busy} style={{ ...primaryBtn, opacity: busy ? 0.6 : 1 }}><Users size={14} /> Join this circle</button>}
         </div>
       )}
-      {joinErr && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginBottom: 12 }}>Couldn{"’"}t join just now — please try again.</div>}
+      {joinErr && <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginBottom: 12 }}>Couldn’t confirm your membership change. Try again.</div>}
 
       {!composing && joined && (
         <div style={{ display: "flex", gap: 9, flexWrap: "wrap", marginBottom: 16 }}>
@@ -1837,7 +1883,7 @@ function CircleView({ circleKey, user, onCrisis, onBack, profile = null, onNav =
       )}
 
       {posts === null && <Hand size={18} color={T.muted}>Opening the circle…</Hand>}
-      {posts === false && <Hand size={18} color={T.muted}>Couldn{"’"}t reach the circle just now. Pull down to try again.</Hand>}
+      {posts === false && <Hand size={18} color={T.muted}>Couldn{"’"}t reach the circle just now. <button onClick={load}>Try again</button></Hand>}
       {posts && posts.length === 0 && !joined && (
         <div style={{ background: T.paperHi, border: `1px dashed ${T.paperDeep}`, borderRadius: 14, padding: "22px 18px", textAlign: "center" }}>
           <Hand size={18} color={T.ink}>{circle.sensitive ? "Quiet so far — and you're not too much for this room." : "Quiet in here so far."}</Hand>
@@ -1993,29 +2039,17 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
   }, [clubKey, staticOrDaily]);
   const club = staticOrDaily || (memberClub && memberClub !== "static" ? memberClub : null);
   const [joined, setJoined] = useState(() => isClubJoined(clubKey));
-  const [posts, setPosts] = useState(null);
+  const { posts, setPosts, load } = useSpaceFeed("club", clubKey, user?.id);
   const [composing, setComposing] = useState(false);
   const [voicing, setVoicing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [joinErr, setJoinErr] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const rows = await base44.entities.CommunityPost.filter({ club: clubKey, hidden: false }, "-created_date", 100);
-      setPosts(Array.isArray(rows) ? rows : []);
-    } catch (e) { console.error("club feed failed:", e); setPosts(false); }
-  }, [clubKey]);
-  useEffect(() => { load(); }, [load]);
-
   const join = async () => {
     if (busy) return;
     setBusy(true); setJoinErr(false);
     try {
-      const wh = await communityHash(user?.id);
-      await Promise.race([
-        base44.functions.invoke("joinClub", { user_id: user?.id, author_hash: wh, club_key: clubKey }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000)),
-      ]);
+      await updateMembership(user?.id, "club", clubKey, true);
       markClubJoined(clubKey); setJoined(true);
     } catch (e) { console.error("join club failed:", e); setJoinErr(true); }   // visible error instead of a silent hang
     finally { setBusy(false); }
@@ -2024,10 +2058,9 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
     if (busy) return;
     setBusy(true);
     try {
-      const wh = await communityHash(user?.id);
-      await base44.functions.invoke("leaveClub", { user_id: user?.id, author_hash: wh, club_key: clubKey });
+      await updateMembership(user?.id, "club", clubKey, false);
       clearClubJoined(clubKey); setJoined(false);
-    } catch (e) { console.error("leave club failed:", e); }
+    } catch { setJoinErr(true); }
     finally { setBusy(false); }
   };
 
@@ -2067,7 +2100,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
               <button onClick={leave} disabled={busy} style={{ ...ghostBtn, border: "none", color: T.muted }}>Leave</button></>
           : <button onClick={join} disabled={busy} style={{ ...primaryBtn, opacity: busy ? 0.6 : 1 }}><HeartHandshake size={14} /> Join this club</button>}
       </div>
-      {joinErr && <div style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginBottom: 12 }}>Couldn{"’"}t join just now — please try again.</div>}
+      {joinErr && <div role="alert" style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginBottom: 12 }}>Couldn’t confirm your membership change. Try again.</div>}
 
       {/* Readers' corners (daily-read book clubs) drop the join friction — you can post
           straight away and are AUTO-JOINED on your first word. Hosted convo clubs still ask. */}
@@ -2097,7 +2130,7 @@ function ClubView({ clubKey, user, onCrisis, onBack, clubTitle = "" }) {
 
 
       {posts === null && <Hand size={18} color={T.muted}>Opening the club…</Hand>}
-      {posts === false && <Hand size={18} color={T.muted}>Couldn{"’"}t reach the club just now. Pull down to try again.</Hand>}
+      {posts === false && <Hand size={18} color={T.muted}>Couldn{"’"}t reach the club just now. <button onClick={load}>Try again</button></Hand>}
       {posts && posts.length === 0 && (
         <Hand size={18} color={T.inkSoft}>Quiet in here so far. {joined ? "Leave the first word — Jess and the others come by." : "Join to leave the first word."}</Hand>
       )}
@@ -2242,11 +2275,12 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
   const [ritualDismissed, setRitualDismissed] = useState(false);
   const [replyNudge, setReplyNudge] = useState(null);   // { postId, n } — "a reply came in on your line"
   const [autoOpenPostId, setAutoOpenPostId] = useState(null);
+  const { ready, blocked } = useContext(CommunitySafetyContext);
   const room = ROOMS.find((r) => r.key === roomKey) || ROOMS[0];
   useEffect(() => { let a = true; communityHash(user?.id).then((h) => { if (a) setMyHash(h); }).catch(() => {}); return () => { a = false; }; }, [user?.id]);
   useEffect(() => { setShowAbout(enhanced && !roomSeenAbout(roomKey)); setReplyNudge(null); setAutoOpenPostId(null); }, [roomKey, enhanced]);
 
-  const rawFeed = posts.filter((p) => p.room === roomKey);
+  const rawFeed = ready ? posts.filter(p => p.room === roomKey && !p.hidden && !p.circle && !p.club && !blocked.has(p.author_hash)) : [];
   // enhanced: apply the device-local safety filters (hide-a-voice + mute-a-word); never hide your own.
   const words = enhanced ? mutedWords() : [];   // read fresh each render (safetyTick forces it)
   const feed = enhanced
@@ -2254,7 +2288,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
     : rawFeed;
   const filteredN = rawFeed.length - feed.length;
   // enhanced: a per-room k-anon presence line + today's life-tinted prompt.
-  const activeN = enhanced ? new Set(rawFeed.filter((p) => Date.now() - new Date(p.created_date || 0).getTime() <= PRESENCE_WINDOW_HRS * 3600e3).map((p) => p.author_hash)).size : 0;
+  const activeN = enhanced ? new Set(feed.filter((p) => Date.now() - new Date(p.created_date || 0).getTime() <= PRESENCE_WINDOW_HRS * 3600e3).map((p) => p.author_hash)).size : 0;
   const prompt = enhanced ? roomPromptForDay(roomKey, lifeStage) : null;
   const ritual = enhanced ? roomRitualForWeek(roomKey) : null;
   void safetyTick;
@@ -2265,7 +2299,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
   // notifications would need a notify path (flagged, not built).
   useEffect(() => {
     if (!enhanced || !myHash) return;
-    const mine = rawFeed.filter((p) => p.author_hash === myHash).slice(0, 8);
+    const mine = feed.filter((p) => p.author_hash === myHash).slice(0, 8);
     if (!mine.length) return;
     let cancel = false;
     (async () => {
@@ -2416,7 +2450,7 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
           <button onClick={() => setComposing(true)} style={{ ...primaryBtn, marginBottom: 16 }}><Plus size={14} /> Add to {room.name.replace(/^The /, "")}</button>
         )}
         {composing && (
-          <RoomComposer room={roomKey} user={user} onCrisis={onCrisis} initialBody={seed}
+          <RoomComposer key={roomKey} room={roomKey} user={user} onCrisis={onCrisis} initialBody={seed}
             onPosted={(post) => { setComposing(false); onFirstPostMaybe(post); }} onCancel={() => setComposing(false)} />
         )}
 
@@ -2464,28 +2498,42 @@ function RoomView({ roomKey, posts, loading, error, user, onNav, onHome, onCrisi
 // keeps every live Connection surface — real ConnectionPref persistence, optimistic). ──
 const nowISO = () => new Date().toISOString();
 function ConnectPrefsSheet({ user, onClose }) {
-  useScrollLock(true);
-  const [prefs, setPrefs] = useState({ mode: "open", reach: "season", blocked_hashes: [] });
-  const [prefRow, setPrefRow] = useState(null);
+  const [prefs, setPrefs] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const { refresh } = useContext(CommunitySafetyContext);
   useEffect(() => {
-    let alive = true;
-    if (!user?.id) return;
-    base44.entities.ConnectionPref.filter({ user_id: user.id }, "-created_date", 1).catch(() => [])
-      .then((rows) => { if (!alive) return; const r = rows?.[0]; if (r) { setPrefRow(r); setPrefs({ mode: r.mode || "open", reach: r.reach || "season", blocked_hashes: r.blocked_hashes || [] }); } });
-    return () => { alive = false; };
-  }, [user?.id]);
-  const save = async (next) => {
-    setPrefs(next);   // optimistic
-    if (!user?.id) return;
+    let active = true;
+    setPrefs(null);
+    setError("");
+    readConnectionPrefs(user?.id).then(row => {
+      if (active) setPrefs({ ...row, mode: row?.mode || "open", reach: row?.reach || "season", blocked_hashes: row?.blocked_hashes || [] });
+    }).catch(() => { if (active) setError("Couldn’t load your preferences."); });
+    return () => { active = false; };
+  }, [user?.id, attempt]);
+  const save = async patch => {
+    if (busy || !prefs) return;
+    setBusy(true);
+    setError("");
     try {
-      if (prefRow?.id) await withTimeout(base44.entities.ConnectionPref.update(prefRow.id, { ...next, updated_at: nowISO() }), 6000, "pref");
-      else { const created = await withTimeout(base44.entities.ConnectionPref.create({ user_id: user.id, ...next, created_at: nowISO(), updated_at: nowISO() }), 6000, "pref"); setPrefRow(created); }
-    } catch { /* optimistic stays */ }
+      const row = await saveConnectionPrefs(user.id, prefs, patch);
+      setPrefs({ ...prefs, ...row });
+      refresh();
+    } catch {
+      setPrefs(null);
+      refresh();
+      setError("Couldn’t confirm your choice. Check your settings again.");
+    } finally {
+      setBusy(false);
+    }
   };
   const crimson = cwOf("crimson").petal, sage = cwOf("sage").petal;
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(36,26,38,0.45)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-label="How you want to connect" style={{ width: "100%", maxWidth: 460, background: T.paper, borderRadius: "14px 14px 0 0", padding: "20px 18px 28px", paddingBottom: "var(--fw-sheet-safe)", maxHeight: "88vh", overflowY: "auto" }}>
+    <CommunitySheet title="How you want to connect" onClose={onClose} busy={busy}>
+        {error && <div role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
+        {!prefs && !error && <p role="status">Opening your preferences…</p>}
+        {prefs && <>
         <Eyebrow color={T.gold} mb={8}>How you want to connect</Eyebrow>
         <Script size={26} style={{ marginBottom: 12 }}>On your terms</Script>
         {/* F3 · gentle background nudges (opt-in; in-app markers stay primary). Renders the iOS
@@ -2493,68 +2541,76 @@ function ConnectPrefsSheet({ user, onClose }) {
         <div style={{ marginBottom: 14 }}><NotifyOptIn user={user} /></div>
         <div style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: T.muted, marginBottom: 7 }}>I'm open to</div>
         {[["open", "Messages + letters"], ["letters", "Sealed letters only"], ["paused", "Paused for now"]].map(([v, l]) => (
-          <button key={v} onClick={() => save({ ...prefs, mode: v })} style={{ textAlign: "left", width: "100%", background: prefs.mode === v ? `${crimson}14` : T.paperHi, border: `1px solid ${prefs.mode === v ? crimson : T.paperDeep}`, borderRadius: 11, padding: "11px 13px", cursor: "pointer", fontFamily: SERIF, fontSize: 15.5, fontWeight: 600, color: T.ink, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 7 }}>{l}{prefs.mode === v && <Check size={15} color={crimson} />}</button>
+          <button key={v} disabled={busy} aria-pressed={prefs.mode === v} onClick={() => save({ mode: v })} style={{ textAlign: "left", width: "100%", background: prefs.mode === v ? `${crimson}14` : T.paperHi, border: `1px solid ${prefs.mode === v ? crimson : T.paperDeep}`, borderRadius: 11, padding: "11px 13px", cursor: "pointer", fontFamily: SERIF, fontSize: 15.5, fontWeight: 600, color: T.ink, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 7 }}>{l}{prefs.mode === v && <Check size={15} color={crimson} />}</button>
         ))}
         <div style={{ fontFamily: UI, fontSize: 11.5, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: T.muted, margin: "10px 0 7px" }}>Who can reach me</div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
           {[["season", "my season"], ["stage", "my life-stage"], ["any", "any woman 18+"]].map(([v, l]) => (
-            <button key={v} onClick={() => save({ ...prefs, reach: v })} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "7px 13px", borderRadius: 999, background: prefs.reach === v ? `${crimson}1F` : T.paperHi, border: `1px solid ${prefs.reach === v ? crimson : T.paperDeep}`, color: prefs.reach === v ? crimson : T.inkSoft, cursor: "pointer" }}>{l}</button>
+            <button key={v} disabled={busy} aria-pressed={prefs.reach === v} onClick={() => save({ reach: v })} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "7px 13px", borderRadius: 999, background: prefs.reach === v ? `${crimson}1F` : T.paperHi, border: `1px solid ${prefs.reach === v ? crimson : T.paperDeep}`, color: prefs.reach === v ? crimson : T.inkSoft, cursor: "pointer" }}>{l}</button>
           ))}
         </div>
         <div style={{ display: "flex", gap: 7, alignItems: "flex-start", marginBottom: 16 }}><MapPinOff size={14} color={sage} style={{ flexShrink: 0, marginTop: 1 }} /><span style={{ fontFamily: UI, fontSize: 12, color: T.muted, lineHeight: 1.5 }}>Never by location. Block or report anyone, anytime — from any post's "…" menu ({(prefs.blocked_hashes || []).length} blocked).</span></div>
-        <button onClick={onClose} style={{ ...primaryBtn, width: "100%", justifyContent: "center" }}><Check size={14} /> Done</button>
-      </div>
-    </div>
+        </>}
+        <button disabled={busy} onClick={onClose} style={{ ...primaryBtn, width: "100%", justifyContent: "center" }}><Check size={14} /> Done</button>
+    </CommunitySheet>
   );
 }
 
-function ShareToSheet({ user, onClose }) {
-  useScrollLock(true);   // lock the background page while the sheet is open
+function ShareToSheet({ user, onClose, onCrisis }) {
   const [text, setText] = useState("");
   const [dest, setDest] = useState(null);   // { type:'circle'|'club', key, name }
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
   const myCircles = CIRCLES.filter((c) => isJoined(c.key));
   const myClubs = CLUBS.filter((c) => isClubJoined(c.key));
 
   const post = async () => {
     const body = text.trim();
     if (!body || !dest || busy) return;
-    if (crisisCheck(body).intercept) { onClose(); return; }
+    if (crisisCheck(body).intercept) { onClose(); onCrisis?.(); return; }
     setBusy(true);
+    setError("");
     try {
-      const wh = await communityHash(user?.id);
+      const wh = await communityAuthor(user?.id);
       const payload = { user_id: user?.id, author_hash: wh, body, comments_mode: "open" };
       if (dest.type === "circle") payload.circle = dest.key; else payload.club = dest.key;
-      await base44.functions.invoke("createCommunityPost", payload);
+      const result = await withTimeout(base44.functions.invoke("createCommunityPost", payload), 8000, "Share");
+      const data = result?.data ?? result;
+      if (data?.intercept) { onClose(); onCrisis?.(); return; }
+      if (data?.removed) { setError("Please reword this before sharing."); return; }
+      if (data?.error === "rate") { setError("You’ve reached today’s posting limit."); return; }
+      const post = confirmedPost(data, dest.type + "s", payload.circle, payload.club);
+      await checkCommunityOwner(user.id);
+      base44.functions.invoke("screenContent", { kind: "post", id: post.id }).catch(() => {});
       setDone(true);
-    } catch (e) { console.error("share-to failed:", e); }
+    } catch { setError("We couldn’t confirm your post. Check the space before trying again."); }
     finally { setBusy(false); }
   };
 
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(36,26,38,0.45)", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
-      <div onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Share to a space" style={{ width: "100%", maxWidth: 460, background: T.paper, borderRadius: "14px 14px 0 0", padding: "20px 18px 28px", maxHeight: "88vh", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}>
+    <CommunitySheet title="Share to a space" onClose={onClose} busy={busy}>
         <Eyebrow color={T.gold} mb={8}>Share to…</Eyebrow>
         {done ? (
           <>
             <Hand size={19} color={T.ink} style={{ marginBottom: 14 }}>It's shared with {dest?.name}. Held there, on your terms.</Hand>
-            <button onClick={onClose} style={{ ...primaryBtn }}><Check size={14} /> Done</button>
+            <button disabled={busy} onClick={onClose} style={{ ...primaryBtn }}><Check size={14} /> Done</button>
           </>
         ) : (
           <>
             <Hand size={17} color={T.muted} style={{ marginBottom: 12 }}>A thought, into a space that's yours. Anonymous — no names, ever.</Hand>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={POST_MAX} placeholder="Say it plainly…" style={{ ...inputStyle, minHeight: 84, marginBottom: 12 }} />
+            {error && <p role="alert" style={{ color: C.crimson }}>{error}</p>}
+            <textarea disabled={busy} aria-label="Your thought" value={text} onChange={(e) => setText(e.target.value)} maxLength={POST_MAX} placeholder="Say it plainly…" style={{ ...inputStyle, minHeight: 84, marginBottom: 12 }} />
 
             {(myCircles.length > 0 || myClubs.length > 0) ? (
               <>
                 <div style={{ fontFamily: UI, fontSize: 11, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: T.muted, marginBottom: 7 }}>Your spaces</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
                   {myCircles.map((c) => (
-                    <DestChip key={"ci" + c.key} active={dest?.key === c.key} label={c.name} onClick={() => setDest({ type: "circle", key: c.key, name: c.name })} />
+                    <DestChip key={"ci" + c.key} active={dest?.key === c.key} label={c.name} onClick={() => !busy && setDest({ type: "circle", key: c.key, name: c.name })} />
                   ))}
                   {myClubs.map((c) => (
-                    <DestChip key={"cl" + c.key} active={dest?.key === c.key} label={c.name} onClick={() => setDest({ type: "club", key: c.key, name: c.name })} />
+                    <DestChip key={"cl" + c.key} active={dest?.key === c.key} label={c.name} onClick={() => !busy && setDest({ type: "club", key: c.key, name: c.name })} />
                   ))}
                 </div>
                 <button onClick={post} disabled={!text.trim() || !dest || busy} style={{ ...primaryBtn, opacity: (!text.trim() || !dest || busy) ? 0.5 : 1, marginBottom: 16 }}>
@@ -2569,11 +2625,10 @@ function ShareToSheet({ user, onClose }) {
             <Link to={createPageUrl("Journal?compose=1")} style={{ ...ghostBtn, textDecoration: "none", display: "inline-flex", marginRight: 8, marginBottom: 8 }}><Waves size={13} /> The Echo Wall (in your Journal)</Link>
             <Link to={createPageUrl("Journal?open=witness")} style={{ ...ghostBtn, textDecoration: "none", display: "inline-flex", marginBottom: 8 }}><HeartHandshake size={13} /> Ask a witness</Link>
             <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 8, lineHeight: 1.5 }}>The Echo Wall scrubs your line and a witness encrypts it — both happen in your Journal, on your device.</div>
-            <button onClick={onClose} style={{ ...ghostBtn, border: "none", marginTop: 8 }}>Cancel</button>
+            <button disabled={busy} onClick={onClose} style={{ ...ghostBtn, border: "none", marginTop: 8 }}>Cancel</button>
           </>
         )}
-      </div>
-    </div>
+    </CommunitySheet>
   );
 }
 
