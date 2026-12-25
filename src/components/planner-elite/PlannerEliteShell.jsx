@@ -260,6 +260,11 @@ function PlannerDay({ target, back }) {
   const [scheduleDate, setScheduleDate] = useState(null);
   const [easeOpen, setEaseOpen] = useState(false);
   const calendarOpener = useRef(null);
+  const calendarTrigger = useRef(null);
+  const openCalendar = event => {
+    calendarTrigger.current = event?.currentTarget || document.activeElement;
+    setCalOpen(true);
+  };
   const [calendarDay, setCalendarDay] = useState(null);
   const closeCalendar = () => {
     setCalendarDay(null);
@@ -787,7 +792,7 @@ function PlannerDay({ target, back }) {
       <TopChrome onJump={event => {
         jumpOpener.current = event.currentTarget;
         setJumpOpen(true);
-      }} onCalendar={() => setCalOpen(true)} />
+      }} onCalendar={openCalendar} />
 
       <div style={{ maxWidth: 430, margin: "0 auto", padding: "16px 16px 0" }} className="fw-elite-in">
         {/* lush flora hero — phase bloom + bouquet + resting creature */}
@@ -808,7 +813,7 @@ function PlannerDay({ target, back }) {
 
         <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
           <button onClick={event => { voiceOpener.current = event.currentTarget; setPlanMessage(""); setVoiceOpen(true); }} className="fw-elite-press" style={focusPill(cwOf("plum").petal)}><Mic size={16} /> Speak your plan</button>
-          <button onClick={() => setCalOpen(true)} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
+          <button onClick={openCalendar} className="fw-elite-press" style={focusPill(gold)}><CalendarDays size={16} /> Plan a day</button>
         </div>
 
         <div ref={sliderRef} style={{ marginTop: 16, position: "relative" }}>
@@ -905,6 +910,7 @@ function PlannerDay({ target, back }) {
         </div>
       </SheetShell>}
       {calOpen && !logger.open && !scheduleDate && <CalendarOverlay user={user} profile={profile} onClose={closeCalendar}
+        restoreFocus={() => calendarTrigger.current?.focus({ preventScroll: true })}
         selectedDay={calendarDay} setSelectedDay={setCalendarDay} onSchedule={openSchedule} opener={calendarOpener} />}
       {scheduleDate && !logger.open && <SheetShell title="Day schedule" eyebrowText={scheduleDate}
         onClose={() => setScheduleDate(null)} restoreFocus={() => document.querySelector("[data-open-schedule]")?.focus()}>
@@ -983,14 +989,15 @@ function SheetShell({ title, eyebrowText, onClose, restoreFocus, children }) {
   );
 }
 
-function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, onSchedule, opener }) {
+function CalendarOverlay({ user, profile, onClose, selectedDay, setSelectedDay, onSchedule, opener, restoreFocus }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const back = () => {
     setSelectedDay(null);
     requestAnimationFrame(() => document.querySelector(`[data-planner-date="${opener.current}"]`)?.focus());
   };
   return (
-    <SheetShell title="Calendar" eyebrowText="Plan a day" onClose={selectedDay ? back : onClose}>
+    <SheetShell title="Calendar" eyebrowText="Plan a day" onClose={selectedDay ? back : onClose}
+      restoreFocus={selectedDay ? undefined : restoreFocus}>
       <div inert={selectedDay ? true : undefined}>
         <MonthlyCalendarCard initialDate={selectedDay?.day} userId={user.id} profile={profile} refreshKey={refreshKey}
           onDayPress={(day, dayData) => {

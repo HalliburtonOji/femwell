@@ -22,8 +22,10 @@ const api = vi.hoisted(() => {
 });
 vi.mock("@/api/base44Client", () => ({ base44: api }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: api.account, isAuthenticated: true }) }));
-vi.mock("@/components/planner/MonthlyCalendarCard", () => ({ default: () => null }));
-vi.mock("@/components/planner/DayDetailSheet", () => ({ default: () => null }));
+vi.mock("@/components/planner/MonthlyCalendarCard", () => ({ default: ({ onDayPress }) =>
+  <button data-planner-date="2027-02-02" onClick={() => onDayPress(new Date(2027, 1, 2), { ds: "2027-02-02" })}>Choose day</button> }));
+vi.mock("@/components/planner/DayDetailSheet", () => ({ default: ({ onClose }) =>
+  <button onClick={onClose}>Close day log</button> }));
 vi.mock("@/components/brand/PageTop", () => ({ FwFloraHero: ({ title }) => <h1>{title}</h1> }));
 vi.mock("@/components/brand/flora", async original => ({
   ...await original(), Pollinator: () => null, FlowerGlyph: () => null, CardCorner: () => null,
@@ -51,6 +53,34 @@ beforeEach(() => {
 });
 
 describe("Nutrition, opened kitchen", () => {
+  it("returns from the day log to the calendar date, then to the Open week control", async () => {
+    render(<NutritionV2Shell />);
+    fireEvent.click(await screen.findByRole("button", { name: "Board 3" }, { timeout: 8000 }));
+    const opener = await screen.findByText("Open week", {}, { timeout: 8000 });
+    fireEvent.click(opener);
+    const calendar = await screen.findByRole("dialog", { name: "Calendar" });
+    const date = within(calendar).getByRole("button", { name: "Choose day" });
+    fireEvent.click(date);
+    fireEvent.click(within(calendar).getByRole("button", { name: "Close day log" }));
+    await waitFor(() => expect(date).toHaveFocus());
+    fireEvent.keyDown(date, { key: "Escape" });
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("returns to the kitchen launcher when Open in calendar closes the week planner", async () => {
+    api.entities.MealPlans.filter.mockResolvedValue([{
+      id: "meal-week", user_id: "owner", week_start: today, plan_days: [{ day: 0, dinner: ["Soup"] }],
+    }]);
+    render(<MemoryRouter initialEntries={["/Nutrition?tab=plan"]}><NutritionElite /></MemoryRouter>);
+    const planner = await screen.findByRole("dialog", { name: "Plan your week" });
+    fireEvent.click(within(planner).getByRole("button", { name: "Open in calendar" }));
+    const calendar = await screen.findByRole("dialog", { name: "Calendar" });
+    const close = within(calendar).getByRole("button", { name: "Close calendar" });
+    await waitFor(() => expect(close).toHaveFocus());
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Plan" })).toHaveFocus());
+  });
+
   it.each([["?tab=hydration", "Add water"], ["?log=hydration", "Add water"], ["?tab=today", "Add a meal"]])(
     "takes %s to the existing kitchen action without logging", async (query, name) => {
       render(<MemoryRouter initialEntries={["/Nutrition" + query]}><NutritionElite /></MemoryRouter>);
