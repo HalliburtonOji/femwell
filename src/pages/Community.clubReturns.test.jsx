@@ -9,6 +9,7 @@ import { setClubReached } from "@/components/community/bookClubConfig";
 
 const api = vi.hoisted(() => ({ picks:vi.fn(), checkpoints:vi.fn(), notes:vi.fn(), empty:vi.fn(), invoke:vi.fn() }));
 vi.mock("@/api/base44Client",()=>({base44:{auth:{me:async()=>({id:"test-owner"})},functions:{invoke:api.invoke},entities:new Proxy({}, {get:(_,name)=>({filter:name==="BookClubPick"?api.picks:name==="ClubCheckpoint"?api.checkpoints:name==="ClubNote"?api.notes:api.empty})})}}));
+vi.mock("@/lib/AuthContext",()=>({useAuth:()=>({user:{id:"test-owner"}})}));
 const pick = key => ({pick_key:key,active:false,title:`Book ${key}`,author:"An author",gutenberg_id:"105",host_intro:"Its own introduction.",trigger_warnings:["Its own content note"]});
 beforeEach(()=>{
   vi.clearAllMocks(); localStorage.clear(); window.history.replaceState({},"","/Planner");

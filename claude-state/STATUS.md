@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC46 JESS CONSENT, CHAT HISTORY AND VOICE LIVE
+>
+> - **Done:** Base44 deployed 9949549 as index-nOE3j05Y.js on both domains. [LC46 checks](critique/lifestyle-lc46-2026-12-25.md) cover 2,166 distinct tests, Director and review agents, and three-width fixtures. Jess verifies the account and AI permission before sending. Voice needs deliberate recording and review. Past chats stay read-only when past references are off. The admin page checks the role before displaying data.
+> - **Next:** Finish scoped reading, saved media and exact chapter returns, then measure startup and warm mobile performance. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC45 TRACK, LIFE STAGE CARE, CYCLE SETTINGS AND CARE BRIDGE LIVE
 >
 > - **Done:** Base44 deployed 5facd4a as index-CQINt5CP.js on both domains. [LC45 checks](critique/lifestyle-lc45-2026-12-25.md) cover 2,091 distinct tests, Director and review agents, and three-width fixtures. Today restores the exact calendar after Track. Cycle changes refresh Today and Profile. Care Bridge keeps the date and question. Life Stage Care checks owner and save receipts.

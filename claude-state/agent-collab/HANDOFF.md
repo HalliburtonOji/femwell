@@ -162,11 +162,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC47 Keeps | Saved and Lifestyle exact shelf handoff | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
 | Codex | LC47 Listen | Podcast and Watch continuity and ownership | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
 | Codex | LC47 Integration | Shared identity and performance testing | 2026-12-25 | ACTIVE on codex/lifestyle-lc47. |
-| Codex | LC46 Jess | Jess and Assistant chat return, consent and scoped history | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
-| Codex | LC46 Voice | Jess input, voice, audio and cancel | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
-| Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
-| Codex | LC46 History | Jess storage and consent, retry receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
-| Codex | LC46 Integration | Direct routes, lifecycle and QA | 2026-12-25 | ACTIVE on codex/lifestyle-lc46. |
+| Codex | LC46 Jess | Jess and Assistant chat return, consent and scoped history | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
+| Codex | LC46 Voice | Jess input, voice, audio and cancel | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
+| Codex | LC46 Account | JessContext, Layout prompts and profile data | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
+| Codex | LC46 History | Jess storage and consent, retry receipts | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
+| Codex | LC46 Integration | Direct routes, lifecycle and QA | 2026-12-25 | RELEASED. codex/lifestyle-lc46 integrated in 9949549. Live on both origins. |
 | Codex | LC45 Track | Legacy Track, Cycle and Today handoffs | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
 | Codex | LC45 Pulse | PulseHub and legacy links | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
 | Codex | LC45 Health | LifeStageCare and HealthDashboard continuity | 2026-12-25 | RELEASED. codex/lifestyle-lc45 integrated in 5facd4a. Live on both origins. |
