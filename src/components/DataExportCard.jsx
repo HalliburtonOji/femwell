@@ -5,9 +5,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Check, Loader2 } from "lucide-react";
-import { base44 } from "@/api/base44Client";
 import { readExportRows } from "@/utils/readExportRows";
-import { withTimeout } from "@/utils/safeEntity";
+import { settingsAccount } from "@/components/profile/profileData";
 import { C } from "@/components/brand/cleanTokens";
 
 const DATA_ENTITIES = [
@@ -57,7 +56,7 @@ function buildHtml(userInfo, data) {
 </body></html>`;
 }
 
-function triggerDownload(blob, filename) {
+function triggerDownload(blob, filename, accountId, isCurrent) {
   // Capacitor Filesystem path — opt-in feature check, no static import.
   if (typeof window !== "undefined" && window.Capacitor?.isNativePlatform?.()) {
     try {
@@ -66,6 +65,10 @@ function triggerDownload(blob, filename) {
         try {
           const pkg = "@capacitor/filesystem";
           const { Filesystem, Directory } = await import(/* @vite-ignore */ pkg);
+          // The native writer can run well after the browser download.
+          if (!isCurrent()) return;
+          await settingsAccount(accountId);
+          if (!isCurrent()) return;
           await Filesystem.writeFile({
             path: filename,
             data: reader.result.split(",").pop(),
@@ -89,12 +92,15 @@ function triggerDownload(blob, filename) {
 export default function DataExportCard({ user }) {
   const [status, setStatus] = useState("idle"); // idle | preparing | done | error
   const activeExport = useRef(null);
+  const mountedOwner = useRef(null);
 
   useLayoutEffect(() => {
+    mountedOwner.current = user?.id;
     setStatus("idle");
     return () => {
       // A pending read must never download after an account change or unmount.
       activeExport.current = null;
+      mountedOwner.current = null;
     };
   }, [user?.id]);
 
@@ -110,14 +116,10 @@ export default function DataExportCard({ user }) {
     activeExport.current = account;
     setStatus("preparing");
     try {
-      const checkOwner = async () => {
-        const owner = await withTimeout(base44.auth.me(), 5000, "Account");
-        if (owner?.id !== account.id) throw new Error("Account changed");
-      };
-      await checkOwner();
+      await settingsAccount(account.id);
       if (activeExport.current !== account) return;
       const data = await fetchAllForUser(account.id);
-      await checkOwner();
+      await settingsAccount(account.id);
       if (activeExport.current !== account) return;
       const stamp = fmtDateStamp();
       const exportPayload = {
@@ -127,8 +129,9 @@ export default function DataExportCard({ user }) {
       };
       const jsonBlob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
       const htmlBlob = new Blob([buildHtml(account, data)], { type: "text/html" });
-      triggerDownload(jsonBlob, `femwell-export-${stamp}.json`);
-      triggerDownload(htmlBlob, `femwell-export-${stamp}.html`);
+      const isCurrent = () => mountedOwner.current === account.id;
+      triggerDownload(jsonBlob, `femwell-export-${stamp}.json`, account.id, isCurrent);
+      triggerDownload(htmlBlob, `femwell-export-${stamp}.html`, account.id, isCurrent);
       setStatus("done");
     } catch {
       if (activeExport.current === account) setStatus("error");

@@ -28,9 +28,18 @@ export async function recentCheckins(userId) {
   }
 }
 
-async function assertAccount(userId) {
-  const user = await withTimeout(base44.auth.me(), 4500, "Account");
-  if (!userId || user?.id !== userId) throw new Error("Account changed");
+export async function settingsAccount(expectedId) {
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
+  if (!user?.id || (expectedId !== undefined && user.id !== expectedId)) throw new Error("Account changed");
+  return user;
+}
+
+export async function readSettingsProfile(userId) {
+  const rows = await withTimeout(readProfileRows(userId), 6000, "Profile");
+  const owned = ownedRows(rows, userId);
+  if (owned.length !== rows.length) throw new Error("Couldn’t verify your account");
+  await settingsAccount(userId);
+  return pickProfile(owned);
 }
 
 export async function confirmProfileEdit(entity, original, patch) {
@@ -55,14 +64,14 @@ export async function confirmProfileEdit(entity, original, patch) {
     }
     return JSON.stringify(row[key]) === JSON.stringify(expected);
   });
-  await assertAccount(userId);
+  await settingsAccount(userId);
   const before = await read();
+  await settingsAccount(userId);
   if (matches(before, patch)) return before;
   if (!matches(before, original)) throw new Error("Profile changed");
-  await assertAccount(userId);
   await withTimeout(base44.entities[entity].update(original.id, patch), 6000, "Save");
   const after = await read();
-  await assertAccount(userId);
+  await settingsAccount(userId);
   if (!matches(after, patch)) throw new Error("Save not confirmed");
   return after;
 }
@@ -72,16 +81,16 @@ export async function saveSettingsProfile(user, profile, patch) {
   let current = profile;
   if (!current) {
     // An earlier attempt may have created the row without returning its ID.
-    const account = await withTimeout(base44.auth.me(), 4500, "Account");
-    if (account?.id !== user.id) throw new Error("Account changed");
-    const rows = await withTimeout(readProfileRows(user.id), 6000, "Profile");
-    current = pickProfile(ownedRows(rows, user.id));
+    const account = await settingsAccount(user.id);
+    current = await readSettingsProfile(user.id);
     if (!current) {
       const created = await withTimeout(base44.entities.UserProfile.create({
-        user_id: user.id, user_email: user.email, ...patch,
+        ...patch, user_id: account.id, user_email: account.email,
       }), 6000, "Save");
-      const verified = pickProfile(ownedRows(await withTimeout(readProfileRows(user.id), 6000, "Profile"), user.id));
-      if (!verified || created?.id !== verified.id) throw new Error("Save not confirmed");
+      const verified = await readSettingsProfile(user.id);
+      if (!verified || created?.id !== verified.id || (created.user_id && created.user_id !== user.id)) {
+        throw new Error("Save not confirmed");
+      }
       current = verified;
     }
   }

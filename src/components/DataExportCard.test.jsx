@@ -99,10 +99,17 @@ describe("Data export", () => {
   });
 
   it("checks the signed-in account again before downloading", async () => {
-    api.me.mockResolvedValueOnce(user).mockResolvedValueOnce({ id: "another-owner" });
+    let finish;
+    api.filter.mockImplementation(name => name === "JournalEntries"
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve([]));
     render(<DataExportCard user={user} />);
     prepare();
+    await act(async () => {});
+    api.me.mockResolvedValue({ id: "another-owner" });
+    await act(async () => { finish([entry]); });
     await screen.findByRole("alert");
+    expect(api.me.mock.calls).toEqual([[{ fresh: true }], [{ fresh: true }]]);
     expect(downloads).toHaveLength(0);
   });
 
