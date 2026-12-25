@@ -13,7 +13,7 @@
 // [[base44-fetch-no-timeout-hangs]]. Reads fail open. We reuse the existing CompanionState
 // entity (a new `milestones` string-array field) rather than spin up another entity.
 
-import { base44 } from "@/api/base44Client";
+import { readCompanionRow, saveCompanionFields } from "./companion";
 
 // ── the rare-bloom catalogue ────────────────────────────────────────────────
 // Each milestone = a distinct rare bloom. `rare` is the visual variant key the Bloom
@@ -65,24 +65,9 @@ export function localMilestones(userId) {
 }
 function cacheMilestones(userId, keys) { try { localStorage.setItem(keyFor(userId), JSON.stringify([...new Set(keys)])); } catch { /* ignore */ } }
 
-// ── reuse CompanionState for cross-device persistence (a `milestones` array field) ──
-// One guarded, fire-and-forget upsert. Never awaited by any UI path. We dedupe locally
-// first so the same milestone never re-fires a write.
-const rowIdCache = {};
-function persist(userId, keys) {
-  if (!userId) return;
-  const body = { milestones: [...new Set(keys)] };
-  (async () => {
-    try {
-      const id = rowIdCache[userId];
-      if (id) { await base44.entities.CompanionState.update(id, body).catch(() => {}); return; }
-      const rows = await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1).catch(() => []);
-      const existing = Array.isArray(rows) && rows[0];
-      if (existing) { rowIdCache[userId] = existing.id; await base44.entities.CompanionState.update(existing.id, body).catch(() => {}); }
-      else { const created = await base44.entities.CompanionState.create({ user_id: userId, ...body }).catch(() => null); if (created?.id) rowIdCache[userId] = created.id; }
-    } catch { /* fail-open — localStorage already holds it */ }
-  })();
-}
+// Keep earned keys locally. An unconfirmed remote write must be retried
+// on the next complete pass without awarding the same bloom a second time.
+const synced = new Map();
 
 // HYDRATE from the entity (fail-open). Merges any server-side milestone keys into the
 // local cache (union — a rare bloom, once grown, is never taken away). Returns true if
@@ -90,12 +75,11 @@ function persist(userId, keys) {
 export async function loadMilestones(userId, suppliedRow) {
   if (!userId) return false;
   try {
-    const row = suppliedRow === undefined
-      ? (await base44.entities.CompanionState.filter({ user_id: userId }, "-updated_date", 1))?.[0]
-      : suppliedRow;
-    if (!row?.id || row.user_id !== userId) return false;
-    rowIdCache[userId] = row.id;
+    const row = suppliedRow === undefined ? await readCompanionRow(userId) : suppliedRow;
+    if (!row) { synced.set(userId, new Set()); return false; }
+    if (!row.id || row.user_id !== userId) return false;
     const remote = Array.isArray(row.milestones) ? row.milestones.filter((k) => BY_KEY[k]) : [];
+    synced.set(userId, new Set(remote));
     const before = localMilestones(userId);
     const merged = [...new Set([...before, ...remote])];
     if (merged.length === before.length && merged.every((k) => before.includes(k))) return false;
@@ -133,6 +117,11 @@ export function detectMilestones(userId, signals = {}) {
 
   const next = [...earned];
   const isNew = next.filter((k) => !have.has(k));
-  if (isNew.length) { cacheMilestones(userId, next); persist(userId, next); }
-  return { keys: next, newlyEarned: isNew };
+  if (isNew.length) cacheMilestones(userId, next);
+  const needsSync = userId && next.some(key => !synced.get(userId)?.has(key));
+  const saved = needsSync ? saveCompanionFields(userId, { milestones: next }).then(row => {
+    synced.set(userId, new Set(row.milestones));
+    return true;
+  }).catch(() => false) : Promise.resolve(true);
+  return { keys: next, newlyEarned: isNew, saved };
 }

@@ -10,6 +10,7 @@
 // backend can't block or break the garden [[base44-fetch-no-timeout-hangs]]. Reads fail open.
 
 import { base44 } from "@/api/base44Client";
+import { saveGardenRecord } from "@/components/garden-elite/gardenRecords";
 
 // ── chapter keys / labels ──────────────────────────────────────────────
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -99,14 +100,12 @@ function mergeByKey(...lists) {
 }
 
 // ── cross-device load ──────────────────────────────────────────────────
-const rowIdByKey = {}; // `${userId}:${chapter_key}` -> entity row id
 export async function loadGardenChapters(userId, { strict = false } = {}) {
   if (!userId) return localChapters(userId);
   try {
     const rows = await base44.entities.GardenChapter.filter({ user_id: userId }, "-chapter_key", 200);
-    if (!Array.isArray(rows)) throw new Error("Chapter lookup unavailable");
-    const norm = rows.filter(row => row?.user_id === userId && row.id && row.chapter_key).map((r) => {
-      rowIdByKey[`${userId}:${r.chapter_key}`] = r.id;
+    if (!Array.isArray(rows) || rows.some(row => row?.user_id !== userId || !row.id || !row.chapter_key)) throw new Error("Chapter lookup unavailable");
+    const norm = rows.map((r) => {
       return {
         chapter_key: r.chapter_key, label: r.label, life_stage: r.life_stage, form_key: r.form_key,
         accent: r.accent, stage_key: r.stage_key, season: r.season, top_area: r.top_area,
@@ -122,27 +121,41 @@ export async function loadGardenChapters(userId, { strict = false } = {}) {
   }
 }
 
-// ── archive a past chapter — local first, then guarded fire-and-forget upsert ────
-// `row` must include chapter_key. Dedupes by (user_id, chapter_key): never creates twice.
-export function archiveChapter(userId, row) {
-  if (!userId || !row || !row.chapter_key) return;
+// A confirmed chapter is immutable. Failed requests keep the local copy and
+// remain eligible for a later retry, even after a page reload.
+const pendingKey = userId => `fw_garden_pending_chapters_${userId}`;
+export function pendingChapters(userId) {
+  try {
+    const keys = JSON.parse(localStorage.getItem(pendingKey(userId)) || "[]");
+    return Array.isArray(keys) ? keys : [];
+  } catch { return []; }
+}
+
+function markPending(userId, key, pending) {
+  const keys = new Set(pendingChapters(userId));
+  if (pending) keys.add(key);
+  else keys.delete(key);
+  try { localStorage.setItem(pendingKey(userId), JSON.stringify([...keys])); } catch { /* offline cache unavailable */ }
+}
+
+export async function archiveChapter(userId, row) {
+  if (!userId || !row?.chapter_key) return false;
   const existing = localChapters(userId);
-  if (existing.some((c) => c.chapter_key === row.chapter_key)) return; // already kept
-  const next = mergeByKey(existing, [row]);
-  cacheChapters(userId, next);
+  const local = existing.find(chapter => chapter.chapter_key === row.chapter_key);
+  if (local && !pendingChapters(userId).includes(row.chapter_key)) return true;
+  if (!local) cacheChapters(userId, mergeByKey(existing, [row]));
+  markPending(userId, row.chapter_key, true);
   const body = {
     user_id: userId, chapter_key: row.chapter_key, label: row.label, life_stage: row.life_stage || "",
     form_key: row.form_key || "", accent: row.accent || "", stage_key: row.stage_key || "",
     season: row.season || "", top_area: row.top_area || "", active_days: row.active_days || 0,
     summary: row.summary || "", archived_at: new Date().toISOString(),
   };
-  (async () => {
-    try {
-      // guard against a concurrent/cross-device row for the same chapter
-      const found = await base44.entities.GardenChapter.filter({ user_id: userId, chapter_key: row.chapter_key }, "-created_date", 1).catch(() => []);
-      if (Array.isArray(found) && found[0]) { rowIdByKey[`${userId}:${row.chapter_key}`] = found[0].id; return; }
-      const created = await base44.entities.GardenChapter.create(body).catch(() => null);
-      if (created?.id) rowIdByKey[`${userId}:${row.chapter_key}`] = created.id;
-    } catch { /* fail-open — localStorage already holds it */ }
-  })();
+  try {
+    await saveGardenRecord("GardenChapter", body, { chapter_key: row.chapter_key });
+    markPending(userId, row.chapter_key, false);
+    return true;
+  } catch {
+    return false;
+  }
 }

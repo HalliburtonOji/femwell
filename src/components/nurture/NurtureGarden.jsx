@@ -24,7 +24,7 @@ import {
 } from "@/components/nurture/companion";
 import {
   currentChapterKey, chapterLabel, groupByMonth, seasonOf, seasonColor, AREA_NOUN, formKeyForChapter,
-  localChapters, loadGardenChapters, archiveChapter,
+  localChapters, loadGardenChapters, archiveChapter, pendingChapters,
 } from "@/components/nurture/garden";
 import { readingDaySet } from "@/components/community/readingActivity";
 import { pickProfile } from "@/utils/userProfile";
@@ -84,6 +84,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   const [shareError, setShareError] = useState("");
   const [busy, setBusy] = useState(false);
   const [activityError, setActivityError] = useState(false);
+  const [archiveError, setArchiveError] = useState(false);
   const [activityAttempt, setActivityAttempt] = useState(0);
   const [writeError, setWriteError] = useState("");
   const [meadow, setMeadow] = useState(null);            // OTHER companions (null = not loaded yet)
@@ -197,19 +198,25 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const ownProfile = pickProfile(Array.isArray(prof) ? prof.filter(row => row?.user_id === id) : []);
       const lifeStage = ownProfile?.life_stage || "";
       const pastKeys = Object.keys(grouped).filter((k) => k < curKey);
+      const writes = [];
       if (id && comp && complete) {
-        const kept = new Set(localChapters(id).map((c) => c.chapter_key));
+        const pending = new Set(pendingChapters(id));
+        const existing = localChapters(id);
+        for (const chapter of existing) {
+          if (pending.has(chapter.chapter_key)) writes.push(archiveChapter(id, chapter));
+        }
+        const kept = new Set(existing.map(c => c.chapter_key));
         for (const k of pastKeys) {
           if (kept.has(k)) continue;
           const g = grouped[k];
           const st = stageFor(g.engagement);
           const noun = AREA_NOUN[g.topArea] || "small daily care";
-          archiveChapter(id, {
+          writes.push(archiveChapter(id, {
             chapter_key: k, label: chapterLabel(k), life_stage: lifeStage,
             form_key: formKeyForChapter(g.topArea, g.activeDays), accent: comp.accent, stage_key: st.key, season: seasonOf(k),
             top_area: g.topArea || "", active_days: g.activeDays,
             summary: `You showed up ${g.activeDays} ${g.activeDays === 1 ? "day" : "days"}${g.topArea ? ` · mostly ${noun}` : ""}.`,
-          });
+          }));
         }
         setChapters(localChapters(id).filter((c) => c.chapter_key < curKey));
         if (!garden) loadGardenChapters(id).then((all) => { if (alive) setChapters(all.filter((c) => c.chapter_key < curKey)); }).catch(() => {});
@@ -221,9 +228,10 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       // removes), persists them (local-first + guarded fire-and-forget), and reports what's new. ──
       if (id && complete) {
         const lettersOpened = arr(Sl).filter((l) => l && (l.unseal_seen_at || l.unsealed_at)).length;
-        const cycleStarts = arr(Ce).filter((c) => c && String(c.type || "").toLowerCase().replace(/[^a-z]/g, "") === "periodstart").length;
+        const cycleStarts = new Set(arr(Ce).filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
+          .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))).size;
         const accountAgeDays = me?.created_date ? Math.max(0, differenceInCalendarDays(new Date(), new Date(me.created_date))) : 0;
-        const { keys, newlyEarned } = detectMilestones(id, {
+        const { keys, newlyEarned, saved } = detectMilestones(id, {
           journalCount: arr(E).length,
           communityActs: arr(Q).length + commLocal,
           readingDayCount: readingSet.size,
@@ -232,10 +240,14 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
           lettersOpened,
           cycleStarts,
         });
+        writes.push(saved);
         if (alive) { setMilestoneKeys(keys); if (newlyEarned.length) setNewRare(newlyEarned); }
       }
 
       if (garden && complete) garden.refresh();
+      if (complete) Promise.all(writes).then(results => {
+        if (alive) setArchiveError(results.some(ok => !ok));
+      });
       setActivityError(!complete);
       setUid(id);
       setProfile(ownProfile);
@@ -480,6 +492,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
 
           {/* the ritual — one honest line, saved cross-device; counts as showing up today */}
           {writeError && <p role="alert" style={{ color: C.ink }}>{writeError}</p>}
+          {archiveError && <div role="alert">Some blooms are on this device only. <button onClick={() => setActivityAttempt(n => n + 1)}>Retry sync</button></div>}
           {activityError && <div role="alert" style={{ color: C.ink }}>
             Some garden activity is unavailable. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button>
           </div>}
@@ -492,7 +505,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                   style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 8, padding: "9px 11px", fontFamily: SERIF, fontSize: 15, color: T.ink, outline: "none" }} />
                 <button onClick={doLeaveLine} disabled={busy || !lineDraft.trim()} style={{ flexShrink: 0, background: lineDraft.trim() ? T.ink : T.paperDeep, color: T.paper, border: "none", borderRadius: 8, padding: "0 14px", cursor: lineDraft.trim() ? "pointer" : "default", fontFamily: UI, fontSize: 12, fontWeight: 700, textTransform: "uppercase" }}>Leave</button>
               </div>
-              <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 8, lineHeight: 1.5 }}>A real moment with yourself — saved, and it counts as showing up today. No streaks, no scores.</div>
+              <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, marginTop: 8, lineHeight: 1.5 }}>A line you leave here counts as showing up today.</div>
             </div>
           )}
 
@@ -509,7 +522,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
               <Eyebrow mb={8}>Name</Eyebrow>
               <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
                 <input disabled={busy} aria-label="Companion name" value={draftName} onChange={(e) => setDraftName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveName(); }}
-                  placeholder="Name your companion" style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 8, padding: "9px 11px", fontFamily: SERIF, fontSize: 15, color: T.ink, outline: "none" }} />
+                  placeholder="Name your companion" maxLength={40} autoFocus style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 8, padding: "9px 11px", fontFamily: SERIF, fontSize: 15, color: T.ink, outline: "none" }} />
                 <button onClick={saveName} disabled={busy} style={{ flexShrink: 0, background: T.ink, color: T.paper, border: "none", borderRadius: 8, padding: "0 14px", cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, textTransform: "uppercase" }}>Save</button>
               </div>
               <Eyebrow mb={8}>Form</Eyebrow>
