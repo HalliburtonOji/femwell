@@ -1,3 +1,4 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 import { queryClientInstance } from "@/lib/query-client";
 import { base44 } from "@/api/base44Client";
 
@@ -8,7 +9,12 @@ import { base44 } from "@/api/base44Client";
 export function goodLifePublishedCatalog() {
   return queryClientInstance.fetchQuery({
     queryKey: ["good-life", "LifestyleItems", "PUBLISHED", "-engagement_score", 500],
-    queryFn: () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 500),
+    queryFn: async () => {
+      const rows = await base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 500);
+      if (!Array.isArray(rows)) throw new Error("Library unavailable");
+      const visible = rows.filter(row => storyScope(row) === "public");
+      return visible.length === rows.length ? rows : visible;
+    },
     staleTime: 30_000,
     retry: false,
   });

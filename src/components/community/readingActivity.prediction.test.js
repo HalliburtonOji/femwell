@@ -3,9 +3,26 @@ const api=vi.hoisted(()=>({me:vi.fn(),invoke:vi.fn(),hash:vi.fn()}));
 vi.mock("@/api/base44Client",()=>({base44:{auth:{me:api.me},functions:{invoke:api.invoke}}}));
 vi.mock("@/components/community/communityAnon",()=>({communityHash:api.hash,communitySecret:()=>"proof"}));
 import { confirmAdult, revokeAdult } from "@/components/safety/ageAssurance";
-import { recordPrediction, hasPredicted, predictionAggregate } from "./readingActivity";
+import { recordPrediction, hasPredicted, predictionAggregate, recordProgress, readingDaySet } from "./readingActivity";
 beforeEach(()=>{vi.clearAllMocks();localStorage.clear();confirmAdult("owner");api.me.mockResolvedValue({id:"owner"});api.hash.mockResolvedValue("anonymous-test-hash");api.invoke.mockResolvedValue({data:{ok:true,recorded:true,screened:true,book_id:"514",chapter_index:2}});});
 afterEach(()=>vi.useRealTimers());
+it("keeps local progress private when the account changes before the anonymous milestone", async () => {
+  api.me.mockResolvedValue({ id: "other" });
+  expect(recordProgress("514", 2, "owner")).toBe(true);
+  await vi.waitFor(() => expect(api.me).toHaveBeenCalledWith({ fresh: true }));
+  expect(api.invoke).not.toHaveBeenCalled();
+  expect(readingDaySet("owner").size).toBe(1);
+  expect(readingDaySet("other").size).toBe(0);
+});
+it("sends one anonymous milestone for an adult-confirmed reader without attaching an account ID", async () => {
+  expect(recordProgress("514", 2, "owner")).toBe(true);
+  expect(recordProgress("514", 2, "owner")).toBe(true);
+  await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledOnce());
+  expect(api.invoke).toHaveBeenCalledWith("createCommunityPost", {
+    action: "readingActivity.record", author_hash: "anonymous-test-hash",
+    book_id: "514", chapter_index: 2, kind: "progress", body: "",
+  });
+});
 it("only confirmed prediction marks its exact local flag; progress/history and reflection stay unchanged",async()=>{
   localStorage.setItem("fw_read_514_2","2026-10-01"); localStorage.setItem("fw_read_reflect_514_2","Own local words");
   expect(await recordPrediction("514",2,"My hunch","owner")).toEqual({ok:true}); expect(hasPredicted("514",2,"owner")).toBe(true);

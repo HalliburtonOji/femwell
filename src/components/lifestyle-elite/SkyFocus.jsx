@@ -243,13 +243,12 @@ function SkyFocusBody({ userProfile, chartState, presentMoon, actionRequest, onA
   },[complete,loading,chartState.refreshing,generatingReading,user?.id,reading,onReadingState]);
   useEffect(() => {
     if (!complete) return;
-    setMarkedRead(!!readingKey && hasReadLocally(readingKey, 0)); setReadError("");
-  }, [complete, readingKey]);
+    setMarkedRead(!!readingKey && hasReadLocally(readingKey, 0, user?.id)); setReadError("");
+  }, [complete, readingKey, user?.id]);
   const markReading = () => {
-    if (!complete) { setMarkedRead(true); recordProgress("your-sky", 0, user?.id); return; }
-    if (!readingKey || markedRead) return;
-    recordProgress(readingKey, 0, user?.id);
-    const saved = hasReadLocally(readingKey, 0);
+    const key = complete ? readingKey : "your-sky";
+    if (!key || markedRead || !user?.id) return;
+    const saved = recordProgress(key, 0, user.id) && hasReadLocally(key, 0, user.id);
     setMarkedRead(saved); setReadError(saved ? "" : "Couldn't keep your reading progress on this device.");
   };
   const [triadOpen, setTriadOpen] = useState({});

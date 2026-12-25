@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import { useScrollLock } from "@/utils/useScrollLock";
 import { T, SERIF, UI, SCRIPT, useEditorialFonts } from "@/components/journal/Editorial";
 import { FlowerGlyph, CornerSprig } from "@/components/brand/flora";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
@@ -265,6 +266,25 @@ export default function CalendarOverlay({ launch = null }) {
   const [month, setMonth] = useState(startOfMonth(TODAY));
   const [calOpen, setCalOpen] = useState(false);
   const [sheet, setSheet] = useState(null);
+  const visible = calOpen || !!sheet;
+  useScrollLock(visible);
+  useEffect(() => {
+    if (!visible) return;
+    // AppTools lives outside the router. A browser history change must
+    // release this visit and invalidate its in-flight reads.
+    const leave = () => {
+      openGeneration.current++;
+      opener.current = null;
+      setCalOpen(false);
+      setSheet(null);
+      setEntries({});
+      setLiveProfile(null);
+      setReadStatus("");
+      setSaveError("");
+    };
+    window.addEventListener("popstate", leave);
+    return () => window.removeEventListener("popstate", leave);
+  }, [visible]);
   const [entries, setEntries] = useState({});
   const [toast, setToast] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -1915,12 +1935,6 @@ function Backdrop({ children, onClose }) {
 }
 function Sheet({ children, onClose, label, returnDate }) {
   const dialog = useRef(null);
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    const priorOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = priorOverflow; };
-  }, []);
   useLayoutEffect(() => {
     const node = dialog.current;
     const selected = returnDate && node?.querySelector(`[data-calendar-date="${returnDate}"]:not([disabled])`);

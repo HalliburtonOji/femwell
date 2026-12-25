@@ -2,120 +2,36 @@ import { useEffect, useState, useMemo, useCallback, useLayoutEffect, useRef } fr
 import { useLocation, useNavigate } from "react-router-dom";
 import { returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { ArrowLeft, RefreshCw } from "lucide-react";
-import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { readFictionSource } from "@/components/lifestyle/readStorySource";
 import DailyStoryReader, { TEXT_SIZES } from "@/components/lifestyle/DailyStoryReader";
 import { buildBookChapters } from "@/components/lifestyle/bookChapters";
 import { getBookCover } from "@/utils/bookCover";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// FictionReader — Kindle-style reader for FemWell-generated fiction
-// (LifestyleItems where provider === FEMWELL_FICTION_*).
-//
-// These records hold one chapter's worth of text in `lede`. We paginate that
-// text into ~450-word "pages" so the user gets a real Kindle-style flip
-// experience instead of a single endless article. A cover page is prepended.
-// Route: /FictionReader?id=<LifestyleItems.id>
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Words-per-page is the lever that keeps chapters from overflowing the
-// visible page after a font-size change. Larger text → fewer words can fit
-// in one screen, so we re-paginate with a smaller cap. The numbers below
-// were tuned against a 880-px stage on a 13" laptop and a 390-pt iPhone;
-// in both cases each "page" comfortably fits without scroll.
-//
-// IMPORTANT: New chapter ALWAYS starts on a fresh page because each chapter
-// is paginated independently in the chapters_json loop below.
-const WORDS_PER_PAGE_BY_SIZE = {
-  xs: 1000,
-  s:   850,
-  m:   700, // default
-  l:   500,
-  xl:  380,
-};
-function wordsPerPageFor(size) {
-  return WORDS_PER_PAGE_BY_SIZE[size] || WORDS_PER_PAGE_BY_SIZE.m;
-}
-
-// Split a body of text into ~N-word pages, but break only at paragraph
-// boundaries so we never split a sentence across pages.
-function paginate(text, targetWords) {
-  if (!targetWords) targetWords = WORDS_PER_PAGE_BY_SIZE.m;
-  if (!text) return [];
-  // Normalize line endings, drop a leading "Chapter 1" / "Chapter N" line if
-  // present (we'll attach the title separately so the heading isn't repeated).
-  const normalized = String(text).replace(/\r\n?/g, "\n").trim();
-  const stripped = normalized.replace(
-    /^\s*(?:#{1,3}\s+)?Chapter\s+[0-9IVXLC\d]+[^\n]*\n+/i,
-    "",
-  );
-
-  const paragraphs = stripped.split(/\n\s*\n+/).map((p) => p.trim()).filter(Boolean);
-  if (paragraphs.length === 0) return [];
-
-  const pages = [];
-  let buffer = [];
-  let wordCount = 0;
-
-  for (const p of paragraphs) {
-    const pWords = p.split(/\s+/).length;
-    // If a single paragraph is bigger than the budget AND the buffer is empty,
-    // it gets its own page rather than being split awkwardly.
-    if (pWords >= targetWords * 1.4 && buffer.length === 0) {
-      pages.push(p);
-      continue;
-    }
-    if (wordCount + pWords > targetWords && buffer.length > 0) {
-      pages.push(buffer.join("\n\n"));
-      buffer = [p];
-      wordCount = pWords;
-    } else {
-      buffer.push(p);
-      wordCount += pWords;
-    }
-  }
-  if (buffer.length > 0) pages.push(buffer.join("\n\n"));
-  return pages;
-}
-
-// Convert paginated text into the ChapterLike shape DailyStoryReader expects.
-function pagesToChapters(pages, item) {
-  if (!pages || pages.length === 0) return [];
-  const title = item?.title || "";
-  return pages.map((body, i) => ({
-    id: `${item?.id || "fiction"}-page-${i + 1}`,
-    day_number: i + 1,
-    title: i === 0 ? title : "",
-    heading: i === 0 ? title : "",
-    body,
-    // Empty cliffhanger so locked screen text (if reached) doesn't say "next
-    // page hasn't been written yet" — DailyStoryReader handles a falsy
-    // cliffhanger gracefully because we cap totalCount.
-    cliffhanger: "",
-    series_title: title,
-  }));
-}
-
+// One exact edition per route. DailyStoryReader measures the real text
+// against the viewport and restores a paragraph within its chapter.
 export default function FictionReader() {
   const location = useLocation();
+  const { user } = useAuth();
   // This route stays mounted when only ?id= changes. Give each edition its own
   // fetch, cover and reader state so a late reply cannot replace another story.
-  return <FictionReaderEdition key={location.search} routeSearch={location.search} />;
+  return <FictionReaderEdition key={JSON.stringify([location.key, location.search, user?.id])} routeSearch={location.search} ownerId={user?.id} />;
 }
 
-function FictionReaderEdition({ routeSearch }) {
+function FictionReaderEdition({ routeSearch, ownerId }) {
   const navigate = useNavigate();
   const { state } = useLocation();
   const params = new URLSearchParams(routeSearch);
   const calm = true;
   const fromMain = params.get("from") === "lifestyle-main";
-  const originSection = params.get("return_section") === "yours" ? "yours" : "books";
+  const requestedSection = params.get("return_section");
+  const originSection = ["read", "yours", "books"].includes(requestedSection) ? requestedSection : "books";
+  const fromToday = params.get("from") === "today";
   const savedTab = params.get("saved_tab");
   const fromSaved = params.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(savedTab);
   const savedOrigin = fromMain ? "lifestyle-main" : params.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
-  const backTo = fromSaved ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}` : `/Lifestyle?section=${originSection}`;
-  const goBack = () => fromMain || fromSaved || !Number.isInteger(window.history.state?.idx) || window.history.state.idx <= 0
-    ? returnToLifestyleSource(navigate, state, backTo)
-    : navigate(-1);
+  const backTo = fromSaved ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}` : fromToday ? "/Today" : `/Lifestyle?section=${originSection}`;
+  const goBack = () => returnToLifestyleSource(navigate, state, backTo);
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -143,7 +59,8 @@ function FictionReaderEdition({ routeSearch }) {
   }, []);
 
   const itemId = useMemo(() => {
-    return new URLSearchParams(routeSearch).get("id") || null;
+    const values = new URLSearchParams(routeSearch).getAll("id");
+    return values.length === 1 ? values[0]?.trim() : null;
   }, [routeSearch]);
 
   const retry = () => {
@@ -153,6 +70,11 @@ function FictionReaderEdition({ routeSearch }) {
   };
 
   useEffect(() => {
+    if (!ownerId) {
+      setError("Sign in to open this story.");
+      setLoading(false);
+      return;
+    }
     if (!itemId) {
       setError("Missing story id.");
       setLoading(false);
@@ -161,8 +83,7 @@ function FictionReaderEdition({ routeSearch }) {
     let cancelled = false;
     (async () => {
       try {
-        const records = await base44.entities.LifestyleItems.filter({ id: itemId }, undefined, 1);
-        const rec = Array.isArray(records) ? records[0] : null;
+        const rec = await readFictionSource(itemId, ownerId);
         if (cancelled) return;
         if (!rec) {
           setError("Story not found.");
@@ -178,11 +99,13 @@ function FictionReaderEdition({ routeSearch }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [itemId, retryKey]);
+  }, [itemId, ownerId, retryKey]);
 
   // Reader v3: ONE entry per chapter; the reader measures + paginates each body to the
   // viewport. Shared with the in-place Lifestyle reader via buildBookChapters (one source).
   const chapters = useMemo(() => buildBookChapters(item), [item]);
+  const target = params.getAll("chapter").length > 1 ? "" : params.get("chapter");
+  const requested = target && /^[1-9]\d*$/.test(target) ? Number(target) - 1 : null;
 
   if (loading) {
     return (
@@ -197,10 +120,16 @@ function FictionReaderEdition({ routeSearch }) {
         <div role="alert" className="fw-fiction-state">
           <h2 style={errorTitleStyle}>We couldn't open this story.</h2>
           <p style={emptyStyle}>{error}</p>
-          {itemId && <button type="button" style={retryButtonStyle} onClick={retry}><RefreshCw size={16} /> Try again</button>}
+          {ownerId && itemId && <button type="button" style={retryButtonStyle} onClick={retry}><RefreshCw size={16} /> Try again</button>}
         </div>
       </Frame>
     );
+  }
+  if (target !== null && (requested === null || !chapters[requested])) {
+    return <Frame calm={calm} onBack={goBack}>
+      <p role="alert" style={emptyStyle}>This chapter isn’t available in this edition.</p>
+      <button type="button" style={retryButtonStyle} onClick={retry}>Try again</button>
+    </Frame>;
   }
   if (!chapters.some((chapter) => String(chapter.body || "").trim())) {
     return (
@@ -213,9 +142,7 @@ function FictionReaderEdition({ routeSearch }) {
 
   // Cover page first, then the paginated pages.
   if (!showReader) {
-    const chapterCount = Array.isArray(item.chapters_json) && item.chapters_json.length > 0
-      ? item.chapters_json.length
-      : 1;
+    const chapterCount = chapters.length;
     return (
       <Frame calm={calm} onBack={goBack}>
         <CoverPage
@@ -245,7 +172,9 @@ function FictionReaderEdition({ routeSearch }) {
         returningToCover.current = true;
         setShowReader(false);
       }}
+      ownerId={ownerId}
       bookId={item?.id}
+      goToChapter={requested}
     />
   );
 }

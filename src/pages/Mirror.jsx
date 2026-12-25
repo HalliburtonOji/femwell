@@ -18,6 +18,7 @@ import { OXBLOOD } from "@/components/brand/SliderKit";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
+import { storyScope } from "@/components/lifestyle/readStorySource";
 import { pickProfile } from "@/utils/userProfile";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { createPageUrl } from "@/utils";
@@ -93,7 +94,7 @@ export default function Mirror() {
         // fashion/beauty/body content — one broad pull, filtered client-side to the measured pools
         const rows = await base44.entities.LifestyleItems
           .filter({ status: "PUBLISHED" }, "-engagement_score", 400);
-        if (alive) { setItems((Array.isArray(rows) ? rows : []).filter((r) => !isClickbait(r && r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
+        if (alive) { setItems((Array.isArray(rows) ? rows : []).filter(r => storyScope(r) === "public" && !isClickbait(r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
       } catch { if (alive) setItemsStatus("error"); }
       try {
         const u = await base44.auth.me().catch(() => null);

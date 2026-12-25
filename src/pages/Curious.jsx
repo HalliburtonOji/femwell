@@ -21,6 +21,7 @@ import { OXBLOOD } from "@/components/brand/SliderKit";
 import { CoverCard, ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
+import { storyScope } from "@/components/lifestyle/readStorySource";
 import { pickProfile } from "@/utils/userProfile";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
@@ -81,7 +82,7 @@ export default function Curious() {
       } catch { if (alive) setItemsStatus("error"); }
       try {
         const pods = await base44.entities.LifestyleItems.filter({ status: "PUBLISHED", media_type: "PODCAST" }, "-created_date", 60);
-        if (alive) { setPodcasts(Array.isArray(pods) ? pods : []); setPodcastsStatus("ready"); }
+        if (alive) { setPodcasts(Array.isArray(pods) ? pods.filter(row => storyScope(row) === "public") : []); setPodcastsStatus("ready"); }
       } catch { if (alive) setPodcastsStatus("error"); }
       try {
         const u = await base44.auth.me().catch(() => null);

@@ -129,6 +129,7 @@ describe('complete article and last-place recovery',()=>{
   it("keeps the stored short opening visible and generates only on a deliberate tap", async () => {
     const opening = "An opening already saved.";
     api.items.mockImplementation(async q => q.id ? [{ ...article, lede: opening }] : []);
+    api.profiles.mockResolvedValue([owned({ consent_ai_processing: true })]);
     api.expand.mockRejectedValueOnce(new Error("offline"));
     open();
     await ready();
@@ -140,6 +141,17 @@ describe('complete article and last-place recovery',()=>{
     await screen.findByText("Third paragraph & its full ending.");
     expect(api.expand).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("button", { name: "Generate full reading" })).toBeNull();
+  });
+  it("keeps the short reading available and never generates additional text without AI consent", async () => {
+    api.items.mockImplementation(async query => query.id ? [{ ...article, lede: "An opening line." }] : []);
+    api.profiles.mockResolvedValue([owned({ consent_ai_processing: false })]);
+    open();
+    const generate = await screen.findByRole("button", { name: "Generate full reading" });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    expect(await screen.findByText(/Enable AI insights/)).toBeVisible();
+    expect(document.querySelector(".fw-body-p")).toHaveTextContent("An opening line.");
+    expect(api.expand).not.toHaveBeenCalled();
   });
   it("loads only a trusted video after a tap and ignores unrelated error messages", async () => {
     api.items.mockImplementation(async q => q.id ? [{
@@ -178,6 +190,17 @@ describe('complete article and last-place recovery',()=>{
     fireEvent.click(await screen.findByRole("button", { name: "Retry article" }));
     await ready();
     expect(api.create).not.toHaveBeenCalled();
+  });
+  it("hands off a fiction edition to its reader with the original return context", async () => {
+    api.items.mockResolvedValue([{ ...article, content_type: "FICTION", chapters_json: [{ body: "Full prose." }] }]);
+    window.history.replaceState({ idx: 1 }, "", "/LifestyleDetail?id=article&via=saved&saved_tab=CONTENT");
+    function Route() {
+      const location = useLocation();
+      return location.pathname === "/LifestyleDetail" ? <LifestyleDetail /> : <p>{location.pathname + location.search}</p>;
+    }
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=article&via=saved&saved_tab=CONTENT"]}><Route /></MemoryRouter>);
+    expect(await screen.findByText("/FictionReader?id=article&via=saved&saved_tab=CONTENT&return_section=read")).toBeVisible();
+    expect(api.expand).not.toHaveBeenCalled();
   });
   it("keeps the reading visible while a delayed profile changes accounts and rejects stale keeps", async () => {
     const pending = deferred();

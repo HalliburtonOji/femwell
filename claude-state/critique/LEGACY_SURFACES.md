@@ -1,5 +1,13 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC47
+
+[Reading, Saved and media continuity](lifestyle-lc47-2026-12-25.md) records the latest changes. Stories, saved shelves and playback restore the selected item and return position. Owner-scoped storage protects shared devices. Measure deferred rooms, Morning Brief and Community on lower-end mobile profiles.
+
+## 25 December · LC46
+
+[Jess consent, chat history and voice](lifestyle-lc46-2026-12-25.md) records the latest changes. Jess verifies the account and AI permission before sending. Voice needs deliberate recording and review. Past chats stay read-only when past references are off. The admin page checks the role before displaying data. Finish scoped reading, saved media and exact chapter returns, then measure startup and warm mobile performance.
+
 ## 25 December · LC45
 
 [Track, Life Stage Care, Cycle Settings and Care Bridge](lifestyle-lc45-2026-12-25.md) records the latest changes. Today restores the exact calendar after Track. Cycle changes refresh Today and Profile. Care Bridge keeps the date and question. Life Stage Care checks owner and save receipts. Finish the Jess consent and conversation checks, then reader progress, playback and mobile loading.

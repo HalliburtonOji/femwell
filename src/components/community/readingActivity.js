@@ -1,21 +1,11 @@
-// readingActivity — anonymous reading-act helpers for Books & Book Clubs (Phase 1).
-//
-// Two jobs:
-//   1. Device-local, date-stamped chapter-progress keys (`fw_read_<bookId>_<chapter>` = today's
-//      "yyyy-MM-dd") that nourish the companion garden's `reading` day-set — anonymity-safe, no
-//      user_id ever written locally.
-//   2. ANONYMOUS community aggregates (guess-the-next-chapter predictions + shared-read cohort
-//      milestones) via the ReadingActivity entity, keyed only by a device-derived author_hash.
-//
-// Progress remains local-first/fire-and-forget so reading is never blocked.
-// A prediction is a sent message: confirm its bounded write before marking sent
-// or clearing the draft. Text reveals require an authenticated, screened response.
-
+// Private reading days are local and owner-scoped. Only authenticated,
+// age-confirmed readers contribute anonymous community activity.
 import { base44 } from "@/api/base44Client";
 import { communityHash, communitySecret } from "@/components/community/communityAnon";
 import { isAdultConfirmed } from "@/components/safety/ageAssurance";
 import { REVEAL_K_FLOOR } from "@/components/community/ritualsConfig";
 import { withTimeout } from "@/utils/safeEntity";
+import { readerKey, readerPrefix } from "@/components/lifestyle/readerStorage";
 
 export { REVEAL_K_FLOOR };
 
@@ -25,36 +15,49 @@ function todayISO() {
     return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
   } catch { return ""; }
 }
-const readKey = (bookId, chapterIndex) => `fw_read_${bookId}_${chapterIndex}`;
+function readKey(bookId, chapterIndex, userId) {
+  const key = readerKey(userId, bookId, "activity");
+  return key && Number.isSafeInteger(chapterIndex) && chapterIndex >= 0
+    ? key + "__" + chapterIndex : null;
+}
 
-// ── 1. Device-local chapter progress (feeds the garden's `reading` day-set) ──────────────────
-// Write a date-stamped key when the caller confirms reading. Match the Garden's local day;
-// historical keys stay untouched. Idempotent
-// per day: only stamps once (keeps the first day this chapter was read, like garden day-sets).
-export function markChapterRead(bookId, chapterIndex) {
-  if (bookId == null || chapterIndex == null) return;
+function validDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day || "") || day > todayISO()) return false;
+  const date = new Date(day + "T12:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
+// Keep the first local reading day per chapter. The Garden counts only a
+// verified owner’s dates, independently of anonymous community aggregates.
+export function markChapterRead(bookId, chapterIndex, userId) {
+  const key = readKey(bookId, chapterIndex, userId);
+  if (!key) return false;
   try {
-    const k = readKey(bookId, chapterIndex);
-    if (!localStorage.getItem(k)) localStorage.setItem(k, todayISO());
-  } catch { /* ignore — best-effort */ }
-}
-export function hasReadLocally(bookId, chapterIndex) {
-  try { return !!localStorage.getItem(readKey(bookId, chapterIndex)); } catch { return false; }
+    if (validDay(localStorage.getItem(key))) return true;
+    const date = todayISO();
+    localStorage.setItem(key, date);
+    return localStorage.getItem(key) === date;
+  } catch { return false; }
 }
 
-// Collect every local `fw_read_*` day into a Set<"yyyy-MM-dd"> — the garden reads this to build
-// its `reading` area day-set. Tolerant of malformed values; only keeps real ISO dates.
-export function readingDaySet() {
-  const s = new Set();
+export function hasReadLocally(bookId, chapterIndex, userId) {
+  const key = readKey(bookId, chapterIndex, userId);
+  try { return !!key && validDay(localStorage.getItem(key)); } catch { return false; }
+}
+
+export function readingDaySet(userId) {
+  const days = new Set();
+  const prefix = readerPrefix(userId, "activity");
+  if (!prefix) return days;
   try {
     for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith("fw_read_")) continue;
-      const v = localStorage.getItem(k);
-      if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) s.add(v);
+      const key = localStorage.key(i);
+      if (!key?.startsWith(prefix) || !/^[^_]+__\d+$/.test(key.slice(prefix.length))) continue;
+      const value = localStorage.getItem(key);
+      if (validDay(value)) days.add(value);
     }
-  } catch { /* ignore */ }
-  return s;
+  } catch { return new Set(); }
+  return days;
 }
 
 // Keep older device-only flags untouched. Their reader is unknown.
@@ -65,9 +68,9 @@ export function hasPredicted(bookId, chapterIndex, userId) {
   try { return localStorage.getItem(predictedKey(bookId, chapterIndex, userId)) === "1"; } catch { return false; }
 }
 
-async function checkPredictionReader(userId) {
+async function checkReadingOwner(userId) {
   if (!userId) throw new Error("Sign in before sharing a hunch.");
-  const me = await withTimeout(base44.auth.me({ fresh: true }), 6000, "prediction-owner");
+  const me = await withTimeout(base44.auth.me({ fresh: true }), 6000, "reading-owner");
   if (me?.id !== userId) throw new Error("Reading account changed.");
   if (!isAdultConfirmed(userId)) throw new Error("Community access unavailable.");
 }
@@ -76,16 +79,16 @@ async function checkPredictionReader(userId) {
 // Optimistic local mark FIRST (markChapterRead), then a guarded fire-and-forget create. One
 // progress row per device per chapter (the local read-key guards re-fires across sessions).
 export function recordProgress(bookId, chapterIndex, userId) {
-  const firstTime = !hasReadLocally(bookId, chapterIndex);
-  markChapterRead(bookId, chapterIndex); // local, synchronous, idempotent
+  if (hasReadLocally(bookId, chapterIndex, userId)) return true;
   // If device storage refused the mark, do not claim a Garden day or send a
   // progress row that cannot be deduplicated on the next tap.
-  if (!hasReadLocally(bookId, chapterIndex)) return false;
-  if (!firstTime || !userId) return true; // only emit one anonymous progress row, ever
+  if (!markChapterRead(bookId, chapterIndex, userId)) return false;
+  if (!isAdultConfirmed(userId)) return true;
   (async () => {
     try {
-      const wh = await communityHash(userId);
+      const wh = await withTimeout(communityHash(userId), 6000, "Reading session");
       if (!wh) return;
+      await checkReadingOwner(userId);
       // Hardened: write via the createCommunityPost dispatcher (asServiceRole; ReadingActivity
       // RLS-locked to admin) so the row carries no user id. Fire-and-forget, fail-open.
       await base44.functions.invoke("createCommunityPost", {
@@ -102,17 +105,17 @@ export function recordProgress(bookId, chapterIndex, userId) {
 // Confirm the existing aggregate write before marking sent. Crisis-checking the
 // text is the caller's responsibility (reuse the existing crisisCheck) BEFORE calling this.
 export async function recordPrediction(bookId, chapterIndex, body, userId) {
-  await checkPredictionReader(userId);
+  await checkReadingOwner(userId);
   const wh = await withTimeout(communityHash(userId), 6000, "prediction-session");
   const proof = communitySecret();
   if (!wh || !proof) throw new Error("Couldn't identify this reading session.");
-  await checkPredictionReader(userId);
+  await checkReadingOwner(userId);
   const result = await withTimeout(base44.functions.invoke("createCommunityPost", {
     action: "readingActivity.record", user_id: userId, author_hash: wh, device_secret: proof,
     book_id: String(bookId), chapter_index: chapterIndex, kind: "prediction", body,
   }), 8000, "prediction-send");
   const data = result?.data ?? result;
-  await checkPredictionReader(userId);
+  await checkReadingOwner(userId);
   if (data?.intercept === true) return { intercept: true };
   if (data?.ok !== true || data?.error || data.success === false || data.screened !== true ||
       data.book_id !== String(bookId) || data.chapter_index !== chapterIndex || data.recorded !== true) {
@@ -123,13 +126,14 @@ export async function recordPrediction(bookId, chapterIndex, body, userId) {
 }
 
 // ── 2c. Club reflection — a reflection shared "to the room" (anonymous) ───────────────────────
-// Same optimistic + fire-and-forget shape. Crisis-check BEFORE calling.
+// Crisis-check BEFORE calling.
 export function recordClubReflection(bookId, chapterIndex, body, userId) {
   if (!userId) return;
   (async () => {
     try {
-      const wh = await communityHash(userId);
+      const wh = await withTimeout(communityHash(userId), 6000, "Reading session");
       if (!wh) return;
+      await checkReadingOwner(userId);
       await base44.functions.invoke("createCommunityPost", {
         action: "readingActivity.record",
         author_hash: wh, book_id: String(bookId), chapter_index: chapterIndex,
@@ -158,11 +162,11 @@ export async function cohortReachedCount(bookId, chapterIndex) {
 // when there are at least REVEAL_K_FLOOR of them (warm whole, never whose-was-right). Dedups by
 // author_hash (one guess per reader counts once). Returns [] below the floor.
 export async function predictionAggregate(bookId, chapterIndex, userId) {
-  await checkPredictionReader(userId);
+  await checkReadingOwner(userId);
   const result = await withTimeout(base44.functions.invoke("createCommunityPost", {
     action: "readingActivity.prediction", user_id: userId, book_id: String(bookId), chapter_index: chapterIndex,
   }), 8000, "prediction-reveal");
-  await checkPredictionReader(userId);
+  await checkReadingOwner(userId);
   const data = result?.data ?? result;
   if (data?.ok !== true || data.error || data.success === false || data.screened !== true ||
       data.book_id !== String(bookId) || data.chapter_index !== chapterIndex ||

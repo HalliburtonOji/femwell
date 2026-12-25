@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC45 live. Finish the Jess consent and conversation checks, then reader progress, playback and mobile loading.",
-    "status": "Main 5facd4a deployed as index-CQINt5CP.js on both origins. 2,091 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc45-2026-12-25.md"
+    "atom": "LC47 live. Measure deferred rooms, Morning Brief and Community on lower-end mobile profiles.",
+    "status": "Main e2572a7 deployed as index-DvT-fNbA.js on both origins. 2,217 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc47-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

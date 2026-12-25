@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { X, Play, Pause, SkipBack, SkipForward, ExternalLink, Gauge, Moon } from 'lucide-react';
 import { usePodcastPlayer } from '@/hooks/usePodcastPlayer';
-import { FloraVisualiser } from '@/components/brand/expandCards';
+import { FloraVisualiser } from '@/components/brand/FloraVisualiser';
 import { useScrollLock } from '@/utils/useScrollLock';
-import { episodeSourceUrl } from './episode';
+import { episodeSourceUrl, mediaUrl } from './episode';
 import './ExpandedPlayer.css';
 
 // Full-screen modal version of the podcast player. Opens when the user
@@ -32,6 +32,13 @@ export default function ExpandedPlayer() {
   return <PlayerSheet />;
 }
 
+const Artwork = memo(function Artwork({ image, playing, fading }) {
+  return image ? <img src={image} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> :
+    <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'end center', padding: '0 10px 14px' }}>
+      <FloraVisualiser playing={playing} fading={fading} height={110} />
+    </div>;
+});
+
 function PlayerSheet() {
   const player = usePodcastPlayer();
   const modalRef = useRef(null);
@@ -41,9 +48,14 @@ function PlayerSheet() {
   useScrollLock(!!player?.isExpanded);
 
   // A11y: Escape closes, focus the close button on open.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!player?.isExpanded) return;
     const returnFocus = document.activeElement;
+    let navigating = false;
+    const onHistory = () => {
+      navigating = true;
+      player.collapse();
+    };
     const siblings = [...(modalRef.current?.parentElement?.children || [])]
       .filter(element => element !== modalRef.current)
       .map(element => ({ element, inert: element.inert, hidden: element.getAttribute('aria-hidden') }));
@@ -64,17 +76,20 @@ function PlayerSheet() {
       }
     };
     window.addEventListener('keydown', handleKey);
+    window.addEventListener('popstate', onHistory);
     const closeBtn = modalRef.current?.querySelector('[data-expanded-close]');
     if (closeBtn) closeBtn.focus();
     return () => {
       window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('popstate', onHistory);
       siblings.forEach(({ element, inert, hidden }) => {
         element.inert = inert;
         if (hidden === null) element.removeAttribute('aria-hidden'); else element.setAttribute('aria-hidden', hidden);
       });
+      if (navigating) return;
       const target = returnFocus?.isConnected && returnFocus !== document.body
         ? returnFocus : document.querySelector('button[aria-label="Expand player"]');
-      target?.focus?.();
+      target?.focus?.({ preventScroll: true });
     };
   }, [player?.isExpanded]);
 
@@ -181,20 +196,7 @@ function PlayerSheet() {
         }}
         aria-hidden="true"
       >
-        {ep.image_url ? (
-          <img
-            src={ep.image_url}
-            alt=""
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-        ) : (
-          /* No artwork? Then the flora IS the artwork — our living-ecosystem visualiser
-             (§6.7.7): stems + blooms swaying on unsynced seeded phases while it plays, and
-             FOLDING CLOSED over the sleep timer's final fade. */
-          <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'end center', padding: '0 10px 14px' }}>
-            <FloraVisualiser playing={isPlaying} fading={!!sleepFading} height={110} />
-          </div>
-        )}
+        <Artwork image={mediaUrl(ep.image_url)} playing={isPlaying} fading={!!sleepFading} />
       </div>
 
       {/* Title + source */}
@@ -240,7 +242,9 @@ function PlayerSheet() {
           step={1}
           value={Math.min(position, duration || 0)}
           onChange={handleScrub}
+          disabled={!duration}
           aria-label="Episode progress"
+          aria-valuetext={duration ? `${formatTime(position)} of ${formatTime(duration)}` : 'Duration unavailable'}
           style={{
             width: '100%',
             '--fw-progress': `${pct}%`,
@@ -257,7 +261,7 @@ function PlayerSheet() {
           }}
         >
           <span>{formatTime(position)}</span>
-          <span>−{formatTime(remaining)}</span>
+          <span>{duration ? '−' + formatTime(remaining) : 'Duration unavailable'}</span>
         </div>
       </div>
 

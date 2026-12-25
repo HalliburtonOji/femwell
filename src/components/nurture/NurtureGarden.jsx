@@ -1,4 +1,5 @@
 import GardenArt from "@/components/garden-elite/GardenArt";
+import { Bloom } from "./Bloom";
 // NurtureGarden v2 — the Nurture Companion. The app's HEARTBEAT: a living thing UNIQUE to
 // each user, grown from engagement across the WHOLE app, that she can TEND, CHANGE
 // (rename/reshape) and SHARE (a non-personal card). State, not score. Never dies; a gap is
@@ -29,6 +30,7 @@ import {
 } from "@/components/nurture/garden";
 import { CIRCLE_KEYS, circlePostedEver, isJoined } from "@/components/community/circlesConfig";
 import { hasAnsweredAnyQuestion } from "@/components/community/communityAnon";
+import { myEchoIds } from "@/components/journal/echo/echoAnon";
 import { readingDaySet } from "@/components/community/readingActivity";
 import { pickProfile } from "@/utils/userProfile";
 import {
@@ -50,20 +52,15 @@ const STAGES = [
 function stageFor(c) { let s = STAGES[0]; for (const st of STAGES) if (c >= st.min) s = st; return s; }
 const DAY = 86400000;
 function daysBack(n) { const o = new Set(); for (let i = 0; i < n; i++) o.add(format(new Date(Date.now() - i * DAY), "yyyy-MM-dd")); return o; }
-// device-local community acts (anonymous — never linked to user_id, so counted locally)
+// Only count activity owned by this account. Older game markers belong to the device.
 function communityActs(userId) {
   let n = CIRCLE_KEYS.filter(key => isJoined(key, userId) || circlePostedEver(key, userId)).length;
   if (hasAnsweredAnyQuestion(userId)) n++;
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (/^fw_echo_mine_|^fw_game_/.test(k)) n += 1;
-    }
-  } catch { /* ignore */ }
+  if (myEchoIds(userId).length) n++;
   return n;
 }
 
-export default function NurtureGarden({ compact = false, onOpen = null, garden = null }) {
+export default function NurtureGarden({ compact = false, garden = null }) {
   useEditorialFonts();
   const [uid, setUid] = useState(null);
   const [data, setData] = useState(null);
@@ -103,7 +100,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
   useEffect(() => {
     let alive = true;
     (async () => {
-      const me = garden?.user || await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
+      const me = garden?.user || await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       const id = me?.id || null;
       if (!alive) return;
       if (!id) { setOwnerError(true); return; }
@@ -114,8 +111,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const last7 = daysBack(7);
       // ALL-APP signals (guarded, capped, fail-open to []). The companion is nourished by
       // genuine engagement everywhere: journal, nutrition, check-ins, cycle, PROGRAMS &
-      // practice, the PLANNER, and the COMMUNITY (per-user QOTD answers, plus anonymous
-      // acts — echoes/reactions/circles — counted device-local since they carry no user_id).
+      // practice, the PLANNER, and the COMMUNITY (owned QOTD answers, echoes and circles).
       // load the milestone cache instantly (renders before any network), then hydrate it
       if (id && !garden) { setMilestoneKeys(localMilestones(id)); loadMilestones(id).then((changed) => { if (changed && alive) setMilestoneKeys(localMilestones(id)); }).catch(() => {}); }
       if (id && !garden) {
@@ -127,7 +123,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
         if (!id) return [];
         try {
           const rows = await withTimeout(base44.entities[entity].filter({ user_id: id }, sort, limit), 7000, entity);
-          if (!Array.isArray(rows) || rows.some(row => row.user_id !== id)) throw new Error("Unavailable");
+          if (!Array.isArray(rows) || rows.some(row => row?.user_id !== id || !row.id)) throw new Error("Unavailable");
           return rows;
         } catch {
           complete = false;
@@ -155,21 +151,30 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       if (!alive) return;
       // A profile/engagement batch can finish after a different account signs in.
       // Do not render or archive the previous owner's Garden in that session.
-      const currentOwner = await withTimeout(base44.auth.me(), 4000, "Account").catch(() => null);
+      const currentOwner = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").catch(() => null);
       if (!alive) return;
       if ((currentOwner?.id || null) !== id) {
+        if (garden) {
+          garden.invalidate();
+          return;
+        }
         setUid(null); setProfile(null); setData(null); setOwnerError(true);
         return;
       }
-      const arr = (x) => (Array.isArray(x) ? x.filter(Boolean) : []);
       const dayOf = (x) => x.day_key || x.date || (x.created_date ? String(x.created_date).slice(0, 10) : (x.created_at ? String(x.created_at).slice(0, 10) : null));
-      const daySet = (...xs) => { const s = new Set(); xs.forEach((g) => arr(g).forEach((x) => { const d = dayOf(x); if (d) s.add(d); })); return s; };
+      const daySet = (...groups) => {
+        const days = new Set();
+        for (const rows of groups) {
+          for (const row of rows) {
+            const day = dayOf(row);
+            if (day) days.add(day);
+          }
+        }
+        return days;
+      };
       const commLocal = communityActs(id);
-      // reading is anonymity-safe + device-local: date-stamped `fw_read_*` keys (no user_id),
-      // so it's read straight from localStorage like the community acts — a day she spent with a
-      // book feeds the chapter exactly like journal/nutrition/etc. (AREA_NOUN.reading exists;
-      // formKeyForChapter already maps reading -> a clustered "forget-me-not" form).
-      const readingSet = readingDaySet();
+      // The current reader's local reading days feed only her own garden.
+      const readingSet = readingDaySet(id);
       // per-area DAY sets — the basis for "what fed it today / this week" (cause→effect made visible)
       const areaSets = {
         journal: daySet(E), nutrition: daySet(M, W), checkins: daySet(Cn), cycle: daySet(Sy),
@@ -177,9 +182,9 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
         reading: readingSet,
       };
       const areas = {
-        journal: arr(E).length, nutrition: arr(M).length + arr(W).length, checkins: arr(Cn).length,
-        cycle: arr(Sy).length, programs: arr(Up).length + arr(Tc).length,
-        planner: arr(Pl).length + arr(Pt).length + arr(Pi).length, community: arr(Q).length + commLocal,
+        journal: E.length, nutrition: M.length + W.length, checkins: Cn.length,
+        cycle: Sy.length, programs: Up.length + Tc.length,
+        planner: Pl.length + Pt.length + Pi.length, community: Q.length + commLocal,
         reading: readingSet.size,
       };
       const today = format(new Date(), "yyyy-MM-dd");
@@ -187,10 +192,13 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       const weekAreas = Object.keys(areaSets).filter((k) => [...areaSets[k]].some((d) => last7.has(d)));
       const allDays = new Set(); Object.values(areaSets).forEach((s) => s.forEach((d) => allDays.add(d)));
       const lifetime = Object.values(areas).reduce((a, b) => a + b, 0);
-      const sorted = [...allDays].sort();
-      const lastDay = sorted.length ? sorted[sorted.length - 1] : null;
+      let lastDay = null;
+      let tended7 = 0;
+      for (const day of allDays) {
+        if (!lastDay || day > lastDay) lastDay = day;
+        if (last7.has(day)) tended7++;
+      }
       const gapDays = lastDay ? differenceInCalendarDays(new Date(), new Date(lastDay)) : null;
-      const tended7 = [...allDays].filter((d) => last7.has(d)).length;
 
       // ── CHAPTERS — the accumulating garden (Direction B). A chapter = a calendar month:
       // the current month is the live plant; each PAST month is a kept chapter. Group the
@@ -223,8 +231,10 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
             summary: `You showed up ${g.activeDays} ${g.activeDays === 1 ? "day" : "days"}${g.topArea ? ` · mostly ${noun}` : ""}.`,
           }));
         }
-        setChapters(localChapters(id).filter((c) => c.chapter_key < curKey));
-        if (!garden) loadGardenChapters(id).then((all) => { if (alive) setChapters(all.filter((c) => c.chapter_key < curKey)); }).catch(() => {});
+        if (!garden) {
+          setChapters(localChapters(id).filter(c => c.chapter_key < curKey));
+          loadGardenChapters(id).then(all => { if (alive) setChapters(all.filter(c => c.chapter_key < curKey)); }).catch(() => {});
+        }
       }
 
       // ── RARE / MILESTONE BLOOMS — earned THROUGH LIVING (collection, not score). Detect from
@@ -232,24 +242,25 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
       // signed-in user's created_date. detectMilestones only ADDS newly-earned keys (never
       // removes), persists them (local-first + guarded fire-and-forget), and reports what's new. ──
       if (id && complete) {
-        const lettersOpened = arr(Sl).filter((l) => l && (l.unseal_seen_at || l.unsealed_at)).length;
-        const cycleStarts = new Set(arr(Ce).filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
+        const lettersOpened = Sl.filter(l => l.unseal_seen_at || l.unsealed_at).length;
+        const cycleStarts = new Set(Ce.filter(row => row.type === "PeriodStart" || row.event_type === "period_start")
           .map(row => row.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)))).size;
         const accountAgeDays = me?.created_date ? Math.max(0, differenceInCalendarDays(new Date(), new Date(me.created_date))) : 0;
         const { keys, newlyEarned, saved } = detectMilestones(id, {
-          journalCount: arr(E).length,
-          communityActs: arr(Q).length + commLocal,
+          journalCount: areas.journal,
+          communityActs: areas.community,
           readingDayCount: readingSet.size,
           activeDayCount: allDays.size,
           accountAgeDays,
           lettersOpened,
           cycleStarts,
         });
+        if (garden && (newlyEarned.length || writes.length)) garden.refresh();
         writes.push(saved);
-        if (alive) { setMilestoneKeys(keys); if (newlyEarned.length) setNewRare(newlyEarned); }
+        if (!garden) setMilestoneKeys(keys);
+        if (newlyEarned.length) setNewRare(newlyEarned);
       }
 
-      if (garden && complete) garden.refresh();
       if (complete) Promise.all(writes).then(results => {
         if (alive) setArchiveError(results.some(ok => !ok));
       });
@@ -270,12 +281,39 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
     const cycle = computeCycleDay(profile);
     return Number.isFinite(cycle.cycleDay) && Date.parse(profile.last_period_start_date) <= Date.now() ? cycle.phase : null;
   }, [profile]);
-  const localCompanion = useMemo(() => getCompanion(uid), [uid, version]);
-  const companion = garden?.companion || localCompanion;
-  const visibleChapters = garden ? garden.chapters.filter(ch => ch.chapter_key < currentChapterKey()) : chapters;
+  const managedCompanion = garden?.companion;
+  const companion = useMemo(() => managedCompanion || (uid ? getCompanion(uid) : null), [managedCompanion, uid, version]);
+  const month = currentChapterKey();
+  const visibleChapters = useMemo(() => garden?.chapters
+    ? garden.chapters.filter(ch => ch.chapter_key < month) : chapters, [garden?.chapters, chapters, month]);
   const visibleMilestones = garden ? garden.milestones : milestoneKeys;
   const tendedT = useMemo(() => (uid ? tendedToday(uid) : false), [uid, version, justTended, companion]);
 
+  const chapterButtons = useMemo(() => visibleChapters.map((ch) => {
+      const sIdx = Math.max(0, STAGES.findIndex((s) => s.key === ch.stage_key));
+      // the chapter's form is branched from the life-area she tended most (deterministic,
+      // so it equals the form it was "born" with); stored form_key is a fallback.
+      const fk = formKeyForChapter(ch.top_area, ch.active_days) || ch.form_key;
+      const form = FORM_LIST.find((f) => f.key === fk) || FORM_LIST[0];
+      return (
+        <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
+          style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
+          <GardenArt width={88}><Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} /></GardenArt>
+          <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
+          <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted }}>{ch.active_days} {ch.active_days === 1 ? "day" : "days"}</span>
+        </button>
+      );
+    }), [visibleChapters]);
+  const rareButtons = useMemo(() => companion && MILESTONES.filter((m) => visibleMilestones.includes(m.key)).map((m) => {
+      const form = FORM_LIST.find((f) => f.key === m.form) || FORM_LIST[0];
+      return (
+        <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
+          style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
+          <GardenArt width={88}><Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} /></GardenArt>
+          <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
+        </button>
+      );
+    }), [visibleMilestones, companion]);
   if (ownerError) return <p role="alert">We couldn’t open your garden. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button></p>;
   if (data === null || !companion) {
     return <div style={{ display: "flex", justifyContent: "center", padding: compact ? "24px 0" : "60px 0" }}>
@@ -513,7 +551,8 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
           {writeError && <p role="alert" style={{ color: C.ink }}>{writeError}</p>}
           {archiveError && <div role="alert">Some blooms are on this device only. <button onClick={() => setActivityAttempt(n => n + 1)}>Retry sync</button></div>}
           {activityError && <div role="alert" style={{ color: C.ink }}>
-            Some garden activity is unavailable. <button onClick={() => setActivityAttempt(n => n + 1)}>Try again</button>
+            Some garden activity is unavailable. <button onClick={garden?.failed?.some(key => key !== "sharing")
+              ? garden.retry : () => setActivityAttempt(n => n + 1)}>Try again</button>
           </div>}
           {leaving && (
             <div style={{ marginTop: 14, width: "100%", maxWidth: 400, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.gold}`, borderRadius: 14, padding: "14px 15px", textAlign: "left" }}>
@@ -582,21 +621,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                 Each month grows its own plant, and it stays — a record of the seasons you&apos;ve moved through. Tap one to revisit it.
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "flex-start" }}>
-                {visibleChapters.map((ch) => {
-                  const sIdx = Math.max(0, STAGES.findIndex((s) => s.key === ch.stage_key));
-                  // the chapter's form is branched from the life-area she tended most (deterministic,
-                  // so it equals the form it was "born" with); stored form_key is a fallback.
-                  const fk = formKeyForChapter(ch.top_area, ch.active_days) || ch.form_key;
-                  const form = FORM_LIST.find((f) => f.key === fk) || FORM_LIST[0];
-                  return (
-                    <button key={ch.chapter_key} onClick={event => { opener.current = event.currentTarget; setOpenChapter(ch); }}
-                      style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <GardenArt width={88}><Bloom form={form} stageIdx={sIdx} color={seasonColor(ch.season)} accent={ch.accent} resting={false} bright={false} size={88} /></GardenArt>
-                      <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2 }}>{ch.label}</span>
-                      <span style={{ fontFamily: UI, fontSize: 9.5, color: T.muted }}>{ch.active_days} {ch.active_days === 1 ? "day" : "days"}</span>
-                    </button>
-                  );
-                })}
+                {chapterButtons}
               </div>
             </div>
           )}
@@ -616,16 +641,7 @@ export default function NurtureGarden({ compact = false, onOpen = null, garden =
                 A few rare blooms have grown through your living — not earned by hitting a target, just by being here. Tap one to read what grew.
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 14, justifyContent: "flex-start" }}>
-                {MILESTONES.filter((m) => visibleMilestones.includes(m.key)).map((m) => {
-                  const form = FORM_LIST.find((f) => f.key === m.form) || FORM_LIST[0];
-                  return (
-                    <button key={m.key} onClick={event => { opener.current = event.currentTarget; setOpenRare(m); }}
-                      style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", flexDirection: "column", alignItems: "center", width: 96 }}>
-                      <GardenArt width={88}><Bloom form={form} stageIdx={4} color={T.gold} accent={companion.accent} resting={false} bright={false} rare={m.rare} size={88} /></GardenArt>
-                      <span style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 700, color: T.ink, marginTop: 2, textAlign: "center", lineHeight: 1.3 }}>{m.title}</span>
-                    </button>
-                  );
-                })}
+                {rareButtons}
               </div>
               <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 12.5, color: T.muted, marginTop: 12, lineHeight: 1.5 }}>
                 More may bloom as you go — no need to chase them.
@@ -771,192 +787,4 @@ const ghost = {
   fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase",
 };
 
-// ── the bloom — genuinely distinct artwork per FORM, drawn in the phase colour with the
-// user's identity accent, opening across five growth stages and breathing gently (stilled
-// for resting + reduced-motion). Hand-drawn SVG; no emoji, no raster. ──
-const STEM = "#73855F", STEM_HI = "#8FAF8F", LEAF = "#86A479", LEAF_DK = "#6E8A63", SOIL = "#8A7A63";
-
-// a soft upward teardrop petal centred at (x,y), length L, width W, rotated `rot°`
-function petal(x, y, L, W, rot, fill, op, key) {
-  const d = `M${x} ${y} C ${x - W} ${y - L * 0.34}, ${x - W * 0.55} ${y - L}, ${x} ${y - L} C ${x + W * 0.55} ${y - L}, ${x + W} ${y - L * 0.34}, ${x} ${y} Z`;
-  return <path key={key} d={d} fill={fill} opacity={op} transform={`rotate(${rot} ${x} ${y})`} />;
-}
-function lighten(hex, t) {
-  try { const n = parseInt(hex.slice(1), 16); let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    r = Math.round(r + (255 - r) * t); g = Math.round(g + (255 - g) * t); b = Math.round(b + (255 - b) * t);
-    return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`; } catch { return hex; }
-}
-
-export function Bloom({ form, stageIdx, color, accent, resting, bright, size = 190, rare = null }) {
-  const open = Math.min(1, Math.max(0, stageIdx / 4));   // 0 → 1 across the five stages
-  const seed = stageIdx === 0;
-  const op = resting ? 0.5 : (bright ? 1 : 0.92);
-  const tall = form.key === "foxglove";
-  const headY = seed ? 70 : (tall ? 60 - open * 16 : 74 - open * 38);   // flower head rises as it grows
-  const cx = 50;
-  const light = lighten(color, 0.4), deep = color;
-  // RARE / MILESTONE treatment — a tasteful gold halo (collection, not a badge). No emoji.
-  const GOLD = "#A8893F";
-  const gid = `${form.key}-${color.replace("#", "")}`;          // unique-enough gradient id
-  const breath = { transformOrigin: `${cx}px ${headY}px`, animation: resting ? "none" : "fwBreath 6s ease-in-out infinite" };
-  const stemTopY = seed ? 80 : headY + (tall ? 4 : (form.fern ? 0 : 5));
-  const showStem = !seed && !form.fern;
-  const leaf1 = stageIdx >= 1, leaf2 = stageIdx >= 2;
-
-  return (
-    <div aria-hidden style={{ width: size, height: size, position: "relative" }}>
-      <style>{`@keyframes fwBreath{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}@keyframes fwSway{0%,100%{transform:rotate(-1.5deg)}50%{transform:rotate(1.5deg)}}@media (prefers-reduced-motion:reduce){.fw-breath,.fw-sway{animation:none!important}}`}</style>
-      <svg viewBox="0 0 100 100" width={size} height={size}>
-        <defs>
-          <radialGradient id={`glow-${gid}`} cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor={color} stopOpacity={bright ? 0.26 : 0.16} />
-            <stop offset="100%" stopColor={color} stopOpacity="0" />
-          </radialGradient>
-          <linearGradient id={`pet-${gid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={light} /><stop offset="100%" stopColor={deep} />
-          </linearGradient>
-        </defs>
-
-        {/* soft halo */}
-        <circle cx={cx} cy={headY} r={20 + open * 22} fill={`url(#glow-${gid})`} />
-        {/* RARE — a gold halo ring + a quiet scatter of radiating points (gilded / haloed /
-            inked variants differ only in weight). Tasteful, brand gold, no emoji, no "badge". */}
-        {rare && (() => {
-          const rr = 30 + open * 8;
-          const ringW = rare === "gilded" ? 1.8 : rare === "inked" ? 1.0 : 1.4;
-          const dash = rare === "haloed" ? "1.4 4.2" : (rare === "inked" ? "0.6 3" : "none");
-          return (
-            <g opacity={resting ? 0.4 : 0.85}>
-              <circle cx={cx} cy={headY} r={rr} fill="none" stroke={GOLD} strokeWidth={ringW} strokeDasharray={dash} opacity="0.7" />
-              {Array.from({ length: 12 }).map((_, i) => {
-                const a = (i * 30) * Math.PI / 180; const ro = rr + 3.4;
-                return <circle key={i} cx={cx + Math.cos(a) * ro} cy={headY + Math.sin(a) * ro} r={i % 3 === 0 ? 1 : 0.6} fill={GOLD} opacity={0.8} />;
-              })}
-            </g>
-          );
-        })()}
-        {/* ground + soil mound */}
-        <path d="M22 90 Q50 84 78 90" stroke={SOIL} strokeWidth="1.6" fill="none" opacity="0.5" strokeLinecap="round" />
-        {seed && <g><ellipse cx={cx} cy="87" rx="11" ry="5" fill={SOIL} opacity="0.4" /><path d={`M50 86 q -1 -5 0 -8`} stroke={STEM} strokeWidth="2" fill="none" strokeLinecap="round" /><circle cx={cx} cy="77" r="2.4" fill={STEM_HI} /><ellipse cx="46" cy="80" rx="3" ry="1.6" fill={LEAF} opacity="0.9" transform="rotate(-24 46 80)" /><ellipse cx="54" cy="80" rx="3" ry="1.6" fill={LEAF} opacity="0.9" transform="rotate(24 54 80)" /></g>}
-
-        {/* stem + leaves (radiating + poppy + bells; fern draws its own) */}
-        {showStem && <path d={`M50 88 C 49 ${72} 51 ${stemTopY + 8} 50 ${stemTopY}`} stroke={STEM} strokeWidth="2.4" fill="none" strokeLinecap="round" />}
-        {showStem && leaf1 && <path d={`M50 72 C 39 68 33 71 31 78 C 40 79 48 76 50 71 Z`} fill={LEAF} opacity="0.92" />}
-        {showStem && leaf2 && <path d={`M50 66 C 61 62 67 65 69 72 C 60 73 52 70 50 65 Z`} fill={LEAF_DK} opacity="0.86" />}
-
-        {!seed && (
-          <g className={tall || form.fern ? "fw-sway" : "fw-breath"} style={tall || form.fern ? { transformOrigin: "50px 84px", animation: resting ? "none" : "fwSway 7s ease-in-out infinite" } : breath}>
-            {/* ───────── PEONY — lush layered ruffle ───────── */}
-            {form.key === "peony" && (() => {
-              const R = 8 + open * 10;
-              const ring = (count, len, wid, rad, fill, o) => Array.from({ length: count }).map((_, i) => {
-                const ang = i * (360 / count); const a = ang * Math.PI / 180;
-                const px = cx + Math.cos(a - Math.PI / 2) * rad, py = headY + Math.sin(a - Math.PI / 2) * rad;
-                return petal(px, py, len, wid, ang, fill, o, `${count}-${i}`);
-              });
-              return <g>
-                {ring(9, R + 4, R * 0.62, R * 0.5, `url(#pet-${gid})`, op * 0.95)}
-                {ring(8, R, R * 0.55, R * 0.28, light, op)}
-                {open > 0.4 && ring(6, R * 0.7, R * 0.5, R * 0.12, lighten(color, 0.6), op)}
-                <circle cx={cx} cy={headY} r={2 + open * 2} fill={resting ? "#C9BCA6" : accent} />
-              </g>;
-            })()}
-
-            {/* ───────── DAISY — fine rays (pale phase tint, so the phase reads) + accent disc ───────── */}
-            {form.key === "daisy" && (() => {
-              const n = 16, L = 8 + open * 13, W = 1.8 + open * 1.7;
-              const ray = lighten(color, 0.5);                 // pale, but carries the phase hue
-              return <g>
-                {Array.from({ length: n }).map((_, i) => { const ang = i * (360 / n);
-                  return petal(cx, headY, L, W, ang, ray, op, i); })}
-                {Array.from({ length: n }).map((_, i) => { const ang = i * (360 / n) + 360 / (n * 2);
-                  return petal(cx, headY, L * 0.62, W * 0.85, ang, lighten(color, 0.68), op * 0.9, `b${i}`); })}
-                <circle cx={cx} cy={headY} r={3.4 + open * 3.4} fill={accent} />
-                <circle cx={cx} cy={headY} r={1.6 + open * 1.6} fill={deep} opacity="0.5" />
-              </g>;
-            })()}
-
-            {/* ───────── FOXGLOVE — full spire of speckled tubular bells ───────── */}
-            {form.key === "foxglove" && (() => {
-              const bells = 3 + Math.round(open * 4);          // up to 7 — a fuller spike
-              const top = headY - 4;
-              return <g>
-                <path d={`M50 88 C 49 72 51 ${top + 12} 50 ${top - 2}`} stroke={STEM} strokeWidth="2.6" fill="none" strokeLinecap="round" />
-                {leaf1 && <path d="M50 76 C 39 73 33 76 31 83 C 40 84 48 81 50 75 Z" fill={LEAF} opacity="0.92" />}
-                {leaf2 && <path d="M50 70 C 60 67 66 70 68 76 C 59 77 52 74 50 69 Z" fill={LEAF_DK} opacity="0.85" />}
-                {/* bells hang along the stalk, larger and lower, smaller toward the tip */}
-                {Array.from({ length: bells }).map((_, i) => {
-                  const y = top + 6 + i * (5 + open * 1.2); const sx = cx + (i % 2 ? 6.5 : -6.5);
-                  const w = 4.5 + open * 2.6 + i * 0.6, h = 6.5 + open * 3.5;
-                  return <g key={i}>
-                    <path d={`M${sx} ${y - h} C ${sx - w} ${y - h} ${sx - w} ${y} ${sx - w * 0.6} ${y + 2} C ${sx} ${y + 4} ${sx + w * 0.6} ${y + 4} ${sx + w * 0.6} ${y + 2} C ${sx + w} ${y} ${sx + w} ${y - h} ${sx} ${y - h} Z`} fill={`url(#pet-${gid})`} opacity={op} />
-                    <path d={`M${sx - w * 0.5} ${y - 1} C ${sx} ${y + 1.5} ${sx + w * 0.5} ${y + 1.5} ${sx + w * 0.5} ${y - 1}`} fill={lighten(color, 0.45)} opacity={op * 0.7} />
-                    <circle cx={sx - 1.3} cy={y - h * 0.4} r="0.8" fill={accent} opacity={op} />
-                    <circle cx={sx + 1.1} cy={y - h * 0.25} r="0.8" fill={accent} opacity={op} />
-                    <circle cx={sx} cy={y - h * 0.6} r="0.7" fill={accent} opacity={op * 0.8} />
-                  </g>;
-                })}
-                {/* unopened buds clustered at the tip */}
-                <ellipse cx={cx - 2} cy={top} rx="2" ry="3" fill={deep} opacity={op * 0.9} />
-                <ellipse cx={cx + 2} cy={top - 2} rx="1.8" ry="2.6" fill={lighten(color, 0.3)} opacity={op * 0.9} />
-                <ellipse cx={cx} cy={top - 4} rx="1.5" ry="2.2" fill={lighten(color, 0.5)} opacity={op * 0.85} />
-              </g>;
-            })()}
-
-            {/* ───────── FERN — arching frond of paired leaflets ───────── */}
-            {form.fern && (() => {
-              const pairs = 3 + Math.round(open * 4);
-              return <g>
-                <path d={`M50 88 C 50 70 ${50 + open * 10} ${50} ${50 + open * 14} ${82 - open * 52}`} stroke={STEM} strokeWidth="2" fill="none" strokeLinecap="round" />
-                {Array.from({ length: pairs }).map((_, i) => {
-                  const t = i / (pairs - 1 || 1);
-                  const ry = 82 - open * 52 * (1 - t) - t * 4;
-                  const rx = 50 + open * 14 * t * t;
-                  const w = (9 - i * 1.0) * (0.45 + open * 0.7); if (w <= 1) return null;
-                  return <g key={i}>
-                    <ellipse cx={rx - 3.4} cy={ry} rx={w / 2} ry="2.1" fill={color} opacity={op * 0.9} transform={`rotate(-34 ${rx - 3.4} ${ry})`} />
-                    <ellipse cx={rx + 3.4} cy={ry} rx={w / 2} ry="2.1" fill={LEAF_DK} opacity={op * 0.9} transform={`rotate(34 ${rx + 3.4} ${ry})`} />
-                  </g>;
-                })}
-                {/* young fiddlehead curl in accent */}
-                {open < 0.5 ? <circle cx={50 + open * 14} cy={82 - open * 52} r={2 + (0.5 - open) * 4} fill="none" stroke={accent} strokeWidth="1.4" opacity={op} />
-                  : <circle cx={50 + open * 14} cy={82 - open * 52} r="1.8" fill={accent} opacity={op} />}
-              </g>;
-            })()}
-
-            {/* ───────── POPPY — four crinkled cups, dark eye ───────── */}
-            {form.key === "poppy" && (() => {
-              const L = 10 + open * 13, W = 8 + open * 6.5;
-              return <g>
-                {[18, 105, 195, 285].map((ang, i) => petal(cx, headY, L, W, ang, i % 2 ? `url(#pet-${gid})` : deep, op * (i % 2 ? 0.95 : 0.88), i))}
-                {open > 0.45 && <g>
-                  <circle cx={cx} cy={headY} r={2.6 + open * 2} fill="#2A1F16" opacity={resting ? 0.5 : 0.85} />
-                  {Array.from({ length: 8 }).map((_, i) => { const a = i * 45 * Math.PI / 180; const r = 3.4 + open * 2.4;
-                    return <circle key={i} cx={cx + Math.cos(a) * r} cy={headY + Math.sin(a) * r} r="0.8" fill={accent} opacity={op} />; })}
-                </g>}
-              </g>;
-            })()}
-
-            {/* ───────── FORGET-ME-NOT — cluster of tiny five-petal flowers ───────── */}
-            {form.key === "forget" && (() => {
-              const florets = open < 0.4 ? 3 : open < 0.75 ? 5 : 7;
-              const spots = [[0, 0], [-7, 2], [7, 2], [-3.5, -6], [3.5, -6], [-9, -4], [9, -4]];
-              const fr = 1.4 + open * 1.6;
-              return <g>
-                {spots.slice(0, florets).map(([dx, dy], i) => {
-                  const fx = cx + dx * (0.6 + open * 0.5), fy = headY + dy * (0.6 + open * 0.5);
-                  return <g key={i}>
-                    {[0, 72, 144, 216, 288].map((ang) => { const a = ang * Math.PI / 180;
-                      return <circle key={ang} cx={fx + Math.cos(a) * fr * 1.1} cy={fy + Math.sin(a) * fr * 1.1} r={fr} fill={i % 2 ? color : light} opacity={op} />; })}
-                    <circle cx={fx} cy={fy} r={fr * 0.6} fill={accent} opacity={op} />
-                  </g>;
-                })}
-              </g>;
-            })()}
-
-          </g>
-        )}
-      </svg>
-    </div>
-  );
-}
+export { Bloom };

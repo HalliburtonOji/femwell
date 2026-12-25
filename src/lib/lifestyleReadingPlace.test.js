@@ -1,9 +1,24 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { readOwnedPlace, readingRevision, recentOwnedPlaces, validOwnedPlace, writeOwnedPlace } from './lifestyleReadingPlace';
+import { articlePositionKey, readOwnedPlace, readingRevision, recentOwnedPlaces, validOwnedPlace, writeOwnedPlace } from './lifestyleReadingPlace';
 
 const api = vi.hoisted(() => ({ me: vi.fn(), filter: vi.fn(), update: vi.fn(), create: vi.fn() }));
 vi.mock('@/api/base44Client', () => ({ base44: { auth: { me: api.me }, entities: { LifestyleReadingPlace: { filter: api.filter, update: api.update, create: api.create } } } }));
 beforeEach(() => { vi.clearAllMocks(); api.me.mockResolvedValue({ id: 'reader' }); api.filter.mockResolvedValue([]); });
+
+it('keeps the owner delimiter unambiguous without changing existing safe keys', () => {
+  expect(articlePositionKey('reader', 'article')).toBe('fw_article_pos_v2_reader__article');
+  expect(articlePositionKey('reader__other', 'article')).not.toBe(articlePositionKey('reader', 'other__article'));
+  expect(articlePositionKey('reader_', 'article')).not.toBe(articlePositionKey('reader', '_article'));
+});
+
+it('checks the owner after a delayed exact read before writing a new place', async () => {
+  api.me.mockResolvedValueOnce({ id:'reader' }).mockResolvedValueOnce({ id:'other' });
+  await expect(writeOwnedPlace({ owner:'reader', itemId:'article', revision:'rev', paragraphIndex:2 })).rejects.toThrow('Account changed');
+  expect(api.create).not.toHaveBeenCalled();
+  expect(api.update).not.toHaveBeenCalled();
+  api.filter.mockResolvedValue(Object.assign([], { failed:true }));
+  await expect(readOwnedPlace('reader','article','rev')).rejects.toThrow('unavailable');
+});
 
 it('invalidates a changed article and ignores another owner', async () => {
   const revision = readingRevision('Original six paragraphs');

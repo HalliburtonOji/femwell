@@ -1,3 +1,4 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 // TodayClipboardDemo — the COMPACT Today (Halli-approved → now LIVE as /Today via pages.config lock+swap;
 // also reachable at /TodayClipboardDemo as the demo/fallback). TodayDemo6 is kept as the one-line revert.
 // The long vertical stack is moved into the §6.10 Clipboard Stack Slider; nothing stripped — every section
@@ -33,18 +34,18 @@ import { eligibleCurrentRead } from "@/data/editorialNews";
 import { firstPlayableEpisode } from "@/data/lifestyleMediaAvailability";
 import { pickProfile, displayFirstName, readProfileRows } from "@/utils/userProfile";
 import { storyPreview } from "@/utils/chapterProse";
-import { loadStoryChapters, chapterForDay } from "@/components/lifestyle/dailyStory";
+import { fetchStoryChapters, chapterForDay, chapterForHer } from "@/components/lifestyle/dailyStory";
 import { exactGutenbergId } from "@/components/lifestyle-elite/finishLifestyle";
 import { useCycleDay } from "@/hooks/useCycleDay";
 import { nutritionToday } from "@/utils/nutritionSummary";
-import { Bloom } from "@/components/nurture/NurtureGarden";
+import { Bloom } from "@/components/nurture/Bloom";
 import { RichBloomV2, SwayBloom, fingerprintColourway, floraKeyframes, CardCorner, VineMotifV2, SprigDivider, FleuronDivider, FlowerGlyph, Butterfly, cwOf, lighten } from "@/components/brand/flora";
 import { qotdForDay } from "@/components/community/communityConfig";
 
 import { FORM_LIST, getCompanion, tendedToday, loadCompanionState, readCompanionRow, saveGardenCompanion } from "@/components/nurture/companion";
 import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
-import { changePlannerRow } from "@/components/planner-elite/plannerDay";
+import { changePlannerRow, scheduleTime, readDaySchedule } from "@/components/planner-elite/plannerDay";
 import { getLoggerState, subscribeLoggerState, openLogger } from "@/components/loggerState";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
@@ -273,13 +274,6 @@ function buildJournalInsight(journal, phase) {
   const recency = jd === 0 ? "You wrote today — thank you." : jd === 1 ? "Last line yesterday." : `It's been ${jd} days since you wrote.`;
   return { hook: `${journal.count} ${journal.count === 1 ? "entry" : "entries"} so far`, line: `${recency} A prompt for today: “${prompt}”`, inset: journal.lastText ? { eyebrow: "Your last line", quote: clip(journal.lastText, 80) } : null };
 }
-function scheduleTime(row) {
-  for (const value of [row.start_time, row.time]) {
-    const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(String(value || "").trim());
-    if (match) return match[1].padStart(2, "0") + ":" + match[2] + (match[3] ? ":" + match[3] : "");
-  }
-  return "";
-}
 function buildScheduleInsight(planItems, planFocus) {
   if (!planItems) return { hook: "Schedule unavailable", line: "Try again to check today’s blocks.", inset: null, next: null };
   const next = planItems.find((it) => it.is_completed !== true);
@@ -448,31 +442,10 @@ function TodayBoard({ ownerId, routeActive }) {
       }
       return result;
     };
-    const readSchedule = async () => {
-      const size = 50;
-      const items = new Map();
-      for (let skip = 0; skip < 500; skip += size) {
-        if (!alive || failures.includes("schedule")) throw new Error("Schedule closed");
-        const page = await owned("PlannerItems", { date: day }, "-created_date", size, skip);
-        if (page.length > size) throw new Error("Incomplete schedule");
-        for (const row of page) {
-          if (items.has(row.id) || typeof row.title !== "string" || !row.title.trim()) {
-            throw new Error("Unverified schedule");
-          }
-          items.set(row.id, { row, time: scheduleTime(row) || "24:00" });
-        }
-        if (page.length < size) {
-          return [...items.values()].sort((a, b) => a.time.localeCompare(b.time)).map(item => item.row);
-        }
-      }
-      throw new Error("Incomplete schedule");
-    };
+    const readSchedule = () => readDaySchedule(ownerId, day, () => alive && !failures.includes("schedule"));
     const visible = rows => (Array.isArray(rows) ? rows : []).filter(row => {
-      if (!row?.id || row.is_active === false ||
-        (row.user_id && row.user_id !== ownerId) || (row.owner_id && row.owner_id !== ownerId)) return false;
-      const tags = Array.isArray(row.tags) ? row.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
-      if (tags.length) return tags.length === 1 && tags[0] === "user:" + ownerId;
-      return !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(row.provider);
+      const scope = storyScope(row, ownerId);
+      return scope === "public" || scope === "owned";
     });
     const activeProgram = async () => {
       const rows = await owned("UserPrograms", {}, "-last_activity_date", 8);
@@ -511,7 +484,7 @@ function TodayBoard({ ownerId, routeActive }) {
           read("sky", () => owned("HoroscopeReading", { reading_date: day }, "-created_date", 1)),
           read("programme", activeProgram),
           read("reading", () => owned("UserBook", { status: "reading" }, "-updated_at", 1)),
-          read("story", () => loadStoryChapters()),
+          read("story", fetchStoryChapters),
           read("book club", () => base44.entities.BookClubPick.filter({ active: true }, "-created_date", 1)),
           read("lifestyle", () => base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-published_at", 12)),
           read("editorial", () => base44.entities.LifestyleItems.filter({ provider: "FEMWELL_EDITORIAL", status: "PUBLISHED" }, "-published_at", 8)),
@@ -559,7 +532,7 @@ function TodayBoard({ ownerId, routeActive }) {
         const preferred = reviewed.find(row => followed.has(String(row.category || "").toLowerCase())) || reviewed[0];
         setContent(current => ({
           ...current,
-          story: chapterForDay(visible(chapters))?.chapter,
+          storyChapters: visible(chapters),
           foryou: preferred ? [preferred, ...reads.filter(row => row.id !== preferred.id)] : reads,
           book: visible(picks).find(row => row.active === true),
           continueRead: books?.[0],
@@ -773,7 +746,16 @@ function TodayBoard({ ownerId, routeActive }) {
   // ── real content derivations the per-section cards + the smart-suggestions rail read ──────────────
   //    (deterministic QOTD + guarded entity reads; the synthesis is done in the build*Insight helpers).
   const qotd = qotdForDay(todayKey());
-  const storyTitle = content.story ? (content.story.series_title || "Today's chapter") : "Today's instalment";
+  const lastStory = useRef(null);
+  const story = useMemo(() => {
+    if (!verifiedActive) return lastStory.current;
+    const date = new Date();
+    const chapters = content.storyChapters;
+    return uid && chapters ? chapterForHer(chapters, chapterForDay(chapters, date), date, uid) : null;
+  }, [content.storyChapters, uid, verifiedActive]);
+  useLayoutEffect(() => {
+    if (verifiedActive) lastStory.current = story;
+  }, [verifiedActive, story]);
   const bookHref = content.book?.gutenberg_id ? `/BookReader?gutenberg_id=${content.book.gutenberg_id}` : "/Lifestyle?tab=books";
   // Device-wide reading offsets cannot establish ownership. Use the account’s current shelf.
   const continueRead = content.continueRead;
@@ -856,7 +838,8 @@ function TodayBoard({ ownerId, routeActive }) {
         { tag: "Your moon", hook: `Tonight: ${moon.name.toLowerCase()}`, line: `${moon.line}. Your sky, read against where you are.`, visual: <MoonGlyph frac={moon.frac} size={92} />, flower: "violet", action: { type: "deeplink", Icon: Star, label: horo ? "Today's reading" : "Read your sky", href: "/Lifestyle?tab=horoscope" } },
         listen && { tag: "Listen", hook: clip(listen.title, 52), line: listen.source_name ? `${listen.source_name} · today’s episode` : "One for your ears today.", flower: "bluebell", action: { type: "audio", id: listen.id, url: audioUrl, title: listen.title, href: listenHref, Icon: Headphones } },
         content.book && { tag: "Book of the day", hook: clip(content.book.title, 46), line: content.book.author ? `${content.book.author} — opens straight in the reader, full screen.` : "Opens straight in the reader, full screen.", flower: "rose", action: { type: "deeplink", Icon: BookOpen, label: "Open in the reader", href: bookHref } },
-        content.story && { tag: "Daily story", hook: clip(storyTitle, 44), line: content.story.segment_text ? clip(storyPreview(content.story.segment_text), 80) : "A chapter you can read now.", flower: "poppy", action: { type: "deeplink", Icon: Feather, label: "Read today's chapter", href: "/Lifestyle?tab=daily_story" } },
+        story && { tag: "Daily story", hook: clip(story.series_title || "Today's chapter", 44), line: clip(storyPreview(story.segment_text), 80), flower: "poppy",
+          action: { type: "deeplink", Icon: Feather, label: "Read your chapter", href: "/Lifestyle?tab=daily_story&open=" + encodeURIComponent(story.id), internal: true, dailyStory: true } },
         foryouItem && { tag: foryouItem.provider === "FEMWELL_AI" ? "AI archive" : "Lifestyle", hook: clip(foryouItem.title, 50), line: foryouItem.provider === "FEMWELL_AI" ? "An older piece. Source check pending." : "From Lifestyle. Open if it grabs you.", flower: "primrose", action: { type: "deeplink", Icon: Sparkles, label: "Open this", href: foryouHref, internal: true } },
       ];
       const m = pickMode(modes, 0) || modes[0];
@@ -1604,7 +1587,7 @@ function TodayCard({ card, uid, cycle, onSheet, onTend, routeActive }) {
             <TodayCommunityActions view={card.view} routeActive={routeActive} owner={uid} />
           ) : (
             <>
-              <InlineAction key={JSON.stringify([uid, card.action.type, card.action.plannerItem?.id])} action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} />
+              <InlineAction key={JSON.stringify([uid, card.action.type, card.action.plannerItem?.id])} action={card.action} accent={a} uid={uid} cycle={cycle} onSheet={onSheet} onTend={onTend} routeActive={routeActive} />
               <Link to={card.open.href} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginTop: 12, fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.muted, textDecoration: "none" }}>
                 {card.open.label} <ChevronRight size={14} />
               </Link>
@@ -1660,8 +1643,9 @@ export function TodayCommunityActions({ view, routeActive, owner }) {
 function inlineBtn(accent, disabled) {
   return { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%", boxSizing: "border-box", background: accent, color: "#fff", border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.55 : 1, textDecoration: "none" };
 }
-function InlineAction({ action, accent, uid, cycle, onSheet, onTend }) {
+function InlineAction({ action, accent, uid, cycle, onSheet, onTend, routeActive }) {
   const { type } = action || {};
+  if (action?.dailyStory) return <TodayStoryLink action={action} accent={accent} owner={uid} routeActive={routeActive} />;
   if (type === "deeplink") { const A = action.Icon || ChevronRight; return action.internal ? <Link to={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</Link> : <a href={action.href} style={inlineBtn(accent)}><A size={15} /> {action.label}</a>; }
   if (type === "sheet") { const A = action.Icon || Plus; return <button onClick={() => onSheet(action.sheet)} style={inlineBtn(accent)}><A size={15} /> {action.label}</button>; }
   if (type === "audio") return <AudioAction key={action.id} action={action} accent={accent} />;
@@ -1671,6 +1655,27 @@ function InlineAction({ action, accent, uid, cycle, onSheet, onTend }) {
   if (type === "chips") return <ChipsAction action={action} accent={accent} uid={uid} onTend={onTend} />;
   return null;
 }
+export function TodayStoryLink({ action, accent, owner, routeActive }) {
+  const { key } = useLocation();
+  const opener = useRef(null);
+  const returning = useRef(null);
+  useLayoutEffect(() => {
+    if (!routeActive || !returning.current) return;
+    const source = returning.current;
+    returning.current = null;
+    if (source.key !== key || source.owner !== owner) return;
+    const track = opener.current?.closest("#t-section-track");
+    if (track) track.scrollLeft = source.left;
+    opener.current?.focus({ preventScroll: true });
+  }, [key, owner, routeActive]);
+  function remember(event) {
+    if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    returning.current = { key, owner, left: event.currentTarget.closest("#t-section-track")?.scrollLeft || 0 };
+  }
+  return <Link ref={opener} onClick={remember} to={action.href} state={{ fromTodayStory: true }}
+    style={inlineBtn(accent)}><Feather size={15} /> {action.label}</Link>;
+}
+
 function AudioAction({ action, accent }) {
   const ref = useRef(null); const playRef = useRef(null); const fallbackRef = useRef(null); const restoreFocus = useRef(false);
   const [playing, setPlaying] = useState(false); const [err, setErr] = useState(false);

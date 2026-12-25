@@ -1,5 +1,10 @@
+import { storyScope } from "@/components/lifestyle/readStorySource";
 // Existing content, honestly fitted and identified. No alternate persistence store.
 import { knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
+import { readerPositions } from "@/components/lifestyle/readerStorage";
+import { articlePositionKey, articlePositionPrefix, readingRevision } from "@/lib/lifestyleReadingPlace";
+import { eligibleCurrentRead } from "@/data/editorialNews";
+import { buildBookChapters } from "@/components/lifestyle/bookChapters";
 export function authoredJoyId(kind, title) {
   let hash = 2166136261;
   for (const ch of String(title || '').normalize('NFKC').trim()) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
@@ -44,8 +49,32 @@ export function exactGutenbergId(value) {
 }
 
 export function isLifestylePosition(id) {
-  const value = String(id || '');
-  return value.length >= 12 && /^[A-Za-z0-9_-]+$/.test(value) && !value.startsWith('daily_') && !/^[+-]?\d+(?:e[+-]?\d+)?$/i.test(value);
+  return typeof id === 'string' && id.length >= 12 && id.length <= 160 &&
+    /^[A-Za-z0-9_-]+$/.test(id) && !id.startsWith('daily_') && !/^[+-]?\d+(?:e[+-]?\d+)?$/i.test(id);
+}
+
+export function visibleLifestyleItems(items, ownerId) {
+  return items.filter(item => {
+    const scope = storyScope(item, ownerId);
+    return scope === "public" || scope === "owned";
+  });
+}
+
+export function canContinue(item, pos) {
+  if (item?.id !== pos.bookId || !eligibleCurrentRead(item) || typeof item.title !== 'string' ||
+      !item.title.trim() || item.hidden || item.deleted || item.is_deleted || item.archived) return false;
+  const type = String(item.content_type || '').toUpperCase();
+  if (/PODCAST|AUDIO|VIDEO|CLIP|TIKTOK|INSTAGRAM|REEL/i.test(item.media_type || '')) return false;
+  if (pos.kind === 'book') {
+    if (type !== 'FICTION') return false;
+    const chapter = buildBookChapters(item)[pos.chapterIndex];
+    return typeof chapter?.body === 'string' && !!chapter.body.trim();
+  }
+  if (!['ARTICLE', 'GUIDE', 'NEWS', 'STORY'].includes(type) || /^FEMWELL_AI/i.test(item.provider || '')) return false;
+  if (typeof item.lede !== 'string' || !item.lede.trim()) return false;
+  if (pos.owned && item.provider !== 'FEMWELL_EDITORIAL') return false;
+  const revision = pos.contentRevision || pos.revision;
+  return !revision || (typeof item.lede === 'string' && readingRevision(item.lede) === revision);
 }
 
 export function classicContinuation(pos, catalogue = []) {
@@ -66,15 +95,16 @@ export function rankedReads(feed, rows) {
   return [...(feed || []), ...(rows || [])].filter(row => row?.id && row.title && !seen.has(row.id) && seen.add(row.id));
 }
 
-export function continuePositions(storage, { ownerId = null, includeLegacyArticle = true } = {}) {
-  const rows = [];
+export function continuePositions(storage, { ownerId = null, includeLegacyArticle = !ownerId } = {}) {
+  const rows = ownerId ? readerPositions(storage, ownerId) : [];
+  const prefix = articlePositionPrefix(ownerId);
   // Reader timestamps come from Date.now(). Damage to recency must never
   // delete a valid place or let Infinity/string coercion lead the selection.
   const timestamp = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
   try {
     for (const key of Object.keys(storage)) {
       try {
-        if (key.startsWith('fw_reader_pos_')) {
+        if (!ownerId && key.startsWith('fw_reader_pos_') && !key.startsWith('fw_reader_pos_v2_')) {
           const pos = JSON.parse(storage.getItem(key) || '{}');
           const bookId = key.slice(14);
           if (!pos || typeof pos !== 'object' || Array.isArray(pos)) continue;
@@ -84,12 +114,14 @@ export function continuePositions(storage, { ownerId = null, includeLegacyArticl
             !Number.isSafeInteger(pos.chapterIndex) || pos.chapterIndex < 0 ||
             ['pageInChapter', 'paragraphIndex'].some(field => pos[field] != null && (!Number.isSafeInteger(pos[field]) || pos[field] < 0)))) continue;
           rows.push({ ...pos, bookId, kind: 'book', ts: timestamp(pos.ts) });
-        } else if (ownerId && key.startsWith(`fw_article_pos_v2_${encodeURIComponent(ownerId)}__`)) {
+        } else if (prefix && key.startsWith(prefix)) {
           const saved = JSON.parse(storage.getItem(key) || 'null');
-          const scrollY = Number(saved?.scrollY);
-          const encodedId = key.slice(`fw_article_pos_v2_${encodeURIComponent(ownerId)}__`.length);
-          const bookId = decodeURIComponent(encodedId);
-          if (Number.isFinite(scrollY) && scrollY > 40 && bookId) rows.push({ bookId, kind: 'article', scrollY, paragraphIndex: saved?.paragraphIndex, ts: timestamp(saved?.ts) });
+          const scrollY = saved?.scrollY;
+          const bookId = decodeURIComponent(key.slice(prefix.length));
+          if (articlePositionKey(ownerId, bookId) !== key || !Number.isFinite(scrollY) || scrollY <= 40 ||
+              (saved?.paragraphIndex != null && (!Number.isSafeInteger(saved.paragraphIndex) || saved.paragraphIndex < 0)) ||
+              (saved?.revision != null && typeof saved.revision !== 'string')) continue;
+          rows.push({ bookId, kind: 'article', scrollY, paragraphIndex: saved?.paragraphIndex, revision: saved?.revision, ts: timestamp(saved?.ts) });
         } else if (includeLegacyArticle && key.startsWith('fw_article_pos_') && !key.startsWith('fw_article_pos_v2_')) {
           const saved = JSON.parse(storage.getItem(key) || '0');
           const scrollY = Number(typeof saved === 'number' ? saved : saved?.scrollY);
@@ -107,11 +139,12 @@ export function recoverLegacyArticlePositions(storage, ownerId) {
   if (!ownerId) return 0;
   let copied = 0;
   for (const pos of continuePositions(storage).filter(row => row.kind === 'article')) {
-    const key = `fw_article_pos_v2_${encodeURIComponent(ownerId)}__${encodeURIComponent(pos.bookId)}`;
+    const key = articlePositionKey(ownerId, pos.bookId);
     try {
-      if (storage.getItem(key)) continue;
-      storage.setItem(key, JSON.stringify({ scrollY: pos.scrollY, ts: pos.ts, legacyImported: true }));
-      copied++;
+      if (!key || storage.getItem(key)) continue;
+      const value = JSON.stringify({ scrollY: pos.scrollY, ts: pos.ts, legacyImported: true });
+      storage.setItem(key, value);
+      if (storage.getItem(key) === value) copied++;
     } catch { /* storage unavailable: leave the old mark untouched */ }
   }
   return copied;

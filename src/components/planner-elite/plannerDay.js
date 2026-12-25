@@ -16,9 +16,41 @@ export function plannerCycle(profile, date) {
 }
 
 export async function checkPlannerOwner(userId) {
-  if (!userId || (await withTimeout(base44.auth.me(), 3500, "Account"))?.id !== userId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 3500, "Account");
+  if (!userId || account?.id !== userId || account.error || account.ok === false || account.success === false) {
     throw new Error("Account changed");
   }
+}
+
+export function scheduleTime(row) {
+  for (const value of [row.start_time, row.time]) {
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(String(value || "").trim());
+    if (match) return match[1].padStart(2, "0") + ":" + match[2] + (match[3] ? ":" + match[3] : "");
+  }
+  return "";
+}
+// The brief and Today share the same dated, ordered, complete schedule.
+export async function readDaySchedule(ownerId, date, active) {
+  const size = 50;
+  const items = new Map();
+  for (let skip = 0; skip < 500; skip += size) {
+    if (!ownerId || !active()) throw new Error("Schedule closed");
+    const page = await withTimeout(base44.entities.PlannerItems.filter({
+      user_id: ownerId, date,
+    }, "-created_date", size, skip), 6000, "Planner");
+    if (!Array.isArray(page) || page.length > size) throw new Error("Incomplete schedule");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== ownerId || row.date !== date || row.error || row.success === false ||
+          row.ok === false || items.has(row.id) || typeof row.title !== "string" || !row.title.trim()) {
+        throw new Error("Unverified schedule");
+      }
+      items.set(row.id, { row, time: scheduleTime(row) || "24:00" });
+    }
+    if (page.length < size) {
+      return [...items.values()].sort((a, b) => a.time.localeCompare(b.time)).map(item => item.row);
+    }
+  }
+  throw new Error("Incomplete schedule");
 }
 
 export async function readPlannerDay(userId, date, id) {

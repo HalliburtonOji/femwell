@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import Community, { CommunityInner } from "./Community";
 import { qotdForDay } from "@/components/community/communityConfig";
 import { readConnectionPrefs } from "@/components/community/communityRooms";
@@ -143,6 +143,70 @@ it("excludes private scopes, blocked authors and hidden posts from open rooms", 
   expect(await screen.findByText("Public line", {}, { timeout: 5000 })).toBeVisible();
   expect(screen.queryByText(/Blocked line|Hidden line|Private line/)).toBeNull();
   await waitFor(() => expect(api.preferences).toHaveBeenCalledTimes(1));
+});
+
+it("mounts a bounded batch, keeps exact drafts and focuses the first newly shown post", async () => {
+  const rows = Array.from({ length: 25 }, (_, index) => ({
+    id: "entry-" + index, body: "Room line " + index, hidden: false, room: "lounge", author_hash: "reader",
+  }));
+  api.posts.mockResolvedValue([...rows, { ...rows[0], id:"private", body:"Private line", author_hash:"blocked" }]);
+  render(<MemoryRouter initialEntries={["/Community?room=lounge"]}><Community /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  const showMore = await screen.findByRole("button", { name: "Show more posts (13 left)" }, { timeout: 5000 });
+  expect(screen.getAllByRole("button", { name:"Replies" })).toHaveLength(12);
+  expect(screen.queryByText("Room line 12")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name:"Replies" })[0]);
+  const first = await screen.findByRole("textbox", { name:"Your reply" });
+  fireEvent.change(first,{target:{value:"First draft"}});
+  fireEvent.click(showMore);
+  expect(document.activeElement).toHaveTextContent("Room line 12");
+  expect(screen.queryByText("Room line 24")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name:"Replies" })[11]);
+  const second = screen.getAllByRole("textbox", { name:"Your reply" })[1];
+  fireEvent.change(second,{target:{value:"Another draft"}});
+  fireEvent.click(screen.getByRole("button",{name:"Show more posts (1 left)"}));
+  expect(document.activeElement).toHaveTextContent("Room line 24");
+  expect(first).toHaveValue("First draft");
+  expect(second).toHaveValue("Another draft");
+  expect(screen.queryByText("Private line")).toBeNull();
+  expect(screen.queryByRole("button",{name:/Show more posts/})).toBeNull();
+  expect(api.posts).toHaveBeenCalledTimes(1);
+});
+
+it("checks my eight newest visible posts with one bounded reply query", async () => {
+  const rows = Array.from({ length: 10 }, (_, index) => ({
+    id: "entry-" + index, body: "My line " + index, hidden: false, room: "lounge", author_hash: "fixture-owner",
+  }));
+  api.posts.mockResolvedValue(rows);
+  api.other.mockImplementation(async query => query?.post_id?.$in ? [
+    { id:"blocked", post_id:"entry-0", hidden:false, author_hash:"blocked", body:"Private" },
+    { id:"outside", post_id:"entry-9", hidden:false, author_hash:"another", body:"Outside" },
+    { id:"visible", post_id:"entry-4", hidden:false, author_hash:"reader", body:"A reply" },
+  ] : []);
+  render(<MemoryRouter initialEntries={["/Community?room=lounge"]}><Community /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  expect(await screen.findByText("A reply came in on your line", {}, { timeout: 5000 })).toBeVisible();
+  const reads = api.other.mock.calls.filter(([query]) => query?.post_id?.$in);
+  expect(reads).toEqual([[{ post_id:{ $in:rows.slice(0,8).map(row=>row.id) },hidden:false }, "-created_date", 480]]);
+});
+
+it("opens a new room query on the same mounted Community and keeps the verified feed", async () => {
+  const row = { id:"a", author_hash:"reader", hidden:false, room:"lounge", body:"Warm room" };
+  api.posts.mockResolvedValue([row, { ...row, id:"b", room:"money", body:"Another room" }]);
+  function Controls() {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate("/Community?room=lounge")}>Lounge link</button>
+      <button onClick={() => navigate("/Community?room=money")}>Money link</button></>;
+  }
+  render(<MemoryRouter initialEntries={["/Community"]}><Controls /><Community /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /18 or over/ }));
+  await screen.findByRole("button",{name:"Answer today"},{timeout:5000});
+  fireEvent.click(screen.getByRole("button",{name:"Lounge link"}));
+  expect(await screen.findByText("Warm room")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Money link"}));
+  expect(await screen.findByText("Another room")).toBeVisible();
+  expect(screen.queryByText("Warm room")).toBeNull();
+  expect(api.posts).toHaveBeenCalledTimes(1);
 });
 
 it("retains the answer after rejection and only opens the room after confirmation", async () => {

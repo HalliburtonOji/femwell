@@ -16,7 +16,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/api/base44Client", () => ({ base44: api }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.viewer } }) }));
-vi.mock("@/components/nurture/BloomprintCard", () => ({ default: () => null }));
+vi.mock("@/components/profile/ProfileBloomprint", () => ({ default: () => null }));
 vi.mock("@/components/brand/flora", async original => ({
   ...await original(), CardFrame: () => null, CardCorner: () => null,
   FlowerGlyph: () => null, Butterfly: () => null, RichBloomV2: () => null,
@@ -48,6 +48,31 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("only starts account reads for an owner who visits the profile", async () => {
+    const view = render(page(false));
+    expect(api.auth.me).not.toHaveBeenCalled();
+    view.rerender(page());
+    await screen.findByText("4/5");
+    view.rerender(page(false));
+    api.auth.me.mockClear();
+    api.viewer = "other";
+    view.rerender(page(false));
+    expect(screen.queryByText("Bath")).toBeNull();
+    expect(api.auth.me).not.toHaveBeenCalled();
+  });
+
+  it("shows account details while the summary is pending and rejects a changed owner", async () => {
+    let finish;
+    api.entities.DailyCheckins.filter.mockReturnValue(new Promise(done => { finish = done; }));
+    show();
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    expect(screen.getByText("Opening your check-ins…")).toBeVisible();
+    api.auth.me.mockResolvedValue({ id: "different" });
+    await act(async () => finish([{ id: "check", user_id: "owner", date: today, mood: 4 }]));
+    expect(await screen.findByRole("alert")).toHaveTextContent("profile couldn’t open");
+    expect(screen.queryByText("Bath")).toBeNull();
+  });
+
   it("refreshes the cycle after a confirmed change while the warm page was hidden", async () => {
     const view = show();
     await screen.findByRole("button", { name: /City.*Bath/i });
