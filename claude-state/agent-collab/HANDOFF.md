@@ -157,10 +157,10 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc42. |
-| Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | ACTIVE on codex/lifestyle-lc42. |
-| Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | ACTIVE on codex/lifestyle-lc42. |
-| Codex | LC42 Insights | WeeklyInsights, Insights and Trends | 2026-12-25 | ACTIVE on codex/lifestyle-lc42. |
+| Codex | LC42 Care Bridge | DoctorExport, GP handoff, nutrition rollup and export checks | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 Nutrition | Meal and plan integrity, shopping and swaps | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 onboarding | Onboarding and its step saves | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
+| Codex | LC42 Insights | WeeklyInsights, Insights and Trends | 2026-12-25 | RELEASED. codex/lifestyle-lc42 integrated in 736dbcb. Live on both origins. |
 | Codex | LC41 Today and Community | Today sharing, Community gate, Echo receipts and presentation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 settings | Settings, profileData, device reminders, notification response minimisation | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |
 | Codex | LC41 device privacy | Offline queue, account and auth, Books notes, Nutrition preferences, safeEntity | 2026-12-25 | RELEASED. codex/lifestyle-lc41 integrated in 781d95d. Live on both origins. |

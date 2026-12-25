@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC42
+
+[Care Bridge, onboarding, Nutrition, Pulse and Insights](lifestyle-lc42-2026-12-25.md) records the latest changes. Care Bridge uses one consented selection across the screen, PDF, print and clipboard. Pulse restores the selected range and focus. Onboarding and Nutrition verify saves. Complete Today, Planner returns, on-demand tools and Journal and Community checks.
+
 ## 25 December · LC41
 
 [Community, partner sharing and private device data](lifestyle-lc41-2026-12-25.md) records the latest changes. The team verified sharing, reporting, offline replay, Events, Deals, readers and account settings. Continue Care Bridge, onboarding, Nutrition, Insights and Pulse. Resolve private waitlist storage and verify physical devices.
