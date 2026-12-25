@@ -13,7 +13,6 @@
 // Reach-out prompts are REASSURANCE only (people are happier to hear from you than you'd
 // guess — Liu 2022), never homework/streak, and NEVER shown when she chose solitude.
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { base44 } from "@/api/base44Client";
 import { goodLifePublishedCatalog } from "@/data/goodLifeCatalog";
 import { ArrowLeft, Users, Home, Heart, HandHeart, Leaf, MessageCircle, Feather, Moon, CalendarHeart, Sparkles } from "lucide-react";
 import { T, SERIF, UI } from "@/components/journal/Editorial";
@@ -21,7 +20,7 @@ import { OXBLOOD } from "@/components/brand/SliderKit";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
@@ -64,13 +63,13 @@ const REACH_OUT = "A small hello can mean more than you think. If there's someon
 
 export default function Kindred() {
   const [items, setItems] = useState([]);
-  const [phase, setPhase] = useState(null);
-  const [firstName, setFirstName] = useState("");
+  const { ownerId, firstName, profile } = useGoodLifeProfile();
+  const cycle = profile ? computeCycleDay(profile) : null;
+  const phase = cycle?.hasCycle ? cycle.phase : null;
   const [heart, setHeart] = useState(HEART[0]);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
-  const [ownerId, setOwnerId] = useState(null);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded);
   const crimson = cwOf("crimson").petal;
 
@@ -81,20 +80,6 @@ export default function Kindred() {
         const rows = await goodLifePublishedCatalog();
         if (alive) { setItems((Array.isArray(rows) ? rows : []).filter((r) => !isClickbait(r && r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
       } catch { if (alive) setItemsStatus("error"); }
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          if (alive) setOwnerId(u.id);
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          if (alive && p) {
-            const cyc = computeCycleDay(p);
-            if (cyc.hasCycle) setPhase(cyc.phase);
-            const nm = String(p.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-            if (!/\d/.test(nm) && nm.length <= 16) setFirstName(nm ? nm[0].toUpperCase() + nm.slice(1) : "");
-          }
-        }
-      } catch { /* anon */ }
     })();
     return () => { alive = false; };
   }, [retryKey]);

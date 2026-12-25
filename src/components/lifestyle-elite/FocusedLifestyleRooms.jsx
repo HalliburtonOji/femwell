@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Bookmark, Sprout, Flower2, Feather, Moon, Trees,
 import { base44 } from "@/api/base44Client";
 import { isClickbait } from "@/utils/clickbait";
 import { cleanTitle } from "@/utils/cleanTitle";
+import { checkingMoneyIntent, keepMoneyIntention } from "./moneyIntention";
 import { FocusedCardContents, focusedSourceParagraphs, resolveCard } from "@/components/brand/expandCards";
 import FocusedLifestyleSheet, { firstSentences, FocusedText } from "./FocusedLifestyleSheet";
 import { visibleLifestyleItems } from "./finishLifestyle";
@@ -226,22 +227,50 @@ export default function FocusedLifestyleRooms({ active, onClose, onNavigate, use
   const open=row=>{positions.current[room]=sheet.current?.scrollTop || 0;const card=toCard({...row,title:cleanTitle(row.title)},null);if(card.type === "book" && card.actions?.[0]){onClose();card.actions[0].onClick?.(card);return;}setItem(card);setSaveError("");};
   const loadMoreLibrary=async()=>{if(loading)return;setLoading(true);setLibraryError("");try{const rows=await base44.entities.LifestyleItems.filter({status:"PUBLISHED"},"-engagement_score",500,offset.current);if(!Array.isArray(rows))throw new Error("Unexpected library reply");offset.current+=rows.length;setLibrary(previous=>[...(previous || []),...visibleLifestyleItems(rows,owner.current)]);setLibraryHasMore(rows.length===500);}catch{setLibraryError("Couldn’t load more of the library. Your current pieces are still here.");}finally{setLoading(false);}};
   const save=async()=>{if(pending.current)return;pending.current=true;setSaving(true);setSaveError("");try{if(await onSave(!isSaved(item),item)===false)throw new Error("Save not acknowledged");}catch{setSaveError("That save didn’t stick. Try again.");}finally{pending.current=false;setSaving(false);}};
-  const keepIntention=async()=>{
-    if(goalBusy)return;
-    const uid=owner.current,title=intention;setGoalBusy(true);setGoalStatus("");
-    try{
-      if(!uid)throw new Error("Sign in to keep an intention.");
-      const current=await base44.auth.me();if(current?.id!==uid || owner.current!==uid)throw new Error("Your account changed. Reopen this room.");
-      const existing=await base44.entities.Goal.filter({user_id:uid,domain:"Money",title},"-created_date",1);
-      if(!Array.isArray(existing))throw new Error("Couldn’t check your intentions. Try again.");
-      if(owner.current!==uid || (await base44.auth.me())?.id!==uid || owner.current!==uid)throw new Error("Your account changed. Reopen this room.");
-      if(!existing.length)await base44.entities.Goal.create({user_id:uid,title,type:"short",domain:"Money",stage:"seed",status:"active",flower:"sunflower",accent:"#8FAF8F",next_action:""});
-      const verified=await base44.entities.Goal.filter({user_id:uid,domain:"Money",title},"-created_date",1);
-      if(owner.current!==uid || (await base44.auth.me())?.id!==uid || owner.current!==uid || !verified?.some(row=>row.user_id===uid && row.domain==="Money" && row.title===title))throw new Error("Couldn’t confirm it yet. Retry checks before saving again.");
-      setGoalStatus("Kept in your garden.");
-    }catch(error){setGoalStatus(error.message || "That didn’t stick. Try again.");}finally{setGoalBusy(false);}
+  const moneyRequest = useRef(null);
+  useLayoutEffect(() => {
+    setGoalStatus("");
+    setGoalBusy(false);
+    return () => { moneyRequest.current = null; };
+  }, [user?.id, active, room, intention]);
+  const keepIntention = async () => {
+    if (moneyRequest.current || !active) return;
+    const uid = user?.id, title = intention;
+    if (!uid) {
+      setGoalStatus("Sign in to keep an intention.");
+      return;
+    }
+    const request = {};
+    moneyRequest.current = request;
+    const current = () => moneyRequest.current === request && owner.current === uid;
+    setGoalBusy(true);
+    setGoalStatus("");
+    try {
+      await keepMoneyIntention(uid, title, "#8FAF8F", current);
+      if (current()) setGoalStatus("Kept in your garden.");
+    } catch (error) {
+      if (current()) setGoalStatus(error.message === "Account changed"
+        ? "Your account changed. Reopen this room."
+        : "Couldn’t confirm it yet. Retry checks before saving again.");
+    } finally {
+      if (current()) {
+        moneyRequest.current = null;
+        setGoalBusy(false);
+      }
+    }
   };
-  const moneyIntention=room === "Money" && <section style={{marginTop:20}}><label className="fw-focused-note" htmlFor="fw-money-intention">A money intention</label><select id="fw-money-intention" className="fw-focused-button" style={{width:"100%",margin:"8px 0",whiteSpace:"normal"}} value={intention} onChange={event=>{setIntention(event.target.value);setGoalStatus("");}}>{d.INTENTIONS.map(text=><option key={text}>{text}</option>)}</select><p className="fw-focused-prose">{intention}</p><button className="fw-focused-button" onClick={keepIntention} disabled={goalBusy}>{goalBusy ? "Checking…" : "Keep this intention"}</button>{goalStatus && <p role="status" className="fw-focused-note">{goalStatus}</p>}</section>;
+  const moneyIntention = room === "Money" && <section style={{ marginTop: 20 }}>
+    <label className="fw-focused-note" htmlFor="fw-money-intention">A money intention</label>
+    <select id="fw-money-intention" className="fw-focused-button" style={{ width: "100%", margin: "8px 0", whiteSpace: "normal" }}
+      value={intention} disabled={goalBusy} onChange={event => setIntention(event.target.value)}>
+      {d.INTENTIONS.map(text => <option key={text}>{text}</option>)}
+    </select>
+    <p className="fw-focused-prose">{intention}</p>
+    <button className="fw-focused-button" onClick={keepIntention} disabled={goalBusy}>
+      {goalBusy ? "Checking…" : checkingMoneyIntent(user?.id, intention) ? "Check again" : "Keep this intention"}
+    </button>
+    {goalStatus && <p role="status" className="fw-focused-note">{goalStatus}</p>}
+  </section>;
   const libraryResults=<>
     {loading && <p role="status" className="fw-focused-note">Opening the library…</p>}{libraryError && <div role="alert"><p className="fw-focused-note">{libraryError}</p><button className="fw-focused-button" disabled={loading} onClick={()=>library ? loadMoreLibrary() : setRevision(value=>value+1)}>Try again</button></div>}
     <ul className="fw-focused-room-list">{rows.map(row=><li key={row.id}><button onClick={()=>open(row)}><span style={{flex:1}}>{resolveCard({title:cleanTitle(row.title)}).title}<small>{/^FEMWELL_AI/i.test(String(row.provider || "")) ? "Archive · source review pending" : row.source_name || row.channel_name || row.author_name || "Older library"}{String(row.media_type || "").toUpperCase() === "VIDEO" && !Number(row.duration_seconds) ? " · length unverified" : ""}</small></span><ArrowRight size={16}/></button></li>)}</ul>

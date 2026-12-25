@@ -12,7 +12,6 @@
 // work pollution) → LEAN like Nest: an editorial money-ritual spine + a small real shelf + a
 // Deals deep-link. No new function.
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { base44 } from "@/api/base44Client";
 import { goodLifePublishedCatalog } from "@/data/goodLifeCatalog";
 import { ArrowLeft, Wallet, PiggyBank, Coins, HeartHandshake, Sparkles, MessageCircle, Feather, Tag } from "lucide-react";
 import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
@@ -20,7 +19,8 @@ import { cwOf } from "@/components/brand/flora";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { useGoodLifeKeep } from "@/components/lifestyle-elite/useGoodLifeKeep";
 import "./GoodLifeRoomsClean.css";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
+import { checkingMoneyIntent, keepMoneyIntention, readMoneyIntentions } from "@/components/lifestyle-elite/moneyIntention";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
 import { isClickbait } from "@/utils/clickbait";
@@ -77,8 +77,6 @@ const INTENTIONS = [
 
 export default function Money() {
   const [items, setItems] = useState([]);
-  const [firstName, setFirstName] = useState("");
-  const [userId, setUserId] = useState(null);
   const [kept, setKept] = useState(() => new Set());
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
@@ -87,10 +85,10 @@ export default function Money() {
   const [goalRetryKey, setGoalRetryKey] = useState(0);
   const [keeping, setKeeping] = useState("");
   const [keepError, setKeepError] = useState("");
-  const uncertain = useRef(new Set());
+  const { ownerId: userId, firstName, status: accountStatus } = useGoodLifeProfile(goalRetryKey);
   const pending = useRef(new Set());
   const ownerRef = useRef(userId);
-  useEffect(() => { ownerRef.current = userId; }, [userId]);
+  ownerRef.current = userId;
   const { saved, saveError, onSave } = useGoodLifeKeep(userId, expanded);
   const sage = cwOf("sage").petal;
 
@@ -107,76 +105,45 @@ export default function Money() {
 
   useEffect(() => {
     let alive = true;
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        if (u?.id && alive) {
-          if (ownerRef.current !== u.id) { ownerRef.current = u.id; setKept(new Set()); uncertain.current.clear(); }
-          setUserId(u.id);
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-          // which money intentions has she already kept? (so we show "kept", not offer duplicates)
-          try {
-            const gs = await base44.entities.Goal.filter({ user_id: u.id, domain: "Money" });
-            if (alive && ownerRef.current === u.id && Array.isArray(gs)) { setKept(new Set(gs.filter(g => g?.user_id === u.id).map(g => (g.title || "").trim()))); setGoalStatus("ready"); }
-          } catch { if (alive) setGoalStatus("error"); }
-        } else if (alive) setGoalStatus("ready");
-      } catch (error) {
-        if (alive) {
-          const guest = [401, 403].includes(Number(error?.status || error?.response?.status));
-          if (guest) { ownerRef.current = null; setUserId(null); setKept(new Set()); uncertain.current.clear(); }
-          setGoalStatus(guest ? "ready" : "error");
-        }
-      }
-    })();
+    setKept(new Set());
+    setKeepError("");
+    setKeeping("");
+    if (!userId) {
+      setGoalStatus(accountStatus === "guest" ? "ready" : accountStatus);
+      return;
+    }
+    setGoalStatus("loading");
+    const current = () => alive && ownerRef.current === userId;
+    readMoneyIntentions(userId, current).then(rows => {
+      if (!current()) return;
+      setKept(new Set(rows.map(row => row.title)));
+      setGoalStatus("ready");
+    }).catch(() => { if (current()) setGoalStatus("error"); });
     return () => { alive = false; };
-  }, [goalRetryKey]);
+  }, [userId, accountStatus, goalRetryKey]);
 
-  // keep a gentle money intention → a Goal(domain:"Money"), reusing existing fields only.
   const keepIntention = useCallback(async (title) => {
     if (!userId) { window.location.assign(createPageUrl("Profile")); return; }
     const exact = title.trim();
-    const owner = userId, key = `${owner}:${exact}`;
-    if (pending.current.has(key)) return;
-    pending.current.add(key);
-    setKeeping(exact); setKeepError("");
-    const assertOwner = async () => {
-      if (ownerRef.current !== owner) throw new Error("Account changed");
-      const current = await base44.auth.me();
-      if (current?.id !== owner) {
-        ownerRef.current = current?.id || null;
-        setUserId(current?.id || null); setKept(new Set()); setKeeping(""); setKeepError(""); setGoalStatus("loading");
-        setGoalRetryKey(x => x + 1); // re-read the new owner's qualitative intentions
-        throw new Error("Account changed");
-      }
-      if (ownerRef.current !== owner) throw new Error("Account changed");
-    };
+    const current = () => ownerRef.current === userId;
+    if (pending.current.size || goalStatus !== "ready") return;
+    pending.current.add(exact);
+    setKeeping(exact);
+    setKeepError("");
     try {
-      await assertOwner();
-      const before = await base44.entities.Goal.filter({ user_id: owner, domain: "Money" });
-      await assertOwner();
-      const existing = (Array.isArray(before) ? before : []).find(row => row?.user_id === owner && row?.title?.trim() === exact);
-      let expectedId = existing?.id;
-      if (!expectedId && !uncertain.current.has(key)) {
-        await assertOwner();
-        uncertain.current.add(key); // a lost create receipt must not trigger a duplicate on Retry
-        const created = await base44.entities.Goal.create({ user_id: owner, title: exact, type: "short", domain: "Money", stage: "seed", status: "active", flower: "sunflower", accent: sage, next_action: "" });
-        await assertOwner();
-        if (!created?.id || (created.user_id && created.user_id !== owner)) throw new Error("Wrong goal acknowledgement");
-        expectedId = created.id;
-      }
-      await assertOwner();
-      const after = await base44.entities.Goal.filter({ user_id: owner, domain: "Money" });
-      await assertOwner();
-      const confirmed = (Array.isArray(after) ? after : []).find(row => row?.user_id === owner && row?.title?.trim() === exact && (!expectedId || row.id === expectedId));
-      if (!confirmed?.id) throw new Error("Goal not confirmed");
-      uncertain.current.delete(key);
-      setKept(s => new Set(s).add(exact));
-    } catch { if (ownerRef.current === owner) setKeepError("That intention isn't confirmed yet. Check again before making another."); }
-    finally { pending.current.delete(key); if (ownerRef.current === owner) setKeeping(""); }
-  }, [userId, sage]);
+      await keepMoneyIntention(userId, exact, sage, current);
+      if (current()) setKept(previous => new Set(previous).add(exact));
+    } catch (error) {
+      if (!current()) return;
+      if (error.message === "Account changed") {
+        setKept(new Set());
+        setGoalStatus("error");
+      } else setKeepError("That intention isn't confirmed yet. Check again before making another.");
+    } finally {
+      pending.current.delete(exact);
+      if (current()) setKeeping("");
+    }
+  }, [userId, sage, goalStatus]);
 
   const moneyCards = useMemo(() => rotateDaily(items.filter((r) => !isFiction(r) && !hasAny(r, NOT) && hasAny(r, MONEY)), 8).map((r) => {
     const mt = String(r.media_type || "").toUpperCase();
@@ -193,9 +160,9 @@ export default function Money() {
   }), [items]);
   const rituals = useMemo(() => rotateDaily(RITUALS, 4), []);
   const intentionButton = (intent) => {
-    const exact = intent.trim(), on = kept.has(exact), busy = keeping === exact, check = uncertain.current.has(`${userId}:${exact}`);
+    const exact = intent.trim(), on = !!userId && kept.has(exact), busy = keeping === exact, check = checkingMoneyIntent(userId, exact);
     const checkingAccount = goalStatus === "loading" || goalStatus === "error";
-    return <button key={intent} type="button" onClick={() => !on && keepIntention(intent)} disabled={on || busy || checkingAccount} aria-pressed={on} className="fw-money-intention"><span>{intent}</span><strong>{on ? "Kept" : busy ? "Checking…" : goalStatus === "error" ? "Account check needed" : goalStatus === "loading" ? "Checking account…" : check ? "Check again" : "Keep this"}</strong></button>;
+    return <button key={intent} type="button" onClick={() => !on && keepIntention(intent)} disabled={on || !!keeping || checkingAccount} aria-pressed={on} className="fw-money-intention"><span>{intent}</span><strong>{on ? "Kept" : busy ? "Checking…" : goalStatus === "error" ? "Account check needed" : goalStatus === "loading" ? "Checking account…" : check ? "Check again" : "Keep this"}</strong></button>;
   };
   return (
     <div className="fw-good-clean fw-money-clean" style={{ minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(124px + env(safe-area-inset-bottom))" }}>

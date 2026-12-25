@@ -15,7 +15,6 @@
 // because it's fun (playfulness IS linked to a happier life — Proyer — but that's WHY it feels
 // good, never the reason to do it).
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { base44 } from "@/api/base44Client";
 import { goodLifePublishedCatalog } from "@/data/goodLifeCatalog";
 import { ArrowLeft, Tv, Laugh, Star, Music, Shuffle, Sparkles, Dices, MessageCircle, Feather, CalendarHeart, PartyPopper } from "lucide-react";
 import { T, SERIF, UI } from "@/components/journal/Editorial";
@@ -25,7 +24,7 @@ import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink }
 import { useGoodLifeKeep } from "@/components/lifestyle-elite/useGoodLifeKeep";
 import "./GoodLifeRoomsClean.css";
 import { cwOf } from "@/components/brand/flora";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
 import { isClickbait } from "@/utils/clickbait";
@@ -61,12 +60,11 @@ const FANCY = [
 
 export default function Delight() {
   const [items, setItems] = useState([]);
-  const [firstName, setFirstName] = useState("");
+  const { ownerId, firstName } = useGoodLifeProfile();
   const [fancy, setFancy] = useState(FANCY[0]);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
-  const [ownerId, setOwnerId] = useState(null);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded);
   const gold = cwOf("gold").petal;
 
@@ -77,16 +75,6 @@ export default function Delight() {
         const rows = await goodLifePublishedCatalog();
         if (alive) { setItems((Array.isArray(rows) ? rows : []).filter((r) => !isClickbait(r && r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
       } catch { if (alive) setItemsStatus("error"); }
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          if (alive) setOwnerId(u.id);
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (alive && nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-        }
-      } catch { /* anon */ }
     })();
     return () => { alive = false; };
   }, [retryKey]);

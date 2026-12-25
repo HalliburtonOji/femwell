@@ -22,7 +22,7 @@ import { CoverCard, ExpandDetailCard, decodeEntities } from "@/components/brand/
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
 import { storyScope } from "@/components/lifestyle/readStorySource";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
 import { isClickbait } from "@/utils/clickbait";
@@ -63,13 +63,12 @@ export default function Curious() {
   // most of them — the "learn while your hands are busy" shelf starved. A dedicated PODCAST
   // read (not a new function) guarantees that shelf fills.
   const [podcasts, setPodcasts] = useState([]);
-  const [firstName, setFirstName] = useState("");
+  const { ownerId, firstName } = useGoodLifeProfile();
   const [lens, setLens] = useState(LENS[0]);
   const [expanded, setExpanded] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [podcastsStatus, setPodcastsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
-  const [ownerId, setOwnerId] = useState(null);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded);
   const sky = cwOf("sky").petal;
 
@@ -84,16 +83,6 @@ export default function Curious() {
         const pods = await base44.entities.LifestyleItems.filter({ status: "PUBLISHED", media_type: "PODCAST" }, "-created_date", 60);
         if (alive) { setPodcasts(Array.isArray(pods) ? pods.filter(row => storyScope(row) === "public") : []); setPodcastsStatus("ready"); }
       } catch { if (alive) setPodcastsStatus("error"); }
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          if (alive) setOwnerId(u.id);
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (alive && nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-        }
-      } catch { /* anon */ }
     })();
     return () => { alive = false; };
   }, [retryKey]);

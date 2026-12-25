@@ -14,10 +14,9 @@
 // lower cortisol afterwards for many participants; it cannot promise individual stress relief
 // or prove equal effects across experience levels. FIREWALL (two-sided): NO perfectionism (get good/master/level-up)
 // AND NO monetisation (Etsy/sell/side-hustle) — the whole competitive set runs on exactly those.
-import { useState, useEffect, useMemo } from "react";
-import { base44 } from "@/api/base44Client";
+import { useMemo } from "react";
 import { ArrowLeft, Palette, Pencil, MessageCircle, Feather, CalendarHeart, Sparkles } from "lucide-react";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { createPageUrl } from "@/utils";
 import { GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import "./GoodLifeRoomsClean.css";
@@ -60,23 +59,7 @@ const MAKES = [
 ];
 
 export default function Make() {
-  const [firstName, setFirstName] = useState("");
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (alive && nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-        }
-      } catch { /* anon */ }
-    })();
-    return () => { alive = false; };
-  }, []);
+  const { firstName } = useGoodLifeProfile();
 
   const makes = useMemo(() => rotateDaily(MAKES, 4), []);
   return (

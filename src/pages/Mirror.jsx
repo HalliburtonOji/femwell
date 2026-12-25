@@ -19,7 +19,7 @@ import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { cwOf } from "@/components/brand/flora";
 import { storyScope } from "@/components/lifestyle/readStorySource";
-import { pickProfile } from "@/utils/userProfile";
+import { useGoodLifeProfile } from "@/components/lifestyle-elite/useGoodLifeProfile";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import { createPageUrl } from "@/utils";
 import { fmtDuration } from "@/utils/duration";
@@ -78,11 +78,11 @@ export default function Mirror() {
   const [items, setItems] = useState([]);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [retryKey, setRetryKey] = useState(0);
-  const [phase, setPhase] = useState(null);
-  const [firstName, setFirstName] = useState("");
+  const { ownerId, firstName, profile } = useGoodLifeProfile();
+  const cycle = profile ? computeCycleDay(profile) : null;
+  const phase = cycle?.hasCycle ? cycle.phase : null;
   const [mood, setMood] = useState(MOODS[0]);
   const [expanded, setExpanded] = useState(null);
-  const [ownerId, setOwnerId] = useState(null);
   const [ritualOpen, setRitualOpen] = useState(false);
   const { saved, saveError, onSave } = useGoodLifeKeep(ownerId, expanded);
   const blush = cwOf("blush").petal;
@@ -96,20 +96,6 @@ export default function Mirror() {
           .filter({ status: "PUBLISHED" }, "-engagement_score", 400);
         if (alive) { setItems((Array.isArray(rows) ? rows : []).filter(r => storyScope(r) === "public" && !isClickbait(r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
       } catch { if (alive) setItemsStatus("error"); }
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          if (alive) setOwnerId(u.id);
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          if (alive && p) {
-            const cyc = computeCycleDay(p);
-            if (cyc.hasCycle) setPhase(cyc.phase);
-            const nm = String(p.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-            if (!/\d/.test(nm) && nm.length <= 16) setFirstName(nm ? nm[0].toUpperCase() + nm.slice(1) : "");
-          }
-        }
-      } catch { /* anon — fine */ }
     })();
     return () => { alive = false; };
   }, [retryKey]);
