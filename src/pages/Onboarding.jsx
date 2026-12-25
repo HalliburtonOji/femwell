@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
+import { loadOnboarding, saveOnboarding } from "../components/onboarding/onboardingSave";
 import GuideVoiceMode from "../components/guide/GuideVoiceMode";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -41,7 +42,6 @@ const BODY_GOALS = [
 ];
 
 const STEPS = ["welcome", "cycle_basics", "display_name", "goals", "location", "interests", "preferences", "life_stage", "conditions", "setup", "skin_profile", "assistant_intro", "done"];
-const PROGRESS_STEPS = ["cycle_basics", "goals", "location", "interests", "preferences", "life_stage", "conditions", "setup", "skin_profile"];
 
 // Sprint 5 BUILD 5 — conditions multi-select. Keys match plannerAdapter
 // CONDITION_OVERRIDES where present; unknown keys fall through the 'other'
@@ -57,6 +57,8 @@ const CONDITION_OPTIONS = [
   { key: "anxiety-depression",  label: "Anxiety / Depression" },
 ];
 const NONE_KEY = "none";
+const SUPPORTED_STAGES = ["none", "pregnancy", "menopause", "ttc"];
+const CYCLE_FIELDS = ["birthday", "last_period_start_date", "cycle_avg_length", "period_length"];
 
 const PREG_FOCUSES = ["Sleep", "Nausea", "Movement", "Nutrition", "Birth prep", "Calm", "Pelvic health"];
 const MENO_FOCUSES = ["Sleep", "Hot flashes", "Mood", "Energy", "Brain fog", "Joint comfort", "Weight balance"];
@@ -80,75 +82,125 @@ const card = {
 };
 
 export default function Onboarding() {
-  const navigate = useNavigate();
+  const { user, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const modes = new URLSearchParams(location.search).getAll("mode");
+  const mode = modes.length === 1 ? modes[0] : "";
+  if (!["signup", "redo"].includes(mode)) return <Navigate to="/Today" replace />;
+  if (!isAuthenticated || !user?.id) return <p role="status">Sign in to set up FemWell.</p>;
+  return <OnboardingStart key={user.id + mode} owner={user.id} mode={mode} />;
+}
 
-  // Guard: only allow if mode=signup or mode=redo in query string
+function OnboardingStart({ owner, mode }) {
+  const [initial, setInitial] = useState(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const mode = params.get("mode");
-    if (!mode || (mode !== "signup" && mode !== "redo")) {
-      navigate("/Today", { replace: true });
-    }
-  }, []);
-  const [step, setStep] = useState(0);
-  const [goals, setGoals] = useState([]);
-  const [interests, setInterests] = useState([]);
-  const [tone, setTone] = useState("gentle");
+    let active = true;
+    loadOnboarding(owner).then(data => {
+      if (active) setInitial(data);
+    }).catch(() => {
+      if (active) setError(true);
+    });
+    return () => { active = false; };
+  }, [owner, attempt]);
+  if (!initial) return (
+    <div style={CLEAN_BG} className="min-h-screen flex flex-col items-center justify-center gap-4 px-6">
+      {error ? <>
+        <p role="alert">We couldn’t check your profile. Please try again.</p>
+        <button className="btn-primary min-h-11" onClick={() => { setError(false); setAttempt(n => n + 1); }}>Try again</button>
+      </> : <p role="status">Checking your profile…</p>}
+    </div>
+  );
+  if (mode === "signup" && initial.profile?.onboarding_complete) return <Navigate to="/Today" replace />;
+  return <OnboardingFlow owner={owner} initial={initial} />;
+}
+
+function OnboardingFlow({ owner, initial }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const session = useRef(Date.now());
+  const step = location.state?.session === session.current ? location.state.onboardingStep : 0;
+  const current = STEPS[step];
+  const profile = useRef(initial.profile);
+  const original = initial.profile || {};
+  const details = initial.details || {};
+  const [goals, setGoals] = useState(Array.isArray(original.goals) ? original.goals : []);
+  const [interests, setInterests] = useState(Array.isArray(original.followed_categories) ? original.followed_categories : []);
+  const [tone, setTone] = useState(original.tone_preference || "gentle");
   const [notificationTime, setNotificationTime] = useState("morning");
-  const [hydrationTarget, setHydrationTarget] = useState(2000);
+  const [hydrationTarget, setHydrationTarget] = useState(original.hydration_target_ml || 2000);
   const [bodyGoal, setBodyGoal] = useState("");
-  const [cycleTrackingEnabled, setCycleTrackingEnabled] = useState(true);
-  const [skinType, setSkinType] = useState("");
+  const [cycleTrackingEnabled, setCycleTrackingEnabled] = useState(
+    Array.isArray(original.modules_enabled) ? original.modules_enabled.includes("cycle") : true
+  );
+  const [skinType, setSkinType] = useState(original.skin_type || "");
   const [saving, setSaving] = useState(false);
-  const [locationCity, setLocationCity] = useState("");
+  const [locationCity, setLocationCity] = useState(original.location_city || "");
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoFound, setGeoFound] = useState("");
   // Life stage
-  const [lifeStage, setLifeStage] = useState("none");
-  const [lifeStageFocus, setLifeStageFocus] = useState([]);
-  // Sprint 5 BUILD 5 — conditions multi-select. Saves to UserProfile.conditions
-  // (the canonical field plannerAdapter reads) + appends into condition_flags.
-  const [conditions, setConditions] = useState([]);
-  const [pregDueDate, setPregDueDate] = useState("");
-  const [pregWeek, setPregWeek] = useState("");
-  const [pregTrimester, setPregTrimester] = useState("first");
-  const [menoStage, setMenoStage] = useState("perimenopause");
+  const [lifeStage, setLifeStage] = useState(original.life_stage || "none");
+  const [lifeStageFocus, setLifeStageFocus] = useState(
+    Array.isArray(original.life_stage_focus) ? original.life_stage_focus : details.care_focus || []
+  );
+  // Keep existing condition selections and save through the supported flags field.
+  const [conditions, setConditions] = useState(() => {
+    const stored = Array.isArray(original.conditions) ? original.conditions : original.condition_flags || [];
+    return stored.filter(value => CONDITION_OPTIONS.some(option => option.key === value));
+  });
+  const [pregDueDate, setPregDueDate] = useState(details.due_date || "");
+  const [pregWeek, setPregWeek] = useState(details.pregnancy_week || "");
+  const [pregTrimester, setPregTrimester] = useState(details.trimester || "first");
+  const [menoStage, setMenoStage] = useState(details.stage || "menopause");
   const toggleLifeStageFocus = (v) => setLifeStageFocus(c => c.includes(v) ? c.filter(i => i !== v) : [...c, v]);
-  const [displayName, setDisplayName] = useState("");
-  const [assistantName, setAssistantName] = useState("Guide");
-  const [cycleBasics, setCycleBasics] = useState(null);
+  const [displayName, setDisplayName] = useState(original.display_name || "");
+  const [assistantName, setAssistantName] = useState(original.ai_assistant_name || "Guide");
+  const [cycleBasics, setCycleBasics] = useState(() =>
+    Object.fromEntries(CYCLE_FIELDS.filter(key => original[key] != null).map(key => [key, original[key]]))
+  );
+  const confirmedCycle = useRef(null);
   const [cycleSaving, setCycleSaving] = useState(false);
   const [showVoice, setShowVoice] = useState(false);
   const [micDenied, setMicDenied] = useState(false);
   const voiceTimerRef = useRef(null);
-  const isPopState = useRef(false);
-
-  // Push history state on step changes so browser back = one step back
-  useEffect(() => {
-    if (isPopState.current) { isPopState.current = false; return; }
-    window.history.pushState({ onboardingStep: step }, "");
-  }, [step]);
+  const pending = useRef(false);
+  const active = useRef(false);
+  const currentStep = useRef(step);
+  const [saveError, setSaveError] = useState(false);
 
   useEffect(() => {
-    const handler = (e) => {
-      if (e.state && typeof e.state.onboardingStep === "number") {
-        isPopState.current = true;
-        setStep(e.state.onboardingStep);
-      }
-    };
-    window.addEventListener("popstate", handler);
-    return () => window.removeEventListener("popstate", handler);
+    active.current = true;
+    return () => { active.current = false; clearTimeout(voiceTimerRef.current); };
   }, []);
+  useEffect(() => {
+    currentStep.current = step;
+    setSaveError(false);
+    if (current !== "assistant_intro") {
+      setShowVoice(false);
+      clearTimeout(voiceTimerRef.current);
+    }
+    if (current !== "location") setGeoLoading(false);
+  }, [step, current]);
+
+  function next() {
+    if (currentStep.current !== step || !active.current) return;
+    window.scrollTo(0, 0);
+    navigate(location.pathname + location.search, {
+      state: { session: session.current, onboardingStep: step + 1 },
+    });
+  }
 
   const handleUseMyLocation = () => {
     if (!navigator.geolocation) return;
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(async (pos) => {
+      if (!active.current || currentStep.current !== step) return;
       try {
         const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}&format=json`);
         const data = await res.json();
         const city = data.address?.city || data.address?.town || data.address?.village || data.address?.county || "";
-        if (city) { setGeoFound(city); setLocationCity(city); }
+        if (city && active.current && currentStep.current === step) { setGeoFound(city); setLocationCity(city); }
       } catch {}
       setGeoLoading(false);
     }, () => setGeoLoading(false));
@@ -158,117 +210,98 @@ export default function Onboarding() {
     setter((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]));
   };
 
-  const [saveError, setSaveError] = useState(false);
+  const canSaveStage = SUPPORTED_STAGES.includes(lifeStage) || lifeStage === original.life_stage;
+  const invalidWeek = lifeStage === "pregnancy" && pregWeek !== "" &&
+    (!Number.isInteger(Number(pregWeek)) || Number(pregWeek) < 1 || Number(pregWeek) > 42);
 
-  // Incremental save for cycle basics — runs even if user bails later
-  const saveCycleBasics = async (payload) => {
+  async function saveCycleBasics(payload) {
+    if (pending.current) return;
+    pending.current = true;
     setCycleSaving(true);
+    setSaveError(false);
     try {
-      const user = await base44.auth.me();
-      const profiles = await base44.entities.UserProfile.filter({ user_id: user.id });
-      const data = {
-        user_id: user.id,
-        user_email: user.email,
-        ...payload,
-      };
-      // pickProfile, not [0]. This is HALF of onboarding's two-phase write: this phase writes
-      // the cycle anchor, handleFinish writes name/stage/goals. If they target different rows
-      // (a bare row can appear newest between them) her data ends up SPLIT — which is the root
-      // of the multiple-rows bug. Both phases must converge on the same richest row.
-      const primary = pickProfile(profiles);
-      if (primary) {
-        await base44.entities.UserProfile.update(primary.id, data);
-      } else {
-        await base44.entities.UserProfile.create(data);
-      }
-      setCycleBasics(payload);
-    } catch (e) {
-      console.error("Cycle basics save failed:", e);
+      const row = await saveOnboarding(owner, profile.current?.id, payload, {
+        active: () => active.current && currentStep.current === step,
+      });
+      if (!active.current) return;
+      profile.current = row;
+      confirmedCycle.current = payload;
+      setCycleBasics(previous => ({ ...previous, ...payload }));
+      next();
+    } catch {
+      if (active.current && currentStep.current === step) setSaveError(true);
     } finally {
-      setCycleSaving(false);
+      pending.current = false;
+      if (active.current) setCycleSaving(false);
     }
-  };
+  }
 
-  const handleFinish = async () => {
+  async function handleFinish() {
+    if (pending.current || !canSaveStage || invalidWeek) return;
+    pending.current = true;
     setSaving(true);
     setSaveError(false);
-    let timeoutId;
     try {
-      timeoutId = setTimeout(() => { setSaving(false); setSaveError(true); }, 15000);
-      const user = await base44.auth.me();
-      const profiles = await base44.entities.UserProfile.filter({ user_id: user.id });
-      const conditionFlags = [];
-      if (lifeStage === "pregnancy") conditionFlags.push("pregnancy");
-      if (lifeStage === "menopause") conditionFlags.push("menopause");
-      // Sprint 5 BUILD 5 — append explicit condition picks. Skip the
-      // 'none of the above' sentinel — it's a UI affordance, not a real
-      // condition. Resulting conditions array maps directly to
-      // plannerAdapter CONDITION_OVERRIDES keys.
-      const explicitConditions = (conditions || []).filter((c) => c && c !== NONE_KEY);
-      for (const c of explicitConditions) {
-        if (!conditionFlags.includes(c)) conditionFlags.push(c);
-      }
-      const pData = {
-        user_id: user.id, user_email: user.email, onboarding_complete: true,
-        goals, tone_preference: tone,
-        modules_enabled: cycleTrackingEnabled ? ["cycle"] : [],
-        display_name: displayName.trim() || undefined,
-        skin_type: skinType, followed_categories: interests,
+      const legacyFlags = (original.condition_flags || []).filter(flag =>
+        !["pregnancy", "menopause", NONE_KEY].includes(flag) && !CONDITION_OPTIONS.some(option => option.key === flag)
+      );
+      const conditionFlags = [...legacyFlags, ...conditions.filter(value => value !== NONE_KEY)];
+      if (lifeStage === "pregnancy" || lifeStage === "menopause") conditionFlags.push(lifeStage);
+      const modules = Array.isArray(original.modules_enabled) ? original.modules_enabled.filter(value => value !== "cycle") : [];
+      if (cycleTrackingEnabled) modules.push("cycle");
+      const fields = {
+        goals, tone_preference: tone, modules_enabled: modules,
+        ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
+        ...(skinType ? { skin_type: skinType } : {}),
+        followed_categories: interests,
         hydration_target_ml: hydrationTarget,
-        life_stage: lifeStage,
+        ...(SUPPORTED_STAGES.includes(lifeStage) ? { life_stage: lifeStage } : {}),
         life_stage_focus: lifeStageFocus,
         condition_flags: conditionFlags,
-        conditions: explicitConditions,
-        ai_assistant_name: assistantName || "Guide",
-        ...(locationCity ? { location_city: locationCity } : {}),
-        ...(cycleBasics || {}),
+        ai_assistant_name: assistantName.trim() || "Guide",
+        ...(locationCity.trim() ? { location_city: locationCity.trim() } : {}),
+        onboarding_complete: true,
       };
-      // pickProfile, not [0] — the other half of the two-phase write (see saveCycleBasics).
-      // Because saveCycleBasics wrote the cycle anchor, its row now scores highest, so this
-      // converges on that SAME row and merges the rest of onboarding into it.
-      const primary = pickProfile(profiles);
-      if (primary) {
-        await base44.entities.UserProfile.update(primary.id, pData);
-        // If duplicate rows exist, mark them all complete too so the guard never loops.
-        const alignFields = { onboarding_complete: true, goals, tone_preference: tone, ai_assistant_name: assistantName || "Guide", life_stage: lifeStage, life_stage_focus: lifeStageFocus, hydration_target_ml: hydrationTarget };
-        for (const p of profiles) {
-          if (p.id === primary.id) continue;
-          await base44.entities.UserProfile.update(p.id, alignFields).catch(() => {});
-        }
-      } else {
-        await base44.entities.UserProfile.create(pData);
-      }
-      // Upsert life stage profiles
+      let stage;
       if (lifeStage === "pregnancy") {
-        const existing = await base44.entities.PregnancyProfile.filter({ user_id: user.id });
-        const payload = { user_id: user.id, trimester: pregTrimester, care_focus: lifeStageFocus, ...(pregDueDate ? { due_date: pregDueDate } : {}), ...(pregWeek ? { pregnancy_week: Number(pregWeek) } : {}) };
-        if (existing[0]) await base44.entities.PregnancyProfile.update(existing[0].id, payload);
-        else await base44.entities.PregnancyProfile.create(payload);
+        stage = {
+          trimester: pregTrimester, care_focus: lifeStageFocus,
+          ...(pregDueDate ? { due_date: pregDueDate } : {}),
+          ...(pregWeek ? { pregnancy_week: Number(pregWeek) } : {}),
+        };
+      } else if (lifeStage === "menopause") {
+        stage = { stage: menoStage, care_focus: lifeStageFocus };
       }
-      if (lifeStage === "menopause") {
-        const existing = await base44.entities.MenopauseProfile.filter({ user_id: user.id });
-        const payload = { user_id: user.id, stage: menoStage, care_focus: lifeStageFocus };
-        if (existing[0]) await base44.entities.MenopauseProfile.update(existing[0].id, payload);
-        else await base44.entities.MenopauseProfile.create(payload);
-      }
-      clearTimeout(timeoutId);
-      navigate("/Today", { replace: true });
-    } catch (e) {
-      clearTimeout(timeoutId);
-      console.error("Onboarding error:", e);
-      setSaving(false);
-      setSaveError(true);
+      const saved = await saveOnboarding(owner, profile.current?.id, fields, {
+        cycle: confirmedCycle.current, stage,
+        active: () => active.current && currentStep.current === step,
+      });
+      if (!active.current) return;
+      profile.current = saved;
+      if (currentStep.current === step) navigate("/Today", { replace: true });
+    } catch {
+      if (active.current && currentStep.current === step) setSaveError(true);
+    } finally {
+      pending.current = false;
+      if (active.current) setSaving(false);
     }
-  };
+  }
 
-  const current = STEPS[step];
   const progress = (step / (STEPS.length - 1)) * 100;
 
   const petals = Array.from({ length: 14 }, (_, i) => i);
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ backgroundColor: "var(--ivory)", position: "relative" }}>
-      <style>{`
+    <div className="fw-clean fw-onboarding min-h-screen flex flex-col" style={{ ...CLEAN_BG, position: "relative", color: C.ink }}>
+      <style>{CLEAN_CSS}{`
+        #main-content > .fw-onboarding { background-image: none !important; }
+        .fw-onboarding :is(button, input) { min-height: 44px; }
+        .fw-onboarding input { font-size: 16px !important; max-width: 100%; }
+        .fw-onboarding :is(button, input):focus-visible { outline: 2px solid ${C.ink}; outline-offset: 3px; }
+        @media (prefers-reduced-motion: reduce) {
+          .fw-onboarding * { animation: none !important; transition: none !important; }
+          .fw-onboarding .ob-petal { display: none; }
+        }
         @keyframes kenburns {
           0%   { transform: scale(1.0) translate(0%, 0%); }
           50%  { transform: scale(1.10) translate(-2%, -1%); }
@@ -319,6 +352,7 @@ export default function Onboarding() {
 
       {step > 0 && step < STEPS.length - 1 && (
         <div style={{ padding: "48px 24px 8px", position: "relative", zIndex: 1 }}>
+          <p style={{ ...sLabel, color: C.slate }} className="mb-2">Step {step} of {STEPS.length - 2}</p>
           <div style={{ height: "3px", borderRadius: "9999px", backgroundColor: "var(--border)", overflow: "hidden" }}>
             <div style={{ height: "100%", borderRadius: "9999px", backgroundColor: "var(--rose-dust)", width: `${progress}%`, transition: "width 0.4s ease" }} />
           </div>
@@ -344,30 +378,22 @@ export default function Onboarding() {
                 Let's shape your feed, guidance style, and daily rhythm in under a minute.
               </p>
             </div>
-            <button className="btn-primary w-full" onClick={() => setStep(1)}>
+            <button className="btn-primary w-full" onClick={() => next()}>
               Get started
             </button>
           </div>
         )}
 
         {current === "cycle_basics" && (
-          <CycleBasicsStep
-            initial={cycleBasics || {}}
-            saving={cycleSaving}
-            onSave={async (payload) => {
-              await saveCycleBasics(payload);
-              setStep(s => s + 1);
-            }}
-            onSkip={async () => {
-              const defaults = {
-                last_period_start_date: new Date().toISOString().split("T")[0],
-                cycle_avg_length: 28,
-                period_length: 5,
-              };
-              await saveCycleBasics(defaults);
-              setStep(s => s + 1);
-            }}
-          />
+          <>
+            <CycleBasicsStep
+              initial={cycleBasics}
+              saving={cycleSaving}
+              onSave={saveCycleBasics}
+              onSkip={() => { if (!pending.current) next(); }}
+            />
+            {saveError && <p className="mt-4" role="alert">We couldn’t confirm your cycle details. Try again.</p>}
+          </>
         )}
 
         {current === "display_name" && (
@@ -382,6 +408,7 @@ export default function Onboarding() {
             </div>
             <input
               type="text"
+              aria-label="Your first name"
               value={displayName}
               onChange={e => setDisplayName(e.target.value)}
               placeholder="e.g. Maya, Ava, Jo"
@@ -402,7 +429,6 @@ export default function Onboarding() {
         {current === "goals" && (
           <div className="w-full space-y-6">
             <div>
-              <p style={sLabel}>Step 1 of 6</p>
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 What do you want more of?
               </h2>
@@ -412,7 +438,7 @@ export default function Onboarding() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               {GOALS.map((goal) => (
-                <button key={goal.id} onClick={() => toggleValue(goal.id, setGoals)}
+                <button key={goal.id} aria-pressed={goals.includes(goal.id)} onClick={() => toggleValue(goal.id, setGoals)}
                   style={{
                     borderRadius: "16px", padding: "14px 16px", textAlign: "left",
                     border: goals.includes(goal.id) ? "2px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -431,7 +457,6 @@ export default function Onboarding() {
         {current === "location" && (
           <div className="w-full space-y-6">
             <div>
-              <p style={sLabel}>Step 2 of 6</p>
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 Where are you based?
               </h2>
@@ -456,6 +481,7 @@ export default function Onboarding() {
               <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "8px" }}>Or type your city</p>
               <input
                 type="text"
+                aria-label="Your city"
                 value={locationCity}
                 onChange={e => setLocationCity(e.target.value)}
                 placeholder="e.g. London, Manchester, Bristol..."
@@ -477,7 +503,6 @@ export default function Onboarding() {
         {current === "interests" && (
           <div className="w-full space-y-6">
             <div>
-              <p style={sLabel}>Step 2 of 5</p>
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 Your lifestyle interests
               </h2>
@@ -487,7 +512,7 @@ export default function Onboarding() {
             </div>
             <div className="flex flex-wrap gap-2">
               {INTERESTS.map((interest) => (
-                <button key={interest} onClick={() => toggleValue(interest, setInterests)}
+                <button key={interest} aria-pressed={interests.includes(interest)} onClick={() => toggleValue(interest, setInterests)}
                   style={{
                     borderRadius: "9999px", padding: "8px 16px",
                     fontSize: "13px", fontWeight: 500, border: interests.includes(interest) ? "1.5px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -505,7 +530,6 @@ export default function Onboarding() {
         {current === "preferences" && (
           <div className="w-full space-y-6">
             <div>
-              <p style={sLabel}>Step 3 of 5</p>
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 How should FemWell show up?
               </h2>
@@ -515,7 +539,7 @@ export default function Onboarding() {
             </div>
             <div className="space-y-3">
               {TONES.map((item) => (
-                <button key={item.id} onClick={() => setTone(item.id)} className="w-full text-left"
+                <button key={item.id} aria-pressed={tone === item.id} onClick={() => setTone(item.id)} className="w-full text-left"
                   style={{
                     borderRadius: "16px", padding: "14px 16px", cursor: "pointer",
                     border: tone === item.id ? "2px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -531,6 +555,7 @@ export default function Onboarding() {
               <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "6px" }}>Name your assistant</p>
               <input
                 type="text"
+                aria-label="Name your assistant"
                 value={assistantName}
                 onChange={e => setAssistantName(e.target.value)}
                 placeholder="e.g. Guide, Sage, Luna"
@@ -550,7 +575,7 @@ export default function Onboarding() {
               <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "8px" }}>Reminder time</p>
               <div className="grid grid-cols-2 gap-3">
                 {[{ id: "morning", label: "Morning" }, { id: "evening", label: "Evening" }].map((item) => (
-                  <button key={item.id} onClick={() => setNotificationTime(item.id)} className="text-left"
+                  <button key={item.id} aria-pressed={notificationTime === item.id} onClick={() => setNotificationTime(item.id)} className="text-left"
                     style={{
                       borderRadius: "14px", padding: "12px 16px", cursor: "pointer",
                       border: notificationTime === item.id ? "2px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -568,7 +593,6 @@ export default function Onboarding() {
         {current === "setup" && (
           <div className="w-full space-y-6">
             <div>
-              <p style={sLabel}>Step 4 of 5</p>
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 A few more details
               </h2>
@@ -579,7 +603,7 @@ export default function Onboarding() {
               <p style={{ fontSize: "22px", fontWeight: 700, color: "var(--rose-dust)", marginBottom: "12px" }}>
                 {(hydrationTarget / 1000).toFixed(1)}L
               </p>
-              <input type="range" min="1000" max="4000" step="250" value={hydrationTarget}
+              <input aria-label="Daily hydration target" type="range" min="1000" max="4000" step="250" value={hydrationTarget}
                 onChange={(e) => setHydrationTarget(Number(e.target.value))}
                 style={{ width: "100%", accentColor: "var(--rose-dust)" }} />
               <div className="flex justify-between" style={{ marginTop: "4px" }}>
@@ -592,7 +616,7 @@ export default function Onboarding() {
               <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", marginBottom: "10px" }}>Body goal (optional)</p>
               <div className="grid grid-cols-2 gap-2">
                 {BODY_GOALS.map((item) => (
-                  <button key={item.id} onClick={() => setBodyGoal(item.id)} className="text-left"
+                  <button key={item.id} aria-pressed={bodyGoal === item.id} onClick={() => setBodyGoal(item.id)} className="text-left"
                     style={{
                       borderRadius: "12px", padding: "10px 12px", cursor: "pointer",
                       border: bodyGoal === item.id ? "1.5px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -612,15 +636,15 @@ export default function Onboarding() {
                   Turn on for phase-aware tips and trends.
                 </p>
               </div>
-              <button type="button" onClick={() => setCycleTrackingEnabled(!cycleTrackingEnabled)}
+              <button type="button" role="switch" aria-label="Cycle tracking" aria-checked={cycleTrackingEnabled} onClick={() => setCycleTrackingEnabled(!cycleTrackingEnabled)}
                 style={{
-                  width: "46px", height: "26px", borderRadius: "9999px",
+                  width: "46px", height: "44px", borderRadius: "9999px",
                   position: "relative", border: "none", cursor: "pointer",
                   backgroundColor: cycleTrackingEnabled ? "var(--rose-dust)" : "var(--border)",
                   transition: "background-color 0.2s", flexShrink: 0
                 }}>
                 <div style={{
-                  position: "absolute", top: "3px",
+                  position: "absolute", top: "12px",
                   left: cycleTrackingEnabled ? "23px" : "3px",
                   width: "20px", height: "20px", borderRadius: "9999px",
                   backgroundColor: "white", transition: "left 0.2s",
@@ -634,7 +658,6 @@ export default function Onboarding() {
         {current === "skin_profile" && (
           <div className="w-full space-y-6">
             <div>
-              {(() => { const n = PROGRESS_STEPS.indexOf(current) + 1; return n > 0 && <p style={sLabel}>Step {n} of {PROGRESS_STEPS.length}</p>; })()}
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 What is your skin type?
               </h2>
@@ -644,7 +667,7 @@ export default function Onboarding() {
             </div>
             <div className="grid grid-cols-1 gap-3">
               {SKIN_TYPES.map((item) => (
-                <button key={item.value} onClick={() => setSkinType(item.value)} className="text-left"
+                <button key={item.value} aria-pressed={skinType === item.value} onClick={() => setSkinType(item.value)} className="text-left"
                   style={{
                     borderRadius: "16px", padding: "14px 16px", cursor: "pointer",
                     border: skinType === item.value ? "2px solid var(--rose-dust)" : "1.5px solid var(--border)",
@@ -662,7 +685,6 @@ export default function Onboarding() {
         {current === "life_stage" && (
           <div className="w-full space-y-6">
             <div>
-              {(() => { const n = PROGRESS_STEPS.indexOf(current) + 1; return n > 0 && <p style={sLabel}>Step {n} of {PROGRESS_STEPS.length}</p>; })()}
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 Are you in a life stage we should know about?
               </h2>
@@ -675,6 +697,7 @@ export default function Onboarding() {
                 { id: "reproductive",     label: "Reproductive years", desc: "Standard cycle tracking · phases · daily plan" },
                 { id: "pre-ttc",          label: "Pre-TTC",          desc: "Thinking about it · baseline + folic acid + AMH" },
                 { id: "ttc",              label: "Trying to conceive", desc: "Clinical view · BBT · OPK · fertile window" },
+                { id: "pregnancy", label: "Pregnancy", desc: "Add your trimester and optional details" },
                 { id: "pregnant-t1",      label: "Pregnant — T1",    desc: "First trimester · cycle paused · NHS-aligned" },
                 { id: "pregnant-t2",      label: "Pregnant — T2",    desc: "Second trimester · anomaly scan · movement" },
                 { id: "pregnant-t3",      label: "Pregnant — T3",    desc: "Third trimester · kick counter · bag-by-36" },
@@ -683,7 +706,12 @@ export default function Onboarding() {
                 { id: "menopause",        label: "Menopause",        desc: "12+ months no period · long-term health focus" },
                 { id: "post-menopause",   label: "Post-menopause",   desc: "Cycle no longer relevant · bone · heart · cognition" },
               ].map(item => (
-                <button key={item.id} onClick={() => { setLifeStage(item.id); setLifeStageFocus([]); }} className="w-full text-left"
+                <button key={item.id} aria-pressed={lifeStage === item.id} onClick={() => {
+                  if (item.id === lifeStage) return;
+                  setLifeStage(item.id);
+                  setLifeStageFocus([]);
+                  if (item.id === "menopause") setMenoStage("menopause");
+                }} className="w-full text-left"
                   style={{ borderRadius: "16px", padding: "14px 16px", cursor: "pointer", border: lifeStage === item.id ? "2px solid var(--rose-dust)" : "1.5px solid var(--border)", backgroundColor: lifeStage === item.id ? "var(--rose-dust-subtle)" : "var(--surface)", transition: "all 0.15s" }}>
                   <p style={{ fontSize: "14px", fontWeight: 600, color: lifeStage === item.id ? "var(--rose-dust)" : "var(--plum)", }}>{item.label}</p>
                   <p style={{ fontSize: "12px", color: "var(--mauve)", marginTop: "3px" }}>{item.desc}</p>
@@ -693,17 +721,23 @@ export default function Onboarding() {
             <p style={{ fontSize: "11px", color: "var(--mauve)", marginTop: "10px", fontStyle: "italic", lineHeight: 1.5 }}>
               This shapes every Planner surface, every Jess message, and every content card. You can change it any time from Profile.
             </p>
-            {(lifeStage === "pregnant-t1" || lifeStage === "pregnant-t2" || lifeStage === "pregnant-t3" || lifeStage === "pregnancy") && (
+            {!canSaveStage && (
+              <p role="status" style={{ color: C.ink }}>
+                This stage isn’t available to save yet. Choose an available stage or Not now to continue.
+              </p>
+            )}
+            {lifeStage === "pregnancy" && (
               <div style={{ ...card, padding: "16px" }} className="space-y-3">
                 <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", }}>Pregnancy details (optional)</p>
                 <div>
                   <p style={{ fontSize: "11px", color: "var(--mauve)", marginBottom: 4 }}>Due date</p>
-                  <input type="date" value={pregDueDate} onChange={e => setPregDueDate(e.target.value)} style={{ width: "100%", padding: "12px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
+                  <input aria-label="Due date" type="date" value={pregDueDate} onChange={e => setPregDueDate(e.target.value)} style={{ width: "100%", padding: "12px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
                 </div>
                 <div>
                   <p style={{ fontSize: "11px", color: "var(--mauve)", marginBottom: 4 }}>Current week</p>
-                  <input type="number" min="1" max="42" placeholder="e.g. 20" value={pregWeek} onChange={e => setPregWeek(e.target.value)} style={{ width: "100%", padding: "12px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
+                  <input aria-label="Current week" type="number" min="1" max="42" placeholder="e.g. 20" value={pregWeek} onChange={e => setPregWeek(e.target.value)} style={{ width: "100%", padding: "12px", borderRadius: 12, border: "1px solid var(--border)", backgroundColor: "var(--surface)", color: "var(--plum)", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
                 </div>
+                {invalidWeek && <p role="alert">Enter a whole week from 1 to 42.</p>}
                 <Select value={pregTrimester} onValueChange={setPregTrimester}>
                   <SelectTrigger style={{ borderRadius: 12, border: "1px solid var(--border)", height: 44 }}>
                     <SelectValue />
@@ -725,7 +759,7 @@ export default function Onboarding() {
                 </div>
               </div>
             )}
-            {(lifeStage === "menopause" || lifeStage === "perimenopause" || lifeStage === "post-menopause") && (
+            {lifeStage === "menopause" && (
               <div style={{ ...card, padding: "16px" }} className="space-y-3">
                 <p style={{ fontSize: "13px", fontWeight: 600, color: "var(--plum)", }}>Menopause stage</p>
                 <Select value={menoStage} onValueChange={setMenoStage}>
@@ -754,7 +788,6 @@ export default function Onboarding() {
         {current === "conditions" && (
           <div className="w-full space-y-6">
             <div>
-              {(() => { const n = PROGRESS_STEPS.indexOf(current) + 1; return n > 0 && <p style={sLabel}>Step {n} of {PROGRESS_STEPS.length}</p>; })()}
               <h2 style={{ fontSize: "22px", fontWeight: 700, color: "var(--plum)", marginTop: "4px", lineHeight: 1.2 }}>
                 Any diagnosed conditions?
               </h2>
@@ -836,7 +869,7 @@ export default function Onboarding() {
                 onClose={() => {
                   clearTimeout(voiceTimerRef.current);
                   setShowVoice(false);
-                  setStep(s => s + 1);
+                  next();
                 }}
               />
             )}
@@ -861,14 +894,15 @@ export default function Onboarding() {
                     try {
                       const s = await navigator.mediaDevices.getUserMedia({ audio: true });
                       s.getTracks().forEach(t => t.stop());
+                      if (!active.current || currentStep.current !== step) return;
                     } catch {
-                      setMicDenied(true);
+                      if (active.current && currentStep.current === step) setMicDenied(true);
                       return;
                     }
                     setShowVoice(true);
                     voiceTimerRef.current = setTimeout(() => {
                       setShowVoice(false);
-                      setStep(prev => prev + 1);
+                      next();
                     }, 60000);
                   }}
                 >
@@ -876,7 +910,7 @@ export default function Onboarding() {
                 </button>
                 <p style={{ fontSize: 11, color: "var(--mauve)", }}>Microphone permission is required for voice.</p>
                 <button
-                  onClick={() => setStep(s => s + 1)}
+                  onClick={() => next()}
                   style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "var(--mauve)", textDecoration: "underline" }}
                 >
                   Skip
@@ -892,9 +926,9 @@ export default function Onboarding() {
               <span style={{ fontSize: 28, fontWeight: 700, color: "var(--rose-dust)" }}>F</span>
             </div>
             <div>
-              <h2 style={{ fontSize: "26px", fontWeight: 700, color: "var(--plum)", lineHeight: 1.1 }}>You're all set</h2>
+              <h2 style={{ fontSize: "26px", fontWeight: 700, color: "var(--plum)", lineHeight: 1.1 }}>Ready to save?</h2>
               <p style={{ fontSize: "14px", color: "var(--mauve)", marginTop: 8, lineHeight: 1.6 }}>
-                {assistantName || "Guide"} is ready to support you. Your feed, guidance, and daily rhythm are now tuned to you.
+                {assistantName || "Guide"} is ready to support you. Save your choices to personalise your feed, guidance and daily rhythm.
               </p>
             </div>
             {/* Connectivity §6.9 — a Tier-0 day-one belonging signal (count-free, opt-in). */}
@@ -915,7 +949,7 @@ export default function Onboarding() {
               style={{ fontSize: 16, padding: "16px" }}>
               {saving ? "Saving your choices..." : "Open FemWell →"}
             </button>
-            {saveError && <p style={{ fontSize: 13, color: "var(--rose-dust)", marginTop: 8 }}>We couldn’t save your choices. Try again.</p>}
+            {saveError && <p role="alert" style={{ fontSize: 14, color: C.ink, marginTop: 8 }}>We couldn’t confirm your choices. Try again.</p>}
           </div>
         )}
 
@@ -923,16 +957,17 @@ export default function Onboarding() {
 
       {step > 0 && !(["assistant_intro", "done", "welcome", "cycle_basics"].includes(current)) && (
         <div style={{ display: "flex", gap: "12px", padding: "0 24px 40px", maxWidth: "448px", width: "100%", margin: "0 auto" }}>
-          <button onClick={() => setStep(s => s - 1)} className="btn-secondary flex items-center gap-1">
+          <button onClick={() => navigate(-1)} className="btn-secondary flex items-center gap-1">
             <ChevronLeft className="h-4 w-4" /> Back
           </button>
           <button
-            onClick={() => setStep(s => s + 1)}
+            onClick={() => next()}
             className="btn-primary flex-1"
             disabled={
               (current === "goals" && goals.length === 0) ||
               (current === "interests" && interests.length === 0) ||
-              (current === "conditions" && conditions.length === 0)
+              (current === "conditions" && conditions.length === 0) ||
+              (current === "life_stage" && (!canSaveStage || invalidWeek))
             }>
             Continue <ChevronRight className="ml-1 inline h-4 w-4" />
           </button>

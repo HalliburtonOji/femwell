@@ -1,44 +1,22 @@
-// DoctorExport — the single canonical "doctor's export" surface, rebuilt as a
-// 3-step builder: Select -> Organise -> Generate.
-//
-//   Select    — timeframe (6 weeks default · 90 days · custom), focus chips,
-//               and per-section / per-symptom toggles to choose what goes in.
-//   Organise  — a Jess-drafted "what I want to discuss" brief + prioritised,
-//               reorderable questions at the top; symptoms grouped by the Greene
-//               climacteric domains as a lens; reflections are OPT-IN (off by
-//               default).
-//   Generate  — a real, selectable-text A4 PDF built ON-DEVICE with pdfmake
-//               (nothing uploaded), plus window.print() and copy-as-text
-//               fallbacks, behind an explicit point-of-export consent line.
-//
-// Deep-linkable via ?preset=diary|full|journal (the Planner card and the Health
-// GP hand-off point here). No new base44 entity — data is the existing entities;
-// a saved builder config persists to localStorage (v1).
-//
-// Editorial craft, UK clinical tone, Lucide only, no emoji. This is a
-// conversation-starter built from self-reported tracking, never a clinical record.
-
-import { useState, useEffect, useMemo, useCallback } from "react";
+// Care Bridge builds the same selected report on screen, in print, in the PDF and on the clipboard.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { format, isValid, parseISO, subDays, differenceInCalendarDays } from "date-fns";
+import { ArrowLeft, ArrowRight, Check, Copy, Download, Printer, Sparkles, ShieldCheck, ChevronUp, ChevronDown, Pin, Plus, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import {
-  ArrowLeft, ArrowRight, Check, Copy, Download, Printer, Loader2, Sparkles,
-  ShieldCheck, ChevronUp, ChevronDown, Pin, Plus, X,
-} from "lucide-react";
-import {
-  PAPER_BG, InkFilter, EditorialFooter, useEditorialFonts,
-  T, UI, SERIF, Hand, Eyebrow,
-} from "../components/journal/Editorial";
-// Brand-P2 lush layer (BRAND_IDENTITY §3 heart · §4 botanicals · sage/gold = calm health).
-import { VineMotifV2, CardFrame, floraKeyframes } from "@/components/brand/flora";
-// ELITE signature top — lush flora hero (phase bloom + carved heart + butterfly), OXBLOOD title.
-import { FwFloraHero } from "@/components/brand/PageTop";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import { pickProfile } from "@/utils/userProfile";
+import { readExportRows } from "@/utils/readExportRows";
+import { downloadBlob } from "@/lib/settingsExport";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { Eyebrow, Chip } from "@/components/brand/cleanKit";
 import { callJessAgent } from "@/services/jessAgentService";
 import { nutritionDoctorSummary } from "@/utils/nutritionSummary";
 
-// ── timeframe ────────────────────────────────────────────────────────────────
 const TIMEFRAMES = [
-  { id: "6w",  label: "6 weeks",  days: 42, note: "NICE NG23 default" },
-  { id: "90d", label: "90 days",  days: 90, note: "A fuller quarter" },
+  { id: "6w",  label: "6 weeks",  days: 42, note: "Recent check-ins" },
+  { id: "90d", label: "90 days",  days: 90, note: "Longer view" },
   { id: "custom", label: "Custom", days: null, note: "Pick your own window" },
 ];
 
@@ -63,7 +41,7 @@ const SECTIONS = [
   { id: "exercise", label: "Movement", note: "Frequency & type" },
   { id: "nutrition", label: "Nutrition", note: "Energy, macros & key micros" },
   { id: "patterns", label: "Patterns", note: "Noticed correlations" },
-  { id: "journal",  label: "Journal reflections", note: "OPT-IN — your words", optIn: true },
+  { id: "journal",  label: "Journal reflections", note: "Optional · up to six entries", optIn: true },
 ];
 
 // ── the Greene climacteric domains — the clinical lens for symptoms ──────────
@@ -74,6 +52,7 @@ const GREENE = [
   { id: "vasomotor",     label: "Vasomotor",     note: "Hot flushes, night sweats" },
   { id: "somatic",       label: "Somatic",       note: "Aches, headaches, bloating, tenderness" },
   { id: "psychological", label: "Psychological", note: "Mood, anxiety, sleep, focus" },
+  { id: "logged", label: "Symptom log", note: "Individual entries" },
   { id: "sexual",        label: "Sexual",        note: "Libido, if tracked" },
 ];
 
@@ -99,7 +78,7 @@ function avg(arr) {
   if (!v.length) return null;
   return Math.round((v.reduce((s, x) => s + Number(x), 0) / v.length) * 10) / 10;
 }
-const ukDate = (d) => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+const ukDate = (d) => (typeof d === "string" ? parseISO(d) : d).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 const monthLabel = (m) => new Date(m + "-01T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 const uid = (() => { let i = 0; return () => `q${++i}`; })();
 
@@ -109,820 +88,776 @@ const PRESETS = {
   journal: { timeframe: "90d", focus: ["mood"], sections: ["overview", "mood", "patterns"] },
 };
 
-const LS_KEY = "femwell_doctor_export_cfg_v1";
+const LS_KEY = "femwell_doctor_export_cfg_v2";
 
-export default function DoctorExport() {
-  useEditorialFonts();
-  const preset = useMemo(() => new URLSearchParams(window.location.search).get("preset") || "full", []);
-  const presetCfg = PRESETS[preset] || PRESETS.full;
+const STEPS = [["select", "Select"], ["organise", "Organise"], ["generate", "Generate"]];
+const sources = {
+  DailyCheckins: "Check-ins",
+  SymptomLogs: "Symptom logs",
+  CycleEvents: "Cycle records",
+  MedicationLogs: "Medication logs",
+  MedicationReminders: "Medication reminders",
+  Correlations: "Patterns",
+  JournalEntries: "Journal entries",
+  nutrition: "Nutrition and hydration",
+};
+const reportNote = "This summary reflects what you recorded. It’s for a conversation with your GP.";
+const dateKey = date => format(date, "yyyy-MM-dd");
+const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && isValid(parseISO(value)) && dateKey(parseISO(value)) === value;
+const asDate = value => typeof value === "string" ? value.slice(0, 10) : "";
 
-  const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [checkins, setCheckins] = useState([]);
-  const [symptomLogs, setSymptomLogs] = useState([]);
-  const [medications, setMedications] = useState([]);
-  const [medReminders, setMedReminders] = useState([]);
-  const [journals, setJournals] = useState([]);
-  const [correlations, setCorrelations] = useState([]);
-  const [nutrition, setNutrition] = useState({ hasData: false });
-  const [loading, setLoading] = useState(true);
+async function currentAccount(expectedId) {
+  const user = await withTimeout(base44.auth.me({ fresh: true }), 4500, "Account");
+  if (!user?.id || user.id !== expectedId) throw new Error("Account changed");
+  return user;
+}
 
-  const [step, setStep] = useState("select");
-
-  // ── builder config (seeded by preset / localStorage) ──
-  const saved = useMemo(() => { try { return JSON.parse(localStorage.getItem(LS_KEY) || "null"); } catch { return null; } }, []);
-  const [timeframe, setTimeframe] = useState(saved?.timeframe || presetCfg.timeframe);
-  const [customFrom, setCustomFrom] = useState(saved?.customFrom || "");
-  const [customTo, setCustomTo] = useState(saved?.customTo || "");
-  const [focus, setFocus] = useState(() => new Set(saved?.focus || presetCfg.focus));
-  const [sections, setSections] = useState(() => {
-    const base = {};
-    SECTIONS.forEach((s) => { base[s.id] = saved?.sections ? saved.sections.includes(s.id) : presetCfg.sections.includes(s.id); });
-    return base;
-  });
-  const [includeReflections, setIncludeReflections] = useState(false); // opt-in, always off at start
-  const [symptomSel, setSymptomSel] = useState({});                     // filled once data loads
-  const [brief, setBrief] = useState("");
-  const [questions, setQuestions] = useState([]);
-  const [jessLoading, setJessLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [genMsg, setGenMsg] = useState("");
-
-  // window bounds
-  const windowDays = TIMEFRAMES.find((t) => t.id === timeframe)?.days || 42;
-  const cutoffStr = useMemo(() => {
-    if (timeframe === "custom" && customFrom) return customFrom;
-    const c = new Date(); c.setDate(c.getDate() - windowDays);
-    return c.toISOString().split("T")[0];
-  }, [timeframe, customFrom, windowDays]);
-  const toStr = useMemo(() => (timeframe === "custom" && customTo) ? customTo : new Date().toISOString().split("T")[0], [timeframe, customTo]);
-
-  // ── load real data ──
-  useEffect(() => {
-    (async () => {
-      try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [profiles, allCheckins, allSymptoms, meds, medRems, journalEntries, corrs] = await Promise.all([
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.DailyCheckins.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.SymptomLogs.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.MedicationLogs.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.MedicationReminders.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.JournalEntries.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.Correlations.filter({ user_id: u.id }).catch(() => []),
-        ]);
-        setProfile(profiles[0] || null);
-        setCheckins(Array.isArray(allCheckins) ? allCheckins : []);
-        setSymptomLogs(Array.isArray(allSymptoms) ? allSymptoms : []);
-        setMedications(Array.isArray(meds) ? meds : []);
-        setMedReminders(Array.isArray(medRems) ? medRems : []);
-        setJournals(Array.isArray(journalEntries) ? journalEntries : []);
-        setCorrelations(Array.isArray(corrs) ? corrs : []);
-      } catch (err) {
-        console.error("DoctorExport init failed:", err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  // ── nutrition rollup (fail-open, re-runs when the window changes) ──
-  // Reads the last `nutritionDays` of real MealLog + HydrationLog through the floor-aware
-  // spine. Guarded inside nutritionDoctorSummary; this effect never blocks the page.
-  const nutritionDays = useMemo(() => {
-    if (timeframe === "custom" && customFrom) {
-      const ms = new Date(toStr).getTime() - new Date(customFrom).getTime();
-      return Math.max(7, Math.round(ms / 86400000) + 1);
+function readConfig(owner, preset) {
+  if (preset) return PRESETS[preset];
+  try {
+    const data = JSON.parse(localStorage.getItem(LS_KEY + ":" + owner));
+    if (!TIMEFRAMES.some(t => t.id === data?.timeframe) || !Array.isArray(data.focus) || !Array.isArray(data.sections)) {
+      return PRESETS.full;
     }
-    return windowDays;
-  }, [timeframe, customFrom, toStr, windowDays]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-    nutritionDoctorSummary(user.id, profile, nutritionDays)
-      .then((s) => { if (!cancelled) setNutrition(s || { hasData: false }); })
-      .catch(() => { if (!cancelled) setNutrition({ hasData: false }); });
-    return () => { cancelled = true; };
-  }, [user?.id, profile, nutritionDays]);
-
-  // Seed prioritised questions from the Health GP hand-off (sessionStorage) once.
-  useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem("gp_draft_questions");
-      if (raw) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr) && arr.length) {
-          setQuestions((q) => q.length ? q : arr.filter(Boolean).map((t) => ({ id: uid(), text: String(t), pinned: false })));
-        }
-      }
-    } catch { /* ignore */ }
-  }, []);
-
-  // ── windowed data + derivations ──
-  const inWindow = useCallback((dateLike) => {
-    const d = (dateLike || "").slice(0, 10);
-    return d && d >= cutoffStr && d <= toStr;
-  }, [cutoffStr, toStr]);
-
-  const wCheckins = useMemo(() => checkins.filter((c) => inWindow(c.date)).sort((a, b) => (a.date || "").localeCompare(b.date || "")), [checkins, inWindow]);
-  const wJournals = useMemo(() => journals.filter((j) => inWindow(j.session_date || j.created_date || j.created_at)), [journals, inWindow]);
-
-  // symptom rollup grouped by Greene domain (only symptoms with data appear)
-  const symptomRollup = useMemo(() => {
-    const out = [];
-    for (const def of SYMPTOM_DEFS) {
-      const vals = wCheckins.map((c) => c[def.field]).filter((v) => v != null && v !== "");
-      if (!vals.length) continue;
-      let days = 0; let metric = null;
-      if (def.mode === "high") { days = vals.filter((v) => Number(v) >= 3).length; metric = avg(vals); }
-      else if (def.mode === "low") { days = vals.filter((v) => Number(v) <= 2).length; metric = avg(vals); }
-      else if (def.mode === "sleep") { days = vals.filter((v) => Number(v) < 6).length; metric = avg(vals); }
-      if (days <= 0) continue;
-      out.push({ ...def, days, metric });
-    }
-    return out;
-  }, [wCheckins]);
-
-  // default symptom selection on first data load (all available -> on)
-  useEffect(() => {
-    if (!symptomRollup.length) return;
-    setSymptomSel((prev) => {
-      if (Object.keys(prev).length) return prev;
-      const next = {}; symptomRollup.forEach((s) => { next[s.key] = true; });
-      return next;
-    });
-  }, [symptomRollup]);
-
-  const monthly = useMemo(() => {
-    const m = {};
-    for (const c of wCheckins) {
-      const k = (c.date || "").slice(0, 7); if (!k) continue;
-      (m[k] ||= { mood: [], energy: [], sleep: [], stress: [] });
-      if (c.mood) m[k].mood.push(c.mood);
-      if (c.energy) m[k].energy.push(c.energy);
-      if (c.sleep_hours) m[k].sleep.push(c.sleep_hours);
-      if (c.stress) m[k].stress.push(c.stress);
-    }
-    return Object.entries(m).sort(([a], [b]) => a.localeCompare(b)).map(([month, d]) => ({
-      month, mood: avg(d.mood), energy: avg(d.energy), sleep: avg(d.sleep), stress: avg(d.stress),
-    }));
-  }, [wCheckins]);
-
-  const exercise = useMemo(() => {
-    const days = wCheckins.filter((c) => c.exercise_done || (c.exercise_minutes || 0) > 0);
-    const types = {};
-    days.forEach((c) => { if (c.exercise_type) types[c.exercise_type] = (types[c.exercise_type] || 0) + 1; });
-    const weeks = Math.max(1, windowDays / 7);
     return {
-      total: days.length,
-      perWeek: (days.length / weeks).toFixed(1),
-      top: Object.entries(types).sort(([, a], [, b]) => b - a).slice(0, 3).map(([t]) => t),
+      timeframe: data.timeframe,
+      customFrom: validDate(data.customFrom) ? data.customFrom : "",
+      customTo: validDate(data.customTo) ? data.customTo : "",
+      focus: FOCUS.filter(f => data.focus.includes(f.id)).map(f => f.id),
+      sections: SECTIONS.filter(s => !s.optIn && data.sections.includes(s.id)).map(s => s.id),
     };
-  }, [wCheckins, windowDays]);
+  } catch {
+    return PRESETS.full;
+  }
+}
 
-  const uniqueMeds = useMemo(() => [...new Set(medications.filter((m) => inWindow(m.date)).map((m) => m.item_name || m.medication_name).filter(Boolean))], [medications, inWindow]);
+function readQuestions(owner) {
+  try {
+    const list = JSON.parse(sessionStorage.getItem("gp_draft_questions:" + owner));
+    if (!Array.isArray(list)) return [];
+    return list.filter(text => typeof text === "string" && text.trim())
+      .map(text => ({ id: uid(), text: text.trim(), pinned: false }));
+  } catch {
+    return [];
+  }
+}
 
-  // ── persist config ──
-  useEffect(() => {
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify({
-        timeframe, customFrom, customTo, focus: [...focus],
-        sections: SECTIONS.filter((s) => sections[s.id]).map((s) => s.id),
-      }));
-    } catch { /* ignore */ }
-  }, [timeframe, customFrom, customTo, focus, sections]);
+function chosenSources(sections) {
+  const names = [];
+  if (sections.symptoms || sections.sleep || sections.mood || sections.exercise) names.push("DailyCheckins");
+  if (sections.symptoms) names.push("SymptomLogs");
+  if (sections.cycle) names.push("CycleEvents");
+  if (sections.meds) names.push("MedicationLogs", "MedicationReminders");
+  if (sections.patterns) names.push("Correlations");
+  if (sections.journal) names.push("JournalEntries");
+  if (sections.nutrition) names.push("nutrition");
+  return names;
+}
 
-  // ── focus chip toggles sensible section defaults ──
-  const toggleFocus = (f) => {
-    setFocus((prev) => {
-      const next = new Set(prev);
-      if (next.has(f.id)) next.delete(f.id); else next.add(f.id);
-      return next;
-    });
-    setSections((prev) => {
-      const next = { ...prev };
-      const turningOn = !focus.has(f.id);
-      if (turningOn) f.sections.forEach((s) => { next[s] = true; });
-      return next;
-    });
-  };
-  const toggleSection = (id) => setSections((p) => ({ ...p, [id]: !p[id] }));
-  const toggleSymptom = (key) => setSymptomSel((p) => ({ ...p, [key]: !p[key] }));
-
-  // ── assemble the canonical report object (used by PDF / print / text) ──
-  const report = useMemo(() => {
-    const selectedSymptoms = symptomRollup.filter((s) => symptomSel[s.key] !== false);
-    const byDomain = GREENE.map((g) => ({
-      ...g, items: selectedSymptoms.filter((s) => s.domain === g.id),
-    })).filter((g) => g.items.length);
-    return {
-      patient: user?.full_name || user?.email || "—",
-      generatedAt: new Date(),
-      windowFrom: cutoffStr, windowTo: toStr,
-      windowLabel: timeframe === "custom" ? `${cutoffStr} to ${toStr}` : (TIMEFRAMES.find((t) => t.id === timeframe)?.label || "6 weeks"),
-      preset,
-      brief: brief.trim(),
-      questions: [...questions].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)),
-      sections,
-      includeReflections,
-      overview: {
-        cycle: profile?.cycle_avg_length ? `${profile.cycle_avg_length} days` : "Not set",
-        period: profile?.period_length ? `${profile.period_length} days` : "Not set",
-        lastPeriod: profile?.last_period_start_date || "Not set",
-        lifeStage: profile?.life_stage || "Standard",
-        conditions: (profile?.condition_flags || []).join(", ") || "None listed",
-      },
-      symptomsByDomain: byDomain,
-      monthly, exercise, nutrition, meds: uniqueMeds,
-      reminders: medReminders.map((m) => `${m.medication_name || m.name || ""}${m.reminder_time ? ` — ${m.reminder_time}` : ""}`).filter((s) => s.trim()),
-      patterns: correlations.slice(0, 5).map((c) => c.explanation_text || `${c.metric_a} relates to ${c.metric_b}`).filter(Boolean),
-      reflections: includeReflections ? wJournals.slice(-6).map((j) => ({ date: (j.session_date || "").slice(0, 10), text: (j.text || "").trim() })).filter((r) => r.text) : [],
-      counts: { checkins: wCheckins.length, journals: wJournals.length },
-    };
-  }, [user, cutoffStr, toStr, timeframe, preset, brief, questions, sections, includeReflections, profile, symptomRollup, symptomSel, monthly, exercise, nutrition, uniqueMeds, medReminders, correlations, wJournals, wCheckins.length]);
-
-  // ── Jess: draft the "what I want to discuss" brief + prioritised questions ──
-  const draftWithJess = async () => {
-    if (jessLoading) return;
-    setJessLoading(true);
-    const summary = buildDataDigest(report);
-    const system =
-      "You are Jess, a UK women's-health companion helping the user prepare for a GP appointment. " +
-      "From her self-tracked summary, write a short 'what I want to discuss' brief and a few prioritised questions. " +
-      "Rules: (1) British English, plain and calm; (2) NEVER diagnose or name a condition — frame as 'I'd like to ask about…'; " +
-      "(3) the brief is 2-3 sentences in the FIRST PERSON (her voice, to her GP); " +
-      "(4) then 3-5 short questions, most important first, each on its own line starting with 'Q: '; " +
-      "(5) ground them in her actual data; (6) no preamble, no sign-off, no emoji.";
-    const userPrompt = `My tracked summary:\n${summary}\n\nWrite my brief, then my prioritised questions.`;
-    try {
-      const { text } = await callJessAgent({ system, user: userPrompt });
-      const raw = String(text || "").trim();
-      const qLines = raw.split(/\n/).map((l) => l.trim()).filter((l) => /^q[:\-)]/i.test(l)).map((l) => l.replace(/^q[:\-)]\s*/i, "").trim()).filter(Boolean);
-      const briefText = raw.split(/\n/).filter((l) => l.trim() && !/^q[:\-)]/i.test(l)).join(" ").replace(/\s+/g, " ").trim();
-      if (briefText) setBrief(briefText.slice(0, 600));
-      if (qLines.length) {
-        setQuestions((prev) => {
-          const existing = new Set(prev.map((q) => q.text.toLowerCase()));
-          const fresh = qLines.filter((t) => !existing.has(t.toLowerCase())).map((t) => ({ id: uid(), text: t, pinned: false }));
-          return [...prev, ...fresh];
-        });
+// The dated logs support server-side ranges. Other sources have legacy date fields,
+// so their complete, checked owner pages are filtered locally.
+async function readSource(name, owner, profile, from, to) {
+  if (name === "nutrition") {
+    const result = await nutritionDoctorSummary(owner, profile, { from, to });
+    if (typeof result?.hasData !== "boolean") throw new Error("Nutrition unavailable");
+    return result;
+  }
+  if (name === "MedicationReminders") return readExportRows(name, owner);
+  const inWindow = date => validDate(date) && date >= from && date <= to;
+  if (name === "JournalEntries" || name === "Correlations") {
+    const rows = await readExportRows(name, owner);
+    return rows.filter(row => inWindow(asDate(name === "JournalEntries"
+      ? row.session_date || row.created_date || row.created_at
+      : row.computed_at || row.created_date || row.created_at)));
+  }
+  const rows = [];
+  const seen = new Set();
+  const filter = { user_id: owner, date: { $gte: from, $lte: to } };
+  for (;;) {
+    const page = await withTimeout(base44.entities[name].filter(filter, "date", 100, rows.length), 10000, name);
+    if (!Array.isArray(page) || page.length > 100) throw new Error("Invalid records");
+    for (const row of page) {
+      if (!row?.id || seen.has(row.id) || row.user_id !== owner || !validDate(row.date)) {
+        throw new Error("Invalid records");
       }
-      if (!briefText && !qLines.length) applyFallbackBrief();
-    } catch {
-      applyFallbackBrief();
-    } finally {
-      setJessLoading(false);
+      rows.push(row);
+      seen.add(row.id);
     }
-  };
-  const applyFallbackBrief = () => {
-    if (!brief) {
-      const topSx = report.symptomsByDomain.flatMap((d) => d.items).slice(0, 2).map((s) => s.label.toLowerCase());
-      setBrief(`I've been tracking my health for the last ${report.windowLabel.toLowerCase()} and I'd like to talk through what I'm noticing${topSx.length ? `, especially ${topSx.join(" and ")}` : ""}. I'd value your view on what, if anything, to do next.`);
-    }
-    if (!questions.length) {
-      setQuestions([
-        { id: uid(), text: "Are the patterns I've tracked worth investigating further?", pinned: false },
-        { id: uid(), text: "Are there options — lifestyle, referral or treatment — you'd suggest?", pinned: false },
-      ]);
-    }
-  };
-
-  // ── question list ops ──
-  const addQuestion = () => setQuestions((q) => [...q, { id: uid(), text: "", pinned: false }]);
-  const setQ = (id, text) => setQuestions((q) => q.map((x) => x.id === id ? { ...x, text } : x));
-  const delQ = (id) => setQuestions((q) => q.filter((x) => x.id !== id));
-  const pinQ = (id) => setQuestions((q) => q.map((x) => x.id === id ? { ...x, pinned: !x.pinned } : x));
-  const moveQ = (id, dir) => setQuestions((q) => {
-    const i = q.findIndex((x) => x.id === id); if (i < 0) return q;
-    const j = i + dir; if (j < 0 || j >= q.length) return q;
-    const next = [...q]; [next[i], next[j]] = [next[j], next[i]]; return next;
-  });
-
-  // ── outputs ──
-  const handleCopy = async () => {
-    try { await navigator.clipboard.writeText(buildReportText(report)); setCopied(true); setTimeout(() => setCopied(false), 2400); }
-    catch { setGenMsg("Couldn't copy — your browser blocked clipboard access."); }
-  };
-  const handlePrint = () => { window.print(); };
-  const handleDownloadPdf = async () => {
-    if (generating) return;
-    setGenerating(true); setGenMsg("");
-    try {
-      const mod = await import("pdfmake/build/pdfmake");
-      const fontsMod = await import("pdfmake/build/vfs_fonts");
-      const pdfMake = mod.default || mod;
-      pdfMake.vfs = fontsMod.vfs || fontsMod.default?.vfs || fontsMod.default || fontsMod;
-      const doc = buildPdfDocDefinition(report);
-      pdfMake.createPdf(doc).download(`femwell-doctor-export-${report.windowTo}.pdf`);
-    } catch (err) {
-      console.error("PDF build failed:", err);
-      setGenMsg("The PDF couldn't be built on this device — use Print or Copy as text instead.");
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  // ── render ──
-  if (loading) return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <Loader2 className="animate-spin" style={{ width: 30, height: 30, color: T.gold }} />
-    </div>
-  );
-
-  const STEPS = [["select", "Select"], ["organise", "Organise"], ["generate", "Generate"]];
-  const stepIdx = STEPS.findIndex(([s]) => s === step);
-
-  return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", paddingBottom: 80, fontFamily: SERIF, color: T.ink, position: "relative", isolation: "isolate", overflowX: "clip" }}>
-      <InkFilter />
-      {/* Brand-P2 botanical page texture — sage/gold vines (calm health), one per fold, */}
-      {/* hairline + low-opacity, clipped + held behind content (zIndex -1).            */}
-      <div aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: -1 }}>
-        <style>{floraKeyframes}</style>
-        <div style={{ position: "absolute", top: 200, right: -26 }}><VineMotifV2 color={T.sage} color2={T.gold} opacity={0.1} w={144} /></div>
-        <div style={{ position: "absolute", top: 820, left: -28 }}><VineMotifV2 color={T.gold} color2={T.sage} opacity={0.08} w={136} flip /></div>
-        <div style={{ position: "absolute", top: 1440, right: -24 }}><VineMotifV2 color={T.sage} color2={T.gold} opacity={0.08} w={136} /></div>
-      </div>
-      <div style={{ maxWidth: 640, margin: "0 auto", padding: "0 18px" }}>
-
-        {/* header — ELITE signature top: lush flora hero (snowdrop = hope · sage = calm health),
-            carved heart + butterfly, OXBLOOD #7A1A12 title. Title is a GENERIC page title (never the
-            user's handle — guard against the handle bug). Back button kept as quiet top chrome. */}
-        <div style={{ paddingTop: 22, marginBottom: 4 }}>
-          <button onClick={() => window.history.back()} style={iconBtn} aria-label="Back"><ArrowLeft size={16} /></button>
-        </div>
-        <FwFloraHero
-          title="Your doctor's export"
-          titleColor="#7A1A12"
-          line="Build a calm, GP-ready summary from what you've tracked — assembled on your device."
-          bloom="snowdrop" colorway="sage" flankL="snowdrop" flankR="clover" creature="butterfly"
-          ringSize={210} bloomSize={132} idx="de-hero"
-        />
-        <div style={{ textAlign: "center", marginBottom: 18 }}>
-          <Eyebrow>For your GP · A publication of one · On your device</Eyebrow>
-        </div>
-
-        {/* step rail */}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 24 }}>
-          {STEPS.map(([id, label], i) => (
-            <div key={id} style={{ display: "flex", alignItems: "center", gap: 8, flex: 1 }}>
-              <button onClick={() => setStep(id)} style={{
-                display: "inline-flex", alignItems: "center", gap: 7, cursor: "pointer",
-                background: i === stepIdx ? T.ink : "transparent", color: i === stepIdx ? T.paper : (i < stepIdx ? T.ink : T.muted),
-                border: `1px solid ${i <= stepIdx ? T.ink : T.paperDeep}`, borderRadius: 999, padding: "6px 13px",
-                fontFamily: UI, fontSize: 11.5, fontWeight: 700, letterSpacing: 0.4,
-              }}>
-                <span style={{ width: 18, height: 18, borderRadius: 999, background: i < stepIdx ? T.gold : "transparent", border: i < stepIdx ? "none" : `1px solid currentColor`, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 10 }}>
-                  {i < stepIdx ? <Check size={11} color={T.ink} /> : i + 1}
-                </span>
-                {label}
-              </button>
-              {i < STEPS.length - 1 && <div style={{ flex: 1, height: 1, background: T.paperDeep }} />}
-            </div>
-          ))}
-        </div>
-
-        {step === "select" && (
-          <SelectStep
-            preset={preset}
-            timeframe={timeframe} setTimeframe={setTimeframe}
-            customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo}
-            focus={focus} toggleFocus={toggleFocus}
-            sections={sections} toggleSection={toggleSection}
-            symptomRollup={symptomRollup} symptomSel={symptomSel} toggleSymptom={toggleSymptom}
-            counts={report.counts}
-            onNext={() => setStep("organise")}
-          />
-        )}
-
-        {step === "organise" && (
-          <OrganiseStep
-            brief={brief} setBrief={setBrief}
-            questions={questions} addQuestion={addQuestion} setQ={setQ} delQ={delQ} pinQ={pinQ} moveQ={moveQ}
-            jessLoading={jessLoading} draftWithJess={draftWithJess}
-            symptomsByDomain={report.symptomsByDomain}
-            includeReflections={includeReflections} setIncludeReflections={setIncludeReflections}
-            reflectionCount={wJournals.length}
-            onBack={() => setStep("select")} onNext={() => setStep("generate")}
-          />
-        )}
-
-        {step === "generate" && (
-          <GenerateStep
-            report={report}
-            generating={generating} genMsg={genMsg} copied={copied}
-            onDownload={handleDownloadPdf} onPrint={handlePrint} onCopy={handleCopy}
-            onBack={() => setStep("organise")}
-          />
-        )}
-
-        <div style={{ marginTop: 36 }}><EditorialFooter /></div>
-      </div>
-
-      {/* print-only report (window.print fallback) */}
-      <PrintReport report={report} />
-    </div>
-  );
-}
-
-// ═══════════════════════════ STEP 1 — SELECT ═══════════════════════════
-function SelectStep({ preset, timeframe, setTimeframe, customFrom, setCustomFrom, customTo, setCustomTo, focus, toggleFocus, sections, toggleSection, symptomRollup, symptomSel, toggleSymptom, counts, onNext }) {
-  return (
-    <div>
-      {preset !== "full" && (
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 7, marginBottom: 16, padding: "5px 11px", borderRadius: 999, background: `${T.gold}1A`, fontFamily: UI, fontSize: 11, fontWeight: 700, color: T.gold, letterSpacing: 0.5 }}>
-          <Sparkles size={12} /> Pre-set for {preset === "diary" ? "a GP diary" : "your journal"}
-        </div>
-      )}
-
-      <Card title="Timeframe" note={`${counts.checkins} check-ins in view`}>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {TIMEFRAMES.map((t) => (
-            <button key={t.id} onClick={() => setTimeframe(t.id)} style={pill(timeframe === t.id)}>{t.label}</button>
-          ))}
-        </div>
-        {timeframe === "custom" && (
-          <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-            <label style={fieldLabel}>From <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} style={dateInput} /></label>
-            <label style={fieldLabel}>To <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} style={dateInput} /></label>
-          </div>
-        )}
-      </Card>
-
-      <Card title="Focus" note="Quick presets — flip what's relevant">
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {FOCUS.map((f) => (
-            <button key={f.id} onClick={() => toggleFocus(f)} style={pill(focus.has(f.id))}>{f.label}</button>
-          ))}
-        </div>
-      </Card>
-
-      <Card title="What goes in" note="Toggle the sections to include">
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
-          {SECTIONS.map((s) => (
-            <button key={s.id} onClick={() => toggleSection(s.id)} style={toggleRow(sections[s.id])}>
-              <span style={{ width: 17, height: 17, borderRadius: 5, flexShrink: 0, border: `1.5px solid ${sections[s.id] ? T.gold : T.paperDeep}`, background: sections[s.id] ? T.gold : "transparent", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-                {sections[s.id] && <Check size={12} color={T.ink} />}
-              </span>
-              <span style={{ flex: 1, textAlign: "left" }}>
-                <span style={{ display: "block", fontFamily: UI, fontSize: 12.5, fontWeight: 700, color: T.ink }}>{s.label}{s.optIn ? " ·" : ""}{s.optIn && <span style={{ color: T.gold, fontSize: 9.5, letterSpacing: 0.5 }}> OPT-IN</span>}</span>
-                <span style={{ display: "block", fontFamily: UI, fontSize: 10.5, color: T.muted }}>{s.note}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </Card>
-
-      {sections.symptoms && symptomRollup.length > 0 && (
-        <Card title="Symptoms to include" note="From your check-ins, grouped by clinical domain">
-          {GREENE.map((g) => {
-            const items = symptomRollup.filter((s) => s.domain === g.id);
-            if (!items.length) return null;
-            return (
-              <div key={g.id} style={{ marginBottom: 12 }}>
-                <div style={{ fontFamily: UI, fontSize: 10, fontWeight: 800, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginBottom: 6 }}>{g.label}</div>
-                <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-                  {items.map((s) => (
-                    <button key={s.key} onClick={() => toggleSymptom(s.key)} style={pill(symptomSel[s.key] !== false)}>
-                      {s.label} <span style={{ opacity: 0.7 }}>· {s.days}d</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </Card>
-      )}
-
-      <NextBar onNext={onNext} label="Organise" />
-    </div>
-  );
-}
-
-// ═══════════════════════════ STEP 2 — ORGANISE ═══════════════════════════
-function OrganiseStep({ brief, setBrief, questions, addQuestion, setQ, delQ, pinQ, moveQ, jessLoading, draftWithJess, symptomsByDomain, includeReflections, setIncludeReflections, reflectionCount, onBack, onNext }) {
-  const sorted = [...questions].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-  return (
-    <div>
-      <Card title="What I want to discuss" note="In your own words — Jess can draft a start">
-        <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={4}
-          placeholder="A sentence or two for your GP about why you're here and what you've noticed…"
-          style={{ width: "100%", padding: "12px 13px", borderRadius: 12, border: `1px solid ${T.paperDeep}`, background: T.paperHi, fontFamily: SERIF, fontSize: 16, color: T.ink, lineHeight: 1.5, resize: "vertical", outline: "none", boxSizing: "border-box" }} />
-        <button onClick={draftWithJess} disabled={jessLoading} style={{ ...ghostBtn, marginTop: 10 }}>
-          {jessLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {jessLoading ? "Jess is drafting…" : "Let Jess draft my brief"}
-        </button>
-      </Card>
-
-      <Card title="Prioritised questions" note="Most important first — pin, reorder or remove">
-        {sorted.length === 0 && <Hand size={18} color={T.muted} carve={false} style={{ marginBottom: 10 }}>No questions yet — add your own, or let Jess suggest a few above.</Hand>}
-        {sorted.map((q, i) => (
-          <div key={q.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 4 }}>
-              <button onClick={() => moveQ(q.id, -1)} disabled={i === 0} style={miniIcon} aria-label="Move up"><ChevronUp size={13} /></button>
-              <button onClick={() => moveQ(q.id, 1)} disabled={i === sorted.length - 1} style={miniIcon} aria-label="Move down"><ChevronDown size={13} /></button>
-            </div>
-            <textarea value={q.text} onChange={(e) => setQ(q.id, e.target.value)} rows={1} placeholder="Type a question…"
-              style={{ flex: 1, padding: "9px 11px", borderRadius: 10, border: `1px solid ${q.pinned ? T.gold : T.paperDeep}`, background: T.paperHi, fontFamily: SERIF, fontSize: 15, color: T.ink, resize: "none", outline: "none", boxSizing: "border-box" }} />
-            <button onClick={() => pinQ(q.id)} style={{ ...miniIcon, color: q.pinned ? T.gold : T.muted, paddingTop: 6 }} aria-label="Pin"><Pin size={14} /></button>
-            <button onClick={() => delQ(q.id)} style={{ ...miniIcon, paddingTop: 6 }} aria-label="Remove"><X size={14} /></button>
-          </div>
-        ))}
-        <button onClick={addQuestion} style={{ ...ghostBtn, marginTop: 4 }}><Plus size={13} /> Add a question</button>
-      </Card>
-
-      {symptomsByDomain.length > 0 && (
-        <Card title="Symptoms, by clinical domain" note="The Greene lens — how your GP will read them">
-          {symptomsByDomain.map((g) => (
-            <div key={g.id} style={{ marginBottom: 10 }}>
-              <div style={{ fontFamily: UI, fontSize: 10, fontWeight: 800, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginBottom: 5 }}>{g.label} <span style={{ color: T.muted, fontWeight: 600, letterSpacing: 0.2, textTransform: "none" }}>· {g.note}</span></div>
-              {g.items.map((s) => (
-                <div key={s.key} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", borderBottom: `1px solid ${T.paperDeep}` }}>
-                  <span style={{ fontFamily: UI, fontSize: 13, color: T.ink }}>{s.label}</span>
-                  <span style={{ fontFamily: UI, fontSize: 12, color: T.muted }}>{s.days} days{s.metric != null ? ` · avg ${s.metric}` : ""}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-        </Card>
-      )}
-
-      <Card title="Journal reflections" note="Your private words — off unless you choose">
-        <button onClick={() => setIncludeReflections((v) => !v)} style={toggleRow(includeReflections)}>
-          <span style={{ width: 17, height: 17, borderRadius: 5, flexShrink: 0, border: `1.5px solid ${includeReflections ? T.gold : T.paperDeep}`, background: includeReflections ? T.gold : "transparent", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-            {includeReflections && <Check size={12} color={T.ink} />}
-          </span>
-          <span style={{ flex: 1, textAlign: "left", fontFamily: UI, fontSize: 12.5, color: T.ink }}>
-            Include up to 6 recent journal reflections {reflectionCount > 0 ? `(${reflectionCount} in window)` : ""}
-            <span style={{ display: "block", fontSize: 10.5, color: T.muted }}>Off by default. These are your most personal words — only share if you want to.</span>
-          </span>
-        </button>
-      </Card>
-
-      <NextBar onBack={onBack} onNext={onNext} label="Generate" />
-    </div>
-  );
-}
-
-// ═══════════════════════════ STEP 3 — GENERATE ═══════════════════════════
-function GenerateStep({ report, generating, genMsg, copied, onDownload, onPrint, onCopy, onBack }) {
-  const included = SECTIONS.filter((s) => report.sections[s.id] && (s.id !== "journal" || report.includeReflections)).map((s) => s.label);
-  return (
-    <div>
-      <Card title="Ready to generate" note={`${report.windowLabel} · ${report.counts.checkins} check-ins`}>
-        <Hand size={19} color={T.inkSoft} carve={false} style={{ marginBottom: 12 }}>
-          Your export will include: {included.join(" · ") || "an overview"}
-          {report.questions.length ? ` · ${report.questions.length} question${report.questions.length === 1 ? "" : "s"}` : ""}.
-        </Hand>
-
-        {/* point-of-export consent */}
-        <div style={{ display: "flex", gap: 11, padding: "13px 14px", borderRadius: 12, background: `${T.gold}12`, border: `1px solid ${T.gold}55`, marginBottom: 16 }}>
-          <ShieldCheck size={18} style={{ color: T.gold, flexShrink: 0, marginTop: 1 }} />
-          <span style={{ fontFamily: UI, fontSize: 12, color: T.inkSoft, lineHeight: 1.55 }}>
-            This is <strong>special-category health data</strong>. The file is generated <strong>on your device</strong> and is <strong>never sent to a server</strong> — it exists only where you save or share it. You decide who sees it.
-          </span>
-        </div>
-
-        <button onClick={onDownload} disabled={generating} style={{ ...primaryBtn, width: "100%", justifyContent: "center" }}>
-          {generating ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} {generating ? "Building PDF…" : "Download PDF (A4)"}
-        </button>
-        <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
-          <button onClick={onPrint} style={{ ...ghostBtn, flex: 1, justifyContent: "center" }}><Printer size={14} /> Print</button>
-          <button onClick={onCopy} style={{ ...ghostBtn, flex: 1, justifyContent: "center" }}>{copied ? <Check size={14} /> : <Copy size={14} />} {copied ? "Copied" : "Copy as text"}</button>
-        </div>
-        {genMsg && <p style={{ fontFamily: UI, fontSize: 12, color: T.crimson, marginTop: 10 }}>{genMsg}</p>}
-      </Card>
-
-      {/* on-screen preview */}
-      <Card title="Preview" note="What your GP will read">
-        <ReportPreview report={report} />
-      </Card>
-
-      <NextBar onBack={onBack} />
-    </div>
-  );
-}
-
-// ── on-screen + print preview (shared markup) ──
-function ReportPreview({ report }) {
-  return (
-    <div style={{ fontFamily: UI, fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
-      <div style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, marginBottom: 4 }}>FemWell — Health summary for your GP</div>
-      <div style={{ color: T.muted, fontSize: 11.5, marginBottom: 14 }}>{report.patient} · {report.windowLabel} ({report.windowFrom} to {report.windowTo}) · generated {ukDate(report.generatedAt)}</div>
-
-      {report.brief && (<Section h="What I want to discuss"><p style={{ margin: 0 }}>{report.brief}</p></Section>)}
-      {report.questions.length > 0 && (
-        <Section h="My questions"><ol style={{ margin: 0, paddingLeft: 18 }}>{report.questions.map((q) => q.text && <li key={q.id} style={{ marginBottom: 3 }}>{q.text}{q.pinned ? " (priority)" : ""}</li>)}</ol></Section>
-      )}
-      {report.sections.overview && (
-        <Section h="Overview">{Object.entries({ "Cycle length": report.overview.cycle, "Period length": report.overview.period, "Last period": report.overview.lastPeriod, "Life stage": report.overview.lifeStage, "Conditions": report.overview.conditions }).map(([k, v]) => (
-          <div key={k} style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: T.muted }}>{k}</span><span>{v}</span></div>
-        ))}</Section>
-      )}
-      {report.sections.symptoms && report.symptomsByDomain.map((g) => (
-        <Section key={g.id} h={`Symptoms · ${g.label}`}>{g.items.map((s) => (
-          <div key={s.key} style={{ display: "flex", justifyContent: "space-between" }}><span>{s.label}</span><span style={{ color: T.muted }}>{s.days} days{s.metric != null ? ` · avg ${s.metric}` : ""}</span></div>
-        ))}</Section>
-      ))}
-      {report.sections.mood && report.monthly.length > 0 && (
-        <Section h="Mood & energy (monthly)">{report.monthly.map((m) => (
-          <div key={m.month}>{monthLabel(m.month)} — mood {m.mood ?? "–"}/5 · energy {m.energy ?? "–"}/5{report.sections.sleep ? ` · sleep ${m.sleep ?? "–"}h` : ""} · stress {m.stress ?? "–"}/5</div>
-        ))}</Section>
-      )}
-      {report.sections.meds && (
-        <Section h="Medications"><div>Logged: {report.meds.join(", ") || "None in window"}</div>{report.reminders.length > 0 && <div style={{ color: T.muted }}>Reminders: {report.reminders.join(" · ")}</div>}</Section>
-      )}
-      {report.sections.exercise && (
-        <Section h="Movement"><div>~{report.exercise.perWeek} active days/week ({report.exercise.total} days){report.exercise.top.length ? ` · ${report.exercise.top.join(", ")}` : ""}</div></Section>
-      )}
-      {report.sections.nutrition && report.nutrition?.hasData && (
-        <Section h="Nutrition">
-          <div>Logged on {report.nutrition.loggedDays} of the last {report.nutrition.days} days</div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: T.muted }}>Average energy</span><span>~{report.nutrition.avgEnergy} kcal/day (estimated)</span></div>
-          <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: T.muted }}>Macro balance (per day)</span><span>protein ~{report.nutrition.macroBalance.protein_g}g · carbs ~{report.nutrition.macroBalance.carbs_g}g · fat ~{report.nutrition.macroBalance.fat_g}g · fibre ~{report.nutrition.macroBalance.fiber_g}g</span></div>
-          {report.nutrition.micros.map((m) => (
-            <div key={m.key} style={{ display: "flex", justifyContent: "space-between" }}>
-              <span>{m.label}{m.lean ? " (leaning light)" : ""}</span>
-              <span style={{ color: T.muted }}>~{m.perDay}{m.unit}/day · {m.refLabel}</span>
-            </div>
-          ))}
-          {report.nutrition.hydration.avgMl > 0 && (
-            <div style={{ display: "flex", justifyContent: "space-between" }}><span style={{ color: T.muted }}>Hydration</span><span>~{report.nutrition.hydration.avgMl}ml/day (target {report.nutrition.hydration.targetMl}ml)</span></div>
-          )}
-          {report.nutrition.gaps.length > 0 && (
-            <div style={{ color: T.muted, fontSize: 11.5, marginTop: 4 }}>Notes: {report.nutrition.gaps.join("; ")}.</div>
-          )}
-          <div style={{ color: T.muted, fontSize: 11, marginTop: 4, fontStyle: "italic" }}>{report.nutrition.note}</div>
-        </Section>
-      )}
-      {report.sections.patterns && report.patterns.length > 0 && (
-        <Section h="Patterns noticed"><ul style={{ margin: 0, paddingLeft: 18 }}>{report.patterns.map((p, i) => <li key={i}>{p}</li>)}</ul></Section>
-      )}
-      {report.includeReflections && report.reflections.length > 0 && (
-        <Section h="Journal reflections (shared by choice)">{report.reflections.map((r, i) => (
-          <div key={i} style={{ marginBottom: 4 }}><span style={{ color: T.muted }}>{r.date}</span> — {r.text.slice(0, 240)}{r.text.length > 240 ? "…" : ""}</div>
-        ))}</Section>
-      )}
-      <div style={{ marginTop: 14, paddingTop: 10, borderTop: `1px solid ${T.paperDeep}`, color: T.muted, fontSize: 11, lineHeight: 1.5 }}>
-        Self-reported tracking only — a conversation-starter, not a diagnostic record. {report.preset === "diary" ? "Structured for ease of reading alongside NICE NG23 menopause guidance. " : ""}Generated on-device by FemWell; never uploaded.
-      </div>
-    </div>
-  );
-}
-function Section({ h, children }) {
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ fontFamily: UI, fontSize: 10, fontWeight: 800, letterSpacing: 1.2, textTransform: "uppercase", color: T.gold, marginBottom: 5 }}>{h}</div>
-      {children}
-    </div>
-  );
-}
-function PrintReport({ report }) {
-  return (
-    <>
-      <style>{`@media print { body * { visibility: hidden !important; } #fw-doctor-print, #fw-doctor-print * { visibility: visible !important; } #fw-doctor-print { position: absolute; left: 0; top: 0; width: 100%; padding: 24px 28px; background: #fff; } }
-        @media screen { #fw-doctor-print { display: none; } }`}</style>
-      <div id="fw-doctor-print"><ReportPreview report={report} /></div>
-    </>
-  );
-}
-
-// ═══════════════════════════ shared UI atoms ═══════════════════════════
-function Card({ title, note, children }) {
-  // Brand-P2 rich-card (§6.1/§4.2) — sage colourway tint + gold left rim + a 4-corner
-  // sprig frame over the layered editorial shadow (lush, not flat); content lifted z:1.
-  return (
-    <section style={{
-      position: "relative", overflow: "hidden",
-      background: `linear-gradient(165deg, ${T.paperHi} 0%, ${T.sage}14 100%)`,
-      border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.gold}`,
-      borderRadius: 16, padding: "16px 17px", marginBottom: 14,
-      boxShadow: "0 4px 20px rgba(58,44,26,0.10), 0 1px 4px rgba(58,44,26,0.07)",
-    }}>
-      <CardFrame variant="sprig" color={T.sage} size={46} opacity={0.5} />
-      <div style={{ position: "relative", zIndex: 1 }}>
-      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
-        <div style={{ fontFamily: UI, fontSize: 10.5, fontWeight: 800, letterSpacing: 1.4, textTransform: "uppercase", color: T.ink }}>{title}</div>
-        {note && <div style={{ fontFamily: UI, fontSize: 10.5, color: T.muted, textAlign: "right" }}>{note}</div>}
-      </div>
-      {children}
-      </div>
-    </section>
-  );
-}
-function NextBar({ onBack, onNext, label }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, marginBottom: 8 }}>
-      {onBack && <button onClick={onBack} style={ghostBtn}><ArrowLeft size={14} /> Back</button>}
-      <div style={{ flex: 1 }} />
-      {onNext && <button onClick={onNext} style={primaryBtn}>{label} <ArrowRight size={14} /></button>}
-    </div>
-  );
-}
-
-// ── plain-text + pdf + digest builders (shared, pure) ──
-function buildDataDigest(r) {
-  const sx = r.symptomsByDomain.flatMap((d) => d.items.map((s) => `${s.label}: ${s.days} days`)).join("; ");
-  const mood = r.monthly.length ? r.monthly.map((m) => `${m.month} mood ${m.mood ?? "-"}/5 energy ${m.energy ?? "-"}/5`).join("; ") : "no mood data";
-  return [
-    `Window: ${r.windowLabel}.`,
-    `Life stage: ${r.overview.lifeStage}. Conditions: ${r.overview.conditions}.`,
-    `Symptoms: ${sx || "none notable"}.`,
-    `Mood/energy: ${mood}.`,
-    `Medications: ${r.meds.join(", ") || "none"}.`,
-    (r.sections.nutrition && r.nutrition?.hasData)
-      ? `Nutrition: ~${r.nutrition.avgEnergy} kcal/day over ${r.nutrition.loggedDays} logged days; ${r.nutrition.micros.filter((m) => m.lean).map((m) => `${m.label.toLowerCase()} leaning light`).join(", ") || "key micros within usual range"}.`
-      : "",
-    r.patterns.length ? `Patterns: ${r.patterns.join("; ")}.` : "",
-  ].filter(Boolean).join("\n");
-}
-
-function buildReportText(r) {
-  const L = [];
-  L.push("FEMWELL — HEALTH SUMMARY FOR YOUR GP");
-  L.push(`Patient: ${r.patient}`);
-  L.push(`Window: ${r.windowLabel} (${r.windowFrom} to ${r.windowTo})`);
-  L.push(`Generated on device: ${ukDate(r.generatedAt)}`);
-  L.push("");
-  if (r.brief) { L.push("WHAT I WANT TO DISCUSS"); L.push(r.brief); L.push(""); }
-  if (r.questions.length) { L.push("MY QUESTIONS"); r.questions.forEach((q, i) => q.text && L.push(`${i + 1}. ${q.text}${q.pinned ? " (priority)" : ""}`)); L.push(""); }
-  if (r.sections.overview) { L.push("OVERVIEW"); L.push(`Cycle length: ${r.overview.cycle}`); L.push(`Period length: ${r.overview.period}`); L.push(`Last period: ${r.overview.lastPeriod}`); L.push(`Life stage: ${r.overview.lifeStage}`); L.push(`Conditions: ${r.overview.conditions}`); L.push(""); }
-  if (r.sections.symptoms) r.symptomsByDomain.forEach((g) => { L.push(`SYMPTOMS — ${g.label.toUpperCase()}`); g.items.forEach((s) => L.push(`${s.label}: ${s.days} days${s.metric != null ? ` (avg ${s.metric})` : ""}`)); L.push(""); });
-  if (r.sections.mood && r.monthly.length) { L.push("MOOD & ENERGY (MONTHLY)"); r.monthly.forEach((m) => L.push(`${monthLabel(m.month)}: mood ${m.mood ?? "-"}/5, energy ${m.energy ?? "-"}/5, sleep ${m.sleep ?? "-"}h, stress ${m.stress ?? "-"}/5`)); L.push(""); }
-  if (r.sections.meds) { L.push("MEDICATIONS"); L.push(`Logged: ${r.meds.join(", ") || "None in window"}`); if (r.reminders.length) L.push(`Reminders: ${r.reminders.join("; ")}`); L.push(""); }
-  if (r.sections.exercise) { L.push("MOVEMENT"); L.push(`~${r.exercise.perWeek} active days/week (${r.exercise.total} total)${r.exercise.top.length ? ` — ${r.exercise.top.join(", ")}` : ""}`); L.push(""); }
-  if (r.sections.nutrition && r.nutrition?.hasData) {
-    L.push("NUTRITION");
-    L.push(`Logged on ${r.nutrition.loggedDays} of the last ${r.nutrition.days} days`);
-    L.push(`Average energy: ~${r.nutrition.avgEnergy} kcal/day (estimated)`);
-    L.push(`Macro balance (per day): protein ~${r.nutrition.macroBalance.protein_g}g, carbs ~${r.nutrition.macroBalance.carbs_g}g, fat ~${r.nutrition.macroBalance.fat_g}g, fibre ~${r.nutrition.macroBalance.fiber_g}g`);
-    r.nutrition.micros.forEach((m) => L.push(`${m.label}${m.lean ? " (leaning light)" : ""}: ~${m.perDay}${m.unit}/day (${m.refLabel})`));
-    if (r.nutrition.hydration.avgMl > 0) L.push(`Hydration: ~${r.nutrition.hydration.avgMl}ml/day (target ${r.nutrition.hydration.targetMl}ml)`);
-    if (r.nutrition.gaps.length) L.push(`Notes: ${r.nutrition.gaps.join("; ")}.`);
-    L.push(r.nutrition.note);
-    L.push("");
+    if (page.length < 100) return rows.filter(row => inWindow(row.date));
   }
-  if (r.sections.patterns && r.patterns.length) { L.push("PATTERNS NOTICED"); r.patterns.forEach((p) => L.push(`- ${p}`)); L.push(""); }
-  if (r.includeReflections && r.reflections.length) { L.push("JOURNAL REFLECTIONS (shared by choice)"); r.reflections.forEach((rf) => L.push(`${rf.date}: ${rf.text}`)); L.push(""); }
-  L.push("---");
-  L.push("Special-category health data. Generated on-device, never sent to a server. Self-reported tracking only — a conversation-starter, not a diagnostic record.");
-  return L.join("\n");
 }
 
-function buildPdfDocDefinition(r) {
-  const PLUM = "#3A2C1A", GOLD = "#A6862B", MUTE = "#6E6557";
-  const body = [];
-  const h = (t) => ({ text: t.toUpperCase(), color: GOLD, fontSize: 9, bold: true, characterSpacing: 1, margin: [0, 12, 0, 4] });
-  const kv = (k, v) => ({ columns: [{ text: k, color: MUTE, fontSize: 10, width: 130 }, { text: String(v), fontSize: 10 }], margin: [0, 1, 0, 1] });
-
-  body.push({ text: "FemWell — Health summary for your GP", fontSize: 16, bold: true, color: PLUM });
-  body.push({ text: `${r.patient}  ·  ${r.windowLabel} (${r.windowFrom} to ${r.windowTo})  ·  generated ${ukDate(r.generatedAt)}`, fontSize: 9, color: MUTE, margin: [0, 3, 0, 2] });
-  body.push({ text: "Special-category health data — generated on your device, never sent to a server.", italics: true, fontSize: 8, color: MUTE, margin: [0, 0, 0, 6] });
-  body.push({ canvas: [{ type: "line", x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 0.5, lineColor: "#D8CFBC" }] });
-
-  if (r.brief) { body.push(h("What I want to discuss")); body.push({ text: r.brief, fontSize: 11, lineHeight: 1.3 }); }
-  if (r.questions.length) { body.push(h("My questions")); body.push({ ol: r.questions.filter((q) => q.text).map((q) => ({ text: q.text + (q.pinned ? "  (priority)" : ""), fontSize: 11, margin: [0, 1, 0, 1] })) }); }
-  if (r.sections.overview) { body.push(h("Overview")); [["Cycle length", r.overview.cycle], ["Period length", r.overview.period], ["Last period", r.overview.lastPeriod], ["Life stage", r.overview.lifeStage], ["Conditions", r.overview.conditions]].forEach(([k, v]) => body.push(kv(k, v))); }
-  if (r.sections.symptoms) r.symptomsByDomain.forEach((g) => { body.push(h(`Symptoms · ${g.label}`)); g.items.forEach((s) => body.push(kv(s.label, `${s.days} days${s.metric != null ? ` · avg ${s.metric}` : ""}`))); });
-  if (r.sections.mood && r.monthly.length) { body.push(h("Mood & energy (monthly)")); r.monthly.forEach((m) => body.push({ text: `${monthLabel(m.month)} — mood ${m.mood ?? "–"}/5 · energy ${m.energy ?? "–"}/5 · sleep ${m.sleep ?? "–"}h · stress ${m.stress ?? "–"}/5`, fontSize: 10, margin: [0, 1, 0, 1] })); }
-  if (r.sections.meds) { body.push(h("Medications")); body.push(kv("Logged", r.meds.join(", ") || "None in window")); if (r.reminders.length) body.push(kv("Reminders", r.reminders.join("; "))); }
-  if (r.sections.exercise) { body.push(h("Movement")); body.push({ text: `~${r.exercise.perWeek} active days/week (${r.exercise.total} total)${r.exercise.top.length ? ` — ${r.exercise.top.join(", ")}` : ""}`, fontSize: 10 }); }
-  if (r.sections.nutrition && r.nutrition?.hasData) {
-    body.push(h("Nutrition"));
-    body.push(kv("Window", `Logged on ${r.nutrition.loggedDays} of last ${r.nutrition.days} days`));
-    body.push(kv("Average energy", `~${r.nutrition.avgEnergy} kcal/day (estimated)`));
-    body.push(kv("Macros (per day)", `protein ~${r.nutrition.macroBalance.protein_g}g · carbs ~${r.nutrition.macroBalance.carbs_g}g · fat ~${r.nutrition.macroBalance.fat_g}g · fibre ~${r.nutrition.macroBalance.fiber_g}g`));
-    r.nutrition.micros.forEach((m) => body.push(kv(`${m.label}${m.lean ? " (leaning light)" : ""}`, `~${m.perDay}${m.unit}/day · ${m.refLabel}`)));
-    if (r.nutrition.hydration.avgMl > 0) body.push(kv("Hydration", `~${r.nutrition.hydration.avgMl}ml/day (target ${r.nutrition.hydration.targetMl}ml)`));
-    if (r.nutrition.gaps.length) body.push({ text: `Notes: ${r.nutrition.gaps.join("; ")}.`, fontSize: 9, color: MUTE, margin: [0, 2, 0, 0] });
-    body.push({ text: r.nutrition.note, italics: true, fontSize: 8.5, color: MUTE, margin: [0, 2, 0, 0] });
+function symptomsFor(checkins, logs) {
+  const result = [];
+  for (const def of SYMPTOM_DEFS) {
+    const dated = checkins.filter(row => Number.isFinite(row[def.field]));
+    const matches = dated.filter(row => {
+      const value = row[def.field];
+      if (def.mode === "high") return value >= 3;
+      if (def.mode === "low") return value <= 2;
+      return value < 6;
+    });
+    const days = new Set(matches.map(row => row.date)).size;
+    if (days) result.push({ ...def, days, metric: avg(dated.map(row => row[def.field])) });
   }
-  if (r.sections.patterns && r.patterns.length) { body.push(h("Patterns noticed")); body.push({ ul: r.patterns.map((p) => ({ text: p, fontSize: 10, margin: [0, 1, 0, 1] })) }); }
-  if (r.includeReflections && r.reflections.length) { body.push(h("Journal reflections (shared by choice)")); r.reflections.forEach((rf) => body.push({ text: `${rf.date} — ${rf.text}`, fontSize: 9.5, color: "#3C342A", margin: [0, 1, 0, 2] })); }
+  const logged = new Map();
+  for (const row of logs) {
+    if (typeof row.symptom_type !== "string" || !row.symptom_type.trim()) continue;
+    const key = row.symptom_type.trim();
+    if (!logged.has(key)) logged.set(key, []);
+    logged.get(key).push(row);
+  }
+  for (const [label, entries] of logged) {
+    result.push({
+      key: "log:" + label, domain: "logged", label: label.replaceAll("_", " "),
+      days: new Set(entries.map(row => row.date)).size,
+      metric: avg(entries.map(row => row.severity)),
+    });
+  }
+  return result;
+}
 
+function monthlyLines(rows, fields) {
+  const byMonth = new Map();
+  for (const row of rows) {
+    const month = row.date.slice(0, 7);
+    if (!byMonth.has(month)) byMonth.set(month, []);
+    byMonth.get(month).push(row);
+  }
+  return Array.from(byMonth).sort(([a], [b]) => a.localeCompare(b)).map(([month, entries]) => {
+    const values = fields.map(([key, label, suffix]) => {
+      const mean = avg(entries.map(row => row[key]));
+      return mean == null ? null : label + " " + mean + suffix;
+    }).filter(Boolean);
+    return values.length ? monthLabel(month) + " · " + values.join(" · ") : null;
+  }).filter(Boolean);
+}
+
+function nutritionLines(nutrition) {
+  const lines = [];
+  if (nutrition?.hasData) {
+    const macros = nutrition.macroBalance;
+    lines.push(
+      "Meals logged on " + nutrition.loggedDays + " of " + nutrition.days + " selected days",
+      "Average energy · around " + nutrition.avgEnergy + " kcal per logged day",
+      "Daily estimates · protein " + macros.protein_g + "g · carbohydrates " + macros.carbs_g + "g · fat " + macros.fat_g + "g · fibre " + macros.fiber_g + "g",
+    );
+    for (const item of nutrition.micros) {
+      lines.push(item.label + " · " + item.perDay + item.unit + " per day · " + item.refLabel);
+    }
+    lines.push(...nutrition.gaps, nutrition.note);
+  }
+  const hydration = nutrition?.hydration;
+  if (hydration?.loggedDays > 0) {
+    lines.push("Hydration · " + hydration.avgMl + "ml per logged day across " + hydration.loggedDays +
+      " days · target " + hydration.targetMl + "ml");
+  }
+  return lines;
+}
+
+function buildSections(profile, rows, selected, symptoms, days) {
+  const sections = [];
+  const checkins = rows.DailyCheckins || [];
+  const add = (id, title, lines) => {
+    if (selected[id]) sections.push({ id, title, lines: lines.length ? lines : ["No entries in this window."] });
+  };
+  add("overview", "Overview", [
+    "Cycle length · " + (profile?.cycle_avg_length ? profile.cycle_avg_length + " days" : "Not set"),
+    "Period length · " + (profile?.period_length ? profile.period_length + " days" : "Not set"),
+    "Last period · " + (validDate(profile?.last_period_start_date) ? ukDate(profile.last_period_start_date) : "Not set"),
+    "Life stage · " + (profile?.life_stage || "Not set"),
+    "Conditions · " + (Array.isArray(profile?.condition_flags) && profile.condition_flags.join(", ") || "None listed"),
+  ]);
+  for (const group of GREENE) {
+    const lines = symptoms.filter(s => s.domain === group.id).map(s =>
+      s.label + " · " + s.days + (s.days === 1 ? " day" : " days") + (s.metric == null ? "" : " · average " + s.metric));
+    if (lines.length) add("symptoms", "Symptoms · " + group.label, lines);
+  }
+  if (!symptoms.length) add("symptoms", "Symptoms", ["No symptoms selected for this summary."]);
+  add("mood", "Mood & energy (monthly)", monthlyLines(checkins, [
+    ["mood", "Mood", "/5"], ["energy", "Energy", "/5"], ["stress", "Stress", "/5"],
+  ]));
+  add("sleep", "Sleep (monthly)", monthlyLines(checkins, [
+    ["sleep_hours", "Sleep", " hours"], ["sleep_quality", "Quality", "/5"],
+  ]));
+  add("cycle", "Cycle & bleeding", (rows.CycleEvents || []).map(row => {
+    const type = row.type || row.event_type;
+    const label = { PeriodStart: "Period started", PeriodEnd: "Period ended", Spotting: "Spotting" }[type];
+    return ukDate(row.date) + " · " + (label || type || "Cycle entry") + (row.flow_level ? " · " + row.flow_level + " flow" : "");
+  }));
+  const meds = Array.from(new Set((rows.MedicationLogs || []).map(row => row.item_name || row.medication_name).filter(Boolean)));
+  const reminders = (rows.MedicationReminders || []).map(row => {
+    const name = row.medication_name || row.name;
+    return name && (name + (row.reminder_time ? " · " + row.reminder_time : ""));
+  }).filter(Boolean);
+  add("meds", "Medications", [
+    "Logged · " + (meds.join(", ") || "None in this window"),
+    ...(reminders.length ? ["Reminders · " + reminders.join(" · ")] : []),
+  ]);
+  const active = checkins.filter(row => row.exercise_done || row.exercise_minutes > 0);
+  const total = new Set(active.map(row => row.date)).size;
+  const types = new Map();
+  for (const row of active) {
+    if (row.exercise_type) types.set(row.exercise_type, (types.get(row.exercise_type) || 0) + 1);
+  }
+  const top = Array.from(types).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([type]) => type);
+  add("exercise", "Movement", active.length ? [
+    total + " active " + (total === 1 ? "day" : "days") + " · " + (total * 7 / days).toFixed(1) + " per week",
+    ...top,
+  ] : []);
+  add("nutrition", "Nutrition", nutritionLines(rows.nutrition));
+  add("patterns", "Patterns noticed", (rows.Correlations || []).slice(0, 5).map(row =>
+    row.explanation_text || (row.metric_a && row.metric_b && row.metric_a + " and " + row.metric_b)).filter(Boolean));
+  add("journal", "Journal reflections (shared by choice)", (rows.JournalEntries || []).filter(row =>
+    typeof row.text === "string" && row.text.trim()).sort((a, b) =>
+    journalDate(a).localeCompare(journalDate(b))).slice(-6).map(row => ukDate(journalDate(row)) + " · " + row.text.trim()));
+  return sections;
+}
+
+function journalDate(row) {
+  return asDate(row.session_date || row.created_date || row.created_at);
+}
+
+function reportText(report) {
+  const lines = ["FemWell · Health summary for your GP", report.patient, report.window, "Prepared " + report.date];
+  for (const group of report.groups) lines.push("", group.title, ...group.lines);
+  return [...lines, "", reportNote].join("\n");
+}
+
+function pdfDefinition(report) {
+  const content = [
+    { text: "FemWell · Health summary for your GP", bold: true, fontSize: 16 },
+    { text: report.patient + "\n" + report.window + "\nPrepared " + report.date, margin: [0, 6, 0, 6] },
+  ];
+  for (const group of report.groups) {
+    content.push({ text: group.title, bold: true, fontSize: 12, margin: [0, 10, 0, 4] });
+    group.lines.forEach(text => content.push({ text, margin: [0, 0, 0, 3], lineHeight: 1.3 }));
+  }
   return {
     pageSize: "A4",
     pageMargins: [40, 44, 40, 54],
-    content: body,
-    defaultStyle: { fontSize: 10, color: "#15110C" },
+    content,
+    defaultStyle: { fontSize: 11, color: C.ink },
     footer: (page, count) => ({
       margin: [40, 8, 40, 0],
-      columns: [
-        { text: "Self-reported tracking only — a conversation-starter, not a diagnostic record." + (r.preset === "diary" ? " Structured for NICE NG23." : ""), fontSize: 7.5, color: MUTE },
-        { text: `${page} / ${count}`, fontSize: 7.5, color: MUTE, alignment: "right", width: 40 },
-      ],
+      columns: [{ text: reportNote, fontSize: 9 }, { text: page + " / " + count, width: 40, alignment: "right" }],
     }),
   };
 }
 
-// ── styles ──
-const iconBtn = { width: 36, height: 36, borderRadius: 999, border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.ink, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" };
-const pill = (on) => ({ padding: "7px 13px", borderRadius: 999, cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, letterSpacing: 0.3, background: on ? T.ink : "transparent", color: on ? T.paper : T.inkSoft, border: `1px solid ${on ? T.ink : T.paperDeep}` });
-const toggleRow = (on) => ({ display: "flex", alignItems: "center", gap: 10, padding: "10px 11px", borderRadius: 12, cursor: "pointer", textAlign: "left", width: "100%", background: on ? `${T.gold}10` : "transparent", border: `1px solid ${on ? T.gold : T.paperDeep}` });
-const primaryBtn = { display: "inline-flex", alignItems: "center", gap: 8, padding: "11px 18px", borderRadius: 999, background: T.ink, color: T.paper, border: "none", cursor: "pointer", fontFamily: UI, fontSize: 13, fontWeight: 700, letterSpacing: 0.3 };
-const ghostBtn = { display: "inline-flex", alignItems: "center", gap: 7, padding: "9px 15px", borderRadius: 999, background: "transparent", color: T.inkSoft, border: `1px solid ${T.paperDeep}`, cursor: "pointer", fontFamily: UI, fontSize: 12.5, fontWeight: 700 };
-const miniIcon = { background: "transparent", border: "none", cursor: "pointer", color: T.muted, padding: 0, display: "inline-flex" };
-const fieldLabel = { fontFamily: UI, fontSize: 11.5, color: T.muted, display: "flex", flexDirection: "column", gap: 4, fontWeight: 600 };
-const dateInput = { fontFamily: UI, fontSize: 13, padding: "7px 10px", borderRadius: 9, border: `1px solid ${T.paperDeep}`, background: T.paperHi, color: T.ink };
+async function makePdf(report) {
+  const [module, fonts] = await Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")]);
+  const pdf = module.default || module;
+  const vfs = fonts.vfs || fonts.default?.vfs || fonts.default || fonts;
+  if (pdf.addVirtualFileSystem) pdf.addVirtualFileSystem(vfs);
+  else pdf.vfs = vfs;
+  return pdf.createPdf(pdfDefinition(report)).getBlob();
+}
+
+export default function DoctorExport() {
+  const { user, isAuthenticated } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const owner = isAuthenticated && user?.id;
+  const requested = new URLSearchParams(location.search).get("preset");
+  const preset = Object.hasOwn(PRESETS, requested) ? requested : null;
+  const back = () => {
+    if (location.state?.lifestyleSource === "/Health" || location.key !== "default") navigate(-1);
+    else navigate("/Health", { replace: true });
+  };
+  useEffect(() => {
+    document.body.classList.add("fw-clean-page");
+    return () => document.body.classList.remove("fw-clean-page", "fw-doctor-printing");
+  }, []);
+  return (
+    <div className="fw-clean fw-doctor fw-sheet-safe min-h-screen" style={{ ...CLEAN_BG, color: C.ink }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + doctorCss}</style>
+      <div className="max-w-2xl mx-auto px-4 pt-12">
+        <header className="flex items-center gap-3 mb-5">
+          <button type="button" className="doctor-control rounded-full" aria-label="Back to previous page" onClick={back}>
+            <ArrowLeft size={20} aria-hidden />
+          </button>
+          <div>
+            <Eyebrow align="left" style={{ color: "#806634", marginBottom: 3 }}>Care Bridge</Eyebrow>
+            <h1 className="text-2xl">Your doctor’s export</h1>
+          </div>
+        </header>
+        {owner ? <DoctorAccount key={owner + ":" + location.search} owner={owner} preset={preset} /> :
+          <p role="status">Sign in to prepare a GP summary.</p>}
+      </div>
+    </div>
+  );
+}
+
+function DoctorAccount({ owner, preset }) {
+  const [account, setAccount] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        await currentAccount(owner);
+        if (!active) return;
+        const rows = await readExportRows("UserProfile", owner);
+        const user = await currentAccount(owner);
+        if (active) setAccount({ user, profile: pickProfile(rows) });
+      } catch {
+        if (active) setFailed(true);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [owner, attempt]);
+
+  const reset = () => {
+    setAccount(null);
+    setFailed(true);
+  };
+  if (failed) return (
+    <div role="alert">
+      <p>We couldn’t verify your account or profile. Try again to prepare your summary.</p>
+      <button className="doctor-control mt-3" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Try again</button>
+    </div>
+  );
+  if (!account) return <p role="status">Checking your account…</p>;
+  return <DoctorBuilder {...account} preset={preset} reset={reset} />;
+}
+
+function DoctorBuilder({ user, profile, preset, reset }) {
+  const [config] = useState(() => readConfig(user.id, preset));
+  const [timeframe, setTimeframe] = useState(config.timeframe);
+  const [customFrom, setCustomFrom] = useState(config.customFrom || "");
+  const [customTo, setCustomTo] = useState(config.customTo || "");
+  const [focus, setFocus] = useState(() => new Set(config.focus));
+  const [sections, setSections] = useState(() => Object.fromEntries(SECTIONS.map(s =>
+    [s.id, !s.optIn && config.sections.includes(s.id)])));
+  const [excluded, setExcluded] = useState(new Set());
+  const [brief, setBrief] = useState("");
+  const [questions, setQuestions] = useState(() => readQuestions(user.id));
+  const [step, setStep] = useState("select");
+  const [sourceState, setSourceState] = useState({ window: "", rows: {}, failed: [] });
+  const [attempt, setAttempt] = useState(0);
+  const [consent, setConsent] = useState(false);
+  const [operation, setOperation] = useState("");
+  const [message, setMessage] = useState("");
+  const request = useRef(null);
+  const heading = useRef(null);
+  const today = new Date();
+  const todayKey = dateKey(today);
+  const period = TIMEFRAMES.find(t => t.id === timeframe);
+  const from = period.days ? dateKey(subDays(today, period.days - 1)) : customFrom;
+  const to = period.days ? todayKey : customTo;
+  const valid = validDate(from) && validDate(to) && from <= to && to <= todayKey;
+  const days = valid ? differenceInCalendarDays(parseISO(to), parseISO(from)) + 1 : 0;
+  const windowKey = valid ? from + "/" + to : "";
+  const names = chosenSources(sections);
+  const current = sourceState.window === windowKey;
+  const rows = current ? sourceState.rows : {};
+  const failed = current ? names.filter(name => sourceState.failed.includes(name)) : [];
+  const missing = names.filter(name => !Object.hasOwn(rows, name));
+  const ready = valid && !missing.length;
+  const required = names.join(",");
+
+  useLayoutEffect(() => () => { request.current = null; }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEY + ":" + user.id, JSON.stringify({
+        timeframe, customFrom, customTo, focus: Array.from(focus),
+        sections: SECTIONS.filter(s => !s.optIn && sections[s.id]).map(s => s.id),
+      }));
+    } catch {
+      // The report can still be built when private storage is unavailable.
+    }
+  }, [user.id, timeframe, customFrom, customTo, focus, sections]);
+
+  useEffect(() => {
+    if (!windowKey) return;
+    const previous = sourceState.window === windowKey ? sourceState.rows : {};
+    const selected = required ? required.split(",") : [];
+    const pending = selected.filter(name => !Object.hasOwn(previous, name));
+    if (!pending.length) return;
+    let active = true;
+    setSourceState({ window: windowKey, rows: previous, failed: [] });
+    async function load() {
+      try {
+        await currentAccount(user.id);
+        if (!active) return;
+        const results = await Promise.allSettled(pending.map(name => readSource(name, user.id, profile, from, to)));
+        if (!active) return;
+        await currentAccount(user.id);
+        if (!active) return;
+        const next = { ...previous };
+        const failures = [];
+        results.forEach((result, i) => {
+          if (result.status === "fulfilled") next[pending[i]] = result.value;
+          else failures.push(pending[i]);
+        });
+        setSourceState({ window: windowKey, rows: next, failed: failures });
+      } catch {
+        if (active) reset();
+      }
+    }
+    load();
+    return () => { active = false; };
+    // Read each missing source once per selected window, or on an explicit retry.
+  }, [user.id, profile, windowKey, required, attempt]);
+
+  const symptoms = useMemo(() => symptomsFor(rows.DailyCheckins || [], rows.SymptomLogs || []),
+    [rows.DailyCheckins, rows.SymptomLogs]);
+  const chosen = useMemo(() => symptoms.filter(symptom => !excluded.has(symptom.key)), [symptoms, excluded]);
+  const groups = useMemo(() => ready ? buildSections(profile, rows, sections, chosen, days) : [],
+    [ready, profile, rows, sections, chosen, days]);
+  const ordered = questions.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const includedQuestions = ordered.filter(q => q.text.trim());
+  const report = {
+    patient: user.full_name || user.email || "—",
+    window: period.label + " · " + (valid ? ukDate(from) + " to " + ukDate(to) : ""),
+    date: ukDate(today),
+    groups: [
+      ...(brief.trim() ? [{ title: "What I want to discuss", lines: [brief.trim()] }] : []),
+      ...(includedQuestions.length ? [{
+        title: "My questions",
+        lines: includedQuestions.map((q, i) => (i + 1) + ". " + q.text.trim() + (q.pinned ? " (priority)" : "")),
+      }] : []),
+      ...groups,
+    ],
+  };
+
+  function go(next) {
+    if (next !== "select" && !ready) return;
+    if (request.current) return;
+    setStep(next);
+    setConsent(false);
+    setMessage("");
+    heading.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+
+  function toggleFocus(item) {
+    const next = new Set(focus);
+    if (next.has(item.id)) next.delete(item.id);
+    else {
+      next.add(item.id);
+      setSections(previous => ({ ...previous, ...Object.fromEntries(item.sections.map(id => [id, true])) }));
+    }
+    setFocus(next);
+  }
+  function toggleSection(id) {
+    setSections(previous => ({ ...previous, [id]: !previous[id] }));
+  }
+  function toggleSymptom(key) {
+    const next = new Set(excluded);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setExcluded(next);
+  }
+
+  function moveQuestion(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= ordered.length || ordered[index].pinned !== ordered[target].pinned) return;
+    const next = ordered.slice();
+    [next[index], next[target]] = [next[target], next[index]];
+    setQuestions(next);
+  }
+
+  async function run(kind) {
+    if (request.current || !ready || (kind !== "jess" && !consent)) return;
+    const ticket = {};
+    request.current = ticket;
+    setOperation(kind);
+    setMessage("");
+    const currentRequest = () => ticket === request.current;
+    async function verify() {
+      try {
+        await currentAccount(user.id);
+      } catch {
+        if (currentRequest()) reset();
+        return false;
+      }
+      return currentRequest();
+    }
+    try {
+      if (!await verify()) return;
+      if (kind === "jess") {
+        const summary = groups.filter(group => group.id !== "journal")
+          .map(group => [group.title, ...group.lines].join("\n")).join("\n\n");
+        const result = await withTimeout(callJessAgent({
+          system: "Draft a brief, first-person GP conversation starter in British English. Use only the supplied observations. Avoid diagnosis and treatment advice. Add three to five questions, each on a line starting Q: .",
+          user: report.window + "\n" + summary,
+        }), 30000, "Jess");
+        if (!await verify()) return;
+        const lines = String(result?.text || "").split("\n").map(line => line.trim()).filter(Boolean);
+        const questionLines = lines.filter(line => /^q[:\-)]/i.test(line)).map(line => line.slice(2).trim()).filter(Boolean);
+        const text = lines.filter(line => !/^q[:\-)]/i.test(line)).join(" ").slice(0, 600);
+        if (!text && !questionLines.length) throw new Error("No draft");
+        if (text && !brief.trim()) setBrief(text);
+        const existing = new Set(questions.map(q => q.text.toLowerCase()));
+        const additions = [];
+        for (const value of questionLines) {
+          if (existing.has(value.toLowerCase())) continue;
+          existing.add(value.toLowerCase());
+          additions.push({ id: uid(), text: value, pinned: false });
+        }
+        setQuestions([...questions, ...additions]);
+        setMessage("Review Jess’s draft before you continue.");
+      } else if (kind === "pdf") {
+        const blob = await makePdf(report);
+        if (!await verify()) return;
+        downloadBlob(blob, "femwell-doctor-export-" + to + ".pdf", "application/pdf");
+        setMessage("Your PDF is ready. Check your downloads.");
+      } else if (kind === "copy") {
+        await navigator.clipboard.writeText(reportText(report));
+        if (currentRequest()) setMessage("Copied to your clipboard.");
+      } else if (kind === "print") {
+        document.body.classList.add("fw-doctor-printing");
+        try { window.print(); }
+        finally { document.body.classList.remove("fw-doctor-printing"); }
+      }
+    } catch {
+      if (!currentRequest()) return;
+      if (kind === "jess") {
+        if (!await verify()) return;
+        if (!brief.trim()) setBrief("I’d like to discuss what I’ve been tracking and ask what to look out for.");
+        if (!questions.length) setQuestions([
+          { id: uid(), text: "What do you make of these patterns?", pinned: false },
+          { id: uid(), text: "What would you suggest I keep track of?", pinned: false },
+        ]);
+        setMessage("Jess couldn’t prepare a draft. You can edit these suggested prompts.");
+      } else {
+        setMessage(kind === "copy" ? "Couldn’t copy. Check your clipboard permissions." :
+          kind === "pdf" ? "Couldn’t build the PDF. Try printing or copying the text." : "Couldn’t open printing. Try downloading the PDF.");
+      }
+    } finally {
+      if (currentRequest()) {
+        request.current = null;
+        setOperation("");
+      }
+    }
+  }
+
+  const waiting = valid && missing.some(name => !failed.includes(name));
+  const busy = !!operation;
+  return (
+    <>
+      <p className="mb-4">Choose what to include, then review your GP summary on this device.</p>
+      <nav className="grid grid-cols-3 gap-2 mb-5" aria-label="Report steps">
+        {STEPS.map(([id, label], index) => (
+          <button key={id} className="doctor-control" aria-current={step === id ? "step" : undefined}
+            disabled={busy || (id !== "select" && !ready)} onClick={() => go(id)}>
+            {index + 1} {label}
+          </button>
+        ))}
+      </nav>
+      <h2 className="text-xl mb-4" tabIndex={-1} ref={heading}>{STEPS.find(([id]) => id === step)[1]}</h2>
+      {step === "select" && (
+        <>
+          {preset && preset !== "full" && <p className="mb-4">Preset for {preset === "diary" ? "a GP diary" : "your journal"}</p>}
+          <Card title="Timeframe">
+            <div className="flex flex-wrap gap-2">
+              {TIMEFRAMES.map(t => <Chip key={t.id} on={timeframe === t.id} onClick={() => setTimeframe(t.id)}>{t.label}</Chip>)}
+            </div>
+            {timeframe === "custom" && (
+              <div className="grid gap-3 mt-3 sm:grid-cols-2">
+                <label>From <input type="date" value={customFrom} max={todayKey} onChange={e => setCustomFrom(e.target.value)} /></label>
+                <label>To <input type="date" value={customTo} max={todayKey} onChange={e => setCustomTo(e.target.value)} /></label>
+              </div>
+            )}
+            {valid ? <p className="mt-3">{ukDate(from)} to {ukDate(to)} · {days} {days === 1 ? "day" : "days"}</p> :
+              <p role="alert" className="mt-3">Choose both dates, with the start on or before the end and no future dates.</p>}
+            {rows.DailyCheckins && <p>{rows.DailyCheckins.length} check-ins in view</p>}
+          </Card>
+          <Card title="Focus" note="Choose a topic to add its sections.">
+            <div className="flex flex-wrap gap-2">
+              {FOCUS.map(f => <Chip key={f.id} on={focus.has(f.id)} onClick={() => toggleFocus(f)}>{f.label}</Chip>)}
+            </div>
+          </Card>
+          <Card title="What goes in">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {SECTIONS.map(s => (
+                <button key={s.id} className="doctor-control doctor-option" aria-pressed={sections[s.id]}
+                  onClick={() => toggleSection(s.id)}>
+                  {sections[s.id] && <Check size={16} aria-hidden />}
+                  <span>{s.label}<small>{s.note}</small></span>
+                </button>
+              ))}
+            </div>
+          </Card>
+          {sections.symptoms && symptoms.length > 0 && (
+            <Card title="Symptoms to include" note="Check-ins and dated symptom logs">
+              {GREENE.map(group => {
+                const entries = symptoms.filter(s => s.domain === group.id);
+                return entries.length ? (
+                  <div key={group.id} className="mb-4">
+                    <h4 className="mb-2">{group.label}</h4>
+                    <div className="flex flex-wrap gap-2">
+                      {entries.map(s => <Chip key={s.key} on={!excluded.has(s.key)} onClick={() => toggleSymptom(s.key)}>
+                        {s.label} · {s.days} {s.days === 1 ? "day" : "days"}
+                      </Chip>)}
+                    </div>
+                  </div>
+                ) : null;
+              })}
+            </Card>
+          )}
+        </>
+      )}
+
+      {step === "organise" && (
+        <>
+          <Card title="What I want to discuss">
+            <textarea aria-label="What I want to discuss" value={brief} onChange={e => setBrief(e.target.value)} rows={4}
+              disabled={busy} placeholder="What have you noticed? What would you like to ask your GP?" />
+            <p className="mt-3">If you use Jess, your selected summary goes to Jess for drafting. Your journal entries and questions stay out of this request.</p>
+            <button className="doctor-control mt-3" disabled={!ready || busy} onClick={() => run("jess")}>
+              <Sparkles size={16} aria-hidden /> {operation === "jess" ? "Jess is drafting…" : "Let Jess draft my brief"}
+            </button>
+            {message && <p role="status" className="mt-3">{message}</p>}
+          </Card>
+          <Card title="Prioritised questions" note="Pin important questions, reorder or remove them.">
+            {!ordered.length && <p className="mb-3">Add a question or ask Jess for suggestions.</p>}
+            {ordered.map((q, index) => (
+              <div key={q.id} className="mb-4">
+                <textarea aria-label={"Question " + (index + 1)} value={q.text} rows={2} disabled={busy}
+                  placeholder="Type a question…" onChange={event => setQuestions(previous =>
+                    previous.map(x => x.id === q.id ? { ...x, text: event.target.value } : x))} />
+                <div className="flex flex-wrap gap-2 mt-1">
+                  <button className="doctor-control" aria-label={"Move question " + (index + 1) + " up"}
+                    disabled={busy || ordered[index - 1]?.pinned !== q.pinned} onClick={() => moveQuestion(index, -1)}>
+                    <ChevronUp size={18} aria-hidden />
+                  </button>
+                  <button className="doctor-control" aria-label={"Move question " + (index + 1) + " down"}
+                    disabled={busy || ordered[index + 1]?.pinned !== q.pinned} onClick={() => moveQuestion(index, 1)}>
+                    <ChevronDown size={18} aria-hidden />
+                  </button>
+                  <button className="doctor-control" aria-pressed={q.pinned} aria-label={"Pin question " + (index + 1)}
+                    disabled={busy} onClick={() => setQuestions(ordered.map(x => x.id === q.id ? { ...x, pinned: !x.pinned } : x))}>
+                    <Pin size={18} aria-hidden /> {q.pinned ? "Pinned" : "Pin"}
+                  </button>
+                  <button className="doctor-control" aria-label={"Remove question " + (index + 1)}
+                    disabled={busy} onClick={() => setQuestions(ordered.filter(x => x.id !== q.id))}>
+                    <X size={18} aria-hidden />
+                  </button>
+                </div>
+              </div>
+            ))}
+            <button className="doctor-control" disabled={busy} onClick={() => setQuestions([...ordered, { id: uid(), text: "", pinned: false }])}>
+              <Plus size={16} aria-hidden /> Add a question
+            </button>
+          </Card>
+          {sections.symptoms && chosen.length > 0 && (
+            <Card title="Symptoms by domain">
+              {GREENE.map(group => {
+                const entries = chosen.filter(s => s.domain === group.id);
+                return entries.length ? (
+                  <div key={group.id} className="mb-3">
+                    <h4>{group.label}</h4>
+                    {entries.map(s => <p key={s.key}>{s.label} · {s.days} {s.days === 1 ? "day" : "days"}</p>)}
+                  </div>
+                ) : null;
+              })}
+            </Card>
+          )}
+          <Card title="Journal reflections" note="Off by default. Review your words before sharing.">
+            <button className="doctor-control doctor-option" disabled={busy} aria-pressed={sections.journal}
+              onClick={() => toggleSection("journal")}>
+              {sections.journal && <Check size={16} aria-hidden />} Include up to 6 recent journal reflections
+            </button>
+            {sections.journal && rows.JournalEntries && <p className="mt-2">{rows.JournalEntries.length} entries in this window</p>}
+          </Card>
+        </>
+      )}
+
+      {waiting && <p role="status" className="mb-4">Loading the sections you selected…</p>}
+      {failed.length > 0 && (
+        <div role="alert" className="mb-4">
+          <p>We couldn’t load {failed.map(name => sources[name]).join(", ")}. Retry or leave those sections out.</p>
+          <button className="doctor-control mt-2" onClick={() => setAttempt(n => n + 1)}>Retry sections</button>
+        </div>
+      )}
+
+      {step === "generate" && ready && (
+        <>
+          <Card title="Preview" note="Review the exact contents below.">
+            <div className="doctor-preview">
+              <h3>FemWell · Health summary for your GP</h3>
+              <p>{report.patient}</p>
+              <p>{report.window}</p>
+              <p>Prepared {report.date}</p>
+              {report.groups.map(group => (
+                <section key={group.title} className="mt-4">
+                  <h4 className="mb-1">{group.title}</h4>
+                  {group.lines.map((line, index) => <p key={index} className="whitespace-pre-wrap">{line}</p>)}
+                </section>
+              ))}
+              <p className="mt-4">{reportNote}</p>
+            </div>
+          </Card>
+          <Card title="Ready to generate">
+            <div className="flex items-start gap-2">
+              <ShieldCheck size={18} className="shrink-0 mt-1" aria-hidden />
+              <p>These are private health records. The report is made on your device. Choose where you save or share it.</p>
+            </div>
+            <label className="flex items-center gap-3 py-4">
+              <input type="checkbox" checked={consent} disabled={busy}
+                onChange={e => { setConsent(e.target.checked); setMessage(""); }} />
+              I’ve reviewed this summary and want to export it.
+            </label>
+            <div className="grid gap-2 grid-cols-2">
+              <button className="doctor-control doctor-primary col-span-2" disabled={busy || !consent} onClick={() => run("pdf")}>
+                <Download size={16} aria-hidden /> {operation === "pdf" ? "Building PDF…" : "Download PDF (A4)"}
+              </button>
+              <button className="doctor-control" disabled={busy || !consent} onClick={() => run("print")}>
+                <Printer size={16} aria-hidden /> Print
+              </button>
+              <button className="doctor-control" disabled={busy || !consent} onClick={() => run("copy")}>
+                <Copy size={16} aria-hidden /> Copy as text
+              </button>
+            </div>
+            {message && <p role="status" className="mt-3">{message}</p>}
+          </Card>
+        </>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        {step !== "select" && <button className="doctor-control" disabled={busy}
+          aria-label={step === "generate" ? "Back to Organise" : "Back to Select"}
+          onClick={() => go(step === "generate" ? "organise" : "select")}>
+          <ArrowLeft size={16} aria-hidden /> Back
+        </button>}
+        {step !== "generate" && <button className="doctor-control doctor-primary ml-auto" disabled={busy || !ready}
+          onClick={() => go(step === "select" ? "organise" : "generate")}>
+          {step === "select" ? "Organise" : "Generate"} <ArrowRight size={16} aria-hidden />
+        </button>}
+      </div>
+    </>
+  );
+}
+
+function Card({ title, note, children }) {
+  return (
+    <section className="rounded-[20px] p-4 mb-4" style={{ background: C.surface, border: "1px solid " + C.hair, boxShadow: CLEAN_SHADOW }}>
+      <h3 className="text-lg mb-2">{title}</h3>
+      {note && <p className="mb-3" style={{ color: C.slate }}>{note}</p>}
+      {children}
+    </section>
+  );
+}
+
+const doctorCss = `
+.fw-doctor { overflow-wrap:anywhere; font-family:system-ui,sans-serif; line-height:1.5; }
+.fw-doctor :is(button,input,textarea) { min-height:44px; min-width:44px; scroll-margin:16px 0 var(--fw-sheet-safe); }
+.fw-doctor :focus-visible { outline:3px solid ${C.crimson}; outline-offset:2px; }
+.fw-doctor :is(input[type=date],textarea) { display:block; width:100%; max-width:100%; border:1px solid ${C.hair}; border-radius:12px; background:${C.sunk}; padding:10px; font-size:16px; }
+.fw-doctor input[type=checkbox] { accent-color:${C.ink}; margin:0; }
+.fw-doctor .doctor-control { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:1px solid ${C.hair}; color:${C.ink}; background:${C.surface}; border-radius:14px; padding:8px 12px; font-size:14px; font-weight:600; }
+.fw-doctor .doctor-control:is([aria-current],[aria-pressed=true],.doctor-primary) { background:${C.ink}; color:${C.surface}; }
+.fw-doctor .doctor-option { width:100%; justify-content:flex-start; text-align:left; }
+.fw-doctor .doctor-option small { display:block; font-weight:500; font-size:13px; }
+.fw-doctor button:disabled { opacity:.6; }
+.fw-doctor .doctor-preview h4 { font-size:16px; }
+@media print {
+  body * { visibility:hidden !important; }
+  body.fw-doctor-printing .doctor-preview,body.fw-doctor-printing .doctor-preview * { visibility:visible !important; }
+  body.fw-doctor-printing .doctor-preview { position:absolute; top:0; left:0; width:100%; padding:18px; }
+}
+`;
