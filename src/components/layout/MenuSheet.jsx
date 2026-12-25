@@ -183,7 +183,9 @@ export default function MenuSheet({ open, onClose, returnFocusRef }) {
     // The next overlay records its opener synchronously.
     returnFocusRef?.current?.focus({ preventScroll: true });
     onClose();
-    window.dispatchEvent(new CustomEvent(eventName));
+    window.dispatchEvent(new CustomEvent(eventName, {
+      detail: eventName === "fw_open_calendar" ? { logToday: true } : undefined,
+    }));
   };
 
   const handleSignOut = async () => {

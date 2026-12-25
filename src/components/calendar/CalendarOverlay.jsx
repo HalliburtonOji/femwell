@@ -343,7 +343,7 @@ export default function CalendarOverlay() {
 
   // the top-bar calendar icon (in Layout) opens the calendar via this event
   useEffect(() => {
-    const open = async () => {
+    const open = async event => {
       const generation = ++openGeneration.current;
       if (localTodayKey() !== TODAY_STR) {
         TODAY.setTime(new Date().setHours(0, 0, 0, 0));
@@ -354,7 +354,9 @@ export default function CalendarOverlay() {
       returnDate.current = null;
       setSaveError(""); blockedSignature.current = null;
       setEntries({}); setLiveProfile(null); setPhaseTick((t) => t + 1);
-      setCalOpen(true);
+      const logToday = event.detail?.logToday === true;
+      setCalOpen(!logToday);
+      setSheet(logToday ? { stage: "day", mode: "log", date: TODAY_STR } : null);
       await refreshCalendar(generation);
     };
     window.addEventListener("fw_open_calendar", open);

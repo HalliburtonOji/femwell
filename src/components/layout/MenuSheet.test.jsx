@@ -87,6 +87,7 @@ describe("Menu sheet", () => {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(handoff).toHaveBeenCalledTimes(1);
       expect(handoff).toHaveReturnedWith(opener);
+      if (event === "fw_open_calendar") expect(handoff.mock.calls[0][0].detail).toEqual({ logToday: true });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(screen.getByTestId("path").textContent).toBe("/Journal");
     } finally {
