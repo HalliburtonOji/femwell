@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC51 live. Recheck deferred mobile rendering, shared navigation and day sheets.",
-    "status": "Main afa14d3 deployed as index-DPbFwdde.js on both origins. 2,626 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc51-2026-12-25.md"
+    "atom": "LC53 live. Finish date-specific saves and confirm consent for summaries, then review Community safety and daily logs.",
+    "status": "Main 250bebe deployed as index-BehCAGNx.js on both origins. 2,669 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc53-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

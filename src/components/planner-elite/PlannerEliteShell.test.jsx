@@ -22,6 +22,18 @@ beforeEach(()=>{vi.resetAllMocks();mock.me.mockResolvedValue({id:"owner"});mock.
   return result;
 });mock.remove.mockResolvedValue();});
 
+it("returns to Plan a day after closing the calendar, even when a tap did not focus its opener", async () => {
+  render(<MemoryRouter initialEntries={["/Planner"]}><PlannerEliteShell /></MemoryRouter>);
+  const opener = await screen.findByRole("button", { name: "Plan a day" });
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole("dialog", { name: "Calendar" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close calendar" }));
+  await waitFor(() => expect(opener).toHaveFocus());
+  fireEvent.click(opener);
+  fireEvent.keyDown(await screen.findByRole("dialog", { name: "Calendar" }), { key: "Escape" });
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
 it("opens the exact saved block on its day and returns to the original Lifestyle section", async () => {
   const date = "2027-01-10";
   const saved = { ...block, date, id: "selected" };

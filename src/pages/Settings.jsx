@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { readExportRows } from "@/utils/readExportRows";
 import { useAuth } from "@/lib/AuthContext";
 import { readSettingsProfile, saveSettingsProfile, settingsAccount } from "@/components/profile/profileData";
@@ -297,6 +297,7 @@ function NotificationsSection({ user, profile, onProfileChange }) {
   const reminderLink = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
+  const navigation = useNavigationType();
   const [saving, setSaving] = useState(false);
   const [prefs, setPrefs] = useState(() => notificationPrefs(profile));
 
@@ -305,12 +306,19 @@ function NotificationsSection({ user, profile, onProfileChange }) {
   }, [profile?.id, user.id]);
 
   useLayoutEffect(() => {
+    if (navigation !== "POP") return;
     if (location.state?.reminderReturn === user.id) {
       reminderLink.current?.focus({ preventScroll: true });
     } else if (location.state?.notificationReturn === user.id) {
-      inboxButton.current?.focus({ preventScroll: true });
+      // WebKit can still be releasing the sheet's focus trap during a fast Back.
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement === document.body && inboxButton.current?.isConnected) {
+          inboxButton.current.focus({ preventScroll: true });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
     }
-  }, [location.state, user.id]);
+  }, [location.state, navigation, user.id]);
 
   function rememberLauncher(key) {
     navigate(location, { replace: true, state: { ...location.state, reminderReturn: null, notificationReturn: null, [key]: user.id } });
