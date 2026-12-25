@@ -342,14 +342,15 @@ function TodayBoard({ ownerId, routeActive }) {
   const [content, setContent] = useState({});   // real content surfaces (story / foryou / book) — guarded, fail-open
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const wasHidden = useRef(false);
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const verifiedActive = routeActive && !needsVerification;
   // (3) first-open ceremony — fires once, persisted
   const [ceremony, setCeremony] = useState(false);
   const [growStage, setGrowStage] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!routeActive) {
-      wasHidden.current = true;
+      setNeedsVerification(true);
       setJumpOpen(false);
       setCalOpen(false);
       setSheet(null);
@@ -357,16 +358,18 @@ function TodayBoard({ ownerId, routeActive }) {
   }, [routeActive]);
 
   useEffect(() => {
-    if (!routeActive || !uid || !wasHidden.current) return;
-    wasHidden.current = false;
+    if (!routeActive || !uid || !needsVerification) return;
     let alive = true;
-    settingsAccount(ownerId).catch(() => {
+    settingsAccount(ownerId).then(() => {
+      if (alive) setNeedsVerification(false);
+    }).catch(() => {
       if (!alive) return;
+      setDraft("");
       setLoadError("We couldn’t verify your account.");
       setUid(null);
     });
     return () => { alive = false; };
-  }, [ownerId, routeActive, uid]);
+  }, [ownerId, routeActive, uid, needsVerification]);
 
   useEffect(() => {
     let alive = true;
@@ -562,14 +565,14 @@ function TodayBoard({ ownerId, routeActive }) {
 
   // first-open ceremony animation: grow the bloom 0→4, then mark seen + dismiss.
   useEffect(() => {
-    if (!ceremony || !routeActive || !uid) return;
+    if (!ceremony || !verifiedActive || !uid) return;
     try { localStorage.setItem(SEEN_KEY + ":" + uid, "1"); } catch { /* ignore */ }
     if (reduceMotion()) { setGrowStage(4); const t = setTimeout(() => setCeremony(false), 1600); return () => clearTimeout(t); }
     let s = 0; setGrowStage(0);
     const iv = setInterval(() => { s += 1; setGrowStage(Math.min(4, s)); if (s >= 4) clearInterval(iv); }, 480);
     const done = setTimeout(() => setCeremony(false), 3000);
     return () => { clearInterval(iv); clearTimeout(done); };
-  }, [ceremony, routeActive, uid]);
+  }, [ceremony, verifiedActive, uid]);
 
   // Older device-only ticks have no owner. Keep them intact and scope new
   // checklists to the verified account and day.
@@ -906,8 +909,13 @@ function TodayBoard({ ownerId, routeActive }) {
     </> : <p role="status">Opening your day…</p>}
   </div>;
 
+  // Keep the board in layout for scroll restoration while a warm return checks the owner.
   return (
-    <div className="fwc-anim" style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden" }}>
+    <>
+    {routeActive && needsVerification && <p role="status" style={{ position: "fixed", inset: "40% 0 auto", textAlign: "center", color: C.ink }}>Opening your day…</p>}
+    <div className="fwc-anim" inert={verifiedActive ? undefined : ""} aria-hidden={!verifiedActive || undefined}
+      style={{ ...CLEAN_BG, minHeight: "100vh", color: C.ink, paddingBottom: 96, position: "relative", overflow: "hidden",
+        visibility: verifiedActive ? undefined : "hidden" }}>
       <InkFilter />
       <style>{CLEAN_CSS}</style>
       {loadError && <div role="alert" style={{ padding: "12px 16px", color: C.ink }}>
@@ -1042,7 +1050,7 @@ function TodayBoard({ ownerId, routeActive }) {
             );
           })}
           <div style={{ display: "flex", gap: 9, marginTop: 13 }}>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addCustom(); }} placeholder="Add your own…" style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
+            <input value={verifiedActive ? draft : ""} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addCustom(); }} placeholder="Add your own…" style={{ flex: 1, minWidth: 0, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 10, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
             <button onClick={addCustom} style={{ flexShrink: 0, background: T.ink, color: T.paper, border: "none", borderRadius: 10, padding: "0 15px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, fontFamily: UI, fontSize: 14, fontWeight: 700 }}><Plus size={15} /> Add</button>
           </div>
           </div>
@@ -1110,7 +1118,7 @@ function TodayBoard({ ownerId, routeActive }) {
             onScroll={(e) => { if (programScroll.current) return; const i = Math.round(e.currentTarget.scrollLeft / (CARD_W + GAP)); setSActive(Math.max(0, Math.min(sLast, i))); }}
             style={{ display: "flex", gap: GAP, overflowX: "auto", scrollSnapType: "x mandatory", padding: "0 0 4px", WebkitOverflowScrolling: "touch", margin: "0 -2px" }}>
             {CARDS.map((c) => (
-              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden} routeActive={routeActive} />
+              <TodayCard key={c.key} card={c} uid={uid} cycle={cycle} onSheet={setSheet} onTend={feedGarden} routeActive={verifiedActive} />
             ))}
             <div style={{ flex: `0 0 ${Math.max(0, COL - CARD_W - 36)}px` }} aria-hidden />
           </div>
@@ -1155,11 +1163,12 @@ function TodayBoard({ ownerId, routeActive }) {
         </div>
       </div>
 
-      {routeActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
-      {routeActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
-      {routeActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
-      {ceremony && routeActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
+      {verifiedActive && sheet && <ActionSheet key={JSON.stringify([uid, sheet])} sheetKey={sheet} uid={uid} cycle={cycle} onClose={() => setSheet(null)} onSaved={feedGarden} />}
+      {verifiedActive && jumpOpen && <JumpSheet items={JUMP_ITEMS} onPick={onJump} onClose={() => setJumpOpen(false)} />}
+      {verifiedActive && calOpen && <TodayCalendarSheet profile={profile} cycle={cycle} uid={uid} onClose={() => setCalOpen(false)} />}
+      {ceremony && verifiedActive && <FirstOpenCeremony cForm={cForm} cAccent={cAccent} cName={cName} growStage={growStage} onSkip={() => setCeremony(false)} />}
     </div>
+    </>
   );
 }
 

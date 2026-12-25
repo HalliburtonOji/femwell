@@ -25,7 +25,7 @@
 //   • gutendex (women/en) → free public-domain books for the Books lane (guarded, timeboxed).
 //   • SAVE/BOOKMARK toggle → persists to UserProfile.saved_item_ids (exact live mechanism; see
 //     Lifestyle.jsx ArticleSheet.handleSave) — optimistic + rollback + flash, like Nutrition's toggleShop.
-import { useState, useMemo, useEffect, useRef, useCallback, Children, isValidElement } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, Children, isValidElement } from "react";
 import { useInRouterContext, useNavigate, useLocation } from "react-router-dom";
 import {
   BookOpen, Feather, Book, Film, Headphones, Moon, Heart, Sparkles, Sun, Bookmark,
@@ -509,7 +509,24 @@ export default function LifestyleEliteShell(props = {}) {
   // Standalone founder studies can render without App's router; main keeps one document/player.
   return routed ? <RoutedLifestyleShell {...props}/> : <LifestyleShell {...props} navigate={href=>window.location.assign(href)}/>;
 }
-function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
+function LifestyleShell({ navigate, routePathname, routeSearch, routeActive: routeVisible = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
+  const [user, setUser] = useState(null);
+  const [returnCheck, setReturnCheck] = useState("ready");
+  const routeActive = routeVisible && returnCheck === "ready";
+  // Preserve the room and its draft while the active owner is checked.
+  useLayoutEffect(() => {
+    if (!routeVisible) setReturnCheck("checking");
+  }, [routeVisible]);
+  useEffect(() => {
+    if (!routeVisible || returnCheck !== "checking" || !user?.id) return;
+    let cancelled = false;
+    withTimeout(base44.auth.me({ fresh: true }), 4000, "Account").then(account => {
+      if (!cancelled) setReturnCheck(account?.id === user.id ? "ready" : "changed");
+    }).catch(() => {
+      if (!cancelled) setReturnCheck("failed");
+    });
+    return () => { cancelled = true; };
+  }, [routeVisible, returnCheck, user?.id]);
   const [skyArrival, setSkyArrival] = useState(() => ({pathname:window.location.pathname,search:window.location.search}));
   useEffect(() => {
     // The cached page stays mounted under /Saved and other routes. Their URL
@@ -525,7 +542,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
   const bookReturn = useRef(null);
   useEffect(() => {
     const pending = bookReturn.current;
-    if (!pending || routePathname === "/BookReader") return;
+    if (!pending || routePathname === "/BookReader" || (routeVisible && !routeActive)) return;
     bookReturn.current = null;
     if (!routeActive || routePathname !== pending.source) return;
     // The kept-alive room owns this button. Leave scroll restoration to App
@@ -536,7 +553,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
       if (pending.button?.isConnected) pending.button.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [routeActive, routePathname]);
+  }, [routeActive, routeVisible, routePathname]);
   const savedHref = `/Saved?tab=LIFESTYLE${calmLayout ? "&appearance=calm" : ""}${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
   const watchHref = `/WatchListen?appearance=calm${returnToMain ? "&from=lifestyle-main" : "&from=lifestyle-ideas"}`;
   const foldVariant = clean && (["living", "garden", "almanac", "canopy"].includes(firstFoldVariant) || isLivingDirection(firstFoldVariant)) ? firstFoldVariant : null;
@@ -549,7 +566,6 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     document.body.classList.add("fw-clean-page");
     return () => document.body.classList.remove("fw-clean-page");
   }, [clean]);
-  const [user, setUser] = useState(null);
   const {rows:keptSkyLessons,loading:skySavesLoading,error:skySavesError,retry:retrySkySaves} = useLessonSaves(livingDemo ? user?.id : null);
   const skySavedCount = !skySavesLoading && !skySavesError ? keptSkyLessons.filter(row=>row.user_id===user?.id).length : 0;
   const [profile, setProfile] = useState(null);
@@ -774,8 +790,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     setProfileKeepsLoading(true);
     try {
       const profiles = await base44.entities.UserProfile.filter({ user_id: owner });
-      if (!Array.isArray(profiles)) throw new Error("Invalid profile reply");
-      if ((await base44.auth.me())?.id !== owner) return;
+      if (!Array.isArray(profiles) || profiles.some(row => row?.user_id !== owner)) throw new Error("Invalid profile reply");
+      if ((await base44.auth.me({ fresh: true }))?.id !== owner) return;
       // A confirmed save may land while this request is in flight. Its acknowledgement
       // is newer evidence than this response, so leave it visible and keep retry open.
       if (profileMutationRevision.current !== readRevision) {
@@ -802,7 +818,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
           let profiles;
           try {
             profiles = await base44.entities.UserProfile.filter({ user_id: u.id });
-            if (!Array.isArray(profiles)) throw new Error("Invalid profile reply");
+            if (!Array.isArray(profiles) || profiles.some(row => row?.user_id !== u.id)) throw new Error("Invalid profile reply");
             setProfileKeepsError(false);
           } catch {
             profiles = [];
@@ -1695,6 +1711,12 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
     </div>;
   };
 
+  if (routeVisible && returnCheck === "changed") {
+    return <div role="alert" style={{ padding: "32px 20px", textAlign: "center" }}>
+      <p>Your account has changed.</p>
+      <button style={{ minHeight: 44 }} onClick={() => window.location.reload()}>Reload Lifestyle</button>
+    </div>;
+  }
   if (loading) {
     return (
       <div style={{ ...(focusedPreview ? CLEAN_BG : PAPER_BG), minHeight: "100vh", display: "grid", placeItems: "center" }}>
@@ -1710,7 +1732,14 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
   return (
     // Clean & classy ground (§2.7) on the focus/layout demos only — live /Lifestyle passes no
     // `layout`, so it keeps PAPER_BG byte-for-byte until its surfaces migrate.
-    <div className={clean ? `fw-clean${foldVariant ? " fw-lifestyle-fold" : ""}` : undefined} data-fold={foldVariant || undefined} data-art-direction={artDirection || undefined} data-section={selectedPresentation && !focus ? "all" : heroCards[heroCard]?.id} style={{ ...((layout || clean) ? CLEAN_BG : PAPER_BG), minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(124px + env(safe-area-inset-bottom))" }}>
+    <>
+    {routeVisible && !routeActive && <div role="status" style={{ position: "fixed", inset: "40% 0 auto", textAlign: "center", color: C.ink }}>
+      {returnCheck === "failed" || !user?.id ? <>
+        <p>We couldn’t verify your account.</p>
+        <button style={{ minHeight: 44 }} onClick={() => user?.id ? setReturnCheck("checking") : window.location.reload()}>Try again</button>
+      </> : "Opening Lifestyle…"}
+    </div>}
+    <div inert={routeActive ? undefined : ""} aria-hidden={!routeActive || undefined} className={clean ? `fw-clean${foldVariant ? " fw-lifestyle-fold" : ""}` : undefined} data-fold={foldVariant || undefined} data-art-direction={artDirection || undefined} data-section={selectedPresentation && !focus ? "all" : heroCards[heroCard]?.id} style={{ ...((layout || clean) ? CLEAN_BG : PAPER_BG), minHeight: "100vh", overflowX: "clip", paddingBottom: "calc(124px + env(safe-area-inset-bottom))", visibility: routeActive ? undefined : "hidden" }}>
       <style>{floraKeyframes}{ELITE_MOTION}{clean ? CLEAN_CSS + CLEAN_PAGE_CSS : ""}</style>
       <TopChrome onJump={event => { jumpReturnRef.current = event.currentTarget; setJumpOpen(true); }} onCalendar={() => setCalOpen(true)} />
 
@@ -2225,6 +2254,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, routeActive = tr
       )}
       {toast && <div className="fw-elite-in" style={{ position: "fixed", left: "50%", bottom: "calc(110px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 9999, background: T.ink, color: T.paperHi, fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "10px 16px", borderRadius: 999, boxShadow: "0 4px 16px rgba(11,8,5,0.3)" }}>{toast}</div>}
     </div>
+    </>
   );
 }
 

@@ -87,6 +87,29 @@ it('plays the timed Listen lead, saves that exact episode and returns to the sam
   }
 });
 
+it('holds the cached room until the authenticated owner is confirmed on return', async () => {
+  const room = active => <MemoryRouter initialEntries={['/Lifestyle?section=books']}>
+    <Lifestyle routeActive={active} />
+  </MemoryRouter>;
+  const view = render(room(true));
+  await waitFor(() => expect(view.container.querySelector('#book-library')).not.toBeNull());
+  const shelf = view.container.querySelector('#book-library');
+  view.rerender(room(false));
+  let resolveAccount;
+  api.me.mockImplementationOnce(() => new Promise(resolve => { resolveAccount = resolve; }));
+  view.rerender(room(true));
+  await waitFor(() => expect(resolveAccount).toBeDefined());
+  expect(shelf.closest('[inert]')).toHaveAttribute('aria-hidden', 'true');
+  expect(shelf).not.toBeVisible();
+  resolveAccount({ id: 'owner' });
+  await waitFor(() => expect(shelf).toBeVisible());
+  view.rerender(room(false));
+  api.me.mockResolvedValue({ id: 'new-owner' });
+  view.rerender(room(true));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Your account has changed');
+  expect(shelf).not.toBeInTheDocument();
+});
+
 async function openFictionDetails(){
  const fiction={id:'audit-fiction',title:'Actual fiction',summary:'Source opening.',body:'The entire actual fiction paragraph.',content_type:'FICTION',status:'PUBLISHED'};
  api.filter.mockImplementation(async(entity,query)=>entity==='UserProfile'? profileLookup() : entity==='LifestyleItems' && (!query.media_type || query.media_type==='FICTION') ? [fiction] : []);

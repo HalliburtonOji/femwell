@@ -83,6 +83,35 @@ it("drops mixed owner and wrong-day results, and never imports ownerless reading
   expect(mocks.rows.mock.calls.filter(([entity]) => entity === "Programs")).toHaveLength(0);
 });
 
+it.each(["a", "b"])("guards warm returns while verifying the owner, then resolves for %s", async owner => {
+  localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
+  const rendered = render(view(true));
+  await ready();
+  const draft = screen.getByPlaceholderText("Add your own…");
+  const track = document.getElementById("t-section-track");
+  track.scrollLeft = 320;
+  fireEvent.change(draft, { target: { value: "Private checklist draft" } });
+  rendered.rerender(view(false));
+  let finish;
+  mocks.auth.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  rendered.rerender(view(true));
+  expect(screen.getByRole("status")).toHaveTextContent("Opening your day");
+  expect(screen.getByText(/Good .*Audrey/)).not.toBeVisible();
+  expect(draft.closest("[inert]")).toBeTruthy();
+  expect(draft).toHaveValue("");
+  await act(async () => finish({ id: owner }));
+  if (owner === "a") {
+    expect(screen.getByText(/Good .*Audrey/)).toBeVisible();
+    expect(draft).toHaveValue("Private checklist draft");
+    expect(track.scrollLeft).toBe(320);
+    expect(track).toBe(document.getElementById("t-section-track"));
+  } else {
+    expect(screen.getByRole("alert")).toHaveTextContent("verify your account");
+    expect(screen.queryByText(/Good .*Audrey/)).toBeNull();
+    expect(screen.queryByPlaceholderText("Add your own…")).toBeNull();
+  }
+});
+
 it("shows a first-open ceremony once per owner and discards a previous owner’s mounted state", async () => {
   localStorage.setItem("fw_demo6_intro_seen_v1:a", "1");
   const rendered = render(view(true));

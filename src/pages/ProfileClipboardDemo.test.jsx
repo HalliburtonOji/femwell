@@ -1,11 +1,12 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { format } from "date-fns";
 import ProfileClipboardDemo from "./ProfileClipboardDemo";
 
 const api = vi.hoisted(() => ({
+  viewer: "owner",
   auth: { me: vi.fn() },
   entities: {
     UserProfile: { filter: vi.fn(), update: vi.fn() },
@@ -14,6 +15,7 @@ const api = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/api/base44Client", () => ({ base44: api }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: api.viewer } }) }));
 vi.mock("@/components/nurture/BloomprintCard", () => ({ default: () => null }));
 vi.mock("@/components/brand/flora", async original => ({
   ...await original(), CardFrame: () => null, CardCorner: () => null,
@@ -24,11 +26,13 @@ vi.mock("@/components/brand/floraLibrary", () => ({ SpeciesBloom: () => null }))
 let profile;
 let prefs;
 const today = format(new Date(), "yyyy-MM-dd");
-const show = () => render(<MemoryRouter><ProfileClipboardDemo /></MemoryRouter>);
+const page = (routeActive = true) => <MemoryRouter><ProfileClipboardDemo routeActive={routeActive} /></MemoryRouter>;
+const show = () => render(page());
 const button = name => screen.getByRole("button", { name });
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.viewer = "owner";
   localStorage.clear();
   profile = { id: "primary", user_id: "owner", display_name: "Flo", life_stage: "reproductive", location_city: "Bath" };
   prefs = { id: "prefs", user_id: "owner", coach_tone: "gentle" };
@@ -44,6 +48,40 @@ beforeEach(() => {
 });
 
 describe("Profile owned edits and returns", () => {
+  it("keeps warm returns hidden until a fresh owner check, then restores the same controls", async () => {
+    const view = show();
+    const city = await screen.findByRole("button", { name: /City.*Bath/i });
+    view.rerender(page(false));
+    let resolve;
+    api.auth.me.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    view.rerender(page());
+    expect(city.closest("[inert]")).toHaveStyle({ visibility: "hidden" });
+    expect(screen.queryByRole("button", { name: /City.*Bath/i })).toBeNull();
+    await act(async () => resolve({ id: "owner" }));
+    expect(button(/City.*Bath/i)).toBe(city);
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes the old profile if a warm return discovers another account", async () => {
+    const view = show();
+    await screen.findByRole("button", { name: /City.*Bath/i });
+    view.rerender(page(false));
+    api.auth.me.mockResolvedValue({ id: "different" });
+    view.rerender(page());
+    expect(await screen.findByRole("alert")).toHaveTextContent("profile couldn’t open");
+    expect(screen.queryByText("Bath")).toBeNull();
+    fireEvent.click(button("Try again"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("profile couldn’t open");
+    expect(api.entities.UserProfile.filter).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a changed owner while the first profile read is in flight", async () => {
+    api.auth.me.mockResolvedValueOnce({ id: "owner" }).mockResolvedValueOnce({ id: "different" });
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("profile couldn’t open");
+    expect(screen.queryByText("Bath")).toBeNull();
+  });
+
   it("retries only a failed summary and keeps the profile available", async () => {
     api.entities.DailyCheckins.filter.mockRejectedValueOnce(new Error("Offline"));
     show();
