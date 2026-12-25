@@ -14,6 +14,7 @@ import { scheduleNotifications } from '@/utils/notifications';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
+import AccountResume from './components/common/AccountResume';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import { getLoggerState, subscribeLoggerState, closeLogger } from './components/loggerState';
 import ErrorBoundary from './components/common/ErrorBoundary';
@@ -51,8 +52,8 @@ const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 const KEEP_ALIVE = ["Today", "Lifestyle", "Profile"];
 // Cached pages may own first-open overlays and scroll locks. Give each its
 // exact visibility owner even while the page stays mounted for fast returns.
-const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive }) {
-  return <Comp routeActive={routeActive} />;
+const KeepAlivePage = memo(function KeepAlivePage({ Comp, routeActive, accountId }) {
+  return <Comp routeActive={routeActive} accountId={accountId} />;
 });
 const PAGE_ALIASES = { CommunityMP8: "Community", terms: "Terms", privacy: "Privacy", SkinHairLegacy: "SkinHair" };
 const pageNameFromPath = (pathname) => {
@@ -324,7 +325,7 @@ const AuthenticatedApp = () => {
             style={{ display: active ? "block" : "none" }}
           >
             <Suspense fallback={<PageLoader />}>
-              <KeepAlivePage Comp={PageComp} routeActive={active} />
+              <KeepAlivePage Comp={PageComp} routeActive={active} accountId={authUser?.id} />
             </Suspense>
           </div>
         );
@@ -465,6 +466,7 @@ function App() {
 
   return (
     <AuthProvider>
+      <AccountResume>
       <QueryClientProvider client={queryClientInstance}>
         <Router>
           {!online && (
@@ -505,6 +507,7 @@ function App() {
             top-bar calendar icon (Layout) is the single logging entry. */}
         <AppTools />
       </QueryClientProvider>
+      </AccountResume>
     </AuthProvider>
   );
 }
