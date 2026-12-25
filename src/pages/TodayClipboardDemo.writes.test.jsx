@@ -68,6 +68,38 @@ it("retains the journal draft after failure and only tends the garden on a confi
   expect(fixture.garden).toHaveBeenCalledTimes(1);
 });
 
+it("presses the exact almanac once and retries a failed garden acknowledgement without a second journal post", async () => {
+  await show();
+  click("Read today's almanac");
+  const dialog = within(screen.getByRole("dialog", { name: "Today's almanac" }));
+  fixture.garden.mockRejectedValueOnce(new Error("Unavailable"));
+  click("Press to your journal", dialog);
+  await dialog.findByRole("alert");
+  expect(dialog.queryByText("Pressed into your journal")).toBeNull();
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+  const [entry] = fixture.rows.JournalEntries;
+  expect(dialog.getByText(entry.text)).toBeVisible();
+  expect(entry).toMatchObject({ user_id: "owner", session_date: day, tags: ["almanac", "omen"] });
+  click("Press to your journal", dialog);
+  await dialog.findByText("Pressed into your journal");
+  click("Close", dialog);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Read today's almanac" })).toHaveFocus());
+  click("Read today's almanac");
+  expect(screen.getByText("Pressed into your journal")).toBeVisible();
+  expect(fixture.rows.JournalEntries).toHaveLength(1);
+});
+
+it("keeps the almanac open and never tends after a foreign journal receipt", async () => {
+  await show();
+  click("Read today's almanac");
+  const dialog = within(screen.getByRole("dialog", { name: "Today's almanac" }));
+  fixture.create.mockResolvedValueOnce({ id: "foreign", user_id: "different" });
+  click("Press to your journal", dialog);
+  await dialog.findByRole("alert");
+  expect(dialog.queryByText("Pressed into your journal")).toBeNull();
+  expect(fixture.garden).not.toHaveBeenCalled();
+});
+
 it("keeps the original journal receipt for a garden retry and rejects stale ownership", async () => {
   await show();
   fireEvent.change(screen.getByPlaceholderText("A line is plenty…"), { target: { value: "One small line" } });

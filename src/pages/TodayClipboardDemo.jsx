@@ -44,7 +44,7 @@ import { FORM_LIST, getCompanion, tendedToday, loadCompanionState, readCompanion
 import { useScrollLock } from "@/utils/useScrollLock";
 import { withTimeout as bounded } from "@/utils/safeEntity";
 import { changePlannerRow } from "@/components/planner-elite/plannerDay";
-import { getLoggerState, subscribeLoggerState } from "@/components/UniversalLogger";
+import { getLoggerState, subscribeLoggerState } from "@/components/loggerState";
 // The per-section spine is the APPROVED "Option 2" single smart slider: ONE card per app
 // section, the Journal slider's card size (CARD_W 365 · GAP 14, lifted verbatim), a segmented
 // section rail (which doubles as the slider's jump-to), ‹ • • › nav, and an INLINE action on
@@ -584,10 +584,35 @@ function TodayBoard({ ownerId, routeActive }) {
   const tickPending = useRef(false);
   const tickActive = useRef(false);
   const tickAttempts = useRef(new Map());
+  const almanacAttempts = useRef(new Map());
   useLayoutEffect(() => {
     tickActive.current = true;
     return () => { tickActive.current = false; };
   }, []);
+  const pressToJournal = async omen => {
+    const active = () => tickActive.current;
+    const fields = {
+      session_date: todayKey(), text: omen.line, tags: ["almanac", "omen"],
+      prompt: "From today's almanac", card_type: "free",
+    };
+    const key = JSON.stringify([uid, "JournalEntries", fields]);
+    await verifyTodayOwner(uid);
+    if (!active()) return false;
+    if (!almanacAttempts.current.has(key)) {
+      const query = { user_id: uid, session_date: fields.session_date, prompt: fields.prompt };
+      const rows = await bounded(base44.entities.JournalEntries.filter(query, "-created_date", 20));
+      await verifyTodayOwner(uid);
+      if (!active() || !Array.isArray(rows) || rows.some(row => !matchesTodayEntry(row, query))) {
+        throw new Error("Journal unavailable");
+      }
+      if (rows.some(row => row.text === fields.text)) return true;
+    }
+    const saved = await createTodayEntry("JournalEntries", uid, fields, almanacAttempts.current, active);
+    await feedGarden(null, "Pressed today’s almanac into the journal", active);
+    if (!active()) return false;
+    setJournal(previous => previous && { count: previous.count + 1, lastDays: 0, lastText: saved.text });
+    return true;
+  };
   const toggle = async (item) => {
     if (tickPending.current || !uid) return;
     tickPending.current = true;
@@ -948,7 +973,7 @@ function TodayBoard({ ownerId, routeActive }) {
           <OmenAlmanac
             signals={buildOmenSignals({ phaseKey: hasCycle && !showFirst ? phase : null, cycleDay: cycle?.cycleDay, lifeStage: profile?.life_stage })}
             userId={uid}
-            onPressToJournal={(omen) => { if (uid) base44.entities.JournalEntries.create({ user_id: uid, session_date: todayKey(), text: omen.line, tags: ["almanac", "omen"], prompt: "From today's almanac", card_type: "free", card_color: "cream" }).catch(() => {}); }}
+            onPressToJournal={uid ? pressToJournal : undefined}
           />
         </div>
 
