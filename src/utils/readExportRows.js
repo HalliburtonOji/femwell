@@ -1,0 +1,25 @@
+import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+
+// A partial page, duplicate record or wrong owner must never produce a file.
+export async function readExportRows(name, userId) {
+  if (!userId) throw new Error("Missing account");
+  const rows = [];
+  const ids = new Set();
+  const limit = 100;
+  for (;;) {
+    const page = await withTimeout(
+      base44.entities[name].filter({ user_id: userId }, "-created_date", limit, rows.length),
+      12000, name,
+    );
+    if (!Array.isArray(page)) throw new Error("Invalid export data");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== userId || ids.has(row.id)) {
+        throw new Error("Invalid export record");
+      }
+      ids.add(row.id);
+      rows.push(row);
+    }
+    if (page.length < limit) return rows;
+  }
+}
