@@ -12,7 +12,8 @@ export function goodLifePublishedCatalog() {
     queryFn: async () => {
       const rows = await base44.entities.LifestyleItems.filter({ status: "PUBLISHED" }, "-engagement_score", 500);
       if (!Array.isArray(rows)) throw new Error("Library unavailable");
-      return rows.filter(row => storyScope(row) === "public");
+      const visible = rows.filter(row => storyScope(row) === "public");
+      return visible.length === rows.length ? rows : visible;
     },
     staleTime: 30_000,
     retry: false,
