@@ -32,7 +32,7 @@ import { habitNameOf, habitCompletedOf } from "./planner/cycle/habitLogNormalise
 import { readHabitHistory, changeTrackEntry, createTrackEntry } from "@/pages/trackData";
 import { format } from "date-fns";
 import { flushPending, subscribePending, pendingCount } from "@/utils/pendingQueue";
-import { getUserId, checkOwner, writeCheckin as saveDaily, readWater, hydratingDrinks, saveManualLog, syncWater, readManualDay } from "./manualLogger";
+import { getUserId, loggerReceipt, checkOwner, writeCheckin as saveDaily, readWater, hydratingDrinks, saveManualLog, syncWater, readManualDay } from "./manualLogger";
 import {
   inferMealTypeFromTime,
   readAiAnalysis,
@@ -79,8 +79,8 @@ async function writeCycleEvent(type, ownerId, flow) {
     const date = todayISO();
     const query = { user_id: ownerId, date, type };
     const rows = await withTimeout(base44.entities.CycleEvents.filter(query, "-created_date", 2));
-    if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-      !row?.id || row.user_id !== ownerId || row.date !== date || row.type !== type
+    if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(row =>
+      !loggerReceipt(row) || !row?.id || row.user_id !== ownerId || row.date !== date || row.type !== type
     )) throw new Error("Cycle entry unavailable");
     await checkOwner(ownerId);
     if (rows.length === 1) return true;
@@ -90,7 +90,7 @@ async function writeCycleEvent(type, ownerId, flow) {
     }));
     await checkOwner(ownerId);
     return !!row?.id && row.user_id === ownerId && row.date === date && row.type === type &&
-      !row.error && row.success !== false && row.ok !== false;
+      loggerReceipt(row) && (type !== "PeriodStart" || !flow_level || row.flow_level === flow_level);
   } catch { return false; }
 }
 
@@ -103,17 +103,17 @@ async function writeEntry(entityName, ownerId, fields, recordId) {
       ? await entity.update(recordId, fields)
       : await entity.create(payload);
     await checkOwner(ownerId);
-    if (!result?.id || result.error || result.ok === false || result.success === false ||
+    if (!result?.id || !loggerReceipt(result) ||
         (recordId && result.id !== recordId)) return null;
     if (result.user_id != null && result.user_id !== ownerId) return null;
-    const same = row => row?.id === result.id && !row.error && row.success !== false && row.ok !== false &&
+    const same = row => row?.id === result.id && loggerReceipt(row) &&
       Object.entries(payload).every(([key, value]) => (
         (key === "time_of_day" && row[key] == null) || JSON.stringify(row[key]) === JSON.stringify(value)
       ));
     if (same(result)) return result;
     const rows = await withTimeout(entity.filter({ user_id: ownerId, id: result.id }, undefined, 1));
     await checkOwner(ownerId);
-    return rows?.length === 1 && same(rows[0]) ? rows[0] : null;
+    return Array.isArray(rows) && loggerReceipt(rows) && rows.length === 1 && same(rows[0]) ? rows[0] : null;
   } catch { return null; }
 }
 
@@ -968,7 +968,7 @@ function NourishCard({ showToast, ownerId, visible }) {
       await checkOwner(ownerId);
       if (!entry || request !== drinkRequest.current) return;
       const result = await base44.entities[name].delete(id);
-      if (result?.error || result?.success === false || result?.ok === false) throw new Error("Delete failed");
+      if (result === false || (result && !loggerReceipt(result))) throw new Error("Delete failed");
       const remaining = await readManualDay(ownerId, day, name);
       await checkOwner(ownerId);
       if (request !== drinkRequest.current || remaining.some(row => row.id === id)) throw new Error("Unconfirmed deletion");
@@ -2178,7 +2178,8 @@ function LoggerSession({ ownerId }) {
           .filter({ user_id }, null, 1).catch(() => []);
         await checkOwner(ownerId);
         if (cancelled) return;
-        setLifeStage(rows?.find(row => row.user_id === ownerId)?.life_stage || null);
+        if (!Array.isArray(rows) || !loggerReceipt(rows)) return;
+        setLifeStage(rows.find(row => loggerReceipt(row) && row.user_id === ownerId)?.life_stage || null);
       } catch { /* silent */ }
     })();
     return () => { cancelled = true; };

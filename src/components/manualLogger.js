@@ -4,10 +4,18 @@ import { addToPending, genQueueId, getPending, withPendingLock, pendingCount } f
 
 const nowISO = () => new Date().toISOString();
 
+// A row with an ID can still describe a rejected or partial write. Check
+// collection flags too, before interpreting an empty page as an empty day.
+export function loggerReceipt(value) {
+  return !!value && typeof value === "object" && !value.error && !value.failed && !value.partial &&
+    value.ok !== false && value.success !== false && value.confirmed !== false && value.saved !== false &&
+    !["failed", "error", "partial"].includes(value.status) && !(Number(value.status) >= 400);
+}
+
 export async function getUserId() {
   try {
     const me = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    return me?.id && !me.error && !me.failed && me.ok !== false && me.success !== false ? me.id : null;
+    return me?.id && loggerReceipt(me) ? me.id : null;
   } catch { return null; }
 }
 
@@ -20,8 +28,8 @@ export async function checkOwner(ownerId) {
 
 async function readCheckin(scope) {
   const rows = await withTimeout(base44.entities.DailyCheckins.filter(scope, "-updated_at", 2));
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
-    !row?.id || row.user_id !== scope.user_id || row.date !== scope.date || row.error || row.failed || row.success === false || row.ok === false
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 || rows.some(row =>
+    !validRow(row, scope.user_id) || row.date !== scope.date
   )) throw new Error("Check-in unavailable");
   return rows[0] || null;
 }
@@ -31,8 +39,7 @@ async function queueCheckin(scope, body, previous) {
   // recheck may fail, but a known account switch must stop the producer.
   try {
     const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-    if (account?.id !== scope.user_id || account.error || account.failed ||
-        account.ok === false || account.success === false) return false;
+    if (account?.id !== scope.user_id || !loggerReceipt(account)) return false;
   } catch (error) {
     if ([401, 403].includes(error?.response?.status || error?.status)) return false;
   }
@@ -90,7 +97,7 @@ async function saveCheckin(scope, patch, pulse, key) {
     }
     throw error;
   }
-  if (!result?.id || result.error || result.failed || result.success === false || result.ok === false ||
+  if (!result?.id || !loggerReceipt(result) ||
       (result.user_id != null && result.user_id !== scope.user_id) ||
       (result.date != null && result.date !== scope.date) ||
       (!previous && (result.user_id !== scope.user_id || result.date !== scope.date)) ||
@@ -126,13 +133,12 @@ export function writeCheckin(ownerId, patch, pulse, date) {
 export const hydratingDrinks = new Set(["water", "tea", "coffee", "juice", "smoothie", "milk"]);
 
 function validRow(row, owner) {
-  return row?.id && row.user_id === owner && !row.error && !row.failed &&
-    row.success !== false && row.ok !== false;
+  return typeof row?.id === "string" && !!row.id.trim() && row.user_id === owner && loggerReceipt(row);
 }
 
 export async function readManualDay(owner, day, name) {
   const rows = await withTimeout(base44.entities[name].filter({ user_id: owner, day_key: day }, "-logged_at", 500));
-  if (!Array.isArray(rows) || rows.length >= 500 ||
+  if (!Array.isArray(rows) || !loggerReceipt(rows) || rows.length >= 500 ||
       rows.some(row => !validRow(row, owner) || row.day_key !== day) ||
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Incomplete log");
   return rows;
@@ -176,7 +182,7 @@ export async function saveManualLog(owner, name, fields, active) {
       const query = attempt.id ? { user_id: owner, id: attempt.id } : { user_id: owner, created_at };
       const rows = await withTimeout(entity.filter(query, undefined, 2));
       await checkOwner(owner);
-      if (!active() || !Array.isArray(rows) || rows.length > 1 ||
+      if (!active() || !Array.isArray(rows) || !loggerReceipt(rows) || rows.length > 1 ||
           rows.some(item => !matches(item) || (attempt.id ? item.id !== attempt.id : item.created_at !== created_at))) {
         throw new Error("Unconfirmed save");
       }
