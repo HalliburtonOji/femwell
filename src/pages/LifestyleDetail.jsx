@@ -193,16 +193,21 @@ function Detail({ id }) {
   const ideasReturn = urlParams.get("from") === "ideas-good" && (ideasRoom
     ? new URLSearchParams({room: ideasRoom, topic: urlParams.get("topic") || "all"})
     : ["few", "fifteen", "evening"].includes(ideasBand) && new URLSearchParams({band: ideasBand}));
-  const originSection = urlParams.get("return_section") === "yours" ? "yours" : "read";
+  const [item, setItem] = useState(null);
+  const mediaType = String(item?.media_type || item?.content_type || "").toUpperCase();
+  const isVideo = mediaType === "VIDEO";
+  const isAudio = !isVideo && Boolean(item?.audio_url || ["AUDIO", "PODCAST"].includes(mediaType));
+  const requestedSection = urlParams.get("return_section");
+  const originSection = ["read", "listen", "yours"].includes(requestedSection)
+    ? requestedSection : isAudio || isVideo ? "listen" : "read";
   const savedTab = urlParams.get("via") === "saved" && ["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"].includes(urlParams.get("saved_tab")) ? urlParams.get("saved_tab") : null;
   const savedOrigin = fromLifestyleMain ? "lifestyle-main" : urlParams.get("from") === "lifestyle-ideas" ? "lifestyle-ideas" : "saved";
   const mediaReturn = urlParams.get("from") === "watch-listen" && mediaDirectoryParams(urlParams);
   const backTo = ideasReturn ? `/CalmLifestyleDemo?section=good&${ideasReturn}`
     : mediaReturn ? `/WatchListen?${mediaReturn}`
     : savedTab ? `/Saved?tab=${savedTab}&appearance=calm&from=${savedOrigin}`
-    : fromToday ? "/Today" : fromLifestyleMain ? `/Lifestyle?section=${originSection}` : "/Lifestyle?section=read";
+    : fromToday ? "/Today" : `/Lifestyle?section=${originSection}`;
 
-  const [item, setItem] = useState(null);
   const [sourceOwner, setSourceOwner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fullBody, setFullBody] = useState("");
@@ -480,9 +485,6 @@ function Detail({ id }) {
   }
 
   const isFemwell = FEMWELL_GENERATED_PROVIDERS.has(item.provider);
-  const mediaType = String(item.media_type || item.content_type || "").toUpperCase();
-  const isVideo = mediaType === "VIDEO";
-  const isAudio = !isVideo && Boolean(item.audio_url || ["AUDIO", "PODCAST"].includes(mediaType));
   const videoId = isVideo ? youtubeId(item) : null;
   const youtubeEmbedUrl = videoId
     ? `https://www.youtube-nocookie.com/embed/${videoId}?enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}&playsinline=1`
@@ -1139,7 +1141,7 @@ function Detail({ id }) {
                 return (
                   <Link
                     key={r.id}
-                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain ? `&from=lifestyle-main${originSection === "yours" ? "&return_section=yours" : ""}` : ""}`}
+                    to={`/LifestyleDetail?id=${encodeURIComponent(r.id)}${calmReader ? "&appearance=calm" : ""}${ideasReturn ? `&from=ideas-good&${ideasReturn}` : mediaReturn ? `&from=watch-listen&${mediaReturn}` : savedTab ? `&from=${savedOrigin}&via=saved&saved_tab=${savedTab}` : fromToday ? "&from=today" : fromLifestyleMain || originSection === "listen" ? `&from=lifestyle-main${originSection !== "read" ? "&return_section=" + originSection : ""}` : ""}`}
                     state={location.state?.lifestyleSource ? {
                       lifestyleSource: location.state.lifestyleSource,
                       lifestyleSteps: (location.state.lifestyleSteps ?? 1) + 1,

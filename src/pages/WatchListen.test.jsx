@@ -56,6 +56,24 @@ describe('opened Listen directory', () => {
     expect(await screen.findByText(row.title)).toBeVisible();
     expect(calls.filter).toHaveBeenCalledWith({ id: row.id, status: "PUBLISHED" }, "-created_date", 2);
   });
+  it("resolves a changed deep link without another catalogue load or a stale edition", async () => {
+    const next = { ...row, title: "A different episode", id: "next" };
+    let release;
+    const late = new Promise(resolve => { release = resolve; });
+    calls.filter.mockImplementation(async query => query.id === row.id ? late : query.id === next.id ? [next] : []);
+    function Journey() {
+      const navigate = useNavigate();
+      return <><button onClick={() => navigate("/WatchListen?mode=listen&item=next")}>Next</button><WatchListen /></>;
+    }
+    render(<MemoryRouter initialEntries={["/WatchListen?mode=listen&item=podcast-one"]}><Journey /></MemoryRouter>);
+    await waitFor(() => expect(calls.filter).toHaveBeenCalledWith({ id: row.id, status: "PUBLISHED" }, "-created_date", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText(next.title)).toBeVisible();
+    release([row]);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Details & tools for A different episode" })).toHaveFocus());
+    expect(screen.queryByText(row.title)).toBeNull();
+    expect(calls.filter).toHaveBeenCalledTimes(6);
+  });
   it("remembers the selected real watch without auto-starting a video on return", async () => {
     const video = { id: "watch-one", title: "A short watch", media_type: "VIDEO", status: "PUBLISHED", video_id: "fixture0011" };
     calls.filter.mockImplementation(async query => query.media_type === "VIDEO" ? [video] : []);

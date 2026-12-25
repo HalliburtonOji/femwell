@@ -69,6 +69,38 @@ it("keeps an unrelated newer change and refuses a conflicting edit", async () =>
   expect(stored.mood_tags).toEqual(["Sad"]);
 });
 
+it("keeps a hydration mirror created after opening and refuses a competing field", async () => {
+  stored = { id: row.id, user_id: owner, date: launch.date, hydration_glasses: 1.5 };
+  await saveQuickCheckin(launch, null, { energy: 4 });
+  expect(stored).toMatchObject({ hydration_glasses: 1.5, energy: 4 });
+  await expect(saveQuickCheckin(launch, null, { energy: 2 })).rejects.toThrow("Check-in changed");
+  expect(api.update).toHaveBeenCalledOnce();
+  expect(api.create).not.toHaveBeenCalled();
+});
+
+it("rechecks a late edit before a retry can send another write", async () => {
+  vi.useFakeTimers();
+  try {
+    stored = row;
+    let finish;
+    api.update.mockImplementationOnce((_, body) => new Promise(resolve => {
+      finish = () => resolve(stored = { ...row, ...body });
+    }));
+    const patch = { energy: 4 };
+    const expired = expect(saveQuickCheckin(launch, row, patch)).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(8000);
+    await expired;
+    const retry = saveQuickCheckin(launch, row, patch);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(api.update).toHaveBeenCalledOnce();
+    finish();
+    await expect(retry).resolves.toMatchObject(patch);
+    expect(api.update).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("refuses a foreign or duplicate day or an unverified account", async () => {
   api.filter.mockResolvedValueOnce([{ ...row, user_id: "other" }]).mockResolvedValueOnce([row, row]);
   await expect(readQuickCheckin(owner, launch.date)).rejects.toThrow();

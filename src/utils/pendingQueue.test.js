@@ -214,6 +214,39 @@ describe("offline replay", () => {
     expect(getPending()).toEqual([]);
   });
 
+  it("preserves the latest tap across overlapping field sets and emits one scoped confirmation", async () => {
+    rows.push({ ...checkin, id: "record", stress: 2 });
+    const original = { user_id: owner, date: checkin.date, id: "record" };
+    addToPending("one", "DailyCheckins", "update", { ...original, baseline: { energy: 3 }, patch: { energy: 4 } });
+    addToPending("two", "DailyCheckins", "update", {
+      ...original, baseline: { energy: 3, stress: 2 }, patch: { energy: 2, stress: 1 },
+    });
+    addToPending("three", "DailyCheckins", "update", { ...original, baseline: { energy: 3 }, patch: { energy: 5 } });
+    const confirmed = vi.fn();
+    window.addEventListener("femwell:offline-confirmed", confirmed);
+    try {
+      expect(await flushPending(sdk, owner)).toEqual({ flushed: 3, failed: 0 });
+      expect(entity.update).toHaveBeenCalledExactlyOnceWith("record", { energy: 5, stress: 1 });
+      expect(confirmed).toHaveBeenCalledOnce();
+      expect(confirmed.mock.calls[0][0].detail).toEqual({ ownerId: owner, entities: ["DailyCheckins"] });
+      expect(getPending()).toEqual([]);
+    } finally {
+      window.removeEventListener("femwell:offline-confirmed", confirmed);
+    }
+  });
+
+  it("retains a queued item when a partial read or changed day makes the target uncertain", async () => {
+    rows.push({ ...checkin, id: "record", date: "2026-12-26" });
+    addToPending("edit", "DailyCheckins", "update", {
+      user_id: owner, date: checkin.date, id: "record", baseline: { energy: 3 }, patch: { energy: 4 },
+    });
+    entity.filter.mockResolvedValueOnce(Object.assign([], { partial: true }));
+    expect(await flushPending(sdk, owner)).toEqual({ flushed: 0, failed: 1 });
+    expect(await flushPending(sdk, owner)).toEqual({ flushed: 0, failed: 1 });
+    expect(entity.update).not.toHaveBeenCalled();
+    expect(getPending()).toHaveLength(1);
+  });
+
   it.each([undefined, { energy: 1 }, { mood: 1 }])("retains an edit with absent or stale baseline %j", async baseline => {
     rows.push({ ...checkin, id: "record", mood: 1 });
     addToPending("edit", "DailyCheckins", "update", { user_id: owner, id: "record", baseline, patch: { energy: 4 } });

@@ -175,13 +175,13 @@ function Directory({ ownerId }) {
   const visibleCount = Number(directory.get("limit")) || 6;
   const shows = params.get("tab") === "shows";
   const savedItem = directory.get("item");
-  const initialItem = useRef(savedItem);
   const target = useRef(null);
   const savedLink = useRef(null);
   const confirmedWindows = useRef([]);
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [catalogue, setCatalogue] = useState([]);
+  const [catalogueLoading, setCatalogueLoading] = useState(true);
+  const [catalogueError, setCatalogueError] = useState(false);
+  const [edition, setEdition] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [lastVideo, setLastVideo] = useState(null);
 
@@ -198,19 +198,6 @@ function Directory({ ownerId }) {
         result.status === "fulfilled" && Array.isArray(result.value)
           ? result.value : confirmedWindows.current[index] || []);
       const rows = windows.flat();
-      // A saved episode may have moved beyond the catalogue's first pages.
-      const requested = initialItem.current;
-      if (requested && !rows.some(row => row?.id === requested)) {
-        try {
-          const exact = await withTimeout(base44.entities.LifestyleItems.filter(
-            { id: requested, status: "PUBLISHED" }, "-created_date", 2,
-          ), 8000, "Episode");
-          if (!alive) return;
-          if (!Array.isArray(exact) || exact.length > 1 ||
-              exact.some(row => row?.id !== requested || row.status !== "PUBLISHED")) throw new Error("Invalid source");
-          rows.unshift(...exact);
-        } catch { failed = true; }
-      }
       let owner = null;
       if (rows.some(row => episodeOwner(row))) {
         try {
@@ -226,18 +213,58 @@ function Directory({ ownerId }) {
       const available = mediaRows(rows, false, owner);
       const curated = mediaRows(LIFESTYLE_VIDEOS, true);
       const seen = new Set();
-      setItems([...available, ...curated].filter(item => {
+      setCatalogue([...available, ...curated].filter(item => {
         const key = item.youtubeId || item.id;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       }));
-      setLoadError(failed);
-      setLoading(false);
+      setCatalogueError(failed);
+      setCatalogueLoading(false);
     };
     load();
     return () => { alive = false; };
   }, [loadAttempt, ownerId]);
+
+  // A deep link can change while the directory stays mounted. Only look up
+  // the requested edition outside the confirmed windows, never reload them.
+  const outside = savedItem && !catalogue.some(item => item.id === savedItem);
+  useEffect(() => {
+    setEdition(null);
+    if (catalogueLoading || !outside) return;
+    let active = true;
+    const load = async () => {
+      const rows = await withTimeout(base44.entities.LifestyleItems.filter(
+        { id: savedItem, status: "PUBLISHED" }, "-created_date", 2,
+      ), 8000, "Episode");
+      if (!active) return;
+      if (!Array.isArray(rows) || rows.length > 1 || rows.error || rows.failed || rows.partial ||
+          rows.ok === false || rows.success === false ||
+          rows.some(row => row?.id !== savedItem || row.status !== "PUBLISHED" ||
+            row.error || row.failed || row.partial || row.ok === false || row.success === false)) {
+        throw new Error("Invalid source");
+      }
+      const requiredOwner = episodeOwner(rows[0]);
+      if (requiredOwner) {
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active) return;
+        if (!ownerId || verified?.id !== ownerId || requiredOwner !== ownerId) {
+          throw new Error("Account unavailable");
+        }
+      }
+      const [item] = mediaRows(rows, false, ownerId);
+      setEdition({ id: savedItem, item });
+    };
+    load().catch(() => {
+      if (active) setEdition({ id: savedItem, failed: true });
+    });
+    return () => { active = false; };
+  }, [catalogueLoading, outside, savedItem, ownerId, loadAttempt]);
+
+  const exact = outside && edition?.id === savedItem ? edition : null;
+  const items = exact?.item ? [exact.item, ...catalogue] : catalogue;
+  const loading = catalogueLoading || Boolean(outside && !exact);
+  const loadError = catalogueError || exact?.failed;
 
   useEffect(() => {
     if (loading) return;
@@ -338,7 +365,7 @@ function Directory({ ownerId }) {
           {loadError && <div role="alert" style={{ ...tile, padding: 14, marginBottom: 14 }}>
             <p>{items.some(item => item.raw) ? "Some listens and watches couldn't load. The ones below are available." : "The catalogue couldn't load. Try again."}</p>
             <button type="button" disabled={loading} style={{ ...chip, alignSelf:"flex-start" }}
-              onClick={() => { setLoading(true); setLoadAttempt(value => value + 1); }}>Try again</button>
+              onClick={() => { setCatalogueLoading(true); setLoadAttempt(value => value + 1); }}>Try again</button>
           </div>}
           {loading && <p role="status">Opening the library…</p>}
           {!loading && savedItem && targetIndex < 0 && !loadError && <p role="status">

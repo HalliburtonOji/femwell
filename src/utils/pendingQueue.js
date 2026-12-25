@@ -67,13 +67,14 @@ export function withPendingLock(action) {
 
 async function account(sdk, expected) {
   const user = await withTimeout(sdk.auth.me({ fresh: true }), 4000, "Account");
-  if (typeof user?.id !== "string" || !user.id.trim() || user.error || user.ok === false || user.success === false ||
+  if (typeof user?.id !== "string" || !user.id.trim() || user.error || user.failed || user.partial ||
+      user.ok === false || user.success === false ||
       (expected && user.id !== expected)) throw new Error("Account changed");
   return user.id;
 }
 
 function matches(row, fields) {
-  return !!row?.id && !row.error && row.success !== false && row.ok !== false &&
+  return !!row?.id && !row.error && !row.failed && !row.partial && row.success !== false && row.ok !== false &&
     Object.entries(fields).every(([key, value]) => JSON.stringify(row[key]) === JSON.stringify(value));
 }
 
@@ -85,7 +86,14 @@ function target(item, owner) {
   if (item.action === "update" && typeof data.id === "string" && data.id && data.patch && typeof data.patch === "object" &&
       !Array.isArray(data.patch) && !["id", "user_id", "date", "created_by", "created_at", "created_date", "updated_by", "updated_date",
         "__proto__", "constructor", "prototype"].some(key => Object.hasOwn(data.patch, key))) {
-    return { user_id: owner, id: data.id };
+    if (data.date != null && !/^\d{4}-\d{2}-\d{2}$/.test(data.date)) return null;
+    if (!data.baseline || typeof data.baseline !== "object" || Array.isArray(data.baseline) ||
+        (data.missing != null && !Array.isArray(data.missing))) return null;
+    const missing = data.missing || [];
+    if (missing.some(key => typeof key !== "string" || Object.hasOwn(data.baseline, key)) ||
+        Object.keys(data.patch).some(key => key !== "updated_at" &&
+          !Object.hasOwn(data.baseline, key) && !missing.includes(key))) return null;
+    return { user_id: owner, id: data.id, ...(data.date ? { date: data.date } : {}) };
   }
   if (item.action !== "create" || !/^\d{4}-\d{2}-\d{2}$/.test(data.date) ||
       ["id", "__proto__", "constructor", "prototype"].some(key => Object.hasOwn(data, key))) return null;
@@ -97,28 +105,41 @@ function target(item, owner) {
   return null;
 }
 
+// An edit records only the fields it touched. Two edits can share a baseline
+// even if one also records stress and the other only records energy.
+function compatibleEdits(first, next) {
+  const a = first.baseline;
+  const b = next.baseline;
+  const aMissing = first.missing || [];
+  const bMissing = next.missing || [];
+  if (!a || !b || !Array.isArray(aMissing) || !Array.isArray(bMissing)) return false;
+  return Object.keys(a).every(key => !bMissing.includes(key) &&
+    (!Object.hasOwn(b, key) || JSON.stringify(a[key]) === JSON.stringify(b[key]))) &&
+    Object.keys(b).every(key => !aMissing.includes(key));
+}
+
 function pendingWrites(rows, owner) {
   const result = [];
   const groups = new Map();
   for (const item of rows) {
     const scope = target(item, owner);
     if (!scope) continue;
-    // Group same-day creates and repeated edits with the same target and
-    // baseline. Keep every original entry until the combined write is verified.
-    let key;
-    if (item.entityType === "DailyCheckins") {
-      if (item.action === "create") key = scope.date;
-      else if (item.data.baseline) key = JSON.stringify([scope.id, item.data.date, item.data.baseline, item.data.missing]);
-    }
+    const create = item.action === "create";
+    const key = item.entityType === "DailyCheckins" ? JSON.stringify([item.action, scope.id, scope.date]) : null;
     const previous = groups.get(key);
-    if (previous) {
+    if (previous && (create || compatibleEdits(previous.item.data, item.data))) {
       const data = previous.item.data;
-      previous.item.data = item.action === "create"
+      previous.item.data = create
         ? { ...data, ...item.data }
-        : { ...data, patch: { ...data.patch, ...item.data.patch } };
+        : {
+          ...data,
+          baseline: { ...data.baseline, ...item.data.baseline },
+          missing: [...new Set([...(data.missing || []), ...(item.data.missing || [])])],
+          patch: { ...data.patch, ...item.data.patch },
+        };
       previous.entries.push(JSON.stringify(item));
     } else {
-      const write = { item: { ...item }, scope, entries: [JSON.stringify(item)] };
+      const write = { item: { ...item }, scope, entries: [JSON.stringify(item)], key };
       result.push(write);
       if (key) groups.set(key, write);
     }
@@ -128,7 +149,8 @@ function pendingWrites(rows, owner) {
 
 async function readTarget(entity, scope) {
   const rows = await withTimeout(entity.filter(scope, "-created_date", 2), 6000, "Queued record");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => !matches(row, scope))) {
+  if (!Array.isArray(rows) || rows.length > 1 || rows.error || rows.partial || rows.failed ||
+      rows.ok === false || rows.success === false || rows.some(row => !matches(row, scope))) {
     throw new Error("Queued record unavailable");
   }
   return rows[0];
@@ -170,11 +192,14 @@ async function flush(sdk, expectedOwner) {
   if (!rows.length) return { flushed, failed };
   const owner = await account(sdk, expectedOwner);
   const pending = pendingWrites(rows, owner);
+  const entities = new Set();
   failed = rows.filter(row => row?.data?.user_id === owner && !target(row, owner)).length;
-  for (const { item, scope, entries } of pending) {
-    if (!sdk.entities?.[item.entityType]) { failed += 1; continue; }
+  const blocked = new Set();
+  for (const { item, scope, entries, key } of pending) {
+    if (blocked.has(key) || !sdk.entities?.[item.entityType]) { failed += 1; continue; }
     try {
       if (!await replay(sdk, item, scope)) {
+        if (key) blocked.add(key);
         failed += 1;
         continue;
       }
@@ -188,14 +213,21 @@ async function flush(sdk, expectedOwner) {
         return false;
       });
       if (!remaining || pendingEntries.length || !write(remaining)) {
+        if (key) blocked.add(key);
         failed += 1;
         continue;
       }
       flushed += entries.length;
+      entities.add(item.entityType);
     } catch {
       failed += 1;
       break;
     }
+  }
+  if (entities.size) {
+    window.dispatchEvent(new CustomEvent("femwell:offline-confirmed", {
+      detail: { ownerId: owner, entities: [...entities] },
+    }));
   }
   return { flushed, failed };
 }

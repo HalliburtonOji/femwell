@@ -271,6 +271,23 @@ describe('complete article and last-place recovery',()=>{
     expect(screen.getByText(podcast.transcript)).toBeVisible();
     expect(api.expand).not.toHaveBeenCalled();
   });
+  it("returns a legacy episode and the related article to Listen", async () => {
+    const podcast = { ...article, id: "episode", media_type: "PODCAST", title: "A real episode",
+      audio_url: "https://media.example.test/episode.mp3" };
+    const next = { ...article, id: "next", title: "Next read" };
+    api.items.mockImplementation(async query => query.id ? [query.id === podcast.id ? podcast : next] : [next, { ...article, id: "other" }]);
+    function Path() {
+      const location = useLocation();
+      return <output data-testid="path">{location.pathname + location.search}</output>;
+    }
+    render(<MemoryRouter initialEntries={["/LifestyleDetail?id=episode"]}><Path /><LifestyleDetail /></MemoryRouter>);
+    const related = await screen.findByRole("link", { name: /Next read/i });
+    expect(related).toHaveAttribute("href", "/LifestyleDetail?id=next&appearance=calm&from=lifestyle-main&return_section=listen");
+    fireEvent.click(related);
+    await screen.findByRole("heading", { name: "Next read" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/Lifestyle?section=listen"));
+  });
   it('uses the clean reading room for direct article links with no appearance flag',async()=>{
     const {container}=open();await screen.findByRole('heading',{name:article.title});
     expect(container.querySelector('.fw-calm-article')).toBeInTheDocument();
