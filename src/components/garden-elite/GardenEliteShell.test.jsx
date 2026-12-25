@@ -9,7 +9,7 @@ import { saveGardenRecord } from "./gardenRecords";
 
 const api = vi.hoisted(() => {
   const entity = () => ({ filter: vi.fn(), update: vi.fn(), create: vi.fn() });
-  return { owner: vi.fn(), companion: entity(), chapters: entity(), journal: entity(), empty: entity() };
+  return { owner: vi.fn(), companion: entity(), chapters: entity(), journal: entity(), empty: entity(), loadTier: vi.fn(), share: vi.fn() };
 });
 vi.mock("@/api/base44Client", () => ({
   base44: { auth: { me: api.owner }, entities: new Proxy({
@@ -17,8 +17,8 @@ vi.mock("@/api/base44Client", () => ({
   }, { get: (obj, name) => obj[name] || api.empty }) },
 }));
 vi.mock("@/components/nurture/companionShare", () => ({
-  loadShareTier: async () => "veiled", 
-  optIntoSharedGarden: vi.fn(), optOutOfSharedGarden: vi.fn(), loadSharedGarden: vi.fn(),
+  loadShareTier: api.loadTier,
+  optIntoSharedGarden: api.share, optOutOfSharedGarden: vi.fn(), loadSharedGarden: vi.fn(),
 }));
 vi.mock("@/components/brand/PageTop", () => ({ FwFloraHero: ({ title }) => <h1>{title}</h1> }));
 vi.mock("@/components/brand/flora", async (original) => ({
@@ -34,6 +34,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
   api.owner.mockResolvedValue({ id: owner });
+  api.loadTier.mockResolvedValue("veiled");
   api.empty.filter.mockResolvedValue([]);
   api.chapters.filter.mockResolvedValue([]);
   api.journal.filter.mockResolvedValue([]);
@@ -65,6 +66,23 @@ describe("one Garden, one owned companion", () => {
     await screen.findByText(/Today you wrote/);
     expect(getCompanion(owner).tendNote).toBe("A quiet moment");
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("clears both sharing controls after an unconfirmed write and restores the actual tier by reading again", async () => {
+    api.share.mockRejectedValueOnce(new Error("readback lost"));
+    render(<MemoryRouter><GardenEliteShell /></MemoryRouter>);
+    const toggle = await screen.findByRole("checkbox", { name: /Add my companion/ });
+    fireEvent.click(toggle);
+    const check = await screen.findByRole("button", { name: "Check sharing" });
+    expect(screen.queryByRole("checkbox", { name: /Add my companion/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Veiled" })).toHaveAttribute("aria-pressed", "false");
+    api.loadTier.mockResolvedValue("my-flower");
+    fireEvent.click(check);
+    expect(await screen.findByRole("checkbox", { name: /Add my companion/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "My flower" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/couldn’t confirm your sharing choice/)).toBeNull();
+    expect(api.share).toHaveBeenCalledTimes(1);
+    expect(api.loadTier).toHaveBeenLastCalledWith(owner);
   });
 
   it("rejects a foreign record instead of treating it as an empty garden", async () => {
