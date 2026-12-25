@@ -23,8 +23,11 @@
 // NO EMOJI, gentle glances not scoreboards/streaks, Jess present, phone-first, UK voice.
 import { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
+import { pickProfile } from "@/utils/userProfile";
+import JournalPeer, { useJournalPeer } from "@/components/journal/JournalPeer";
 import { format, parseISO } from "date-fns";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { computeCycleDay } from "@/hooks/useCycleDay";
 import {
   Feather, Waves, Eye, Users, BarChart2, Lock, Hash, CalendarHeart, Moon,
@@ -44,11 +47,6 @@ import { TWIN_ENABLED } from "@/components/journal/twin/twinConfig";
 import NewEntrySheet from "@/components/journal/NewEntrySheet";
 import EntryReader from "@/components/journal/EntryReader";
 import FourLivesChooser from "@/components/journal/FourLivesChooser";
-import EchoWall from "@/components/journal/echo/EchoWall";
-import ShareAsEchoSheet from "@/components/journal/echo/ShareAsEchoSheet";
-import AskForWitnessSheet from "@/components/journal/witness/AskForWitnessSheet";
-import WitnessInbox from "@/components/journal/witness/WitnessInbox";
-import PhaseTwin from "@/components/journal/twin/PhaseTwin";
 import CycleMirror from "@/components/journal/CycleMirror";
 import ThreadView from "@/components/journal/ThreadView";
 import SealedLetterCompose from "@/components/journal/sealed/SealedLetterCompose";
@@ -171,11 +169,14 @@ function onThisDayEntries(entries, profile, todayCycleDay) {
 export default function JournalClipboardDemo() {
   useEditorialFonts();
   const navigate = useNavigate();
+  const { search } = useLocation();
 
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const opener = useRef(null);
+  const restoreFocus = () => opener.current?.focus({ preventScroll: true });
 
   // slider + sheets
   const [openSheet, setOpenSheet] = useState(null);    // surface id or null
@@ -190,46 +191,44 @@ export default function JournalClipboardDemo() {
   const [seedThread, setSeedThread] = useState("");
   const [readEntry, setReadEntry] = useState(null);
   const [chooseEntry, setChooseEntry] = useState(null);
-  const [echoSeed, setEchoSeed] = useState(null);
+  const peerSession = useJournalPeer(user?.id, opener);
   const [sealSeed, setSealSeed] = useState(null);
-  const [showShareEcho, setShowShareEcho] = useState(false);
-  const [showAskWitness, setShowAskWitness] = useState(false);
-  const [witnessEntry, setWitnessEntry] = useState(null);
-  const [showWitnessInbox, setShowWitnessInbox] = useState(false);
-  const [showTwin, setShowTwin] = useState(false);
   const [threadFilter, setThreadFilter] = useState(null);
   const [deleteErr, setDeleteErr] = useState(false);
 
 
   // ── init: auth + entries + profile (both guarded, never crash) ─────────────
   useEffect(() => {
+    let active = true;
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
-        const [data, profiles] = await Promise.all([
-          base44.entities.JournalEntries.filter({ user_id: u.id }, "-created_date", 200).catch(() => []),
-          base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
+        const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active || !user?.id) return;
+        const [records, profiles] = await Promise.allSettled([
+          withTimeout(base44.entities.JournalEntries.filter({ user_id: user.id }, "-created_date", 200)),
+          withTimeout(base44.entities.UserProfile.filter({ user_id: user.id })),
         ]);
-        setEntries(Array.isArray(data) ? data : []);
-        setProfile((profiles || [])[0] || null);
-      } catch (err) {
-        console.error("JournalHub init failed:", err);
+        if (!active) return;
+        const verified = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+        if (!active || verified?.id !== user.id) return;
+        setUser(user);
+        setEntries((records.value || []).filter(entry => entry?.id && entry.user_id === user.id));
+        setProfile(pickProfile((profiles.value || []).filter(row => row?.user_id === user.id)));
+      } catch {
+        if (active) setUser(null);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     })();
+    return () => { active = false; };
   }, []);
 
-  // ── deep-links: ?open=witness|twin and ?compose=1&seed=&type= (same as Journal.jsx)
+  // Private composer links stay separate from peer entries.
   const composeSeedDone = useRef(false);
   useEffect(() => {
     try {
-      const sp = new URLSearchParams(window.location.search);
-      const open = sp.get("open");
-      if (open === "witness") setShowWitnessInbox(true);
-      else if (open === "twin" && TWIN_ENABLED) setShowTwin(true);
-      if (!composeSeedDone.current && sp.get("compose") === "1") {
+      const sp = new URLSearchParams(search);
+      if (!composeSeedDone.current && !sp.has("open") && sp.get("compose") === "1") {
         composeSeedDone.current = true;
         const seed = sp.get("seed") || "";
         openSeeded(seed ? decodeURIComponent(seed) : "", sp.get("type") || null);
@@ -298,17 +297,16 @@ export default function JournalClipboardDemo() {
   // composer or an in-page lens; the rest open their full surface in the HubSheet.
   const openSurface = (id) => {
     if (id === "write") { openBlank(); return; }
+    if (["echo", "witness", "twin"].includes(id)) return peerSession.openPeer(id);
     if (id === "tonight") { openSeeded(`${TONIGHT_LINE(phase)}\n\n`, "reflection"); return; }
     setOpenSheet(id);
   };
 
   // ── Jump-to switcher selection — same routing as Journal.jsx's handleHubSelect
-  const handleHubSelect = (id) => {
+  const handleHubSelect = (id, origin) => {
+    if (["echo", "witness", "twin"].includes(id)) return peerSession.openPeer(id, null, origin);
     if (id === "insights")        { setOpenSheet("insights"); return; }
     if (id === "doctor")          { navigate("/DoctorExport"); return; }
-    if (id === "echo")            { setOpenSheet("echo"); return; }
-    if (id === "witness")         { setShowWitnessInbox(true); return; }
-    if (id === "twin")            { setShowTwin(true); return; }
     if (id === "letters")         { setOpenSheet("letters"); return; }
     if (id === "threads")         { setOpenSheet("threads"); return; }
     if (id.startsWith("thread:")) { setThreadFilter(id.replace("thread:", "")); setOpenSheet("threads"); return; }
@@ -318,10 +316,6 @@ export default function JournalClipboardDemo() {
   const renderSurface = (id) => {
     if (!user) return null;
     switch (id) {
-      case "echo":
-        return <EchoWall user={user} profile={profile} phase={phase} lifeStage={profile?.life_stage || null} />;
-      case "witness":
-        return <WitnessInbox user={user} phase={phase} profile={profile} onClose={() => setOpenSheet(null)} />;
       case "insights":
         return <JournalInsightsTab user={user} entries={entries} />;
       case "letters":
@@ -355,12 +349,15 @@ export default function JournalClipboardDemo() {
     );
   }
 
+  if (!user) return <p role="alert">Sign in to see your journal.</p>;
   const greeting = greetingForNow();
   const firstName = firstNameOf(user);
   const phaseWord = phase ? phase.charAt(0).toUpperCase() + phase.slice(1) : null;
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative" }}>
+    <div onClickCapture={event => {
+      if (!event.target.closest('[role="dialog"]')) opener.current = event.target.closest("button");
+    }} style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative" }}>
       <InkFilter />
       {/* botanical page texture — one low-opacity vine per fold, clipped (no horizontal scroll),
           behind content, never over text (BRAND_IDENTITY §4/§6.2). */}
@@ -382,7 +379,7 @@ export default function JournalClipboardDemo() {
       <div style={{ maxWidth: COL, margin: "0 auto", position: "relative", zIndex: 1 }}>
 
         {/* ── DAILY HUB header — rich summary, wired to real data ───────────── */}
-        <JumpToButton pinned onClick={() => setHubMenuOpen(true)} />
+        <div data-journal-start><JumpToButton pinned onClick={() => setHubMenuOpen(true)} /></div>
         {/* ── v4 SIGNATURE TOP — the §6.8 flora hero (carved heart + bloom-in-ring) ── */}
         <header style={{ padding: "12px 18px 2px" }}>
           <div style={{ textAlign: "center" }}>
@@ -458,7 +455,7 @@ export default function JournalClipboardDemo() {
 
         {/* ── the universal "Jump to" switcher (reused JournalHubSheet) ───── */}
         <JournalHubSheet
-          open={hubMenuOpen}
+          open={hubMenuOpen} restoreFocus={restoreFocus}
           onClose={() => setHubMenuOpen(false)}
           onSelect={handleHubSelect}
           threads={threads}
@@ -476,7 +473,7 @@ export default function JournalClipboardDemo() {
         {/* ── Composer (reused NewEntrySheet — the proven write path) ─────── */}
         {(showNewEntry || editEntry) && user && (
           <NewEntrySheet
-            user={user} phase={phase} cycleDay={cycleDay}
+            user={user} phase={phase} cycleDay={cycleDay} restoreFocus={restoreFocus}
             editEntry={editEntry} seedText={seedText}
             seedCardType={seedType} seedThread={seedThread}
             threads={threads.map((t) => t.name)}
@@ -496,23 +493,15 @@ export default function JournalClipboardDemo() {
         {/* ── One entry, four lives (reused chooser → echo/seal/witness) ──── */}
         {chooseEntry && (
           <FourLivesChooser
-            entry={chooseEntry}
+            entry={chooseEntry} restoreFocus={restoreFocus}
             onClose={() => setChooseEntry(null)}
-            onEcho={() => { setEchoSeed({ text: chooseEntry.text || "", sourceId: chooseEntry.id || null }); setShowShareEcho(true); setChooseEntry(null); }}
+            onEcho={event => peerSession.openPeer("share", chooseEntry, event.currentTarget)}
             onSeal={() => { setSealSeed(chooseEntry.text || ""); setChooseEntry(null); }}
-            onWitness={() => { setWitnessEntry(chooseEntry); setShowAskWitness(true); setChooseEntry(null); }}
+            onWitness={event => peerSession.openPeer("ask", chooseEntry, event.currentTarget)}
           />
         )}
 
-        {/* ── Echo composer (reused — anonymity hashing + crisis intercept intact) ── */}
-        {showShareEcho && user && (
-          <ShareAsEchoSheet
-            user={user} profile={profile} phase={phase}
-            cycleDay={cycleDay} lifeStage={profile?.life_stage || null}
-            seedText={echoSeed?.text || ""} sourceEntryId={echoSeed?.sourceId || null}
-            onClose={() => { setShowShareEcho(false); setEchoSeed(null); }}
-          />
-        )}
+        <JournalPeer session={peerSession} user={user} profile={profile} phase={phase} cycleDay={cycleDay} />
 
         {/* ── Sealed-letter composer (reused — on-device AES, ciphertext only) ── */}
         {sealSeed !== null && user && (
@@ -523,26 +512,6 @@ export default function JournalClipboardDemo() {
           />
         )}
 
-        {/* ── Witness Mode (reused) ── */}
-        {showAskWitness && user && (
-          <AskForWitnessSheet
-            user={user} phase={phase} profile={profile} entry={witnessEntry}
-            onClose={() => { setShowAskWitness(false); setWitnessEntry(null); }}
-            onOpenInbox={() => { setShowAskWitness(false); setWitnessEntry(null); setShowWitnessInbox(true); }}
-          />
-        )}
-        {showWitnessInbox && user && (
-          <WitnessInbox
-            user={user} phase={phase} profile={profile}
-            onClose={() => setShowWitnessInbox(false)}
-          />
-        )}
-        {showTwin && user && (
-          <PhaseTwin
-            user={user} phase={phase} profile={profile}
-            onClose={() => setShowTwin(false)}
-          />
-        )}
       </div>
     </div>
   );

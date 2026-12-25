@@ -10,11 +10,11 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Eye, HeartHandshake, Users, HandHeart, Ear, Flag, X, Check, Lock, ShieldOff } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import { PAPER_BG, T, UI, Script, Hand, Eyebrow, Rule } from "../Editorial";
+import { usePeerRequest } from "../usePeerRequest";
+import { T, UI, Script, Hand, Eyebrow, Rule } from "../Editorial";
 import {
   witnessHash, witnessAvailable, charterAccepted, acceptCharter,
-  rememberHeld, heldCountLocal, rememberClaim, forgetClaim,
+  rememberHeld, heldCountLocal, rememberClaim, forgetClaim, rememberReported, wasReported,
 } from "./witnessAnon";
 import { openWitness, decryptWithDek } from "./witnessCrypto";
 import {
@@ -22,7 +22,6 @@ import {
 } from "./witnessKeys";
 import { RESPONSES, GATE_HOLDS, PHASE_COHORT, CHARTER, WITNESS_ZK_ENABLED } from "./witnessConfig";
 import { useCaptureGuard } from "../../safety/CaptureShield";
-import { useScrollLock } from "@/utils/useScrollLock";
 
 const zkActive = () => WITNESS_ZK_ENABLED && witnessKeysAvailable();
 
@@ -31,16 +30,16 @@ const RESPONSE_ICON = {
 };
 
 export default function WitnessInbox({ user, phase = null, profile = null, onClose }) {
-  useScrollLock(true);   // lock the background page while this full-screen overlay is open
+  const invoke = usePeerRequest(user?.id);
   const available = useMemo(() => witnessAvailable(), []);
-  const [stage, setStage] = useState(charterAccepted() ? "loading" : "charter"); // charter|loading|reading|done|idle|removed|error
+  const [stage, setStage] = useState(charterAccepted(user.id) ? "loading" : "charter"); // charter|loading|reading|done|idle|removed|error
   const [request, setRequest] = useState(null);
   const [entryText, setEntryText] = useState("");
   const [rerouted, setRerouted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState("");      // responded label | passed | reported
   const [actErr, setActErr] = useState("");        // visible feedback if respond/report fails
-  const [held, setHeld] = useState(heldCountLocal());
+  const [held, setHeld] = useState(heldCountLocal(user.id));
   const openedRef = useRef(false);
   const keyTriesRef = useRef(0);          // B2: bound the ZK key-pending wait
   const MAX_KEY_WAITS = 22;               // ~3 min of 8s polls before we stop waiting
@@ -76,7 +75,7 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     openedRef.current = false;
     try {
       const wh = await witnessHash(user?.id);
-      const res = await base44.functions.invoke("claimWitness", {
+      const res = await invoke("claimWitness", {
         user_id: user?.id, receiver_hash: wh,
         phase: phase || "unknown", life_stage: profile?.life_stage || undefined,
         language: profile?.language || "en-GB",
@@ -88,15 +87,23 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
       // matched to me rather than a new stranger), so re-opening resumes correctly.
       // Keep currentClaim() consistent: remember the active row, forget it when the
       // server hands back nothing (the held row expired/was removed) so it can't go stale.
-      if (d?.removed) { forgetClaim(); setStage("removed"); return; }
-      if (d?.request?.id) {
-        setRequest(d.request); setRerouted(!!d.rerouted); rememberClaim(d.request.id);
-        await decodeAndShow(d.request);
-      } else {
-        forgetClaim();
-        setStage("idle");
+      if (d?.removed) { forgetClaim(user.id); setStage("removed"); return; }
+      if (d?.reported === true || (d?.request?.id && wasReported(user.id, d.request.id))) {
+        forgetClaim(user.id);
+        setRequest(null);
+        setEntryText("");
+        setOutcome("reported");
+        setStage("done");
+        return;
       }
-    } catch (err) { console.error("claimWitness failed:", err); setStage("error"); }
+      if (d?.request?.id) {
+        setRequest(d.request); setRerouted(!!d.rerouted); rememberClaim(user.id, d.request.id);
+        await decodeAndShow(d.request);
+      } else if (d?.empty === true) {
+        forgetClaim(user.id);
+        setStage("idle");
+      } else { setStage("error"); }
+    } catch { setStage("error"); }
   };
 
   // ZK (FWWT2): while waiting for the writer to deliver the wrapped key, re-claim
@@ -115,7 +122,7 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
       }
       try {
         const wh = await witnessHash(user?.id);
-        const res = await base44.functions.invoke("claimWitness", {
+        const res = await invoke("claimWitness", {
           user_id: user?.id, receiver_hash: wh,
           phase: phase || "unknown", life_stage: profile?.life_stage || undefined,
           language: profile?.language || "en-GB",
@@ -133,7 +140,7 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     };
     const iv = setInterval(tick, 8000);
     return () => { stop = true; clearInterval(iv); };
-  }, [stage, request, user, phase, profile]);
+  }, [stage, request, user, phase, profile, invoke]);
 
   useEffect(() => { if (stage === "loading") claim(); }, []);
 
@@ -143,9 +150,9 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     openedRef.current = true;
     (async () => {
       const wh = await witnessHash(user?.id);
-      base44.functions.invoke("respondWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, action: "open" }).catch(() => {});
+      invoke("respondWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, action: "open" }).catch(() => {});
     })();
-  }, [stage, request, user]);
+  }, [stage, request, user, invoke]);
 
   // Best-effort capture discouragement (CaptureShield): copy/context-menu are
   // blocked + earn a strike; the entry blurs the moment the app is backgrounded
@@ -155,19 +162,13 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     if (!request?.id) return;
     (async () => {
       const wh = await witnessHash(user?.id);
-      base44.functions.invoke("flagWitness", {
+      invoke("flagWitness", {
         user_id: user?.id, request_id: request.id, receiver_hash: wh,
         kind: "strike", reason: kind === "screenshot" ? "screenshot_attempt" : "capture_attempt",
       }).catch(() => {});
     })();
-  }, [request, user]);
+  }, [request, user, invoke]);
   const { obscured } = useCaptureGuard({ onCapture, enabled: stage === "reading" });
-
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose?.(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const act = async (action, response) => {
     if (!request?.id || busy) return;
@@ -175,12 +176,13 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     setActErr("");
     try {
       const wh = await witnessHash(user?.id);
-      await base44.functions.invoke("respondWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, action, response });
-      rememberHeld(request.id); forgetClaim();
-      setHeld(heldCountLocal());
+      const result = await invoke("respondWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, action, response });
+      if (result.status !== (action === "pass" ? "passed" : "responded")) throw new Error("Unverified response");
+      rememberHeld(user.id, request.id); forgetClaim(user.id);
+      setHeld(heldCountLocal(user.id));
       setOutcome(action === "pass" ? "passed" : response);
       setStage("done");
-    } catch (err) { console.error("respondWitness failed:", err); setActErr("Couldn’t send that just now — please try again."); }
+    } catch { setActErr("Couldn’t send that just now — please try again."); }
     finally { setBusy(false); }
   };
 
@@ -190,11 +192,15 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
     setActErr("");
     try {
       const wh = await witnessHash(user?.id);
-      await base44.functions.invoke("flagWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, kind: "report" });
-      forgetClaim();
-      setOutcome("reported");
+      const result = await invoke("flagWitness", { user_id: user?.id, request_id: request.id, receiver_hash: wh, kind: "report" });
+      if (typeof result.hidden !== "boolean") throw new Error("Unconfirmed report");
+      rememberReported(user.id, request.id);
+      forgetClaim(user.id);
+      setEntryText("");
+      setRequest(null);
+      setOutcome(result.hidden ? "hidden" : "reported");
       setStage("done");
-    } catch (err) { console.error("flagWitness failed:", err); setActErr("Couldn’t report that just now — please try again."); }
+    } catch { setActErr("Couldn’t report that just now — please try again."); }
     finally { setBusy(false); }
   };
 
@@ -225,7 +231,7 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
   );
 
   return (
-    <div className="fw-sheet-safe" style={{ position: "fixed", inset: 0, zIndex: 60, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...PAPER_BG }}>
+    <div>
       <div style={{ maxWidth: 560, margin: "0 auto", padding: "40px 22px 60px", position: "relative" }}>
         {close}
 
@@ -243,7 +249,7 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
                 <Hand size={19} color={T.inkSoft}>{l}</Hand>
               </div>
             ))}
-            <button onClick={() => { acceptCharter(); setStage("loading"); }} style={{ ...primaryBtn, marginTop: 14 }}>
+            <button onClick={() => { acceptCharter(user.id); claim(); }} style={{ ...primaryBtn, marginTop: 14 }}>
               {CHARTER.cta}
             </button>
           </>
@@ -342,13 +348,13 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
 
         {stage === "done" && (
           <>
-            {head("Held")}
+            {head(outcome === "reported" || outcome === "hidden" ? "Report received" : "Held")}
             {gateChip}
             <div style={{ marginTop: 16, marginBottom: 20, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "18px 18px 20px", textAlign: "center" }}>
               <Check size={26} style={{ color: T.sage, marginBottom: 8 }} />
               <Hand size={21} color={T.ink}>{doneLine(outcome)}</Hand>
             </div>
-            <button onClick={claim} style={secondaryBtn}>Hold another</button>
+            {outcome !== "reported" && <button onClick={claim} style={secondaryBtn}>Hold another</button>}
             <button onClick={onClose} style={{ ...primaryBtn, marginTop: 12 }}>Done</button>
           </>
         )}
@@ -379,7 +385,8 @@ export default function WitnessInbox({ user, phase = null, profile = null, onClo
 
 function doneLine(outcome) {
   if (outcome === "passed") return "You held it in silence. That counts.";
-  if (outcome === "reported") return "Reported and hidden. Thank you for keeping the space safe.";
+  if (outcome === "reported") return "Your report was saved. You won’t see this entry again.";
+  if (outcome === "hidden") return "Your report was saved and the entry was hidden.";
   const map = { holding_with_you: "Holding with you", me_too: "Me too", not_alone: "Not alone", i_hear_you: "I hear you" };
   return `You answered: “${map[outcome] || "held"}”. One line was enough.`;
 }

@@ -5,13 +5,14 @@
 // shows two quiet lists: ready-to-open and still-sealed. Writing opens the
 // encrypting composer; opening a ready letter runs the break-seal ritual.
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useLayoutEffect, useMemo } from "react";
 import { Lock, MailOpen, Feather, GitBranch } from "lucide-react";
-import { base44 } from "@/api/base44Client";
-import { withTimeout } from "@/utils/safeEntity";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
+import { canRead, confirmChange, openingLabel, readLetters, validDay } from "./verifiedLetters";
 import { C } from "@/components/brand/cleanTokens";
 import { T, UI, HAND, PRESS, Eyebrow, Hand, Script } from "../Editorial";
-import { readyToUnseal, formatCountdown, formatLetterDate } from "@/utils/sealedLetters";
+import { readyToUnseal, formatLetterDate } from "@/utils/sealedLetters";
 import { readEnvelopeMeta, isEncryptedEnvelope } from "@/utils/journalCrypto";
 import { isAnniversaryLetter, buildReplyThread, threadSizes, threadKeyOf } from "./sealedThreads";
 import SealedLetterCompose from "./SealedLetterCompose";
@@ -19,7 +20,7 @@ import BreakSealReader from "./BreakSealReader";
 
 function triggerLabel(letter) {
   const meta = readEnvelopeMeta(letter.body);
-  return meta?.trigger?.label || null;
+  return typeof meta?.trigger?.label === "string" ? meta.trigger.label : null;
 }
 
 function ThreadBadge({ n }) {
@@ -45,7 +46,7 @@ function SealedRow({ letter, threadN }) {
         <ThreadBadge n={threadN} />
       </div>
       <span style={{ fontFamily: UI, fontSize: 12, fontWeight: 700, color: C.slate, flexShrink: 0, letterSpacing: 0.3 }}>
-        {formatCountdown(letter.seal_date)}
+        {openingLabel(letter.seal_date)}
       </span>
     </div>
   );
@@ -91,6 +92,12 @@ function ReadyRow({ letter, onOpen, threadN }) {
 }
 
 export default function SealedLettersSection({ user, profile }) {
+  const { user: account } = useAuth();
+  if (!user?.id || user.id !== account?.id) return <p role="status">Sign in to open your letters.</p>;
+  return <LetterVault key={user.id} user={user} profile={profile?.user_id === user.id ? profile : null} />;
+}
+
+function LetterVault({ user, profile }) {
   const [letters, setLetters] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -98,48 +105,60 @@ export default function SealedLettersSection({ user, profile }) {
   const [compose, setCompose] = useState(null);   // null | { thread?, seedTriggerType?, replyToLabel? }
   const [openLetter, setOpenLetter] = useState(null);
 
-  useEffect(() => {
-    if (!user?.id) { setLoading(false); return; }
+  useLayoutEffect(() => {
     let cancelled = false;
+    const active = () => !cancelled;
     setLoading(true);
     setError(false);
+    setLetters([]);
+    setOpenLetter(null);
     (async () => {
       try {
-        const rows = await withTimeout(base44.entities.SealedLetters.filter({ user_id: user.id }, "-created_at"), 5000, "Letters");
-        if (cancelled) return;
-        if (!Array.isArray(rows)) throw new Error("Letters unavailable");
-        let all = rows.filter(letter => letter?.id && letter.user_id === user.id);
-        const eligible = all.filter(readyToUnseal);
-        if (eligible.length > 0) {
-          const now = new Date().toISOString();
-          const account = await withTimeout(base44.auth.me(), 3500, "Account");
-          if (cancelled) return;
-          if (account?.id !== user.id) throw new Error("Account changed");
-          const results = await Promise.allSettled(eligible.map(async letter => {
-            const row = await withTimeout(base44.entities.SealedLetters.update(letter.id, { unsealed_at: now }), 6000, "Open letter");
-            if (row?.id !== letter.id || row.user_id !== user.id || row.unsealed_at !== now) {
-              throw new Error("Letter unavailable");
+        const rows = await readLetters(user.id);
+        if (!active()) return;
+        const verified = [];
+        let failed = false;
+        for (const letter of rows) {
+          if (!active()) return;
+          if (!validDay(letter.seal_date)) {
+            failed = true;
+            continue;
+          }
+          let current = letter;
+          if (readyToUnseal(letter)) {
+            try {
+              current = await confirmChange(user.id, letter, "unsealed_at", active);
+            } catch {
+              failed = true;
             }
-            return row;
-          }));
-          if (cancelled) return;
-          if (results.some(result => result.status === "rejected")) setError(true);
-          all = all.map(letter => results.find(result => result.value?.id === letter.id)?.value || letter);
+          }
+          if (current.unsealed_at != null && !canRead(current, user.id)) failed = true;
+          verified.push({ ...current, title: typeof current.title === "string" ? current.title : "" });
         }
-        if (!cancelled) setLetters(all);
+        await settingsAccount(user.id);
+        if (active()) {
+          setLetters(verified);
+          setError(failed);
+        }
       } catch {
-        if (!cancelled) setError(true);
+        if (active()) setError(true);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (active()) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [user?.id, retry]);
+  }, [user.id, retry]);
 
   const onSealed = letter => setLetters(previous => [letter, ...previous.filter(row => row.id !== letter.id)]);
   const onSeen = (updated) => {
     setLetters((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
     setOpenLetter((o) => (o && o.id === updated.id ? updated : o));
+  };
+
+  const invalidate = () => {
+    setOpenLetter(null);
+    setLetters([]);
+    setError(true);
   };
 
   // v2: write back into the same thread (continue a correspondence / annual ritual).
@@ -152,8 +171,8 @@ export default function SealedLettersSection({ user, profile }) {
     });
   };
 
-  const ready = letters.filter((l) => l.unsealed_at);
-  const sealed = letters.filter((l) => !l.unsealed_at);
+  const ready = letters.filter(l => canRead(l, user.id));
+  const sealed = letters.filter(l => !canRead(l, user.id));
   const sizes = useMemo(() => threadSizes(letters), [letters]);
   // v2: anniversary letters that have arrived but not yet been opened — auto-surfaced.
   const anniversaries = ready.filter((l) => isAnniversaryLetter(l) && !l.unseal_seen_at);
@@ -167,7 +186,7 @@ export default function SealedLettersSection({ user, profile }) {
         />
       )}
       {openLetter && (
-        <BreakSealReader letter={openLetter} onClose={() => setOpenLetter(null)} onSeen={onSeen} onWriteBack={onWriteBack} />
+        <BreakSealReader key={openLetter.id} letter={openLetter} onClose={() => setOpenLetter(null)} onSeen={onSeen} onWriteBack={onWriteBack} onInvalid={invalidate} />
       )}
 
       <Eyebrow mb={10}>Sealed letters · You, across time</Eyebrow>
@@ -190,7 +209,7 @@ export default function SealedLettersSection({ user, profile }) {
         <div style={{ background: C.surface, borderRadius: 3, padding: "20px 22px", boxShadow: "0 0 0 1px rgba(51,41,28,0.05)" }}>
           <Script size={28} style={{ marginBottom: 6 }}>Write to who you{"’"}ll be</Script>
           <Hand size={18} color={C.ink} style={{ marginBottom: 14 }}>
-            A letter to a future you — sealed and encrypted until a date, your next phase, or a year from now. Not even Jess can open it early.
+            Write to your future self. Choose an opening date and keep this browser’s site data so you can read your letter later.
           </Hand>
         </div>
       )}

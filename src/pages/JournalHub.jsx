@@ -27,6 +27,7 @@ import { withTimeout } from "@/utils/safeEntity";
 import { changeEntry, createEntry } from "@/components/journal/journalWrites";
 import JournalDialog from "@/components/journal/JournalDialog";
 import { base44 } from "@/api/base44Client";
+import JournalPeer, { useJournalPeer } from "@/components/journal/JournalPeer";
 import { pickProfile } from "@/utils/userProfile";
 import { format, parseISO } from "date-fns";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -50,11 +51,6 @@ import { TWIN_ENABLED } from "@/components/journal/twin/twinConfig";
 import NewEntrySheet from "@/components/journal/NewEntrySheet";
 import EntryReader from "@/components/journal/EntryReader";
 import FourLivesChooser from "@/components/journal/FourLivesChooser";
-const EchoWall = lazy(() => import("@/components/journal/echo/EchoWall"));
-const ShareAsEchoSheet = lazy(() => import("@/components/journal/echo/ShareAsEchoSheet"));
-const AskForWitnessSheet = lazy(() => import("@/components/journal/witness/AskForWitnessSheet"));
-const WitnessInbox = lazy(() => import("@/components/journal/witness/WitnessInbox"));
-const PhaseTwin = lazy(() => import("@/components/journal/twin/PhaseTwin"));
 const CycleMirror = lazy(() => import("@/components/journal/CycleMirror"));
 const ThreadView = lazy(() => import("@/components/journal/ThreadView"));
 const SealedLetterCompose = lazy(() => import("@/components/journal/sealed/SealedLetterCompose"));
@@ -214,13 +210,8 @@ export default function JournalHub() {
   const [seedThread, setSeedThread] = useState("");
   const [readEntry, setReadEntry] = useState(null);
   const [chooseEntry, setChooseEntry] = useState(null);
-  const [echoSeed, setEchoSeed] = useState(null);
+  const peerSession = useJournalPeer(user?.id, opener);
   const [sealSeed, setSealSeed] = useState(null);
-  const [showShareEcho, setShowShareEcho] = useState(false);
-  const [showAskWitness, setShowAskWitness] = useState(false);
-  const [witnessEntry, setWitnessEntry] = useState(null);
-  const [showWitnessInbox, setShowWitnessInbox] = useState(false);
-  const [showTwin, setShowTwin] = useState(false);
   const [threadFilter, setThreadFilter] = useState(null);
 
 
@@ -243,13 +234,7 @@ export default function JournalHub() {
     setSeedText("");
     setSeedThread("");
     setSeedType(null);
-    setEchoSeed(null);
     setSealSeed(null);
-    setWitnessEntry(null);
-    setShowShareEcho(false);
-    setShowAskWitness(false);
-    setShowWitnessInbox(false);
-    setShowTwin(false);
     setShowNewEntry(false);
     setQuickLine(false);
     pendingChoice.current = null;
@@ -290,10 +275,7 @@ export default function JournalHub() {
     if (!user || loading) return;
     try {
       const sp = new URLSearchParams(search);
-      const open = sp.get("open");
-      if (open === "witness") setShowWitnessInbox(true);
-      else if (open === "twin" && TWIN_ENABLED) setShowTwin(true);
-      if (!composeSeedDone.current && sp.get("compose") === "1") {
+      if (!composeSeedDone.current && !sp.has("open") && sp.get("compose") === "1") {
         composeSeedDone.current = true;
         const seed = sp.get("seed") || "";
         openSeeded(seed, sp.get("type") || null);
@@ -386,13 +368,14 @@ export default function JournalHub() {
   // composer or an in-page lens; the rest open their full surface in the HubSheet.
   const openSurface = (id) => {
     if (id === "write") { openBlank(); return; }
-    if (id === "twin") { setShowTwin(true); return; }
+    if (["echo", "witness", "twin"].includes(id)) return peerSession.openPeer(id);
     if (id === "tonight") { openSeeded(`${TONIGHT_LINE(phase)}\n\n`, "reflection"); return; }
     setOpenSheet(id);
   };
 
   // ── Jump-to switcher selection — same routing as Journal.jsx's handleHubSelect
-  const handleHubSelect = id => {
+  const handleHubSelect = (id, origin) => {
+    if (["echo", "witness", "twin"].includes(id)) return peerSession.openPeer(id, null, origin);
     if (id === "doctor") { navigate("/DoctorExport"); return; }
     if (id.startsWith("thread:")) {
       setThreadFilter(id.slice("thread:".length));
@@ -409,10 +392,6 @@ export default function JournalHub() {
       return <p role="alert">Your entries couldn’t load. Close this sheet to try again.</p>;
     }
     switch (id) {
-      case "echo":
-        return <EchoWall user={user} profile={profile} phase={phase} lifeStage={profile?.life_stage || null} />;
-      case "witness":
-        return <WitnessInbox user={user} phase={phase} profile={profile} onClose={() => setOpenSheet(null)} />;
       case "insights":
         return <JournalInsightsTab user={user} entries={entries} />;
       case "letters":
@@ -488,7 +467,7 @@ export default function JournalHub() {
       <div style={{ maxWidth: COL, margin: "0 auto", position: "relative", zIndex: 1 }}>
 
         {/* ── DAILY HUB header — rich summary, wired to real data ───────────── */}
-        <JumpToButton pinned onClick={() => setHubMenuOpen(true)} />
+        <div data-journal-start><JumpToButton pinned onClick={() => setHubMenuOpen(true)} /></div>
         {/* ── v4 SIGNATURE TOP — the §6.8 flora hero (carved heart + bloom-in-ring) ── */}
         <header style={{ padding: "12px 18px 2px" }}>
           <div style={{ textAlign: "center" }}>
@@ -622,21 +601,13 @@ export default function JournalHub() {
           <FourLivesChooser
             entry={chooseEntry} restoreFocus={restoreFocus}
             onClose={() => setChooseEntry(null)}
-            onEcho={() => { setEchoSeed({ text: chooseEntry.text || "", sourceId: chooseEntry.id || null }); setShowShareEcho(true); setChooseEntry(null); }}
+            onEcho={event => peerSession.openPeer("share", chooseEntry, event.currentTarget)}
             onSeal={() => { setSealSeed(chooseEntry.text || ""); setChooseEntry(null); }}
-            onWitness={() => { setWitnessEntry(chooseEntry); setShowAskWitness(true); setChooseEntry(null); }}
+            onWitness={event => peerSession.openPeer("ask", chooseEntry, event.currentTarget)}
           />
         )}
 
-        {/* ── Echo composer (reused — anonymity hashing + crisis intercept intact) ── */}
-        {showShareEcho && user && (
-          <ShareAsEchoSheet
-            user={user} profile={profile} phase={phase}
-            cycleDay={cycleDay} lifeStage={profile?.life_stage || null}
-            seedText={echoSeed?.text || ""} sourceEntryId={echoSeed?.sourceId || null}
-            onClose={() => { setShowShareEcho(false); setEchoSeed(null); }}
-          />
-        )}
+        <JournalPeer session={peerSession} user={user} profile={profile} phase={phase} cycleDay={cycleDay} />
 
         {/* ── Sealed-letter composer (reused — on-device AES, ciphertext only) ── */}
         {sealSeed !== null && user && (
@@ -647,26 +618,6 @@ export default function JournalHub() {
           />
         )}
 
-        {/* ── Witness Mode (reused) ── */}
-        {showAskWitness && user && (
-          <AskForWitnessSheet
-            user={user} phase={phase} profile={profile} entry={witnessEntry}
-            onClose={() => { setShowAskWitness(false); setWitnessEntry(null); }}
-            onOpenInbox={() => { setShowAskWitness(false); setWitnessEntry(null); setShowWitnessInbox(true); }}
-          />
-        )}
-        {showWitnessInbox && user && (
-          <WitnessInbox
-            user={user} phase={phase} profile={profile}
-            onClose={() => setShowWitnessInbox(false)}
-          />
-        )}
-        {showTwin && user && (
-          <PhaseTwin
-            user={user} phase={phase} profile={profile}
-            onClose={() => setShowTwin(false)}
-          />
-        )}
         </Suspense>
       </div>
     </div>

@@ -1,16 +1,16 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { addDays, format, parseISO } from "date-fns";
+import { addDays, format } from "date-fns";
 import { ArrowLeft, Lock, MailOpen, Plus, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { withTimeout } from "@/utils/safeEntity";
 import { settingsAccount } from "@/components/profile/profileData";
-import { quickChipDates, readyToUnseal, formatLetterDate, formatCountdown } from "@/utils/sealedLetters";
+import { quickChipDates, readyToUnseal, formatLetterDate } from "@/utils/sealedLetters";
 import { cryptoAvailable, encryptText, isEncryptedEnvelope } from "@/utils/journalCrypto";
 import { C, CLEAN_BG, CLEAN_CSS } from "@/components/brand/cleanTokens";
 import JournalDialog from "@/components/journal/JournalDialog";
-import { validDay, canRead, readLetters, confirmChange, revealLetter } from "@/components/journal/sealed/verifiedLetters";
+import { validDay, canRead, readLetters, confirmChange, revealLetter, openingLabel } from "@/components/journal/sealed/verifiedLetters";
 import SealedLettersEmptyState from "@/components/sealedLetters/SealedLettersEmptyState";
 
 const today = () => format(new Date(), "yyyy-MM-dd");
@@ -86,14 +86,15 @@ function Compose({ ownerId, onClose, onSealed }) {
           {saving ? "Sealing…" : "Seal it"}
         </button>
       </div>
-      <h2 className="mt-3 text-xl">A letter to a future you</h2>
-      <p className="my-3">Write what you want her to know. Pick when she gets to read it.</p>
+      <h2 className="mt-3 text-xl">A letter to your future self</h2>
+      <p className="my-3">Write to yourself and choose when to read your letter.</p>
       {!available && <p role="alert">This browser can’t encrypt your letter. Try a different browser.</p>}
       <fieldset disabled={!available || saving || !!pending.current} className="space-y-3 min-w-0">
         <textarea className="w-full p-3 min-h-40" value={body} aria-label="Your letter"
           onChange={event => setBody(event.target.value)} placeholder="Dear future me…" />
         <input className="w-full p-3" aria-label="Letter title" value={title}
-          placeholder="(optional) Give it a name" onChange={event => setTitle(event.target.value)} />
+          placeholder="Optional title" onChange={event => setTitle(event.target.value)} />
+        <p className="text-sm">The title stays visible in your list. Only the letter itself is encrypted.</p>
         <legend className="sr-only">Your letter and opening date</legend>
         <p>Open on</p>
         <div className="flex flex-wrap gap-2">
@@ -109,7 +110,7 @@ function Compose({ ownerId, onClose, onSealed }) {
         {date && <p>{validDay(date) && date > today() ? "Opens " + formatLetterDate(date) : "Choose a future date."}</p>}
       </fieldset>
       {error && <p role="alert" className="mt-3">{error}</p>}
-      <p className="mt-4 text-sm">Your letter is encrypted on this device. Keep this browser to open it later.</p>
+      <p className="mt-4 text-sm">Open this letter in the same browser. Clearing site data removes the key you’ll need to read it.</p>
     </JournalDialog>
   );
 }
@@ -158,9 +159,18 @@ function Vault({ ownerId }) {
       setReader({ ...summary(current), text });
       if (!current.unseal_seen_at) await markSeen(current, active);
     } catch {
-      if (active()) {
-        setFailedLetter(letter);
-        setError("We couldn’t open this letter here. Try again on the device you used to seal it.");
+      if (!active()) return;
+      try {
+        await settingsAccount(ownerId);
+        if (active()) {
+          setFailedLetter(letter);
+          setError("Try the browser you used to seal this letter. You’ll need its original key to read it.");
+        }
+      } catch {
+        if (active()) {
+          setLetters([]);
+          setError("We couldn’t verify your account.");
+        }
       }
     } finally {
       if (active()) {
@@ -219,7 +229,7 @@ function Vault({ ownerId }) {
             try { current = await confirmChange(ownerId, row, "unsealed_at", active); }
             catch { failed = true; }
           }
-          if (current.unsealed_at && !canRead(current, ownerId)) failed = true;
+          if (current.unsealed_at != null && !canRead(current, ownerId)) failed = true;
           resolved.push(summary(current));
         }
         await settingsAccount(ownerId);
@@ -286,7 +296,7 @@ function Vault({ ownerId }) {
       <div className="max-w-xl mx-auto px-4 pt-10 pb-6 space-y-4">
         <button onClick={back} className="flex gap-2 items-center"><ArrowLeft size={18} /> Back</button>
         <h1 className="fw-display" ref={heading} tabIndex={-1}>Letters to yourself</h1>
-        <p>Held in private until the date you picked.</p>
+        <p>Letters to your future self open on the date you choose.</p>
         {loading && <p role="status">Gathering your letters…</p>}
         {error && <div role="alert">{error} <button disabled={opening} onClick={() => {
           const token = generation.current;
@@ -322,7 +332,7 @@ function Vault({ ownerId }) {
           {held.map(row => <div key={row.id} className="flex items-center gap-3 p-4 rounded-xl bg-white">
             <Lock size={17} className="shrink-0" />
             <span className="flex-1">{row.title || "A sealed letter"}</span>
-            <span>{formatLetterDate(row.seal_date)} · {formatCountdown(row.seal_date)}</span>
+            <span>{openingLabel(row.seal_date)}</span>
           </div>)}
         </section>}
         {!loading && letters.length > 0 && <button disabled={opening} onClick={write} className="flex gap-2 items-center rounded-full px-5"

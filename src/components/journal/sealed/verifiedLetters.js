@@ -1,4 +1,4 @@
-import { format, isValid, parseISO } from "date-fns";
+import { differenceInCalendarDays, format, isValid, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { settingsAccount } from "@/components/profile/profileData";
 import { withTimeout } from "@/utils/safeEntity";
@@ -11,13 +11,24 @@ export function validDay(day) {
   return typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && isValid(parseISO(day));
 }
 
+export function openingLabel(day) {
+  if (!validDay(day)) return "Date unavailable";
+  const days = differenceInCalendarDays(parseISO(day), new Date());
+  if (days <= 0) return "Waiting to open";
+  if (days === 1) return "Opens tomorrow";
+  if (days < 14) return `Opens in ${days} days`;
+  return "Opens " + format(parseISO(day), "d MMMM yyyy");
+}
+
 export function canRead(letter, ownerId) {
-  return !!letter?.id && letter.user_id === ownerId && validDay(letter.seal_date) &&
+  return !!ownerId && !!letter?.id && letter.user_id === ownerId && validDay(letter.seal_date) &&
     letter.seal_date <= today() && typeof letter.unsealed_at === "string" &&
-    /^\d{4}-\d{2}-\d{2}T/.test(letter.unsealed_at) && parseISO(letter.unsealed_at) <= new Date();
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(letter.unsealed_at) &&
+    parseISO(letter.unsealed_at) <= new Date();
 }
 
 export async function readLetters(ownerId, query = {}) {
+  if (!ownerId) throw new Error("Account unavailable");
   await settingsAccount(ownerId);
   const exact = Object.keys(query).length > 0;
   const size = exact ? 2 : 100;
@@ -40,11 +51,14 @@ export async function readLetters(ownerId, query = {}) {
 }
 
 export async function confirmChange(ownerId, letter, field, active) {
+  if (!letter?.id || letter.user_id !== ownerId || !["unsealed_at", "unseal_seen_at"].includes(field)) {
+    throw new Error("Letter unavailable");
+  }
   const [before] = await readLetters(ownerId, { id: letter.id });
   if (!active() || !before || before.seal_date !== letter.seal_date) throw new Error("Letter changed");
   if (field === "unsealed_at") {
     if (canRead(before, ownerId)) return before;
-    if (!validDay(before.seal_date) || !readyToUnseal(before)) throw new Error("Letter still held");
+    if (before.unsealed_at != null || !validDay(before.seal_date) || !readyToUnseal(before)) throw new Error("Letter still held");
   } else if (!canRead(before, ownerId) || before.unsealed_at !== letter.unsealed_at) throw new Error("Letter still held");
   if (before[field]) return before;
   const stamp = new Date().toISOString();

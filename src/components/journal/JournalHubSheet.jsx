@@ -89,7 +89,9 @@ export default function JournalHubSheet({ open, onClose, onSelect, threads = [],
             return (
               <button
                 key={a.id}
-                onClick={() => { onSelect(a.id); onClose(); }}
+                onClick={event => {
+                  if (onSelect(a.id, event.currentTarget) !== false) onClose();
+                }}
                 style={{
                   background: C.surface, border: `1px solid ${C.hair}`,
                   borderRadius: 12, padding: "16px 14px",
