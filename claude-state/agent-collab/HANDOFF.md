@@ -162,17 +162,21 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 | Codex | LC60 Planning | Active shared tools and returns | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
 | Codex | LC60 Performance | Lower-memory behaviour and loading evidence | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
 | Codex | LC60 Director | Review against approved journeys | 2026-12-25 | ACTIVE on codex/lifestyle-lc60. |
-| Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC53 Navigation | Menu and QuickSwitch | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC53 Shelves | Good life and Watch detail | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC53 Review | Director and pixel checks | 2026-12-25 | RELEASED. codex/lifestyle-lc53 integrated in 250bebe. Live on both origins. |
-| Codex | LC52 Launch | Startup performance and session bounded reads | 2026-12-25 | RELEASED. codex/lifestyle-lc52 integrated in 250bebe. Live on both origins. |
-| Codex | LC52 Garden | Engagement and secondary mounts | 2026-12-25 | RELEASED. codex/lifestyle-lc52 integrated in 250bebe. Live on both origins. |
-| Codex | LC52 Listen | First paint and offscreen layout | 2026-12-25 | RELEASED. codex/lifestyle-lc52 integrated in 250bebe. Live on both origins. |
-| Codex | LC52 Today | Cold loads and shared account data | 2026-12-25 | RELEASED. codex/lifestyle-lc52 integrated in 250bebe. Live on both origins. |
-| Codex | LC52 Proof | Mobile lab and regression recovery | 2026-12-25 | RELEASED. codex/lifestyle-lc52 integrated in 250bebe. Live on both origins. |
+| Codex | LC59 Lifestyle | Profile and catalogue receipts | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Continuity | Keeps and owner switching | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Shell | Loading time and deep links | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC59 Audit | Review and device checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc59. |
+| Codex | LC53 Reader | Books and Yours opened surfaces | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Playback | Mini, expanded and sleep controls | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Shared | Calendar and Quick log entrance and return | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Navigation | Menu and QuickSwitch | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Shelves | Good life and Watch detail | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC53 Review | Director and pixel checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc53. |
+| Codex | LC52 Launch | Startup performance and session bounded reads | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Garden | Engagement and secondary mounts | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Listen | First paint and offscreen layout | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Today | Cold loads and shared account data | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
+| Codex | LC52 Proof | Mobile lab and regression recovery | 2026-12-25 | ACTIVE on codex/lifestyle-lc52. |
 | Codex | LC51 Account | Privacy, data access and settings | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC51 Voice | Guide and session requests | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |
 | Codex | LC51 Messaging | Private access and settings verification | 2026-12-25 | RELEASED. codex/lifestyle-lc51 integrated in afa14d3. Live on both origins. |

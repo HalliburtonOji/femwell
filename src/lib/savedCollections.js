@@ -9,8 +9,13 @@ const cleanText = value => String(value || "").replace(/<[^>]*>/g, " ").replace(
 const validId = value => typeof value === "string" && !!value.trim() && value === value.trim();
 const savedTypes = new Set(["ADVICE", "LIFESTYLE", "CONTENT", "PROGRAM", "JOURNAL", "EVENT"]);
 
+function complete(value) {
+  return !!value && !value.error && !value.partial && !value.failed && !value.partialFailure &&
+    value.ok !== false && value.success !== false;
+}
+
 function visibleKeep(item, ownerId) {
-  if (!validId(item?.id) || typeof item.title !== "string" || !item.title.trim()) return false;
+  if (!complete(item) || !validId(item.id) || typeof item.title !== "string" || !item.title.trim()) return false;
   const scope = storyScope(item, ownerId);
   return scope === "public" || scope === "owned";
 }
@@ -24,7 +29,7 @@ async function keepBatch(ids, ownerId) {
   const query = ids.length === 1 ? { id: ids[0] } : { id: { $in: ids } };
   const rows = await withTimeout(base44.entities.LifestyleItems.filter(query, undefined, ids.length), 6000, "Kept items");
   const requested = new Set(ids);
-  if (!Array.isArray(rows) || rows.length > ids.length || rows.some(row => !requested.has(row?.id)) ||
+  if (!complete(rows) || !Array.isArray(rows) || rows.length > ids.length || rows.some(row => !complete(row) || !requested.has(row.id)) ||
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Invalid kept sources");
   const found = new Map(rows.map(row => [row.id, row]));
   return new Map(await Promise.all(ids.map(async id => {
@@ -64,17 +69,21 @@ async function readAuthorityPages(entity, filter, validate, ownerId, assertOwner
     const rows = [], seen = new Set();
     for (let skip = 0; ; skip += 100) {
       const page = await withTimeout(entity.filter(filter, "-created_date", 100, skip));
-      if (!Array.isArray(page) || page.length > 100 || page.some(row => !validId(row?.id) || row.user_id !== ownerId ||
-          row.error || row.ok === false || row.success === false || !validate(row))) throw new Error("Authority unavailable");
-      const fresh = page.filter(row => !seen.has(row.id));
-      fresh.forEach(row => { seen.add(row.id); rows.push(row); });
+      if (!complete(page) || !Array.isArray(page) || page.length > 100) throw new Error("Authority unavailable");
+      for (const row of page) {
+        if (!complete(row) || !validId(row.id) || row.user_id !== ownerId || seen.has(row.id) || !validate(row)) {
+          throw new Error("Authority unavailable");
+        }
+        seen.add(row.id);
+        rows.push(row);
+      }
       if (page.length < 100) return rows;
-      if (!fresh.length) throw new Error("Authority pagination stalled");
       await assertOwner();
     }
 }
 
 export async function readSavedFindAuthority(ownerId, itemType, itemId, recordId, assertOwner) {
+  if (!validId(ownerId) || !validId(itemType) || !validId(itemId || recordId)) throw new Error("Invalid saved identity");
   await assertOwner();
   const filter = { user_id: ownerId, item_type: itemType, ...(itemId ? { item_id: itemId } : { id: recordId }) };
   const rows = await readAuthorityPages(base44.entities.SavedItems, filter, row => row.item_type === itemType && (itemId ? row.item_id === itemId : row.id === recordId), ownerId, assertOwner);
@@ -85,7 +94,7 @@ export async function readSavedFindAuthority(ownerId, itemType, itemId, recordId
 export async function readLifestyleFindAuthority(ownerId, itemId, assertOwner) {
   await assertOwner();
   const [profiles, physical] = await Promise.all([
-    readAuthorityPages(base44.entities.UserProfile, { user_id: ownerId }, row => ["saved_item_ids", "liked_item_ids"].every(field => row[field] === undefined || (Array.isArray(row[field]) && row[field].every(id => typeof id === "string"))), ownerId, assertOwner),
+    readAuthorityPages(base44.entities.UserProfile, { user_id: ownerId }, row => ["saved_item_ids", "liked_item_ids"].every(field => row[field] === undefined || (Array.isArray(row[field]) && row[field].every(validId))), ownerId, assertOwner),
     readSavedFindAuthority(ownerId, "LIFESTYLE", itemId, null, assertOwner),
   ]);
   await assertOwner();
@@ -192,9 +201,9 @@ export async function readOwnerSavedRows(userId) {
   for (let skip = 0; ; skip += 150) {
     try {
       const page = await withTimeout(base44.entities.SavedItems.filter({ user_id: userId }, "-created_at", 150, skip));
-      if (!Array.isArray(page) || page.length > 150) throw new Error("Invalid saved collection response");
-      const fresh = page.filter(row => validId(row?.id) && row.user_id === userId && savedTypes.has(row.item_type) &&
-        validId(row.item_id) && !row.error && row.ok !== false && row.success !== false && !seen.has(row.id));
+      if (!complete(page) || !Array.isArray(page) || page.length > 150) throw new Error("Invalid saved collection response");
+      const fresh = page.filter(row => complete(row) && validId(row.id) && row.user_id === userId && savedTypes.has(row.item_type) &&
+        validId(row.item_id) && !seen.has(row.id));
       for (const row of fresh) {
         if (seen.has(row.id)) throw new Error("Duplicate saved record");
         seen.add(row.id);

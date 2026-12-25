@@ -3,14 +3,19 @@ import { withTimeout } from "@/utils/safeEntity";
 
 const pending = new Map();
 
+function complete(value) {
+  return !!value && !value.error && !value.partial && !value.failed && !value.partialFailure &&
+    value.success !== false && value.ok !== false;
+}
+
 async function getUser(expectedOwnerId) {
   const user = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-  if (!user?.id || (expectedOwnerId && user.id !== expectedOwnerId)) throw new Error("Saved collection account changed");
+  if (!complete(user) || !user.id || (expectedOwnerId && user.id !== expectedOwnerId)) throw new Error("Saved collection account changed");
   return user;
 }
 
 function matches(row, scope) {
-  return !!row?.id && !!row.item_id && !row.error && row.success !== false && row.ok !== false &&
+  return complete(row) && typeof row.id === "string" && !!row.id.trim() && !!row.item_id &&
     Object.entries(scope).every(([field, value]) => row[field] === value);
 }
 
@@ -20,7 +25,7 @@ async function readMatches(scope) {
   for (;;) {
     const page = await withTimeout(base44.entities.SavedItems.filter(scope, "-created_date", 100, rows.length));
     await getUser(scope.user_id);
-    if (!Array.isArray(page) || page.length > 100) throw new Error("Invalid saved collection response");
+    if (!complete(page) || !Array.isArray(page) || page.length > 100) throw new Error("Invalid saved collection response");
     for (const row of page) {
       if (!matches(row, scope) || seen.has(row.id)) throw new Error("Saved record changed");
       seen.add(row.id);
@@ -51,7 +56,8 @@ async function remove(scope, existing) {
   if (!existing.length) return null;
   for (const row of existing) {
     await getUser(scope.user_id);
-    await base44.entities.SavedItems.delete(row.id);
+    const result = await base44.entities.SavedItems.delete(row.id);
+    if (result != null && !complete(result)) throw new Error("Removal not confirmed");
   }
   await getUser(scope.user_id);
   if ((await readMatches(scope)).length) throw new Error("This keep is still present");
