@@ -1,11 +1,9 @@
 import { useState, useMemo, useRef } from "react";
 import { settingsAccount } from "@/components/profile/profileData";
-import { requireAiConsent } from "@/utils/aiConsent";
 import { withTimeout } from "@/utils/safeEntity";
 import { Plus, Loader2 } from "lucide-react";
 import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
-import { getCyclePhaseOrNull } from "@/utils/cyclePhase";
 import { inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { logAppEvent } from "@/utils/appEvents";
 import { runNutritionMigrationsIfNeeded } from "@/utils/nutritionMigrations";
@@ -44,7 +42,6 @@ export default function QuickMealLog({ user, profile }) {
       await runNutritionMigrationsIfNeeded(user, profile).catch(() => {});
       await settingsAccount(user.id);
 
-      const cyclePhaseAtLog = getCyclePhaseOrNull(profile?.user_id === user.id ? profile : null);
       const isShortInput = text.length <= 8;
 
       const log = await withTimeout(base44.entities.MealLog.create({
@@ -55,7 +52,6 @@ export default function QuickMealLog({ user, profile }) {
         method: "text",
         raw_text: text,
         portion_size: "medium",
-        cycle_phase_at_log: cyclePhaseAtLog, // null if no phase — never faked
       }), 6000, "Meal");
       await settingsAccount(user.id);
       if (!log?.id || log.user_id !== user.id || log.day_key !== todayStr || log.raw_text !== text ||
@@ -66,25 +62,6 @@ export default function QuickMealLog({ user, profile }) {
       if (isShortInput) {
         logAppEvent("nutrition_short_input", { len: text.length, meal_log_id: log.id }, user.id);
       }
-
-      // Kick off AI analysis in the background. Writes structured object form.
-      requireAiConsent(user.id)
-        .then(() => base44.functions.invoke("analyzeMeal", {
-          user_id: user.id,
-          raw_text: text,
-          wellness_goal: "general wellness",
-          cycle_phase: cyclePhaseAtLog,
-          short_input: isShortInput,
-          meal_log_id: log.id,
-        }))
-        .then(async (res) => {
-          const data = res?.data || res;
-          if (!data || typeof data !== "object" || data.analysis_unavailable || data.error ||
-            !(data.summary || data.nutritional_summary || data.items)) return;
-          await requireAiConsent(user.id);
-          await base44.entities.MealLog.update(log.id, { ai_analysis: data });
-        })
-        .catch(() => {});
 
     } catch {
       setError("We couldn’t confirm your meal. Try again.");

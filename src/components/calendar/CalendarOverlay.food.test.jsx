@@ -65,10 +65,15 @@ it("keeps reviewed food words and ignores a removed photo's late analysis", asyn
     expect(screen.getByPlaceholderText("Anything to remember about this meal…")).toHaveValue("Soup I made at home");
     expect(screen.queryByText("Favourites")).not.toBeInTheDocument();
     expect(screen.queryByText("Recent")).not.toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Analyse photo with AI" }));
     await waitFor(() => expect(api.invoke).toHaveBeenCalledTimes(1));
     expect(api.invoke).toHaveBeenCalledWith("analyzeMealPhoto", expect.objectContaining({ user_id: "owner", mode: "meal" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove food photo" }));
     fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [new File(["new plate"], "plate.png", { type: "image/png" })] } });
+    const analyse = await screen.findByRole("button", { name: "Analyse photo with AI" });
+    expect(api.invoke).toHaveBeenCalledTimes(1);
+    fireEvent.click(analyse);
     await waitFor(() => expect(api.invoke).toHaveBeenCalledTimes(2));
     await act(async () => newPhoto.resolve({ data: { items: [{ name: "Rice" }] } }));
     await act(async () => oldPhoto.resolve({ data: { items: [{ name: "Old peanuts" }] } }));
@@ -90,6 +95,7 @@ it("allows a manual food entry without sending a photo when consent is off", asy
     render(<FoodLogSheet ownerId="owner" sheet={{ date: format(new Date(), "yyyy-MM-dd"), mode: "log",
       initialMeal: "lunch", photoUrl: "data:image/png;base64,QQ==", suggested: "Reviewed soup" }}
       onBack={vi.fn()} onClose={vi.fn()} onConfirm={onConfirm} />);
+    fireEvent.click(screen.getByRole("button", { name: "Analyse photo with AI" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Photo analysis is unavailable");
     expect(api.invoke).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();

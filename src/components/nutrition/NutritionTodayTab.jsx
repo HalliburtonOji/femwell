@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { settingsAccount } from "@/components/profile/profileData";
-import { requireAiConsent } from "@/utils/aiConsent";
+import MealEstimate from "./MealEstimate";
 import { base44 } from "@/api/base44Client";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Star, RefreshCw, Loader2, X, BookmarkPlus, Target, ChevronRight, BookOpen } from "lucide-react";
@@ -10,14 +10,12 @@ import { format } from "date-fns";
 import { createPageUrl } from "@/utils";
 import MacroDashboard from "./MacroDashboard";
 import WeeklyCaloriesChart from "./WeeklyCaloriesChart";
-import { getCyclePhaseOrNull, getCyclePhaseStatus } from "@/utils/cyclePhase";
 import { readAiAnalysis, getMealSummary, inferMealTypeFromTime } from "@/utils/nutritionAiAnalysis";
 import { dayNutrition } from "@/utils/foodModel";
 import { logAppEvent } from "@/utils/appEvents";
 import { runNutritionMigrationsIfNeeded } from "@/utils/nutritionMigrations";
 import { withTimeout } from "@/utils/safeEntity";
 
-const DISCLAIMER_THROTTLE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const MEAL_TYPES = ["breakfast", "lunch", "dinner", "snack"];
 
@@ -190,6 +188,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   const [userToggledMealType, setUserToggledMealType] = useState(false);
   const [selectedGoal, setSelectedGoal]     = useState(null);
   const [logging, setLogging]               = useState(false);
+  const [estimateTarget, setEstimateTarget] = useState(null);
   const [lastAnalysis, setLastAnalysis]     = useState(null);
   const [showQuickCheck, setShowQuickCheck] = useState(false);
   const [showTemplates, setShowTemplates]   = useState(false);
@@ -306,10 +305,6 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
     const resolvedMealType = typeOverride
       || (userToggledMealType ? mealType : inferMealTypeFromTime());
 
-    // Cycle phase — never fake it.
-    const ownedProfile = profile?.user_id === user.id ? profile : null;
-    const cyclePhaseAtLog = getCyclePhaseOrNull(ownedProfile);
-    const phaseStatus = getCyclePhaseStatus(ownedProfile);
     const isShortInput = trimmed.length <= 8;
 
     let log;
@@ -325,7 +320,6 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
         meal_type: resolvedMealType, method, raw_text: trimmed,
         wellness_goal: selectedGoal || undefined,
         portion_size: portionSize,
-        cycle_phase_at_log: cyclePhaseAtLog,
       }), 6000, "save");
       await settingsAccount(user.id);
       if (!active()) return;
@@ -347,158 +341,15 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
       logAppEvent("nutrition_short_input", { len: trimmed.length, meal_log_id: log.id }, user.id);
     }
 
-    if (log.ai_analysis) return;
+    setEstimateTarget(log.ai_analysis ? null : log);
+  };
 
-    try {
-      await requireAiConsent(user.id, active);
-      // Gather smart_swaps from user's last 7 meals for dedupe.
-      let recentSwaps = [];
-      try {
-        const recent = await base44.entities.MealLog.filter({ user_id: user.id }, "-created_date", 7);
-        recentSwaps = recent.filter(row => row?.user_id === user.id)
-          .flatMap((m) => {
-            const a = readAiAnalysis(m);
-            const list = (a?.smart_swaps || []);
-            if (a?.insight?.smart_swap) list.push(a.insight.smart_swap);
-            return list;
-          })
-          .filter(Boolean)
-          .map((s) => String(s).trim().toLowerCase());
-      } catch { /* ignore */ }
-
-      const phasePromptAppend = phaseStatus.status === "ok"
-        ? ` The user is currently in their ${phaseStatus.phase} phase.`
-        : "";
-
-      await requireAiConsent(user.id, active);
-      const response = await withTimeout(base44.functions.invoke("analyzeMeal", {
-        user_id: user.id,
-        raw_text: trimmed,
-        energy_level: checkin?.user_id === user.id ? checkin.energy : undefined,
-        digestion_score: checkin?.user_id === user.id ? checkin.digestion : undefined,
-        wellness_goal: selectedGoal || "general wellness",
-        prompt_append: phasePromptAppend,
-        short_input: isShortInput,
-        meal_log_id: log.id,
-        cycle_phase: cyclePhaseAtLog,
-        excluded_swaps: recentSwaps,
-      }), 18000, "analysis");
-      const permitted = await requireAiConsent(user.id, active);
-      const res = response?.data || response;
-      if (!res || typeof res !== "object") return;
-      // Clean degrade: the function returns analysis_unavailable when its LLM was
-      // slow/errored. The meal is already saved — show a tidy note, don't store a
-      // misleading all-zero analysis.
-      if (res.analysis_unavailable) {
-        toast("Meal saved — couldn't estimate calories just now");
-        return;
-      }
-      if (!(res.summary || res.nutritional_summary || res.items)) return;
-
-      // Normalize to new schema: { summary, items, ... }. Prefer res.summary, fall back to nutritional_summary.
-      const structured = {
-        ...res,
-        summary: res.summary || res.nutritional_summary,
-      };
-      delete structured.nutritional_summary;
-
-      // Zero-fallback: if summary zeros but items have values, recompute.
-      const s = structured.summary || {};
-      const zeroish = (s.calories || 0) === 0
-        && (s.protein_g || 0) === 0
-        && (s.carbs_g || 0) === 0
-        && (s.fat_g || 0) === 0;
-      if (zeroish && (structured.items || []).length > 0) {
-        const summed = structured.items.reduce((acc, it) => ({
-          calories: acc.calories + (Number(it.calories) || 0),
-          protein_g: acc.protein_g + (Number(it.protein_g) || 0),
-          carbs_g: acc.carbs_g + (Number(it.carbs_g) || 0),
-          fat_g: acc.fat_g + (Number(it.fat_g) || 0),
-          fiber_g: acc.fiber_g + (Number(it.fiber_g) || 0),
-        }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
-        structured.summary = {
-          calories: Math.round(summed.calories),
-          protein_g: Math.round(summed.protein_g),
-          carbs_g: Math.round(summed.carbs_g),
-          fat_g: Math.round(summed.fat_g),
-          fiber_g: Math.round(summed.fiber_g),
-        };
-        logAppEvent("nutrition_summary_fallback", { meal_log_id: log.id }, user.id);
-      }
-
-      // Smart-swap dedupe.
-      if (Array.isArray(structured.smart_swaps)) {
-        structured.smart_swaps = structured.smart_swaps.filter(
-          (sw) => sw && !recentSwaps.includes(String(sw).trim().toLowerCase())
-        );
-      }
-      if (structured.insight?.smart_swap
-          && recentSwaps.includes(String(structured.insight.smart_swap).trim().toLowerCase())) {
-        structured.insight = { ...structured.insight, smart_swap: null };
-      }
-
-      // Normalize meal_score to 1–10 on write. If AI returned a sub-object like
-      // { protein, veg_fiber, balance } (0–5 each), average * 2 → 1–10.
-      let overallScore = null;
-      if (typeof structured.meal_score === "number") {
-        overallScore = structured.meal_score <= 5
-          ? Math.min(10, Math.round(structured.meal_score * 2))
-          : Math.round(structured.meal_score);
-      } else if (structured.meal_score && typeof structured.meal_score === "object") {
-        const vals = ["protein", "veg_fiber", "balance"]
-          .map((k) => Number(structured.meal_score[k]))
-          .filter((n) => Number.isFinite(n));
-        if (vals.length) {
-          const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-          overallScore = Math.min(10, Math.max(1, Math.round(avg * 2)));
-        }
-      }
-
-      // Disclaimer throttle: keep tone_safety_note at most once per 7-day window.
-      const lastShown = permitted.last_disclaimer_shown_at
-        ? new Date(permitted.last_disclaimer_shown_at).getTime()
-        : 0;
-      const withinWindow = lastShown && (Date.now() - lastShown) < DISCLAIMER_THROTTLE_MS;
-      if (withinWindow) {
-        if (structured.tone_safety_note) structured.tone_safety_note = null;
-        if (structured.insight?.tone_safety_note) {
-          structured.insight = { ...structured.insight, tone_safety_note: null };
-        }
-      } else if (structured.tone_safety_note || structured.insight?.tone_safety_note) {
-        // Mark shown.
-        if (permitted.id) {
-          withTimeout(
-            base44.entities.UserProfile.update(permitted.id, { last_disclaimer_shown_at: new Date().toISOString() }),
-            6000, "save"
-          ).catch(() => {});
-        }
-      }
-
-      setLastAnalysis(structured);
-      setShowQuickCheck(true);
-
-      const updatePayload = { ai_analysis: structured };
-      if (overallScore != null) updatePayload.meal_score = overallScore;
-
-      await withTimeout(base44.entities.MealLog.update(log.id, updatePayload), 6000, "save");
-      await requireAiConsent(user.id, active);
-      setMeals((prev) => prev.map((m) => m.id === log.id ? { ...m, ...updatePayload } : m));
-
-      if (structured.insight) {
-        const { headline, wellness_impact, action_items, smart_swap, confidence, tone_safety_note } = structured.insight;
-        const saved = await withTimeout(base44.entities.NutritionInsight.create({
-          user_id: user.id, meal_log_id: log.id, day_key: dayKey,
-          meal_description: trimmed, wellness_goal: selectedGoal || "general wellness",
-          headline, wellness_impact, action_items, smart_swap,
-          confidence: confidence || "medium", tone_safety_note, user_feedback: "none",
-        }), 6000, "save");
-        if (active() && saved?.user_id === user.id) setInsights((prev) => [...prev, saved]);
-      }
-    } catch (_) {
-      // Meal is already saved; analysis/insight enrichment failed or timed out.
-      // The meal stays in the timeline — just surface that insights are unavailable.
-      if (active()) toast("Meal saved. AI insights are off or unavailable.");
-    }
+  const applyEstimate = ({ update, insight }) => {
+    setMeals(prev => prev.map(m => m.id === estimateTarget.id ? { ...m, ...update } : m));
+    if (insight) setInsights(prev => [...prev, insight]);
+    setLastAnalysis(update.ai_analysis);
+    setShowQuickCheck(true);
+    setEstimateTarget(null);
   };
 
   const handleInsightFeedback = async (insight, feedback) => {
@@ -551,6 +402,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
   };
 
   const deleteMeal = async (id) => {
+    if (estimateTarget?.id === id) setEstimateTarget(null);
     // Optimistic removal, with rollback on failure.
     const removed = meals.find((m) => m.id === id);
     setMeals((prev) => prev.filter((m) => m.id !== id));
@@ -574,7 +426,7 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
 
   // Derive cycle phase from profile if available
   const cycleWellnessTip = (() => {
-    if (!profile?.last_period_start_date) return null;
+    if (profile?.user_id !== user?.id || profile?.consent_cycle_data !== true || !profile.last_period_start_date) return null;
     const cycleLen  = profile.cycle_avg_length || 28;
     const periodLen = profile.period_length    || 5;
     const daysSince = Math.floor((Date.now() - new Date(profile.last_period_start_date).getTime()) / 86400000);
@@ -808,6 +660,10 @@ export default function NutritionTodayTab({ user, profile, nutritionProfile, day
               </motion.div>
             )}
           </AnimatePresence>
+
+          {estimateTarget && estimateTarget.user_id === user?.id && estimateTarget.day_key === dayKey && (
+            <MealEstimate key={estimateTarget.id} meal={estimateTarget} onEstimated={applyEstimate} />
+          )}
 
           {/* Actions */}
           <div className="flex gap-2">

@@ -7,7 +7,6 @@
 // missing; swallowing a rejection would turn an unsaved health entry into a false success.
 import { base44 } from "@/api/base44Client";
 import { pickProfile } from "@/utils/userProfile";
-import { requireAiConsent } from "@/utils/aiConsent";
 
 const nowISO = () => new Date().toISOString();
 const todayISO = () => {
@@ -29,22 +28,13 @@ async function receipt(row, label, entityName, owner, dateField, date) {
 }
 
 // ── per-type writers (date = YYYY-MM-DD chosen day) ─────────────────────────────
-export async function writeMealLog(user_id, date, { raw_text, meal_type = "snack", portion_size = "medium", notes = "", time }, sameOwner = () => true) {
+export async function writeMealLog(user_id, date, { raw_text, meal_type = "snack", portion_size = "medium", notes = "", time }) {
   const logged_at = time ? new Date(`${date}T${time}:00`).toISOString() : (date === todayISO() ? nowISO() : `${date}T12:00:00.000Z`);
   const log = await receipt(await base44.entities.MealLog.create({
     user_id, day_key: date, logged_at,
     meal_type: String(meal_type).toLowerCase(), method: "text",
     raw_text: raw_text || "Meal", portion_size, notes,
   }), "Meal", "MealLog", user_id, "day_key", date);
-  // A whole-day meal slot is a real log, but it contains no ingredients for a
-  // nutrition estimate. Keep the row without spending an analysis invocation.
-  const words = String(raw_text || "").trim();
-  const hasFoodDetails = words && !["meal", "breakfast", "lunch", "dinner", "snack"].includes(words.toLowerCase());
-  if (hasFoodDetails && sameOwner()) {
-    requireAiConsent(user_id, sameOwner).then(() => {
-      if (sameOwner()) return base44.functions.invoke("analyzeMeal", { user_id, raw_text: words, meal_log_id: log.id });
-    }).catch(() => {});
-  }
   return log;
 }
 
@@ -181,7 +171,7 @@ export async function commitEntries(user_id, list, sameOwner = () => true) {
     const t = e.type;
     try {
       if (e.plan || e.date > todayISO()) await writePlan(user_id, e.date, e);
-      else if (t === "meal") await writeMealLog(user_id, e.date, { raw_text: e.raw_text || e.title, meal_type: e.meal_type, portion_size: e.portion_size, notes: e.notes, time: e.time }, sameOwner);
+      else if (t === "meal") await writeMealLog(user_id, e.date, { raw_text: e.raw_text || e.title, meal_type: e.meal_type, portion_size: e.portion_size, notes: e.notes, time: e.time });
       else if (t === "water") await writeHydration(user_id, e.date, 1);
       else if (t === "mood") await writeMood(user_id, e.date, { mood: e.mood ?? 3 }, sameOwner);
       else if (t === "symptom") await writeSymptom(user_id, e.date, { symptoms: e.symptoms || [e.title || "Symptom"], severity: e.severity, notes: e.notes });

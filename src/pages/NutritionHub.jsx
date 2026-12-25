@@ -21,6 +21,8 @@
 // glances not scoreboards, Jess present, phone-first.
 import { useState, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
 import { format, startOfWeek } from "date-fns";
 import { toast } from "sonner";
 import {
@@ -231,10 +233,17 @@ function suggestedDinner(mealPlan, savedRecipes, profile) {
 }
 
 export default function NutritionHub() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Nutrition.</p>;
+  return <OwnedNutrition key={user.id} ownerId={user.id} />;
+}
+
+function OwnedNutrition({ ownerId }) {
   useEditorialFonts();
 
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [nutritionProfile, setNutritionProfile] = useState(null);
   const [checkin, setCheckin] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -472,29 +481,42 @@ export default function NutritionHub() {
 
   const loadNutritionProfile = useCallback(async () => {
     if (!user) return;
-    const profiles = await base44.entities.NutritionProfile.filter({ user_id: user.id }).catch(() => []);
+    const profiles = await base44.entities.NutritionProfile.filter({ user_id: user.id }).catch(() => null);
+    await settingsAccount(user.id);
+    if (!Array.isArray(profiles) || profiles.length > 1 || profiles.some(row => row?.user_id !== user.id)) {
+      setPreferencesReady(false);
+      return;
+    }
     setNutritionProfile(profiles[0] || null);
+    setPreferencesReady(true);
   }, [user]);
 
   // ── init: auth + profiles + today's check-in + subscriptions ───────────────
   useEffect(() => {
+    let active = true;
     let unsubHydration;
     let unsubMeals;
     (async () => {
       try {
-        const u = await base44.auth.me();
-        setUser(u);
+        const u = await settingsAccount(ownerId);
+        if (!active) return;
         const [profiles, nutProfiles, checkins, metrics] = await Promise.all([
           base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []),
-          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => []),
+          base44.entities.NutritionProfile.filter({ user_id: u.id }).catch(() => null),
           base44.entities.DailyCheckins.filter({ user_id: u.id, date: format(new Date(), "yyyy-MM-dd") }).catch(() => []),
           // latest BodyMetrics row (real, guarded) — for the derived energy/protein guide
           base44.entities.BodyMetrics.filter({ user_id: u.id }, "-day_key", 1).catch(() => []),
         ]);
-        if (profiles[0]) setProfile(profiles[0]);
-        if (nutProfiles[0]) setNutritionProfile(nutProfiles[0]);
-        if (checkins[0]) setCheckin(checkins[0]);
-        if ((metrics || []).filter(Boolean)[0]) setBodyMetrics((metrics || []).filter(Boolean)[0]);
+        await settingsAccount(ownerId);
+        if (!active) return;
+        setUser(u);
+        setProfile(profiles.find(row => row?.user_id === ownerId) || null);
+        if (Array.isArray(nutProfiles) && nutProfiles.length <= 1 && nutProfiles.every(row => row?.id && row.user_id === ownerId)) {
+          setNutritionProfile(nutProfiles[0] || null);
+          setPreferencesReady(true);
+        }
+        setCheckin(checkins.find(row => row?.user_id === ownerId) || null);
+        setBodyMetrics(metrics.find(row => row?.user_id === ownerId) || null);
         // richer-card data (real, guarded — never blocks the page)
         loadRecents(u);
         loadWeek(u);
@@ -509,10 +531,11 @@ export default function NutritionHub() {
       }
     })();
     return () => {
+      active = false;
       unsubHydration?.();
       unsubMeals?.();
     };
-  }, []);
+  }, [ownerId]);
 
   // refresh the home summary whenever the user or the day changes (subscriptions
   // bump selectedDate, so this also catches a new meal/hydration log)
@@ -575,8 +598,8 @@ export default function NutritionHub() {
     switch (id) {
       case "today":    return <NutritionTodayTab user={user} profile={profile} nutritionProfile={nutritionProfile} dayKey={dayKey} checkin={checkin} />;
       case "plan":     return <NutritionPlanTab user={user} nutritionProfile={nutritionProfile} />;
-      case "recipes":  return <UnifiedRecipesTab user={user} profile={profile} nutritionProfile={nutritionProfile} />;
-      case "mealgen":  return <UnifiedMealPlanTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
+      case "recipes":  return <UnifiedRecipesTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} />;
+      case "mealgen":  return <UnifiedMealPlanTab preferencesReady={preferencesReady} user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
       case "shopping": return <UnifiedShoppingTab user={user} profile={profile} />;
       case "progress": return <UnifiedProgressTab user={user} profile={profile} nutritionProfile={nutritionProfile} onProfileUpdated={loadNutritionProfile} />;
       case "insights": return <UnifiedInsightsTab user={user} profile={profile} nutritionProfile={nutritionProfile} targets={targets} />;
