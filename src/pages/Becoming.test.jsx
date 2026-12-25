@@ -12,6 +12,7 @@ vi.mock("@/api/base44Client", () => ({ base44: {
   },
 } }));
 vi.mock("@/hooks/usePodcastPlayer", () => ({ usePodcastPlayer: () => null }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ user: { id: "reader-a" } }) }));
 
 import Becoming from "./Becoming";
 
