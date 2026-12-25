@@ -413,6 +413,7 @@ it("keeps a Money intention only after current-owner acknowledgement and exact r
   api.createGoal.mockImplementation(async data => { const row = { id: "goal-one", ...data }; rows.push(row); return row; });
   render(<Money />);
   const keep = await screen.findByRole("button", { name: /Build a tiny buffer/ });
+  await waitFor(() => expect(keep).toBeEnabled());
   fireEvent.click(keep);
   await waitFor(() => expect(keep).toHaveAttribute("aria-pressed", "true"));
   expect(api.createGoal).toHaveBeenCalledTimes(1);
@@ -427,6 +428,7 @@ it("does not invent a kept Money goal or duplicate an uncertain create", async (
   api.createGoal.mockRejectedValueOnce(new Error("unknown create outcome"));
   render(<Money />);
   const keep = await screen.findByRole("button", { name: /Build a tiny buffer/ });
+  await waitFor(() => expect(keep).toBeEnabled());
   fireEvent.click(keep);
   expect(await screen.findByRole("alert")).toHaveTextContent("isn't confirmed yet");
   expect(keep).toHaveAttribute("aria-pressed", "false");
