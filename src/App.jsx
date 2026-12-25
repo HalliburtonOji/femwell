@@ -16,8 +16,9 @@ import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import { getLoggerState, subscribeLoggerState, closeLogger } from './components/loggerState';
-const UnifiedTabLogger = lazy(() => import('./components/UnifiedTabLogger'));
-const CalendarOverlay = lazy(() => import('./components/calendar/CalendarOverlay'));
+import ErrorBoundary from './components/common/ErrorBoundary';
+const loadLogger = () => import('./components/UnifiedTabLogger');
+const loadCalendar = () => import('./components/calendar/CalendarOverlay');
 import MorningBriefSheet from './components/planner/MorningBriefSheet';
 import { pickProfile, readProfileRows } from '@/utils/userProfile';
 import JessErrorBoundary from '@/components/jess/JessErrorBoundary';
@@ -390,6 +391,36 @@ function ToolLoading({ children }) {
   );
 }
 
+function LazyTool({ loader, name, close, launch }) {
+  const [Tool, setTool] = useState(() => lazy(loader));
+  const [attempt, setAttempt] = useState(0);
+  const origin = useRef(launch?.opener || document.activeElement);
+  const restoreFocus = () => {
+    if (origin.current?.isConnected) origin.current.focus({ preventScroll: true });
+  };
+  const retry = () => {
+    restoreFocus();
+    setTool(() => lazy(loader));
+    setAttempt(n => n + 1);
+  };
+  const failed = (
+    <div role="alert" className="fixed inset-0 z-[210] grid place-items-center pointer-events-none">
+      <div className="rounded-2xl p-5 bg-white text-[#191510] shadow-lg pointer-events-auto">
+        <p>We couldn’t open the {name}.</p>
+        <button autoFocus type="button" className="min-h-11 px-3" onClick={retry}>Try again</button>
+        <button type="button" className="min-h-11 px-3" onClick={() => { close(); restoreFocus(); }}>Dismiss</button>
+      </div>
+    </div>
+  );
+  return (
+    <ErrorBoundary key={attempt} fallback={failed}>
+      <Suspense fallback={<ToolLoading>Opening {name}…</ToolLoading>}>
+        <Tool launch={launch} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
 function ToolSession() {
   const request = useSyncExternalStore(subscribeLoggerState, getLoggerState);
   const [loggerLoaded, setLoggerLoaded] = useState(false);
@@ -410,12 +441,10 @@ function ToolSession() {
   }, []);
   return (
     <>
-      {(loggerLoaded || request.open) && <Suspense fallback={<ToolLoading>Opening log…</ToolLoading>}>
-        <UnifiedTabLogger />
-      </Suspense>}
-      {calendarRequest && <Suspense fallback={<ToolLoading>Opening calendar…</ToolLoading>}>
-        <CalendarOverlay launch={calendarRequest} />
-      </Suspense>}
+      {(loggerLoaded || request.open) && <LazyTool loader={loadLogger} name="log"
+        close={() => { setLoggerLoaded(false); closeLogger(); }} />}
+      {calendarRequest && <LazyTool loader={loadCalendar} name="calendar"
+        launch={calendarRequest} close={() => setCalendarRequest(null)} />}
     </>
   );
 }
