@@ -14,7 +14,7 @@ import './ExpandedPlayer.css';
 const MINI_HEIGHT = 56;
 
 export default function MiniPlayer() {
-  const player = usePodcastPlayer();
+  const player = usePodcastPlayer({ live: false });
   if (!player) return null;
   const { currentEpisode, isPlaying, togglePlay, close, expand, error, playbackStatus } = player;
   if (!currentEpisode) return null;

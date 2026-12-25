@@ -39,7 +39,7 @@ function ListenCard({ eyebrow, title, accent = "sage", children, style, classNam
 }
 
 export default function ListenFocus({ audioCards = [], videoCards = [], onOpen, presentation, calmLayout = false, editorialPreview = false, directPlayer = false }) {
-  const player = usePodcastPlayer();
+  const player = usePodcastPlayer({ live: false });
   const current = presentation ? player?.currentEpisode : null;
   const active = current && !knownUnplayableAudio(current) && (audioCards.find(card=>card.id===current.id) || (current.audio_url ? {
     id:current.id,type:"audio",title:current.title,audioSrc:current.audio_url,duration:current.duration_seconds,

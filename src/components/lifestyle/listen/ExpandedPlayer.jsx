@@ -27,6 +27,12 @@ function formatTime(sec) {
 }
 
 export default function ExpandedPlayer() {
+  const transport = usePodcastPlayer({ live: false });
+  if (!transport?.isExpanded || !transport.currentEpisode) return null;
+  return <PlayerSheet />;
+}
+
+function PlayerSheet() {
   const player = usePodcastPlayer();
   const modalRef = useRef(null);
 
@@ -45,7 +51,8 @@ export default function ExpandedPlayer() {
     const handleKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        player.collapse();
+        if (sleepButton.current?.getAttribute("aria-expanded") === "true") dismissSleep();
+        else player.collapse();
       } else if (e.key === 'Tab') {
         const controls = [...(modalRef.current?.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled)') || [])]
           .filter(control => control.getClientRects().length > 0);
@@ -72,8 +79,11 @@ export default function ExpandedPlayer() {
   }, [player?.isExpanded]);
 
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
-
-  if (!player || !player.isExpanded || !player.currentEpisode) return null;
+  const sleepButton = useRef(null);
+  const dismissSleep = () => {
+    setSleepMenuOpen(false);
+    sleepButton.current?.focus({ preventScroll: true });
+  };
 
   const {
     currentEpisode: ep,
@@ -198,6 +208,7 @@ export default function ExpandedPlayer() {
             color: '#42634C',
             margin: 0,
             marginBottom: 6,
+            overflowWrap: "anywhere",
           }}
         >
           {ep.source_name || 'Podcast'}
@@ -210,6 +221,7 @@ export default function ExpandedPlayer() {
             color: '#51444E',
             margin: 0,
             lineHeight: 1.3,
+            overflowWrap: "anywhere",
             maxWidth: 480,
             marginLeft: 'auto',
             marginRight: 'auto',
@@ -324,6 +336,7 @@ export default function ExpandedPlayer() {
         <div style={{ position: 'relative' }}>
           <button
             type="button"
+            ref={sleepButton}
             onClick={() => setSleepMenuOpen((v) => !v)}
             aria-label={sleepAtEnd ? 'Sleep at end of story' : sleepTimerMin ? `Sleep in ${sleepLabel}` : 'Set sleep timer'}
             aria-expanded={sleepMenuOpen}
@@ -361,7 +374,7 @@ export default function ExpandedPlayer() {
                   key={min}
                   type="button"
                   role="menuitem"
-                  onClick={() => { setSleepTimer(min); setSleepMenuOpen(false); }}
+                  onClick={() => { setSleepTimer(min); dismissSleep(); }}
                   style={menuItem}
                 >
                   {min} min
@@ -372,7 +385,7 @@ export default function ExpandedPlayer() {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => { setSleepAtEnd(); setSleepMenuOpen(false); }}
+                  onClick={() => { setSleepAtEnd(); dismissSleep(); }}
                   style={menuItem}
                 >
                   End of story
@@ -382,7 +395,7 @@ export default function ExpandedPlayer() {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => { setSleepTimer(null); setSleepMenuOpen(false); }}
+                  onClick={() => { setSleepTimer(null); dismissSleep(); }}
                   style={{ ...menuItem, color: '#7A1A12' }}
                 >
                   Cancel timer

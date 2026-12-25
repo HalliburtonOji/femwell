@@ -1,4 +1,4 @@
-import { createContext, useState, useRef, useEffect, useCallback } from 'react';
+import { createContext, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { base44 } from '@/api/base44Client';
 
 const SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -69,6 +69,7 @@ function _notifySingleton() {
 // control.
 
 export const PodcastPlayerContext = createContext(null);
+export const PodcastTransportContext = createContext(null);
 
 /**
  * Episode shape (the player only needs these fields; pass the full
@@ -633,10 +634,11 @@ export function PodcastPlayerProvider({ children }) {
   }, [playbackRate]);
 
   controlsRef.current = {play,pause,seek,seekBy};
-  const value = {
+  // Playback ticks only belong to the active clock. Cards, the Listen ranking
+  // and the mini player need transport changes, even while browsing elsewhere.
+  const transport = useMemo(() => ({
     currentEpisode,
     isPlaying,
-    position,
     duration,
     isExpanded,
     error,
@@ -650,7 +652,6 @@ export function PodcastPlayerProvider({ children }) {
     playbackRate,
     sleepTimerMin,
     sleepAtEnd,
-    sleepRemainingSec,
     sleepFading,        // true during the final fade — the UI folds the flora closed as it goes
     speedOptions: SPEED_OPTIONS,
     play,
@@ -665,11 +666,17 @@ export function PodcastPlayerProvider({ children }) {
     cyclePlaybackRate,
     setSleepTimer,
     setSleepAtEnd,
-  };
+  }), [
+    currentEpisode, isPlaying, duration, isExpanded, error, playbackStatus, progressError,
+    playbackRate, sleepTimerMin, sleepAtEnd, sleepFading, play, pause, togglePlay, seek,
+    seekBy, close, setPlaybackRate, cyclePlaybackRate, setSleepTimer, setSleepAtEnd, upsertListenRow,
+  ]);
 
   return (
-    <PodcastPlayerContext.Provider value={value}>
-      {children}
-    </PodcastPlayerContext.Provider>
+    <PodcastTransportContext.Provider value={transport}>
+      <PodcastPlayerContext.Provider value={{ ...transport, position, sleepRemainingSec }}>
+        {children}
+      </PodcastPlayerContext.Provider>
+    </PodcastTransportContext.Provider>
   );
 }

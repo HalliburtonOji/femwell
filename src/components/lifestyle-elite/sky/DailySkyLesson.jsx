@@ -72,7 +72,7 @@ export default function DailySkyLesson({userId,moon,direction="letter",previewRo
   return <LessonDeck key={userId || "signed-out"} userId={userId} moon={moon} direction={direction} previewRoute={previewRoute} human={human} calmLayout={calmLayout}/>;
 }
 function LessonDeck({userId,moon,direction,previewRoute,human,calmLayout}) {
-  const player=usePodcastPlayer();
+  const player=usePodcastPlayer({ live: false });
   const [day,setDay]=useState(()=>localSkyDay());
   const [nextDay,setNextDay]=useState(null);
   const params=useRef(new URLSearchParams(window.location.search));

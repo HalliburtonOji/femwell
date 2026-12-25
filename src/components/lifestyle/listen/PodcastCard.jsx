@@ -53,7 +53,7 @@ export default function PodcastCard({ item, saved, hasPhaseTag, onSave, onUntag 
   const articleLabel = isPractice ? 'Practice' : 'Podcast';
 
   const [sheetOpen, setSheetOpen] = useState(false);
-  const player = usePodcastPlayer();
+  const player = usePodcastPlayer({ live: false });
 
   // Phase 2 tap behaviour (spec §2.5):
   //   - Primary tap on card body → play episode in-app via PodcastPlayer.
