@@ -21,10 +21,13 @@ import {
   HeartHandshake, Waves, MoreHorizontal, EyeOff,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
-import { pickProfile } from "@/utils/userProfile";
+import { CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
+import { useAuth } from "@/lib/AuthContext";
+import { CommunitySafetyContext } from "@/components/community/CommunitySafetyContext";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import {
   T, SERIF, UI, Eyebrow, Rule, Script, Hand, InkFilter, EditorialFooter,
-  useEditorialFonts, PAPER_BG,
+  useEditorialFonts,
 } from "@/components/journal/Editorial";
 import AgeGate from "@/components/safety/AgeGate";
 import {
@@ -2596,6 +2599,23 @@ function DestChip({ active, label, onClick }) {
 // nothing stripped, all safety rails intact (18+ gate, crisis check, anon posting).
 // ═══════════════════════════════════════════════════════════════════════════
 const OXBLOOD = "#7A1A12";
+const OPEN_ROOMS = ["lounge", "love", "money", "style", "lighter", "health"];
+const COMMUNITY_CSS = `
+#main-content > .fw-community { background-image: none !important; }
+.fw-community button { min-height: 44px; }
+.fw-community :is(button, input, textarea, a):focus-visible { outline: 2px solid #51444e; outline-offset: 2px; }
+.fw-community .fw-clipboard-track section { background: #fff !important; border-color: #eae7e0 !important; box-shadow: ${CLEAN_SHADOW} !important; }
+.fw-community .fw-cm-ctl button { flex: 1 1 0 !important; min-width: 0; }
+.fw-community .fw-cm-ctl button span:last-child { font-size: 12px !important; color: #51444e !important; }
+.fw-community .fw-cm-quick button, .fw-community .fw-clipboard-track section button { background: #faf9f6 !important; }
+.fw-community [aria-label*="board"], .fw-community [aria-label^="Board "], .fw-community .fw-cm-swipe + div button { min-width: 44px; }
+.fw-community [aria-label^="Board "], .fw-community .fw-cm-swipe + div button { background-clip: content-box !important; padding: 18px !important; }
+.fw-community .fw-clipboard-track + div { gap: 4px !important; }
+@media (prefers-reduced-motion: reduce) {
+  .fw-community *, .fw-community *::before, .fw-community *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+`;
+
 const CSWIPE_H = 392;
 const cPickAt = (arr, s) => arr[(((s % arr.length) + arr.length) % arr.length)];
 const cFocusPill = (c) => ({ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "12px 10px", borderRadius: 999, background: c, color: "#fff", border: "none", fontFamily: UI, fontSize: 13, fontWeight: 700, cursor: "pointer", boxShadow: `0 2px 8px ${c}40` });
@@ -2678,7 +2698,7 @@ function CGlanceSwipe({ accent, glancePanel, jessPanel }) {
   const [idx, setIdx] = useState(0);
   const ref = useRef(null);
   const onScroll = () => { const el = ref.current; if (!el) return; setIdx(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); };
-  const go = (i) => { const el = ref.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" }); };
+  const go = (i) => { const el = ref.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); };
   return (
     <div>
       <div ref={ref} onScroll={onScroll} className="fw-cm-swipe" style={{ display: "flex", alignItems: "stretch", overflowX: "auto", scrollSnapType: "x mandatory", gap: 12, WebkitOverflowScrolling: "touch", overscrollBehaviorX: "contain" }}>
@@ -2696,6 +2716,14 @@ function CGlanceSwipe({ accent, glancePanel, jessPanel }) {
 
 // the Jess digest card with an upward-sliding inner sheet (§6.8.2 band 2 / §6.7.6)
 function CJessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen, onClose }) {
+  const trigger = useRef(null);
+  const close = useRef(null);
+  const previous = useRef(open);
+  useEffect(() => {
+    if (open === previous.current) return;
+    previous.current = open;
+    (open ? close : trigger).current?.focus({ preventScroll: true });
+  }, [open]);
   return (
     <FwCard snap={false} minHeight={CSWIPE_H} accent={accent} Icon={HeartHandshake} eyebrow={eyebrow} flower="camellia" idx="cm-jess">
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -2707,14 +2735,14 @@ function CJessCard({ eyebrow, digest, chips, sheetSections, accent, open, onOpen
           </div>
         ))}</div>
         <div style={{ marginTop: "auto", paddingTop: 12 }}>
-          <button onClick={onOpen} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, width: "100%", boxSizing: "border-box", background: accent, color: "#fff", border: "none", borderRadius: 12, padding: "12px 16px", fontFamily: UI, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Open Jess's full read <ChevronUp size={16} /></button>
+          <button ref={trigger} aria-expanded={open} onClick={onOpen} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, width: "100%", boxSizing: "border-box", background: accent, color: "#fff", border: "none", borderRadius: 12, padding: "12px 16px", fontFamily: UI, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Open Jess's full read <ChevronUp size={16} /></button>
         </div>
       </div>
-      <div style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
+      <div inert={!open} aria-hidden={!open} onKeyDown={event => { if (event.key === "Escape") onClose(); }} style={{ position: "absolute", top: -20, left: -20, right: -20, bottom: -20, background: T.paperHi, transform: open ? "translateY(0)" : "translateY(101%)", transition: "transform .34s cubic-bezier(.32,.72,.24,1)", zIndex: 6, display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "15px 20px 10px", borderBottom: `1px solid ${T.paperDeep}` }}>
           <HeartHandshake size={15} color={accent} />
           <span style={{ flex: 1, fontFamily: SERIF, fontStyle: "italic", fontSize: 18, fontWeight: 600, color: OXBLOOD }}>Jess's full read</span>
-          <button onClick={onClose} aria-label="Close" style={{ width: 30, height: 30, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
+          <button ref={close} onClick={onClose} aria-label="Close Jess’s full read" style={{ width: 44, height: 44, borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.muted, cursor: "pointer", display: "grid", placeItems: "center" }}><ChevronDown size={17} /></button>
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "13px 20px 18px", display: "flex", flexDirection: "column", gap: 15 }}>{sheetSections.map((s) => (
           <div key={s.title}>
@@ -3030,7 +3058,7 @@ function TogetherHub({ user, onEnter, onCrisis, onBack }) {
   );
 }
 
-function RedesignHome({ presence, lifeStage, profile, user, onEnter, onCrisis, onOpenHub }) {
+function RedesignHome({ presence, lifeStage, user, onEnter, onCrisis, onOpenHub }) {
   const [shelfIdx, setShelfIdx] = useState(0);
   const [jessOpen, setJessOpen] = useState(false);
   const seed = useMemo(() => Math.floor(Math.random() * 100000), []);
@@ -3041,6 +3069,7 @@ function RedesignHome({ presence, lifeStage, profile, user, onEnter, onCrisis, o
   const aCol = cwOf(active.cw).petal;
   const gold = cwOf("gold").petal;
   const quiet = /quiet/i.test(presence || "");
+  const unavailable = presence.includes("unavailable");
   const rawFirst = (user?.full_name || "").split(" ")[0] || "";
   const firstName = (/\d/.test(rawFirst) || rawFirst.length > 16) ? "" : (rawFirst ? rawFirst.charAt(0).toUpperCase() + rawFirst.slice(1) : "");
   const jess = communityJessSummary(seed, { firstName, quiet, question: qotd.text, season: season?.line });
@@ -3100,7 +3129,7 @@ function RedesignHome({ presence, lifeStage, profile, user, onEnter, onCrisis, o
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {[
                   { Icon: HelpCircle, cw: "plum", label: "The question", text: qotd.text, on: () => onEnter("qotd") },
-                  { Icon: Users, cw: "gold", label: "Around today", text: quiet ? "Gentle in here — leave the first word." : "Women are here — you're not alone.", on: onOpenHub },
+                  { Icon: Users, cw: "gold", label: "Around today", text: unavailable ? presence : quiet ? "Gentle in here — leave the first word." : "Women are here — you're not alone.", on: onOpenHub },
                   { Icon: ritual.label === "Tonight's game" ? Dices : Sparkles, cw: "sage", label: ritual.label, text: ritual.text, on: ritual.go },
                 ].map((r) => (
                   <button key={r.label} onClick={r.on} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "9px 11px", cursor: "pointer" }}>
@@ -3112,7 +3141,7 @@ function RedesignHome({ presence, lifeStage, profile, user, onEnter, onCrisis, o
             </FwCard>
           }
           jessPanel={
-            <CJessCard accent={cwOf("sage").petal} eyebrow={jess.eyebrow} digest={jess.body}
+            <CJessCard accent={cwOf("sage").petal} eyebrow={jess.eyebrow} digest={unavailable ? "See today’s question or choose a room to explore." : jess.body}
               open={jessOpen} onOpen={() => setJessOpen(true)} onClose={() => setJessOpen(false)}
               chips={[
                 { Icon: MessagesSquare, cw: "crimson", label: "Rooms", text: "Six warm rooms, all anonymous" },
@@ -3165,7 +3194,7 @@ function RedesignHome({ presence, lifeStage, profile, user, onEnter, onCrisis, o
   );
 }
 
-export function CommunityInner({ initialView = null, embedded = false, homeVariant = "classic" } = {}) {
+export function CommunityInner({ initialView = null, embedded = false, ownerId, homeVariant = "classic" } = {}) {
   useEditorialFonts();
   const location = useLocation();
   const bookClubRequest = useMemo(() => {
@@ -3187,7 +3216,7 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
   const onHubSelect = (id) => {
     if (id === "witness") { navigate(createPageUrl("Journal?open=witness")); return; }
     if (id === "twin") { navigate(createPageUrl("Journal?open=twin")); return; }
-    setView(id === "qotd" ? "home" : id);
+    setView(id);
     try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ }
   };
   const [tick, setTick] = useState(0);
@@ -3204,13 +3233,13 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
   // that Circle directly (P6 interests → circle, P7 life-stage → circle).
   useEffect(() => {
     try {
-      const sp = new URLSearchParams(window.location.search);
+      const sp = new URLSearchParams(location.search);
       const room = sp.get("room");
-      const FEED_ROOMS = ["lounge", "love", "money", "style", "lighter", "health"];
+      const FEED_ROOMS = OPEN_ROOMS;
       if (room && FEED_ROOMS.includes(room)) {
         setView(room);
         const seed = sp.get("seed");
-        if (seed) setRoomSeed(decodeURIComponent(seed));
+        if (seed) setRoomSeed(seed);
       }
       const circle = sp.get("circle");
       if (circle && circleByKey(circle)) { setView("circles"); setInitialCircle(circle); }
@@ -3218,7 +3247,7 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
       if (club && (clubByKey(club) || isDailyReadClub(club))) {
         setView("clubs"); setInitialClub(club);
         const title = sp.get("title");
-        if (title) setClubTitle(decodeURIComponent(title));
+        if (title) setClubTitle(title);
       }
       // /Community?view=bookclub → straight into the Book Club discussion (the club pick's
       // own thread). Used by the reader's "Discuss this book in the Book Club" link.
@@ -3242,9 +3271,24 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
   // of leaving. (Same-URL pushState → React Router does not navigate.) Reversible: remove
   // these two effects + goBack, and point the sub-view onBack props back at setView("home").
   const trapped = useRef(false);
+  const openFrom = useRef(null);
+  const homeScroll = useRef(0);
+  const hasHome = useRef(false);
+
   useEffect(() => {
-    if (view === "home") { trapped.current = false; return; }
-    if (!trapped.current) { try { window.history.pushState({ __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
+    if (view === "home") {
+      trapped.current = false;
+      if (openFrom.current?.isConnected) {
+        const trigger = openFrom.current;
+        openFrom.current = null;
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: homeScroll.current, behavior: "instant" });
+          trigger.focus({ preventScroll: true });
+        });
+      }
+      return;
+    }
+    if (!trapped.current) { try { window.history.pushState({ ...window.history.state, __fwCommunity: 1 }, ""); } catch { /* ignore */ } trapped.current = true; }
   }, [view]);
   useEffect(() => {
     const onPop = () => { if (trapped.current) { trapped.current = false; setView("home"); } /* else: at home → let the browser leave */ };
@@ -3257,44 +3301,85 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
     setView("home");
   }, []);
 
-  useEffect(() => { base44.auth.me().then(setUser).catch(() => setUser(null)); }, []);
+  const [access, setAccess] = useState("loading");
+  const [blocked, setBlocked] = useState(() => new Set());
+  const [accessAttempt, setAccessAttempt] = useState(0);
+  const refresh = useCallback(() => setAccessAttempt(n => n + 1), []);
+  const request = useRef(0);
+  const ready = access === "ready";
+  const safety = useMemo(() => ({ blocked, ready, refresh }), [blocked, ready, refresh]);
   useEffect(() => {
-    // filter({}) with NO user_id read whichever profile row was newest ACROSS ALL USERS —
-    // so this could bind another woman's life_stage to her Community view. Scope it to her,
-    // then pickProfile the row that actually carries her data.
-    // (runs once `user` resolves — it can't be scoped to her before we know who she is)
-    if (!user?.id) return;
-    base44.entities.UserProfile.filter({ user_id: user.id })
-      .then((r) => { const p = pickProfile(r); setProfile(p); setLifeStage(p?.life_stage || null); })
-      .catch(() => { setProfile(null); setLifeStage(null); });
-  }, [user?.id]);
+    let active = true;
+    setAccess("loading");
+    setPosts([]);
+    const start = async () => {
+      try {
+        const owner = await withTimeout(base44.auth.me(), 5000, "Account");
+        if (!owner?.id || (ownerId && owner.id !== ownerId) || (user?.id && owner.id !== user.id)) throw new Error("Account changed");
+        const rows = await withTimeout(base44.entities.ConnectionPref.filter({ user_id: owner.id }, "-created_date", 1), 6000, "Connection preferences");
+        if (!Array.isArray(rows) || rows.some(row => row?.user_id !== owner.id)) throw new Error("Invalid preferences");
+        const hashes = rows[0]?.blocked_hashes ?? [];
+        if (!Array.isArray(hashes)) throw new Error("Invalid block list");
+        if (!active) return;
+        setUser(owner);
+        setBlocked(new Set(hashes));
+        setAccess("ready");
+        readProfileRows(owner.id).then(profiles => {
+          if (!active) return;
+          const selected = pickProfile(profiles.filter(row => row?.user_id === owner.id));
+          setProfile(selected);
+          setLifeStage(selected?.life_stage || null);
+        }).catch(() => { if (active) { setProfile(null); setLifeStage(null); } });
+      } catch {
+        if (active) setAccess("failed");
+      }
+    };
+    start();
+    return () => { active = false; request.current++; };
+  }, [accessAttempt, ownerId]);
+
+  const visible = useCallback(post => {
+    if (!post?.id || !post.author_hash || !OPEN_ROOMS.includes(post.room) || post.circle || post.club || post.hidden !== false) return false;
+    if (post.private || post.is_private || (post.visibility && post.visibility !== "public")) return false;
+    if (["removed", "held", "declined", "blocked", "private"].includes(post.status)) return false;
+    if (post.expires_at && !(Date.parse(post.expires_at) > Date.now())) return false;
+    return !blocked.has(post.author_hash) && !isAuthorHidden(post.author_hash) &&
+      !hasReported(post.id) && !matchesMuted(post.body, mutedWords());
+  }, [blocked]);
 
   const load = useCallback(async () => {
+    if (!ready) return;
+    const current = ++request.current;
+    setLoading(true);
     try {
-      const rows = await base44.entities.CommunityPost.filter({ hidden: false }, "-created_date", 200);
-      setPosts(Array.isArray(rows) ? rows : []);
+      const rows = await withTimeout(base44.entities.CommunityPost.filter({
+        hidden: false, room: { $in: OPEN_ROOMS },
+      }, "-created_date", 200), 6500, "Community");
+      if (!Array.isArray(rows)) throw new Error("Feed unavailable");
+      if (request.current !== current) return;
+      setPosts(rows.filter(visible));
       setLoadErr(false);
-    } catch (e) { console.error("community feed failed:", e); setLoadErr(true); }
-    finally { setLoading(false); }
-  }, []);
+    } catch {
+      if (request.current === current) setLoadErr(true);
+    } finally {
+      if (request.current === current) setLoading(false);
+    }
+  }, [ready, visible]);
   useEffect(() => { load(); }, [load]);
 
   // k-anon ambient presence: distinct author_hashes active in the last window.
   const presence = useMemo(() => {
     const cutoff = Date.now() - PRESENCE_WINDOW_HRS * 3600e3;
-    const active = new Set(posts.filter((p) => new Date(p.created_date || 0).getTime() >= cutoff).map((p) => p.author_hash));
+    if (loadErr || loading) return "Community activity is unavailable for now.";
+    const active = new Set(posts.filter((p) => p.author_hash && new Date(p.created_date || 0).getTime() >= cutoff).map((p) => p.author_hash));
     return presenceLine(active.size);
-  }, [posts]);
+  }, [posts, loadErr, loading]);
 
   const reload = useCallback(() => { setTick((t) => t + 1); load(); }, [load]);
 
-  // Optimistic post insert — prepend the just-created post to the feed IMMEDIATELY so the UI
-  // reflects success in <1s, never gated behind the slow (unindexed) -created_date refetch.
-  // A background load() (NOT awaited, no tick remount) reconciles shortly after.
-  const onPostCreated = useCallback((post) => {
-    if (post?.id) setPosts((prev) => [post, ...prev.filter((x) => x.id !== post.id)]);
-    load();
-  }, [load]);
+  // The creation response omits author and visibility. Only a confirmed feed
+  // read can put the new post on the public surface.
+  const onPostCreated = useCallback(() => { load(); }, [load]);
 
   // Redesign-home shelf navigation — reuses the existing routing/actions (nothing new,
   // nothing stripped). Special destinations (share/witness/twin) match the classic paths.
@@ -3309,17 +3394,31 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
     try { window.scrollTo({ top: 0, behavior: "instant" }); } catch { /* ignore */ }
   }, [navigate]);
 
+  if (!ready) return <div className="fw-clean fw-community" style={{ ...CLEAN_BG, minHeight: "100vh", padding: "72px 24px" }}>
+    <style>{CLEAN_CSS}{COMMUNITY_CSS}</style>
+    {access === "failed" ? <p role="alert">Your Community settings couldn’t load. <button onClick={refresh}>Try again</button></p>
+      : <p role="status">Opening Community…</p>}
+  </div>;
+
+  if (view === "home") hasHome.current = true;
   return (
     // embedded (rendered inside a HubSheet): no own page background or 100vh — inherit
     // the sheet's single flat surface so there are no nested/mismatched background edges.
-    <div style={embedded ? { minHeight: 0, background: "transparent" } : view === "bookclub" ? { minHeight: "100vh", overflowX: "clip", background: CLUB_CLEAN.ground } : { minHeight: "100vh", overflowX: "clip", ...PAPER_BG }}>
+    <CommunitySafetyContext.Provider value={safety}>
+    <div className="fw-clean fw-community" style={embedded ? { minHeight: 0, background: "transparent" } : { minHeight: "100vh", overflowX: "clip", ...CLEAN_BG }}>
+      <style>{CLEAN_CSS}{COMMUNITY_CSS}</style>
       <InkFilter />
       <div style={{ maxWidth: 460, margin: "0 auto", padding: view === "home" ? "30px 18px 50px" : "0 0 50px" }}>
-        {view === "home"
-          ? (homeVariant === "redesign"
+        {hasHome.current && <div hidden={view !== "home"} onClickCapture={event => {
+          const opener = event.target.closest("button");
+          if (opener) { openFrom.current = opener; homeScroll.current = window.scrollY; }
+        }}>
+          {loadErr && <p role="alert">The rooms couldn’t load. <button onClick={load}>Try again</button></p>}
+          {homeVariant === "redesign"
               ? <RedesignHome presence={presence} lifeStage={lifeStage} profile={profile} user={user} onEnter={enterShelf} onCrisis={() => setCrisis(true)} onOpenHub={() => setHubOpen(true)} />
-              : <Home presence={presence} lifeStage={lifeStage} onEnter={setView} user={user} onCrisis={() => setCrisis(true)} onShareTo={() => setShareTo(true)} onOpenHub={() => setHubOpen(true)} />)
-          : view === "qotd"
+              : <Home presence={presence} lifeStage={lifeStage} onEnter={setView} user={user} onCrisis={() => setCrisis(true)} onShareTo={() => setShareTo(true)} onOpenHub={() => setHubOpen(true)} />}
+        </div>}
+        {view === "home" ? null : view === "qotd"
           ? <div style={{ padding: "26px 18px 50px" }}>
               <button onClick={goBack} style={{ ...ghostBtn, marginBottom: 14, padding: "7px 11px" }}><ChevronLeft size={14} /> Community</button>
               <QotdCard user={user} onCrisis={() => setCrisis(true)} />
@@ -3374,17 +3473,19 @@ export function CommunityInner({ initialView = null, embedded = false, homeVaria
         )}
       </div>
       {crisis && <CrisisSheet onClose={() => setCrisis(false)} />}
-      {shareTo && <ShareToSheet user={user} onClose={() => setShareTo(false)} />}
+      {shareTo && <ShareToSheet user={user} onCrisis={() => setCrisis(true)} onClose={() => setShareTo(false)} />}
       {letterOpen && <SealedLetterComposeSheet open onClose={() => setLetterOpen(false)} onSealed={() => setLetterOpen(false)} />}
       {connectOpen && <ConnectPrefsSheet user={user} onClose={() => setConnectOpen(false)} />}
       <CommunityHubSheet open={hubOpen} onClose={() => setHubOpen(false)} onSelect={onHubSelect} />
     </div>
+    </CommunitySafetyContext.Provider>
   );
 }
 
 export default function Community() {
+  const { user } = useAuth();
   const navigate = useNavigate();
-  const calmPreviewReturn = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("appearance") === "calm";
+  const decline = () => window.history.state?.idx > 0 ? navigate(-1) : navigate("/Today", { replace: true });
   // LIVE PROMOTION (2026-07-08): /Community renders the 4-shelf REDESIGN home on the
   // canonical §6.8.2 page template + the finished Talk rooms (enhanced) + the calm
   // "safe on the surface" model + inclusive wording + light 18+ gate. It is a strict
@@ -3394,8 +3495,8 @@ export default function Community() {
   // ONE-LINE REVERT: change homeVariant="redesign" back to homeVariant="classic" (or
   // drop the prop) — the classic Home component is kept verbatim below as the fallback.
   return (
-    <AgeGate surfaceName="the Community" onDecline={() => calmPreviewReturn && window.history.length > 1 ? navigate(-1) : navigate("/Today")}>
-      <CommunityInner homeVariant="redesign" />
+    <AgeGate clean surfaceName="the Community" onDecline={decline}>
+      <CommunityInner key={user?.id} ownerId={user?.id} homeVariant="redesign" />
     </AgeGate>
   );
 }
