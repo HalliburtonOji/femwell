@@ -19,6 +19,7 @@ import { useState, useEffect, useRef } from "react";
 import GardenSheet from "@/components/garden-elite/GardenSheet";
 import { checkGardenOwner, readGardenRecords, saveGardenRecord } from "@/components/garden-elite/gardenRecords";
 import { withTimeout } from "@/utils/safeEntity";
+import { settingsAccount } from "@/components/profile/profileData";
 import { C } from "@/components/brand/cleanTokens";
 import { Sprout, Flower2, TreePine, Heart, Sun, Plus, Check, MapPin, Compass } from "lucide-react";
 import { base44 } from "@/api/base44Client";
@@ -47,40 +48,138 @@ export function useMe() {
   return { id, ready };
 }
 
+// The day and owner are part of the identity. Never interpret a malformed
+// response as an empty day, or use an acknowledgement from a different account.
+async function readDailyRecord(entity, userId, identity) {
+  const query = { user_id: userId, ...identity };
+  const rows = await withTimeout(base44.entities[entity].filter(query, "-created_date", 2), 6000, entity);
+  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row =>
+    !row?.id || Object.entries(query).some(([key, value]) => row[key] !== value))) {
+    throw new Error("Couldn’t verify the record");
+  }
+  await settingsAccount(userId);
+  return rows[0] || null;
+}
+
+function useDailyScope() {
+  const mounted = useRef(false);
+  const requests = useRef(new Map());
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return { mounted, requests };
+}
+
+// A lost reply may still have created the record. Check first on every tap,
+// and share a timed-out request until the service actually settles it.
+async function createDailyRecord(entity, userId, identity, fields, scope) {
+  await settingsAccount(userId);
+  if (!scope.mounted.current) throw new Error("Reader closed");
+  const existing = await readDailyRecord(entity, userId, identity);
+  const key = JSON.stringify(identity);
+  const matches = row => row && Object.entries(fields).every(([name, value]) => row[name] === value);
+  if (existing) {
+    if (!matches(existing)) throw new Error("A different entry already exists");
+    scope.requests.current.delete(key);
+    return existing;
+  }
+  if (!scope.mounted.current || dayKey() !== (identity.day_key || identity.date)) throw new Error("Day changed");
+  let request = scope.requests.current.get(key);
+  if (!request) {
+    request = base44.entities[entity].create({ user_id: userId, ...identity, ...fields });
+    scope.requests.current.set(key, request);
+    request.catch(() => scope.requests.current.delete(key));
+  }
+  const receipt = await withTimeout(request, 6000, "Save");
+  if (receipt?.error || receipt?.ok === false || receipt?.success === false ||
+      (receipt?.user_id && receipt.user_id !== userId)) {
+    scope.requests.current.delete(key);
+    throw new Error("Save unconfirmed");
+  }
+  const saved = await readDailyRecord(entity, userId, identity);
+  if (!matches(saved) || (receipt?.id && saved.id !== receipt.id)) throw new Error("Save unconfirmed");
+  scope.requests.current.delete(key);
+  return saved;
+}
+
 // ═══════════════════════════ DAILY INTENTION (live) ═════════════════════════
 export function IntentionLive({ userId }) {
+  const day = dayKey();
+  return <DailyIntention key={JSON.stringify([userId, day])} userId={userId} dk={day} />;
+}
+
+function DailyIntention({ userId, dk }) {
   const [rec, setRec] = useState(null);          // today's Intention entity (or null)
   const [loaded, setLoaded] = useState(false);
   const [setOpen, setSetOpen] = useState(false);
   const [reflectOpen, setReflectOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const scope = useDailyScope();
+  const opener = useRef(null);
+  const result = useRef(null);
   const accent = T.crimson;
-  const dk = dayKey();
 
   useEffect(() => {
     if (!userId) { setLoaded(true); return; }
     let alive = true;
-    base44.entities.Intention.filter({ user_id: userId, day_key: dk }, "-created_date", 1)
-      .then((r) => { if (alive) { setRec(r?.[0] || null); setLoaded(true); } })
-      .catch(() => { if (alive) setLoaded(true); });
+    setError("");
+    setLoaded(false);
+    readDailyRecord("Intention", userId, { day_key: dk }).then(row => {
+      if (!alive) return;
+      if (row && (typeof row.text !== "string" || !row.text.trim() ||
+          (row.reflection && !["bloomed", "half", "rested"].includes(row.reflection)))) {
+        throw new Error("Intention unavailable");
+      }
+      setRec(row);
+    }).catch(() => {
+      if (alive) setError("We couldn’t check today’s intention.");
+    }).finally(() => { if (alive) setLoaded(true); });
     return () => { alive = false; };
-  }, [userId, dk]);
+  }, [userId, dk, attempt]);
 
   const plant = async (text, source) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || !userId) return;
     setBusy(true);
+    setError("");
     try {
-      const created = await base44.entities.Intention.create({ user_id: userId, day_key: dk, text: text.trim(), source, reflection: "" });
-      setRec(created); setSetOpen(false); setDraft("");
-    } catch { /* fail-open */ } finally { setBusy(false); }
+      const created = await createDailyRecord("Intention", userId, { day_key: dk },
+        { text: text.trim(), source, reflection: "" }, scope);
+      if (!scope.mounted.current) return;
+      opener.current = result.current;
+      setRec(created);
+      setSetOpen(false);
+      setDraft("");
+    } catch {
+      if (scope.mounted.current) setError("We couldn’t confirm your intention. Try again.");
+    } finally { if (scope.mounted.current) setBusy(false); }
   };
   const reflect = async (value) => {
-    if (!rec || busy) return;
+    if (!rec || busy || !userId) return;
     setBusy(true);
-    try { const up = await base44.entities.Intention.update(rec.id, { reflection: value }); setRec(up || { ...rec, reflection: value }); }
-    catch { setRec({ ...rec, reflection: value }); }
-    finally { setBusy(false); setReflectOpen(false); }
+    setError("");
+    try {
+      const identity = { day_key: dk, id: rec.id };
+      const before = await readDailyRecord("Intention", userId, identity);
+      if (!scope.mounted.current || before?.text !== rec.text || dayKey() !== dk) throw new Error("Intention changed");
+      if (before.reflection && before.reflection !== value) throw new Error("Already reflected");
+      if (before.reflection !== value) {
+        const updated = await withTimeout(base44.entities.Intention.update(rec.id, { reflection: value }));
+        if (updated?.error || updated?.success === false || (updated?.id && updated.id !== rec.id) ||
+          (updated?.user_id && updated.user_id !== userId)) throw new Error("Reflection unavailable");
+      }
+      const confirmed = await readDailyRecord("Intention", userId, identity);
+      if (confirmed?.text !== rec.text || confirmed.reflection !== value) throw new Error("Reflection unconfirmed");
+      if (!scope.mounted.current) return;
+      opener.current = result.current;
+      setRec(confirmed);
+      setReflectOpen(false);
+    } catch {
+      if (scope.mounted.current) setError("We couldn’t confirm your reflection. Try again.");
+    } finally { if (scope.mounted.current) setBusy(false); }
   };
 
   const reflectionMsg = { bloomed: "Lovely. That one's flowering in your garden now.", half: "Half is growth. Plants don't open in a day.", rested: "Some seeds wait for better weather. No ledger here — plant it again tomorrow if it still matters." };
@@ -91,35 +190,40 @@ export function IntentionLive({ userId }) {
       line={rec ? null : "A 10-second morning ritual — a value, not a to-do. It rides your day as a quiet compass."}>
       {rec && (
         <div>
-          <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, color: T.ink, margin: "0 0 8px", lineHeight: 1.25 }}>“{rec.text}”</p>
+          <p style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 20, color: T.ink, margin: "0 0 8px", lineHeight: 1.25, overflowWrap: "anywhere" }}>“{rec.text}”</p>
           {rec.reflection
             ? <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}><FlowerGlyph variant="poppy" size={26} color={accent} idx="intent-done" /><span style={{ fontFamily: SERIF, fontSize: 15, color: T.inkSoft }}>{reflectionMsg[rec.reflection]}</span></div>
             : <p style={{ fontFamily: UI, fontSize: 12, color: T.muted, marginBottom: 12 }}>Carried all day. Tonight, you can water it — no pass or fail.</p>}
         </div>
       )}
-      <div style={{ marginTop: "auto", paddingTop: 6 }}>
-        {!loaded ? <span style={{ fontFamily: UI, fontSize: 13, color: T.muted }}>…</span>
-          : !rec ? <FwCardCTA accent={accent} onClick={() => setSetOpen(true)} icon={Sprout}>Set today's intention</FwCardCTA>
-          : !rec.reflection ? <FwCardCTA accent={accent} onClick={() => setReflectOpen(true)} icon={Flower2}>Reflect tonight</FwCardCTA>
+      <div ref={result} tabIndex={-1} style={{ marginTop: "auto", paddingTop: 6 }}>
+        {!loaded ? <p role="status">Checking today’s intention…</p>
+          : !userId ? <p role="status">Sign in to set your intention.</p>
+          : error && !setOpen && !reflectOpen ? <p role="alert">{error} <button style={{ minHeight: 44 }} onClick={() => setAttempt(n => n + 1)}>Try again</button></p>
+          : !rec ? <FwCardCTA accent={accent} onClick={event => { opener.current = event.currentTarget; setSetOpen(true); }} icon={Sprout}>Set today's intention</FwCardCTA>
+          : !rec.reflection ? <FwCardCTA accent={accent} onClick={event => { opener.current = event.currentTarget; setReflectOpen(true); }} icon={Flower2}>Reflect tonight</FwCardCTA>
           : <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: "#3f6b3f", display: "inline-flex", alignItems: "center", gap: 6 }}><Check size={15} /> Tended today</span>}
       </div>
 
-      <QuickActionSheet open={setOpen} onClose={() => setSetOpen(false)} eyebrow="Set · plant a seed" title="What do you want to plant today?" accent={accent}>
+      {setOpen && <GardenSheet opener={opener} busy={busy} onClose={() => { setSetOpen(false); setError(""); }} eyebrow="Set · plant a seed" title="What do you want to plant today?">
         <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 12 }}>
-          {INTENTION_SUGGESTIONS.map((s) => <button key={s} disabled={busy} onClick={() => plant(s, "suggestion")} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, padding: "7px 12px", borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.inkSoft, cursor: "pointer" }}>{s}</button>)}
+          {INTENTION_SUGGESTIONS.map((s) => <button key={s} disabled={busy} onClick={() => plant(s, "suggestion")} style={{ fontFamily: UI, fontSize: 13, fontWeight: 600, minHeight: 44, padding: "7px 12px", borderRadius: 999, background: T.paper, border: `1px solid ${T.paperDeep}`, color: T.inkSoft, cursor: "pointer" }}>{s}</button>)}
         </div>
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="…or write your own" style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink, outline: "none" }} />
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} readOnly={busy} aria-label="Your intention" placeholder="…or write your own" style={{ width: "100%", boxSizing: "border-box", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 11, padding: "11px 13px", fontFamily: SERIF, fontSize: 16, color: T.ink }} />
+        {error && <p role="alert">{error}</p>}
         <button onClick={() => plant(draft, "freetext")} disabled={!draft.trim() || busy} style={{ width: "100%", marginTop: 12, background: draft.trim() ? accent : T.paperDeep, color: "#fff", border: "none", borderRadius: 12, padding: "13px 16px", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: draft.trim() ? "pointer" : "default" }}>{busy ? "Planting…" : "Plant it"}</button>
-      </QuickActionSheet>
+      </GardenSheet>}
 
-      <QuickActionSheet open={reflectOpen} onClose={() => setReflectOpen(false)} eyebrow="Reflect · water it" title={rec ? `How did “${rec.text}” grow today?` : ""} accent={accent}>
+      {reflectOpen && <GardenSheet opener={opener} busy={busy} onClose={() => { setReflectOpen(false); setError(""); }} eyebrow="Reflect · water it" title={`How did “${rec.text}” grow today?`}>
+        {error && <p role="alert">{error}</p>}
+        {busy && <p role="status">Saving your reflection…</p>}
         {[["bloomed", "It bloomed", reflectionMsg.bloomed], ["half", "It half-grew", reflectionMsg.half], ["rested", "It rested", reflectionMsg.rested]].map(([val, opt, msg]) => (
           <button key={val} disabled={busy} onClick={() => reflect(val)} style={{ display: "block", width: "100%", textAlign: "left", background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 12, padding: "12px 14px", marginBottom: 8, cursor: "pointer" }}>
             <span style={{ fontFamily: SERIF, fontSize: 17, fontWeight: 600, color: T.ink, display: "block" }}>{opt}</span>
             <span style={{ fontFamily: UI, fontSize: 12, color: T.muted }}>{msg}</span>
           </button>
         ))}
-      </QuickActionSheet>
+      </GardenSheet>}
     </FwCard>
   );
 }
@@ -411,23 +515,42 @@ export function GardenGrowth() {
 // Solo day-off picks (Lifestyle "A day for you"). "Save it for the day" creates a
 // PersonalTask (existing entity) so it lands in her planner — a real persisted write.
 export function DayOffLive({ userId, wide = false }) {
+  const day = dayKey();
+  return <DayOffCard key={JSON.stringify([userId, day])} userId={userId} wide={wide} day={day} />;
+}
+
+function DayOffCard({ userId, wide, day }) {
   const [i, setI] = useState(daySeed("dayoff") % DAYOFF_ACTIVITIES.length);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const scope = useDailyScope();
   const a = DAYOFF_ACTIVITIES[i];
   const save = async () => {
-    if (busy || !userId) { setSaved(true); return; } setBusy(true);
-    try { await base44.entities.PersonalTasks.create({ user_id: userId, date: dayKey(), title: `A day for you: ${a.title}`, category: "personal", completed: false, notes: a.why }); setSaved(true); }
-    catch { setSaved(true); } finally { setBusy(false); }
+    if (busy || !userId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await createDailyRecord("PersonalTasks", userId, {
+        date: day, title: `A day for you: ${a.title}`, category: "personal",
+      }, { completed: false, notes: a.why }, scope);
+      if (scope.mounted.current) setSaved(previous => new Set(previous).add(a.id));
+    } catch {
+      if (scope.mounted.current) setError("We couldn’t confirm your plan. Try again.");
+    } finally { if (scope.mounted.current) setBusy(false); }
   };
   return (
     <FwCard accent={a.accent} Icon={Sun} eyebrow={`A day for you · ${a.kind}`} flower={a.flower} idx={`do-live-${a.id}`}
       {...(wide ? { snap: false, width: "100%", minHeight: 0 } : {})}
       title={a.title} line={a.why}
-      action={saved
-        ? <span style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: "#3f6b3f", display: "inline-flex", alignItems: "center", gap: 6 }}><Check size={15} /> Saved for the day</span>
-        : <FwCardCTA accent={a.accent} onClick={save} icon={Heart}>{busy ? "Saving…" : "Save it for the day"}</FwCardCTA>}
-      onOpen={() => { setI((i + 1) % DAYOFF_ACTIVITIES.length); setSaved(false); }} openLabel="Show me another" />
+      action={<>
+        {!userId ? <p role="status">Sign in to save this plan.</p> : saved.has(a.id)
+          ? <span role="status" style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: "#3f6b3f", display: "inline-flex", alignItems: "center", gap: 6 }}><Check size={15} /> Saved for the day</span>
+          : <FwCardCTA accent={a.accent} onClick={save} icon={Heart}>{busy ? "Saving…" : error ? "Try again" : "Save it for the day"}</FwCardCTA>}
+        {error && <p role="alert">{error}</p>}
+        <button type="button" disabled={busy} style={{ minHeight: 44, color: T.inkSoft, fontWeight: 600 }}
+          onClick={() => { setI((i + 1) % DAYOFF_ACTIVITIES.length); setError(""); }}>Show me another</button>
+      </>} />
   );
 }
 
