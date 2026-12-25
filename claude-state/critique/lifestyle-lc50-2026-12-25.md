@@ -1,0 +1,12 @@
+# LC50 · Sky, nutrition, voice and checkout safeguards · 25 December 2026
+
+Base44 deployed 2d4f6da to both origins, which returned index-DKJYHHg0.js. The 172-file suite reached 2,588 distinct passing cases after focused rechecks for onboarding, Sky, saved keeps and Nutrition, including new consent-withdrawal coverage. Production builds, changed-file lint, mobile checks and independent review passed.
+
+Existing functions deployed separately by the Base44 CLI, 12 of 12. The functions were askStars, generateHoroscopeReading, generateCompatibility, analyzeMeal, analyzeMealPhoto, generateMealPlan, generateAudio, generateVoiceScript, voiceTTS, guideVoiceSession, createOneShotCheckout and stripeWebhook.
+
+- Sky now opens the current owner's chart and a cached reading without generating. The explicit request checks the current account and AI settings before the provider and before display. The chart editor labels place lookup and waits for a tap. Glance excludes historical editions and the exact archive link still opens them. Ask hides incomplete records. Compatibility sends signs without names or birth dates. The old bulk daily generation path lacks verified member identity and is denied. Keep the schedule paused.
+- Manual food logs and file selection remain local until a user explicitly requests analysis. Verified weekly plans require matching owner, consent and complete days. Failed estimates keep the original log. Existing matching food items are reconciled and unreliable reads stop the write. No atomic duplicate guarantee across concurrent devices.
+- Recorded audio and silent guidance remain available. Generated session audio is transient. Onboarding avoids microphone prompts and shows a temporary notice with Skip because the old OpenAI Realtime model and beta endpoints were retired. Voice migration is held for review.
+- One-shot checkout verifies the owner, product, amount and receipt. Test payments, pending payments and recorded interest have separate messages. The signed webhook checks payment status and does not launch unrelated pipeline jobs. Delivery and real payment remain unverified. No new buying, subscription or fulfilment flow was enabled.
+
+No live payments, generated audio, real stream tests, personal account writes, schema changes or activated automations. The distinct consent field names in deployed metadata still require review before any migration.

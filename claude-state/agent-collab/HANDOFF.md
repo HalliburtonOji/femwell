@@ -157,11 +157,11 @@ line: **no generative AI writing about her reading** (the Fable incident, Jan 20
 
 ## 6. IN FLIGHT — claim a surface before you edit it
 
-| Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
-| Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
-| Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
-| Codex | LC50 Permissions | AI reading checks and existing functions | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
-| Codex | LC50 Previews | Mocked browser and integration checks | 2026-12-25 | ACTIVE on codex/lifestyle-lc50. |
+| Codex | LC50 Sky | Consent and saved editions across chart routes | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
+| Codex | LC50 Astra | Ask, personal reading and paired views | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
+| Codex | LC50 Chart | Birth data, overview and local chart | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
+| Codex | LC50 Permissions | AI reading checks and existing functions | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
+| Codex | LC50 Previews | Mocked browser and integration checks | 2026-12-25 | RELEASED. codex/lifestyle-lc50 integrated in 2d4f6da. Live on both origins. |
 | Codex | LC49 Media | VideoManager, BreathworkAudioManager and admin saves | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Admin | AdminMigrations and access, existing workflows | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |
 | Codex | LC49 Resilience | Offline drafts, pending records and retries | 2026-12-25 | RELEASED. codex/lifestyle-lc49 integrated in 7b443db. Live on both origins. |

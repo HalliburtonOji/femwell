@@ -1,5 +1,9 @@
 # Legacy surfaces and unfinished builds — rolling closure ledger
 
+## 25 December · LC50
+
+[Sky, nutrition, voice and checkout safeguards](lifestyle-lc50-2026-12-25.md) records the latest changes. Sky and meal generation require deliberate requests and fresh permission. The receipt and voice paths now verify the active account. Check privacy and export, legacy navigation and verified session logs.
+
 ## 25 December · LC49
 
 [Media, notifications and offline recovery](lifestyle-lc49-2026-12-25.md) records the latest changes. Media managers verify admin access, player returns preserve the selected result, and queued edits keep newer remote data safe. Finish the guarded Sky and meal paths, voice and checkout receipts.
