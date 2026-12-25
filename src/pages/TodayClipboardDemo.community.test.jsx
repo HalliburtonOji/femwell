@@ -2,7 +2,9 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-import TodayClipboardDemo, { TodayCommunityActions } from "./TodayClipboardDemo";
+import TodayClipboardDemo, { TodayCommunityActions, TodayStoryLink } from "./TodayClipboardDemo";
+import DailyStoryReel from "@/components/planner/today/DailyStoryReel";
+import { isChapterRead, markChapterRead } from "@/components/lifestyle/dailyStory";
 import Community from "./Community";
 import { base44 } from "@/api/base44Client";
 import { closeLogger, getLoggerState } from "@/components/loggerState";
@@ -17,7 +19,7 @@ vi.mock("@/api/base44Client", () => ({
     auth: { me: vi.fn() },
     functions: { invoke: vi.fn() },
     entities: new Proxy({}, { get: (_, name) => ({
-      filter: name === "Echo" ? echoRead : name === "QotdResponse" ? readAnswers : vi.fn().mockResolvedValue([]),
+      filter: name === "Echo" ? echoRead : name === "QotdResponse" ? readAnswers : name === "DailyStory" ? readChapters : vi.fn().mockResolvedValue([]),
       list: vi.fn().mockResolvedValue([]),
     }) }),
   },
@@ -29,12 +31,14 @@ vi.mock("@/components/growth/GrowthLive", () => ({
 
 const echoRead = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 const readAnswers = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+const readChapters = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
   base44.auth.me.mockResolvedValue({ id: "owner" });
   echoRead.mockResolvedValue([]);
+  readChapters.mockResolvedValue([]);
 });
 
 it("renders both links on the live card without fetching peer Echo content", async () => {
@@ -46,6 +50,45 @@ it("renders both links on the live card without fetching peer Echo content", asy
   expect(echoRead).not.toHaveBeenCalled();
   expect(base44.functions.invoke).not.toHaveBeenCalledWith("postEcho", expect.anything());
   expect(base44.functions.invoke).not.toHaveBeenCalledWith("answerQotd", expect.anything());
+});
+
+function StoryJourney({ reel }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const active = location.pathname === "/Today";
+  return <>
+    {reel ? (active && <DailyStoryReel />) : <div id="t-section-track" hidden={!active}>
+      <TodayStoryLink owner="owner" routeActive={active}
+        action={{ href: "/Lifestyle?tab=daily_story&open=one%2Ftwo", label: "Read your chapter" }} />
+    </div>}
+    {!active && <button onClick={() => navigate(-1)}>{location.pathname + location.search}</button>}
+  </>;
+}
+
+it("returns to the chapter link and the precise Today rail position", () => {
+  render(<MemoryRouter initialEntries={["/Today"]}><StoryJourney /></MemoryRouter>);
+  const opener = screen.getByRole("link", { name: "Read your chapter" });
+  const track = document.getElementById("t-section-track");
+  track.scrollLeft = 570;
+  fireEvent.click(opener);
+  track.scrollLeft = 0;
+  fireEvent.click(screen.getByRole("button", { name: "/Lifestyle?tab=daily_story&open=one%2Ftwo" }));
+  expect(opener).toHaveFocus();
+  expect(track.scrollLeft).toBe(570);
+});
+
+it("takes the owner’s next chapter from the reel without marking it on preview", async () => {
+  readChapters.mockResolvedValue([
+    { id: "one/two", series_key: "garden", day_number: 1, segment_text: "The earlier chapter.", is_active: true },
+    { id: "second", series_key: "garden", day_number: 2, segment_text: "The following chapter.", is_active: true },
+  ]);
+  markChapterRead("one/two", "other");
+  render(<MemoryRouter initialEntries={["/Today"]}><StoryJourney reel /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: /Daily Story:/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "/Lifestyle?tab=daily_story&open=one%2Ftwo" }));
+  expect(isChapterRead("one/two", "owner")).toBe(false);
+  expect(localStorage.getItem("fw_read_chapter_one/two")).toBeNull();
+  expect(await screen.findByRole("button", { name: /Daily Story:/ })).toHaveFocus();
 });
 
 function TrackJourney() {

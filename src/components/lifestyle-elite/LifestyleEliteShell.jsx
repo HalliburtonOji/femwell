@@ -36,7 +36,8 @@ import { useLifestyleKeeps } from "./useLifestyleKeeps";
 import { readLifestyleFindAuthority, readSavedFindAuthority } from "@/lib/savedCollections";
 import { calmLifestyleDestination } from "@/lib/lifestyleAppearance";
 import { useLifestyleFeed } from "./useLifestyleFeed";
-import { authoredJoyId, timeFit, rankedReads, gutenbergReaderHref, newestOwnedReading, eveningListen, smallJoysFirst } from "./finishLifestyle";
+import { authoredJoyId, timeFit, rankedReads, gutenbergReaderHref, newestOwnedReading, eveningListen, smallJoysFirst, visibleLifestyleItems } from "./finishLifestyle";
+import { readFictionSource } from '@/components/lifestyle/readStorySource';
 import useLifestyleContinuation from "./useLifestyleContinuation";
 import { eligiblePublishedRead } from "@/lib/editorialRelease";
 import LifestylePlanSheet from "./LifestylePlanSheet";
@@ -499,26 +500,17 @@ function exactSkySource(search) {
   return JSON.stringify(["reading", "lesson", "lessonVersion", "listen", "listenVersion"].map(name => params.get(name) || ""));
 }
 
-function visibleCatalogue(items, ownerId) {
-  return items.filter(item => {
-    if ((item.user_id && item.user_id !== ownerId) || (item.owner_id && item.owner_id !== ownerId)) return false;
-    const tags = Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
-    if (tags.length) return !!ownerId && tags.length === 1 && tags[0] === "user:" + ownerId;
-    return !["FEMWELL_FICTION_PERSONAL", "FEMWELL_AI_USER_REQUEST"].includes(item.provider);
-  });
-}
-
 function RoutedLifestyleShell(props) {
   const navigate = useNavigate();
   const location = useLocation();
-  return <LifestyleShell key={props.accountId} {...props} navigate={navigate} routePathname={location.pathname} routeSearch={location.search}/>;
+  return <LifestyleShell key={props.accountId} {...props} navigate={navigate} routePathname={location.pathname} routeSearch={location.search} routeState={location.state} routeKey={location.key}/>;
 }
 export default function LifestyleEliteShell(props = {}) {
   const routed = useInRouterContext();
   // Standalone founder studies can render without App's router; main keeps one document/player.
   return routed ? <RoutedLifestyleShell {...props}/> : <LifestyleShell {...props} navigate={href=>window.location.assign(href)}/>;
 }
-function LifestyleShell({ navigate, routePathname, routeSearch, accountId, routeActive: routeVisible = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
+function LifestyleShell({ navigate, routePathname, routeSearch, routeState, routeKey, accountId, routeActive: routeVisible = true, enableFocus = false, layout = null, clean = false, previewActions = false, initialSection = null, continuousSky = false, celestialSky = false, botanicalHeader = false, firstFoldVariant = null, dailySkyLessons = false, artDirection = null, skyWorld = null, contentRoute, focusedPreview = false, calmLayout = false } = {}) {
   const [user, setUser] = useState(null);
   const [accountFailed, setAccountFailed] = useState(false);
   const [returnCheck, setReturnCheck] = useState("ready");
@@ -606,7 +598,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
   const [skyNotes, setSkyNotes] = useState([]);    // recent SkyNote rows (real, persisted)
   const continuationRoute = useRef(contentRoute || routePathname || window.location.pathname);
   const continuationActive = routeActive && (!routePathname || routePathname === continuationRoute.current || (continuationRoute.current === "/Lifestyle" && routePathname === "/LifestyleElite"));
-  const {items: continueItems, refresh: loadContinue, legacyRecovery, recoverLegacy} = useLifestyleContinuation({enabled: !loading && !!user?.id, active: continuationActive, routePathname, catalogue: gutenberg});
+  const {items: continueItems, refresh: loadContinue, legacyRecovery, recoverLegacy} = useLifestyleContinuation({ownerId: user?.id, enabled: !loading && !!user?.id, active: continuationActive, routePathname, catalogue: gutenberg});
 
   // overlays
   const [calOpen, setCalOpen] = useState(false);
@@ -626,6 +618,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
   const [gLDone, setGLDone] = useState({});
   const [readerOpen, setReaderOpen] = useState(false); // the REAL immersive Daily Story reader
   const [readerStart, setReaderStart] = useState(null); // chapter index to open the reader at (StoryFocus)
+  const storyArrival = useRef(null);
+  const [storyUnavailable, setStoryUnavailable] = useState(false);
+  const readingOrigin = useRef(null);
   const [bookReader, setBookReader] = useState(null);  // #4 — a FemWell fiction book, read IN PLACE (no route)
   const [jessOpen, setJessOpen] = useState(false);     // Track B — Jess's full-read inner sheet
   const [loadSeed] = useState(() => (_lifeLoadSeed = (_lifeLoadSeed + 7) % 9973)); // rotates per visit
@@ -692,6 +687,53 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
   // THE gate — the same chapter every surface shows today (evergreen unless a fresh one exists)
   const storyPick = useMemo(() => chapterForDay(chapters), [chapters]);
   const story = storyPick?.chapter || null;
+  useEffect(() => {
+    if (!routeActive || loading || routePathname !== "/Lifestyle") return;
+    const query = new URLSearchParams(routeSearch);
+    if (query.get("tab") !== "daily_story" || !query.has("open")) {
+      if (storyArrival.current) {
+        storyArrival.current = null;
+        setReaderOpen(false);
+        setStoryUnavailable(false);
+      }
+      return;
+    }
+    if (storyArrival.current?.key === routeKey) return;
+    const id = query.get("open");
+    const available = readingPosition(chapters, storyPick, new Date(), user?.id);
+    const index = available?.pool.findIndex(row => row.id === id) ?? -1;
+    storyArrival.current = { key: routeKey, back: !!routeState?.fromTodayStory && routeKey !== "default" };
+    if (index < 0 || index >= available.unlockedCount) {
+      setStoryUnavailable(true);
+      setReaderOpen(false);
+      return;
+    }
+    setStoryUnavailable(false);
+    setReaderStart({ index, chapterId: id, nonce: routeKey });
+    setReaderOpen(true);
+  }, [routeActive, loading, routePathname, routeSearch, routeKey, routeState, chapters, storyPick, user?.id]);
+  const leaveStory = () => {
+    setReaderOpen(false);
+    setStoryUnavailable(false);
+    if (storyArrival.current) {
+      const back = storyArrival.current.back;
+      storyArrival.current = null;
+      if (back) navigate(-1);
+      else navigate("/Lifestyle?section=books", { replace: true });
+    } else loadContinue();
+  };
+  const restoreReadingOrigin = () => {
+    const origin = readingOrigin.current;
+    readingOrigin.current = null;
+    if (!origin) return;
+    const id = origin.dataset?.fwReadingId;
+    requestAnimationFrame(() => {
+      if (!routeActive || (document.activeElement !== document.body && document.activeElement?.isConnected)) return;
+      const target = origin.isConnected ? origin : Array.from(document.querySelectorAll("[data-fw-reading-id]"))
+        .find(button => id && button.dataset.fwReadingId === id);
+      target?.focus({ preventScroll: true });
+    });
+  };
   const acceptSkyReading = useCallback((reading, ownerId) => {
     if (!user?.id || ownerId !== user.id || reading?.user_id !== user.id || !reading?.id || !/^\d{4}-\d{2}-\d{2}$/.test(reading.reading_date || "")) return;
     setHoroscope(previous => newestOwnedReading(previous, reading, user.id));
@@ -701,11 +743,11 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
     else setChapterOpen(true);
   }, [selectedPresentation, story, storyPick?.index]);
   const storyNext = useMemo(() => nextChapterOf(chapters), [chapters]);
-  const storyRead = story ? isChapterRead(story.id) : false;
-  const storyReadCount = useMemo(() => readCount(chapters, storyPick), [chapters, storyPick, expanded, readerOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const storyRead = story ? isChapterRead(story.id, user?.id) : false;
+  const storyReadCount = useMemo(() => readCount(chapters, storyPick, user?.id), [chapters, storyPick, expanded, readerOpen, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const recordStoryCompletion = useCallback((index, chapter) => {
     if (!chapter?.id) return;
-    markChapterRead(chapter.id);
+    if (!markChapterRead(chapter.id, user?.id)) return;
     recordProgress(chapter.id, chapter.day_number ?? index, user?.id);
   }, [user?.id]);
 
@@ -857,7 +899,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
       }
       if (!alive) return;
       setAccountFailed(failed);
-      setItems(visibleCatalogue(catalogue, failed ? null : owner));
+      setItems(visibleLifestyleItems(catalogue, failed ? null : owner));
       setChapters(story);
       if (owner && !failed) {
         setUser(account);
@@ -895,7 +937,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
         if (!active) return;
         if (verified?.id !== user.id) { setReturnCheck("changed"); return; }
         if (!catalogueVisible.current) { dirty = true; return; }
-        setItems(visibleCatalogue(catalogue, user.id));
+        setItems(visibleLifestyleItems(catalogue, user.id));
         invalidateKeptSources();
       } catch {
         if (active) setReturnCheck("failed");
@@ -1065,14 +1107,16 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
   }, [routeActive, routePathname, user?.id, openJoy]);
 
   // #4 — open a book at OUR reader standard, IN PLACE (no navigation to a slow route).
-  // FemWell fiction is already loaded (its chapters live on the row), so we mount the
-  // immersive DailyStoryReader right here — instant, no re-fetch. Gutenberg classics still
-  // need their external text fetch, so they keep the /BookReader route (its own taster).
-  const openBook = useCallback((it) => {
+  // Verify the exact edition before presenting an inline reader. Gutenberg
+  // editions use the existing /BookReader route.
+  const bookRequest = useRef(0);
+  useLayoutEffect(() => () => { bookRequest.current++; }, [routeActive, user?.id, routePathname, routeSearch]);
+  const openBook = useCallback(async (it) => {
     if (!it) return;
-    recordAction(it, "open");
+    const request = ++bookRequest.current;
     const raw = it._raw || it;
     if (it._book === "gutenberg" || it.gutenbergId) {
+      recordAction(it, "open");
       const href = gutenbergReaderHref(it);
       if (!href) { flash("This book’s reader couldn’t open. Try another edition."); return; }
       const destination = focusedPreview ? `${href}&appearance=calm&from=${returnToMain ? "lifestyle-main" : "lifestyle-ideas"}` : href;
@@ -1082,14 +1126,25 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
       } else navigate(destination);
       return;
     }
-    setBookReader(raw);
-  }, [recordAction, navigate, focusedPreview, returnToMain, routePathname, contentRoute]);
+    if (!user?.id || !routeActive || !raw.id) return;
+    readingOrigin.current = document.activeElement;
+    try {
+      const book = await readFictionSource(raw.id, user.id);
+      if (bookRequest.current !== request) return;
+      if (!book) { flash("This story is unavailable."); return; }
+      recordAction(book, "open");
+      setBookReader(book);
+    } catch {
+      if (bookRequest.current === request) flash("We couldn’t open that story. Try again.");
+    }
+  }, [recordAction, navigate, focusedPreview, returnToMain, routePathname, contentRoute, user?.id, routeActive]);
 
   // open the exact item full-screen (deep-link parity with live Lifestyle: LifestyleDetail / readers)
   const openItem = useCallback((it) => {
     if (!it) return;
     if (focusedPreview) {
       if (lfTypeOf(it) === "book" || it._book === "gutenberg") { openBook(it); return; }
+      readingOrigin.current = document.activeElement;
       recordAction(it,"open");setFocusedRaw(it);return;
     }
     recordAction(it, "open");   // teach the feed she opened this (fire-and-forget)
@@ -1744,9 +1799,9 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
     picker.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     picker.querySelector("button")?.focus({ preventScroll: true });
   };
-  const calmBookPosition = calmLayout && focusSection === "books" ? readingPosition(chapters, storyPick) : null;
+  const calmBookPosition = calmLayout && focusSection === "books" ? readingPosition(chapters, storyPick, new Date(), user?.id) : null;
   const openPersonalChapter = () => {
-    const position = readingPosition(chapters, storyPick);
+    const position = readingPosition(chapters, storyPick, new Date(), user?.id);
     if (!selectedPresentation || !position?.chapter) { openTodaysChapter(); return; }
     setReaderStart(position.index);
     setReaderOpen(true);
@@ -2240,7 +2295,7 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
       {/* tap-to-expand — the shared card language's full-screen detail (§6.7.7).
           Save is CONTROLLED → real persistence + the feed's learning loop. */}
       {expanded && <ExpandDetailCard item={expanded} active={routeActive} presentation={focusedPreview ? "focused" : selectedPresentation} room={expanded.__goodIdeas ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={() => setExpanded(null)} saved={isCardSaved(expanded)} onSave={onCardSave} ownerId={user?.id} />}
-      {focusedRaw && <ExpandDetailCard item={{...rowCard(focusedRaw,CARD_TYPE_OF(focusedRaw)),...(focusedRaw.release_href && !returnToMain ? {kind:"Published original"} : focusedRaw.editorial_local && !returnToMain ? {kind:`${focusSection === "read" ? "Read" : "Ideas draft"} · ${/STORY|FICTION/i.test(String(focusedRaw.content_type || "")) ? "Fiction" : /NEWS/i.test(String(focusedRaw.content_type || "")) ? "News" : /GUIDE/i.test(String(focusedRaw.content_type || "")) ? "Guide" : "Essay"}${focusSection === "read" ? "" : " · unreviewed"}`} : goodLifeFirst && /^FEMWELL_AI/i.test(String(focusedRaw.provider || "")) ? {kind:/FICTION|STORY/.test(String(focusedRaw.content_type || "")) ? "Generated fiction · archive" : "Archive · source review pending"} : {})}} active={routeActive} presentation="focused" room={goodLifeFirst && focusedRaw.release_href ? "read-ideas" : goodLifeFirst ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={()=>{ const readPlace = focusedRaw.provider === "FEMWELL_EDITORIAL" && focusSection === "read"; setFocusedRaw(null); if (readPlace) loadContinue(); }} saved={isSaved(focusedRaw.id)} onSave={onCardSave} ownerId={user?.id}/>}
+      {focusedRaw && <ExpandDetailCard item={{...rowCard(focusedRaw,CARD_TYPE_OF(focusedRaw)),...(focusedRaw.release_href && !returnToMain ? {kind:"Published original"} : focusedRaw.editorial_local && !returnToMain ? {kind:`${focusSection === "read" ? "Read" : "Ideas draft"} · ${/STORY|FICTION/i.test(String(focusedRaw.content_type || "")) ? "Fiction" : /NEWS/i.test(String(focusedRaw.content_type || "")) ? "News" : /GUIDE/i.test(String(focusedRaw.content_type || "")) ? "Guide" : "Essay"}${focusSection === "read" ? "" : " · unreviewed"}`} : goodLifeFirst && /^FEMWELL_AI/i.test(String(focusedRaw.provider || "")) ? {kind:/FICTION|STORY/.test(String(focusedRaw.content_type || "")) ? "Generated fiction · archive" : "Archive · source review pending"} : {})}} active={routeActive} presentation="focused" room={goodLifeFirst && focusedRaw.release_href ? "read-ideas" : goodLifeFirst ? "good-ideas" : focusedPreview && focusSection !== "sky" ? focusSection === "read" ? "read-ideas" : focusSection : undefined} onClose={()=>{ const readPlace = focusedRaw.provider === "FEMWELL_EDITORIAL" && focusSection === "read"; setFocusedRaw(null); if (readPlace) loadContinue(); restoreReadingOrigin(); }} saved={isSaved(focusedRaw.id)} onSave={onCardSave} ownerId={user?.id}/>}
       {roomsOpen && <FocusedLifestyleRooms initialRoom={roomArrival.get("room")} initialTopic={roomArrival.get("topic")} active={routeActive} onClose={()=>setRoomsOpen(false)} onNavigate={navigate} user={user} profile={profile} phaseKey={phaseKey} editorialPreview={calmLayout && !returnToMain} visualEdition={calmLayout && !!selectedPresentation} shellItems={items} horoscope={horoscope} toCard={(raw)=>rowCard(raw,CARD_TYPE_OF(raw))} isSaved={isCardSaved} onSave={onCardSave} onStory={openTodaysChapter} onSky={()=>setReadingOpen(true)}/>}
       {/* These sheets' buttons used to be no-ops that just closed — a button that lies is worse
           than no button. Each now does the real thing. */}
@@ -2256,8 +2311,8 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
           onClose={() => setChapterOpen(false)}
           onMarkRead={() => {
             if (!story?.id) return;
-            markChapterRead(story?.id);
-            const chapterKept = isChapterRead(story.id);
+            markChapterRead(story?.id, user?.id);
+            const chapterKept = isChapterRead(story.id, user?.id);
             const gardenKept = chapterKept && recordProgress(story.id, story.day_number ?? 0, user?.id);
             if (!chapterKept || !gardenKept) { flash("Couldn't keep that reading on this device. Try again."); return; }
             flash("Marked as read — it counts in your garden");
@@ -2297,12 +2352,13 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
       {readerOpen && (
         <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...(focusedPreview ? CLEAN_BG : PAPER_BG) }}>
           <DailyStoryReader
+            ownerId={user?.id}
             active={routeActive}
             seriesKey={storyPick?.seriesKey || DAILY_STORY_SERIES}
             bookId={`daily_${storyPick?.seriesKey || DAILY_STORY_SERIES}`}
             goToChapter={readerStart ?? (storyPick?.index ?? 0)}
             cleanPreview={focusedPreview} defaultImmersive
-            onExit={() => { setReaderOpen(false); loadContinue(); }}
+            onExit={leaveStory}
             onChapterReached={calmLayout ? undefined : recordStoryCompletion}
             onChapterFinished={calmLayout ? recordStoryCompletion : undefined}
           />
@@ -2311,12 +2367,15 @@ function LifestyleShell({ navigate, routePathname, routeSearch, accountId, route
       {/* #4 — a FemWell fiction book opens IN PLACE at our reader standard (ReadingColumn:
           cream paper, oxblood, flora, proper measure) — no navigation to a slow route. Same
           immersive DailyStoryReader as the daily story, fed the book's own chapters. */}
+      {storyUnavailable && <FocusedLifestyleSheet title="Chapter unavailable" eyebrow="Daily Story" room="books" active={routeActive} onClose={leaveStory}>
+        <p>This chapter couldn’t open. Check the available chapters in Books.</p>
+      </FocusedLifestyleSheet>}
       {bookReader && (() => {
         const chs = buildBookChapters(bookReader);
         return (
           <div style={{ position: "fixed", inset: 0, zIndex: 1200, ...(focusedPreview ? CLEAN_BG : PAPER_BG) }}>
-            <DailyStoryReader active={routeActive} source={{ kind: "book", items: chs, currentIndex: 0 }} totalCount={chs.length}
-              cleanPreview={focusedPreview} defaultImmersive onExit={() => { setBookReader(null); loadContinue(); }} bookId={bookReader.id} />
+            <DailyStoryReader ownerId={user?.id} active={routeActive} source={{ kind: "book", items: chs, currentIndex: 0 }} totalCount={chs.length}
+              cleanPreview={focusedPreview} defaultImmersive onExit={() => { setBookReader(null); loadContinue(); restoreReadingOrigin(); }} bookId={bookReader.id} />
           </div>
         );
       })()}

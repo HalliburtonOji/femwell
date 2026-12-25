@@ -12,12 +12,12 @@
 //   buildWeeklyStatsContext(agg)    → "[WEEKLY STATS]\n..." | ""
 //   matchesWeeklySummaryAsk(text)   → boolean
 //
-// All entity calls are wrapped in try/catch so a missing entity (e.g.
-// JournalEntries not provisioned) degrades to 0 rather than blowing
-// up the chat send.
+// A missing or incomplete source cannot establish a weekly total.
 
 import { base44 } from "@/api/base44Client";
-import { todayKey } from "@/services/jessAgentService";
+import { withTimeout } from "@/utils/safeEntity";
+import { readJessPrivacy, readJessSettings } from "@/services/jessMemoryService";
+import { hasAiConsent } from "@/utils/consent";
 
 function ymd(d) {
   const y = d.getFullYear();
@@ -32,10 +32,22 @@ function weekWindow() {
   return { startKey: ymd(start), endKey: ymd(today) };
 }
 
-async function safeFilter(Ent, query) {
-  if (!Ent) return [];
-  try { return await Ent.filter(query).catch(() => []); }
-  catch { return []; }
+async function readWeek(entity, ownerId, field, start, end) {
+  const rows = new Map();
+  const size = 100;
+  const query = { user_id: ownerId, [field]: { $gte: start, $lte: end } };
+  for (let offset = 0; offset < 500; offset += size) {
+    const page = await withTimeout(entity.filter(query, "-" + field, size, offset), 6000, "Weekly data");
+    if (!Array.isArray(page) || page.length > size) throw new Error("Incomplete weekly data");
+    for (const row of page) {
+      if (!row?.id || row.user_id !== ownerId || rows.has(row.id) || row.error || row.success === false) {
+        throw new Error("Invalid weekly data");
+      }
+      rows.set(row.id, row);
+    }
+    if (page.length < size) return Array.from(rows.values());
+  }
+  throw new Error("Incomplete weekly data");
 }
 
 // Returns { checkinCount, habitCount, symptomCount, journalCount,
@@ -43,15 +55,20 @@ async function safeFilter(Ent, query) {
 // Or `null` if userId is missing.
 export async function fetchWeeklyStats(userId) {
   if (!userId) return null;
+  const profile = await readJessSettings(userId);
+  if (!hasAiConsent(profile)) return null;
+  const { read_journal: readJournal } = readJessPrivacy(profile);
   const { startKey, endKey } = weekWindow();
   const Ent = base44?.entities || {};
 
   const [checkins, habits, symptoms, journals] = await Promise.all([
-    safeFilter(Ent.DailyCheckins,  { user_id: userId }),
-    safeFilter(Ent.HabitLogs,      { user_id: userId }),
-    safeFilter(Ent.SymptomLogs,    { user_id: userId }),
-    safeFilter(Ent.JournalEntries, { user_id: userId }),
+    readWeek(Ent.DailyCheckins, userId, "date", startKey, endKey),
+    readWeek(Ent.HabitLogs, userId, "date", startKey, endKey),
+    readWeek(Ent.SymptomLogs, userId, "date", startKey, endKey),
+    readJournal ? readWeek(Ent.JournalEntries, userId, "created_date", startKey, endKey + "T23:59:59.999Z") : [],
   ]);
+  const latest = await readJessSettings(userId);
+  if (!hasAiConsent(latest) || profile.id !== latest.id || readJessPrivacy(latest).read_journal !== readJournal) return null;
 
   const wci = checkins.filter((c) => c.date >= startKey && c.date <= endKey);
   const wh  = habits.filter((h) => h.date >= startKey && h.date <= endKey && h.completed);
@@ -90,7 +107,7 @@ export async function fetchWeeklyStats(userId) {
     checkinCount: wci.length,
     habitCount:   wh.length,
     symptomCount: ws.length,
-    journalCount: wj.length,
+    journalCount: readJournal ? wj.length : null,
     avgMood:   avg(wci, "mood"),
     avgEnergy: avg(wci, "energy"),
     avgSleep:  avg(wci, "sleep_hours"),
@@ -112,7 +129,7 @@ export function buildWeeklyStatsContext(agg) {
     : `${v}${unit}`;
   const lines = [
     "[WEEKLY STATS]",
-    `Window: ${agg.windowStart} → ${agg.windowEnd} (last 7 days, today=${todayKey()})`,
+    `Window: ${agg.windowStart} → ${agg.windowEnd} (last 7 days, today=${agg.windowEnd})`,
     `Check-ins: ${agg.checkinCount}`,
     `Avg mood: ${fmtAvg(agg.avgMood, "/5")}`,
     `Avg energy: ${fmtAvg(agg.avgEnergy, "/5")}`,
@@ -120,8 +137,8 @@ export function buildWeeklyStatsContext(agg) {
     `Habits completed: ${agg.habitCount}`,
     `Symptoms logged: ${agg.symptomCount}` +
       (agg.topSymptoms?.length ? ` (top: ${agg.topSymptoms.join(", ")})` : ""),
-    `Journal entries: ${agg.journalCount}`,
   ];
+  if (agg.journalCount != null) lines.push(`Journal entries: ${agg.journalCount}`);
   return lines.join("\n");
 }
 
@@ -131,5 +148,5 @@ export function buildWeeklyStatsContext(agg) {
 const ASK_RE = /\b(summari[sz]e|summary|recap|review)\b[^.?!]{0,40}\b(my )?week\b/i;
 export function matchesWeeklySummaryAsk(text) {
   if (!text) return false;
-  return ASK_RE.test(String(text));
+  return ASK_RE.test(String(text)) || /\bhow(?:['’]s| is) my week (?:looking|going)\b/i.test(String(text));
 }

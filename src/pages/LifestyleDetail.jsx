@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { readLifestyleFindAuthority as readFindAuthority } from "@/lib/savedCollections";
 import { ArrowLeft, Bookmark, BookmarkCheck, Heart, HeartOff, Loader2, PlayCircle } from "lucide-react";
@@ -14,6 +14,9 @@ import { isOwnLifestyleDetailUrl } from "@/lib/editorialRelease";
 import { mediaDirectoryParams, returnToLifestyleSource } from "@/lib/lifestyleAppearance";
 import { availableEpisodeSource, knownUnplayableAudio } from "@/data/lifestyleMediaAvailability";
 import { withTimeout } from "@/utils/safeEntity";
+import { readSettingsProfile } from "@/components/profile/profileData";
+import { hasAiConsent } from "@/utils/consent";
+import { freshAccount, isReaderFiction, storyScope, readStorySource } from "@/components/lifestyle/readStorySource";
 import "./LifestyleDetailCalm.css";
 
 // Map a content category to the best-fit whole-life Community room (default: the Lounge).
@@ -44,36 +47,6 @@ function youtubeId(item) {
     if (/^[\w-]{11}$/.test(id || "")) return id;
   }
   return null;
-}
-
-function ownerTags(item) {
-  return Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === "string" && tag.startsWith("user:")) : [];
-}
-
-async function freshAccount() {
-  return withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
-}
-
-async function loadSource(id) {
-  const rows = await withTimeout(base44.entities.LifestyleItems.filter({ id }, "-created_date", 2), 6000, "Reading");
-  if (!Array.isArray(rows) || rows.length > 1 || rows.some(row => row?.id !== id ||
-      typeof row.title !== "string" || !row.title.trim())) {
-    throw new Error("Article lookup unavailable");
-  }
-  const item = rows[0];
-  if (!item || (item.status && item.status !== "PUBLISHED")) return null;
-  const tags = ownerTags(item);
-  if (!tags.length && item.provider !== "FEMWELL_FICTION_PERSONAL") return { item };
-  const owner = await freshAccount();
-  if (!owner?.id) return null;
-  if (tags.length) return tags.length === 1 && tags[0] === "user:" + owner.id ? { item, ownerId: owner.id } : null;
-  // Older personal novels link to an owned FictionWork instead of carrying a user tag.
-  const works = await withTimeout(base44.entities.FictionWork.filter({
-    user_id: owner.id, lifestyle_item_id: id, scope: "PERSONAL_USER",
-  }, "-created_date", 2));
-  if (!Array.isArray(works) || works.length !== 1 || works[0].user_id !== owner.id ||
-      works[0].lifestyle_item_id !== id || works[0].scope !== "PERSONAL_USER") return null;
-  return (await freshAccount())?.id === owner.id ? { item, ownerId: owner.id } : null;
 }
 
 const FEMWELL_GENERATED_PROVIDERS = new Set([
@@ -307,7 +280,7 @@ function Detail({ id }) {
       setVideoFailed(false);
       setHeroImageFailed(false);
       try {
-        const fetched = id ? await loadSource(id) : null;
+        const fetched = id ? await readStorySource(id) : null;
         if (cancelled || !fetched) return;
         setSourceOwner(fetched.ownerId || null);
         setItem(fetched.item);
@@ -329,13 +302,18 @@ function Detail({ id }) {
     setBodyLoading(true);
     setBodyError("");
     try {
-      if ((await freshAccount())?.id !== viewer.id || !active()) throw new Error("Account changed");
+      const settings = await readSettingsProfile(viewer.id);
+      if (!active()) return;
+      if (!hasAiConsent(settings)) {
+        setBodyError("Enable AI insights in Settings to generate the full reading.");
+        return;
+      }
       const res = await withTimeout(base44.functions.invoke("expandContent", {
         item_id: id, title: item.title, summary: item.summary || item.lede, content_type: item.content_type,
       }), 20000, "Full reading");
       const body = res?.data?.body;
       if (typeof body !== "string" || !body.trim() || res.data.error) throw new Error("Full reading unavailable");
-      if ((await freshAccount())?.id !== viewer.id || !active()) throw new Error("Account changed");
+      if (!hasAiConsent(await readSettingsProfile(viewer.id)) || !active()) throw new Error("Account changed");
       setFullBody(stripHtml(body));
       setExpanded(true);
     } catch {
@@ -362,7 +340,7 @@ function Detail({ id }) {
     if (!item?.id || !item.category) return () => { cancelled = true; };
     withTimeout(base44.entities.LifestyleItems.filter({ category: item.category, status: "PUBLISHED" }, "-created_date", 7)).then(rows => {
       if (!cancelled && Array.isArray(rows)) setRelated(rows.filter(row => row?.id && row.id !== item.id && row.status === "PUBLISHED" && row.category === item.category && row.title &&
-        row.provider !== "FEMWELL_FICTION_PERSONAL" && !ownerTags(row).length).slice(0, 6));
+        storyScope(row) === "public").slice(0, 6));
     }).catch(() => { if (!cancelled) setRelated([]); });
     return () => { cancelled = true; };
   }, [item?.id, item?.category]);
@@ -493,6 +471,12 @@ function Detail({ id }) {
         </button>
       </div>
     );
+  }
+
+  if (isReaderFiction(item)) {
+    const query = new URLSearchParams(location.search);
+    if (!query.has("return_section")) query.set("return_section", "read");
+    return <Navigate replace state={location.state} to={"/FictionReader?" + query.toString()} />;
   }
 
   const isFemwell = FEMWELL_GENERATED_PROVIDERS.has(item.provider);

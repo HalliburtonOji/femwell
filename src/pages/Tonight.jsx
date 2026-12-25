@@ -12,14 +12,19 @@
 // an individual's sleep. No score, debt, tracker, or guarantee belongs here. Rest counts even when sleep
 // doesn't come. SENSITIVITY: many readers are NOT sleeping (babies, menopause, anxiety, shifts)
 // — good sleep is NEVER framed as a personal achievement or failing.
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { goodLifePublishedCatalog } from "@/data/goodLifeCatalog";
 import { ArrowLeft, Moon, Feather, Sparkles, Wind, BookOpen, MessageCircle, CalendarCheck, Stars } from "lucide-react";
-import { ExpandDetailCard, decodeEntities } from "@/components/brand/expandCards";
+import { ExpandDetailCard, FocusedCardContents, decodeEntities } from "@/components/brand/expandCards";
+import FocusedLifestyleSheet from "@/components/lifestyle-elite/FocusedLifestyleSheet";
+import { useAuth } from "@/lib/AuthContext";
+import { settingsAccount } from "@/components/profile/profileData";
+import { withTimeout } from "@/utils/safeEntity";
+import { recordProgress } from "@/components/community/readingActivity";
 import { GoodLifeSection as Section, GoodLifeShelf as Shelf, GoodLifeRouteLink } from "./GoodLifeRoomParts";
 import { useGoodLifeKeep } from "@/components/lifestyle-elite/useGoodLifeKeep";
-import { chapterForDay, chapterForHer, isoDay } from "@/components/lifestyle/dailyStory";
+import { chapterForDay, chapterForHer, fetchStoryChapters, isoDay, isChapterRead, markChapterRead } from "@/components/lifestyle/dailyStory";
 import "./GoodLifeRoomsClean.css";
 import { cwOf } from "@/components/brand/flora";
 import { pickProfile } from "@/utils/userProfile";
@@ -73,12 +78,17 @@ const RITUALS = [
 ];
 
 export default function Tonight() {
+  const { user } = useAuth();
+  if (!user?.id) return <p role="status">Sign in to open Tonight.</p>;
+  return <Evening key={user.id} ownerId={user.id} />;
+}
+
+function Evening({ ownerId }) {
   const [items, setItems] = useState([]);
   const [story, setStory] = useState(null);
   const [sky, setSky] = useState(null);
   const [firstName, setFirstName] = useState("");
   const [expanded, setExpanded] = useState(null);
-  const [ownerId, setOwnerId] = useState(null);
   const [itemsStatus, setItemsStatus] = useState("loading");
   const [storyStatus, setStoryStatus] = useState("loading");
   const [skyStatus, setSkyStatus] = useState("loading");
@@ -88,39 +98,46 @@ export default function Tonight() {
 
   useEffect(() => {
     let alive = true;
-    (async () => {
+    const load = async (read, show, status) => {
       try {
-        const rows = await goodLifePublishedCatalog();
-        if (alive) { setItems((Array.isArray(rows) ? rows : []).filter((r) => !isClickbait(r && r.title)).map((r) => (r ? { ...r, title: cleanTitle(r.title) } : r))); setItemsStatus("ready"); }
-      } catch { if (alive) setItemsStatus("error"); }
-      // the nightly assembly — a chapter + the sky, both refresh on their own
-      try {
-        const ds = await base44.entities.DailyStory.filter({ is_active: true }, "day_number", 400);
-        const chapters = (Array.isArray(ds) ? ds : []).filter(row => row?.segment_text);
-        const pick = chapterForDay(chapters);
-        if (alive) { setStory(chapterForHer(chapters, pick) || null); setStoryStatus("ready"); }
-      } catch { if (alive) setStoryStatus("error"); }
-      try {
-        const skyOwner = await base44.auth.me();
-        if (skyOwner?.id) {
-          if (alive) setOwnerId(skyOwner.id);
-          const ho = await base44.entities.HoroscopeReading.filter({ user_id: skyOwner.id }, "-reading_date", 1);
-          const ownReading = Array.isArray(ho) ? ho.find(row => row?.user_id === skyOwner.id && row?.reading_date === isoDay()) : null;
-          if (alive) { setSky(ownReading || null); setSkyStatus("ready"); }
-        } else if (alive) setSkyStatus("ready");
-      } catch { if (alive) setSkyStatus("error"); }
-      try {
-        const u = await base44.auth.me().catch(() => null);
-        if (u?.id) {
-          const profs = await base44.entities.UserProfile.filter({ user_id: u.id }).catch(() => []);
-          const p = pickProfile(profs);
-          const nm = String(p?.display_name || u.full_name || "").trim().split(/\s+/)[0] || "";
-          if (alive && nm && !/\d/.test(nm) && nm.length <= 16) setFirstName(nm[0].toUpperCase() + nm.slice(1));
-        }
-      } catch { /* anon */ }
-    })();
+        const rows = await withTimeout(read(), 6000, "Tonight");
+        if (!alive) return;
+        await settingsAccount(ownerId);
+        if (!alive) return;
+        show(rows);
+        status?.("ready");
+      } catch {
+        if (alive) status?.("error");
+      }
+    };
+    const visible = row => row?.id && (!row.user_id || row.user_id === ownerId) &&
+      (!row.owner_id || row.owner_id === ownerId) &&
+      (!Array.isArray(row.tags) || row.tags.every(tag => typeof tag !== "string" || !tag.startsWith("user:") || tag === "user:" + ownerId));
+    settingsAccount(ownerId).then(user => {
+      if (!alive) return;
+      load(goodLifePublishedCatalog, rows => setItems(rows.filter(row => visible(row) && !isClickbait(row.title))
+        .map(row => ({ ...row, title: cleanTitle(row.title) }))), setItemsStatus);
+      load(fetchStoryChapters, rows => {
+        const chapters = rows.filter(visible);
+        const date = new Date();
+        const pick = chapterForDay(chapters, date);
+        setStory(chapterForHer(chapters, pick, date, ownerId));
+      }, setStoryStatus);
+      load(() => base44.entities.HoroscopeReading.filter({ user_id: ownerId }, "-reading_date", 1),
+        rows => setSky(rows.find(row => row?.user_id === ownerId && row.reading_date === isoDay()) || null), setSkyStatus);
+      load(() => base44.entities.UserProfile.filter({ user_id: ownerId }), rows => {
+        const profile = pickProfile(rows.filter(row => row?.user_id === ownerId));
+        const name = String(profile?.display_name || user.full_name || "").trim().split(/\s+/)[0] || "";
+        if (name && !/\d/.test(name) && name.length <= 16) setFirstName(name[0].toUpperCase() + name.slice(1));
+      });
+    }).catch(() => {
+      if (!alive) return;
+      setItemsStatus("error");
+      setStoryStatus("error");
+      setSkyStatus("error");
+    });
     return () => { alive = false; };
-  }, [retryKey]);
+  }, [ownerId, retryKey]);
 
   const rituals = useMemo(() => rotateDaily(RITUALS, 4), []);
   const calmCards = useMemo(() => rotateDaily(
@@ -200,7 +217,44 @@ export default function Tonight() {
           </div></Section>
         </details>
       </div>
-      {expanded && <ExpandDetailCard item={expanded} onClose={() => setExpanded(null)} presentation="focused" room="good" saved={saved} onSave={onSave} error={saveError}/>}
+      {expanded?.type === "daily_story" ? <NightChapter item={expanded} ownerId={ownerId}
+        onClose={() => setExpanded(null)} onRead={() => setRetryKey(x => x + 1)} />
+        : expanded && <ExpandDetailCard item={expanded} onClose={() => setExpanded(null)} presentation="focused" room="good" saved={saved} onSave={onSave} error={saveError}/>}
     </div>
   );
+}
+
+function NightChapter({ item, ownerId, onRead, onClose }) {
+  const [status, setStatus] = useState(() => isChapterRead(item.id, ownerId) ? "read" : "ready");
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function finish() {
+    if (status === "saving" || status === "read") return;
+    setStatus("saving");
+    try {
+      await settingsAccount(ownerId);
+      if (!mounted.current) return;
+      if (!markChapterRead(item.id, ownerId)) throw new Error("Reading progress unavailable");
+      recordProgress(item.id, item._raw.day_number ?? 0, ownerId);
+      setStatus("read");
+      onRead();
+    } catch {
+      if (mounted.current) setStatus("error");
+    }
+  }
+
+  return <FocusedLifestyleSheet title={item.title} eyebrow={item.kind} room="good" onClose={onClose}
+    footer={<>
+      {status === "error" && <p role="alert" className="fw-focused-note">We couldn’t confirm your reading progress.</p>}
+      {status === "read" ? <p role="status">Chapter read</p>
+        : <button className="fw-focused-button" type="button" disabled={status === "saving"} onClick={finish}>
+          {status === "saving" ? "Saving…" : status === "error" ? "Try again" : "Mark chapter as read"}
+        </button>}
+    </>}>
+    <FocusedCardContents item={item} room="good" />
+  </FocusedLifestyleSheet>;
 }

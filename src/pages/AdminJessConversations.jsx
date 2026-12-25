@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
 import { Loader2, Trash2, RefreshCw, MessageSquare } from "lucide-react";
 
 const FW = {
@@ -33,25 +34,123 @@ function pill(status) {
   );
 }
 
-export default function AdminJessConversations() {
+async function verifyAdmin(expectedId) {
+  const account = await withTimeout(base44.auth.me({ fresh: true }), 4000, "Account");
+  if (account?.error || account?.success === false || account?.ok === false ||
+      account?.role !== "admin" || typeof account.id !== "string" || !account.id.trim() ||
+      (expectedId && account.id !== expectedId)) {
+    throw new Error("Admin access required");
+  }
+  return account.id;
+}
+
+function validRecord(row) {
+  return typeof row?.id === "string" && row.id.trim() &&
+    typeof row.user_id === "string" && row.user_id.trim() &&
+    !row.error && row.ok !== false && row.success !== false &&
+    (row.is_deleted == null || typeof row.is_deleted === "boolean");
+}
+
+export default function AdminJessConversations({ accountId }) {
   const [rows, setRows]       = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
   const [filter, setFilter]   = useState("all"); // all | active | deleted
 
-  async function load() {
+  const [confirming, setConfirming] = useState(null);
+  const staffId = useRef(accountId);
+  const operation = useRef(0);
+  const saving = useRef(false);
+
+  const load = useCallback(async () => {
+    const request = ++operation.current;
+    setRows([]);
+    setConfirming(null);
     setLoading(true);
     setError(null);
-    const data = await base44.entities.JessConversation.list("-created_date", 200);
-    setRows(data || []);
-    setLoading(false);
-  }
+    try {
+      const admin = await verifyAdmin(staffId.current);
+      if (request !== operation.current) return;
+      staffId.current = admin;
+      const data = await withTimeout(base44.entities.JessConversation.list("-created_date", 200));
+      if (request !== operation.current) return;
+      if (!Array.isArray(data) || !data.every(validRecord) || new Set(data.map(row => row.id)).size !== data.length) {
+        throw new Error("Invalid records");
+      }
+      await verifyAdmin(admin);
+      if (request === operation.current) setRows(data);
+    } catch {
+      if (request === operation.current) setError("We couldn’t verify admin access or load conversations. Try again.");
+    } finally {
+      if (request === operation.current) setLoading(false);
+    }
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useLayoutEffect(() => {
+    const hide = () => {
+      operation.current++;
+      setRows([]);
+      setConfirming(null);
+      setLoading(true);
+    };
+    const resume = event => {
+      if (event.type === "pageshow" && !event.persisted) return;
+      if (document.visibilityState === "hidden") hide();
+      else load();
+    };
+    if (document.visibilityState !== "hidden") load();
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      operation.current++;
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [load]);
 
-  async function softDelete(id) {
-    await base44.entities.JessConversation.update(id, { is_deleted: true });
-    setRows(prev => prev.map(r => r.id === id ? { ...r, is_deleted: true } : r));
+  async function softDelete(row) {
+    if (!staffId.current || saving.current || confirming !== row.id || row.is_deleted) return;
+    saving.current = true;
+    const request = ++operation.current;
+    const admin = staffId.current;
+    const entity = base44.entities.JessConversation;
+    const matches = current => validRecord(current) && current.id === row.id && current.user_id === row.user_id;
+    setConfirming(null);
+    setLoading(true);
+    try {
+      await verifyAdmin(admin);
+      if (request !== operation.current) return;
+      const before = await withTimeout(entity.get(row.id));
+      if (!matches(before)) throw new Error("Conversation changed");
+      await verifyAdmin(admin);
+      if (request !== operation.current) return;
+      if (!before.is_deleted) {
+        const result = await withTimeout(entity.update(row.id, { is_deleted: true }));
+        if (request !== operation.current) return;
+        if (!result || result.error || result.ok === false || result.success === false ||
+            (result.id && result.id !== row.id) || (result.user_id && result.user_id !== row.user_id)) {
+          throw new Error("Update unconfirmed");
+        }
+        await verifyAdmin(admin);
+        if (request !== operation.current) return;
+        const after = await withTimeout(entity.get(row.id));
+        if (!matches(after) || after.is_deleted !== true) throw new Error("Update unconfirmed");
+        await verifyAdmin(admin);
+      }
+      if (request === operation.current) {
+        setRows(previous => previous.map(item => item.id === row.id ? { ...item, is_deleted: true } : item));
+      }
+    } catch {
+      if (request === operation.current) {
+        setRows([]);
+        setError("We couldn’t confirm that change. Refresh to check the conversation.");
+      }
+    } finally {
+      saving.current = false;
+      if (request === operation.current) setLoading(false);
+    }
   }
 
   const visible = rows.filter(r => {
@@ -72,6 +171,8 @@ export default function AdminJessConversations() {
           </span>
         </div>
         <button
+          type="button"
+          disabled={loading}
           onClick={load}
           style={{ border: "none", background: "rgba(244,237,219,0.12)", color: FW.cream, borderRadius: 9999, padding: "6px 14px", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}
         >
@@ -96,20 +197,20 @@ export default function AdminJessConversations() {
             {f}
           </button>
         ))}
-        <span style={{ marginLeft: "auto", fontSize: 12, color: FW.muted, alignSelf: "center" }}>
+        {!loading && !error && <span style={{ marginLeft: "auto", fontSize: 12, color: FW.muted, alignSelf: "center" }}>
           {visible.length} record{visible.length !== 1 ? "s" : ""}
-        </span>
+        </span>}
       </div>
 
       {/* Content */}
       <div style={{ padding: "16px 20px" }}>
         {loading && (
-          <div style={{ display: "flex", justifyContent: "center", padding: "60px 0" }}>
+          <div role="status" aria-label="Checking admin access" style={{ display: "flex", justifyContent: "center", padding: "60px 0" }}>
             <Loader2 size={24} className="animate-spin" style={{ color: FW.muted }} />
           </div>
         )}
         {!loading && error && (
-          <p style={{ color: "#991B1B", textAlign: "center", padding: "40px 0" }}>{error}</p>
+          <p role="alert" style={{ color: "#991B1B", textAlign: "center", padding: "40px 0" }}>{error}</p>
         )}
         {!loading && !error && visible.length === 0 && (
           <p style={{ color: FW.muted, textAlign: "center", padding: "60px 0", fontSize: 14 }}>No conversations found.</p>
@@ -143,15 +244,25 @@ export default function AdminJessConversations() {
                     {pill(row.name_status)}
                     {!row.is_deleted && (
                       <button
-                        onClick={() => softDelete(row.id)}
+                        type="button"
+                        aria-label={`Delete ${row.name || "conversation"}`}
+                        onClick={() => setConfirming(row.id)}
                         title="Soft delete"
-                        style={{ border: "none", background: "transparent", cursor: "pointer", color: "#EF4444", padding: 4, display: "flex", alignItems: "center" }}
+                        style={{ border: "none", background: "transparent", cursor: "pointer", color: "#991B1B", minWidth: 44, minHeight: 44, display: "grid", placeItems: "center" }}
                       >
                         <Trash2 size={15} />
                       </button>
                     )}
                   </div>
                 </div>
+
+                {confirming === row.id && (
+                  <div role="group" aria-label="Confirm conversation deletion">
+                    <p>Hide this conversation from the reader’s history?</p>
+                    <button type="button" style={{ minHeight: 44 }} onClick={() => setConfirming(null)}>Cancel</button>
+                    <button type="button" style={{ minHeight: 44 }} onClick={() => softDelete(row)}>Hide conversation</button>
+                  </div>
+                )}
 
                 {/* Meta row */}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px", fontSize: 11, color: FW.muted }}>

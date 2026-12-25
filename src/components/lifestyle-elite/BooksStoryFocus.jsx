@@ -61,11 +61,11 @@ function Cover({ title, w = 84, h = 118, room = false }) {
 }
 
 // ── the run strip — this run's series only; navigation, never a score ──────────────────────────
-export function RunStrip({ pool, unlockedCount, nextIndex, onOpen, room = false }) {
+export function RunStrip({ pool, unlockedCount, nextIndex, onOpen, userId, room = false }) {
   return (
     <div className={room ? "fw-books-run fw-books-run6grid" : "fw-books-run"} style={{ display: "grid", gridTemplateColumns: room ? "repeat(6, minmax(44px, 1fr))" : "repeat(auto-fit, minmax(44px, 1fr))", gap: 6, margin: "4px 0 12px" }}>
       {pool.map((c, i) => {
-        const read = c?.id ? isChapterRead(c.id) : false;
+        const read = c?.id ? isChapterRead(c.id, userId) : false;
         const locked = i >= unlockedCount;
         const isNext = i === nextIndex;
         const base = { minHeight: 44, minWidth: 44, borderRadius: 9, display: "grid", placeItems: "center", fontFamily: UI, fontSize: 14, fontWeight: 700, cursor: locked ? "default" : "pointer", border: "none", padding: 0 };
@@ -142,7 +142,7 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
   };
   // Reader exit re-renders this surface with the same source rows; read marks are
   // device state, so derive position afresh rather than memoising only those rows.
-  const pos = readingPosition(chapters, pick);
+  const pos = readingPosition(chapters, pick, new Date(), userId);
   const [doorway, setDoor] = useState(() => getDoorway());
   const [passTick, setPassTick] = useState(0);
   // THE ONE SHELF (2026-09-27): Books and Community's Library now read/write the SAME UserBook
@@ -229,20 +229,20 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
   const previously = useMemo(() => {
     if (!pos || pos.index <= 0 || caughtUp) return null;
     const prev = pos.pool[pos.index - 1];
-    if (!prev?.id || !isChapterRead(prev.id)) return null;
+    if (!prev?.id || !isChapterRead(prev.id, userId)) return null;
     const last = paras(prev.segment_text).slice(-1)[0] || "";
     if (!last) return null;
     const t = clean(last);
     return t.length > 180 ? `${t.slice(0, 180)}…` : t;
-  }, [pos, caughtUp]);
+  }, [pos, caughtUp, userId]);
 
   // the shortest unread chapter open to her — the capacity row's first way in
   const shortest = useMemo(() => {
     if (!pos) return null;
-    const open = pos.pool.slice(0, pos.unlockedCount).map((c, i) => ({ c, i })).filter(({ c }) => c?.id && !isChapterRead(c.id));
+    const open = pos.pool.slice(0, pos.unlockedCount).map((c, i) => ({ c, i })).filter(({ c }) => c?.id && !isChapterRead(c.id, userId));
     if (!open.length) return null;
     return open.reduce((a, b) => (countWords(b.c.segment_text) < countWords(a.c.segment_text) ? b : a));
-  }, [pos]);
+  }, [pos, userId]);
 
   // the club — ALREADY BUILT, finally surfaced. Her checkpoint is self-attested + device-local
   // (clubReached), so the conversation is gated by her own position: it structurally cannot spoil.
@@ -286,9 +286,9 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button onClick={() => onRead && onRead(Math.max(0, pos.index - 1))} disabled={pos.index === 0} aria-label="Previous chapter" className="fw-elite-press"
               style={{ width: 44, height: 44, borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, display: "grid", placeItems: "center", cursor: pos.index === 0 ? "default" : "pointer", opacity: pos.index === 0 ? 0.35 : 1, flexShrink: 0 }}><ChevronLeft size={18} /></button>
-            <Cta filled Icon={BookOpen} onClick={() => onRead && onRead(pos.index)} style={{ flex: 1 }} {...(room ? {className:"fw-elite-press fw-room-resume"} : {})}>{isChapterRead(her.id) ? "Read it again" : `Read chapter ${herN}`}</Cta>
-            <button onClick={() => onRead && onRead(Math.min(pos.unlockedCount - 1, pos.index + 1))} disabled={!isChapterRead(her.id) || pos.index >= pos.unlockedCount - 1} aria-label="Next chapter" className="fw-elite-press"
-              style={{ width: 44, height: 44, borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, display: "grid", placeItems: "center", cursor: "pointer", opacity: (!isChapterRead(her.id) || pos.index >= pos.unlockedCount - 1) ? 0.35 : 1, flexShrink: 0 }}><ChevronRight size={18} /></button>
+            <Cta filled Icon={BookOpen} onClick={() => onRead && onRead(pos.index)} style={{ flex: 1 }} {...(room ? {className:"fw-elite-press fw-room-resume"} : {})}>{isChapterRead(her.id, userId) ? "Read it again" : `Read chapter ${herN}`}</Cta>
+            <button onClick={() => onRead && onRead(Math.min(pos.unlockedCount - 1, pos.index + 1))} disabled={!isChapterRead(her.id, userId) || pos.index >= pos.unlockedCount - 1} aria-label="Next chapter" className="fw-elite-press"
+              style={{ width: 44, height: 44, borderRadius: 12, border: `1px solid ${C.hair}`, background: C.surface, color: C.ink, display: "grid", placeItems: "center", cursor: "pointer", opacity: (!isChapterRead(her.id, userId) || pos.index >= pos.unlockedCount - 1) ? 0.35 : 1, flexShrink: 0 }}><ChevronRight size={18} /></button>
           </div>
           <div style={{ fontFamily: UI, fontSize: 13, color: C.faint, textAlign: "center", margin: "10px 0 0" }}>‹ re-read · › moves on once this one's read</div>
           {calmLayout && onChapterDetails && <Quiet onClick={onChapterDetails}>Notes &amp; reflection ›</Quiet>}
@@ -308,7 +308,7 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
       {pos ? (
         <section className={room ? "fw-room-chapter-index" : undefined}>
           <Eyebrow cw="plum">{storyPublishedThisMonth && pick?.monthName ? `${pick.monthName}'s run` : "The serial"} · {total} chapters</Eyebrow>
-          <RunStrip room={room} pool={pos.pool} unlockedCount={pos.unlockedCount} nextIndex={pos.index} onOpen={(i) => onRead && onRead(i)} />
+          <RunStrip userId={userId} room={room} pool={pos.pool} unlockedCount={pos.unlockedCount} nextIndex={pos.index} onOpen={(i) => onRead && onRead(i)} />
           <Legend />
           {calmLayout && latest && latestIndex !== pos.index && <Quiet style={{minHeight:44,padding:"10px 4px"}} onClick={() => onRead && onRead(latestIndex)}>Another available chapter · {latest.day_number || latestIndex + 1} ›</Quiet>}
           <div style={{ display: "flex", flexDirection: "column" }}>
@@ -526,7 +526,7 @@ export default function BooksStoryFocus({ chapters = [], story, pick, onRead, co
       {/* 6b · WHAT READING GREW — the garden already counts her reading days (forget-me-not);
               this just shows it back, in her own garden's language. Read-only. */}
       {(() => {
-        const days = readingDaySet();
+        const days = readingDaySet(userId);
         if (!days || days.size < 2) return null;
         const month = new Date().toISOString().slice(0, 7);
         const thisMonth = [...days].filter((d) => d.startsWith(month)).length;

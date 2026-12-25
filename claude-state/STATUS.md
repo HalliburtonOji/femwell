@@ -7,6 +7,11 @@
 > **APPEND, never rewrite:** add a NEW block at the top of the current-state section (so merges stay trivial), immediately after every build/fix/ship — never batched. Each entry: what changed + commit · shipped-vs-demo · live bundle hash · how it was verified.
 > **Full context for the other agent:** `claude-state/agent-collab/HANDOFF.md` (+ the IN FLIGHT claim table — claim a surface before editing it). Raw transcripts are archive-only: `claude-state/agent-collab/transcripts/MANIFEST.md`.
 
+> ### CURRENT STATE - 2026-12-25 - LC45 TRACK, LIFE STAGE CARE, CYCLE SETTINGS AND CARE BRIDGE LIVE
+>
+> - **Done:** Base44 deployed 5facd4a as index-CQINt5CP.js on both domains. [LC45 checks](critique/lifestyle-lc45-2026-12-25.md) cover 2,091 distinct tests, Director and review agents, and three-width fixtures. Today restores the exact calendar after Track. Cycle changes refresh Today and Profile. Care Bridge keeps the date and question. Life Stage Care checks owner and save receipts.
+> - **Next:** Finish the Jess consent and conversation checks, then reader progress, playback and mobile loading. The scheduler stays paused.
+
 > ### CURRENT STATE - 2026-12-25 - LC44 COMMUNITY, JOURNAL, PRIVATE LETTERS AND BOOK CLUBS LIVE
 >
 > - **Done:** Base44 deployed 726b1a8 as index-mArkp0Ok.js on both domains. [LC44 checks](critique/lifestyle-lc44-2026-12-25.md) cover 2,038 distinct tests, Director and review agents, and three-width fixtures. Community and Journal now verify age and ownership per account. Club notes, peer reports and cancellations check the actual result. Readers can retry a failed peer download without losing private drafts.

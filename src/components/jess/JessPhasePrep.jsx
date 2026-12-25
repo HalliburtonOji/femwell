@@ -17,9 +17,9 @@
 // week key flips.
 
 import { useEffect, useRef, useState } from "react";
+import { useSecondaryProfile } from "./useSecondaryJess";
 import { X, Sunrise } from "lucide-react";
 import {
-  callJessAgent,
   loadDailyCache,
   saveDailyCache,
   weekKey,
@@ -39,7 +39,7 @@ const C = {
 // Life stages where cycle-phase framing is inappropriate or harmful.
 // Same set used elsewhere in the app for `cycleAnchored` gating.
 const SUPPRESSED_LIFE_STAGES = new Set([
-  "pregnant-t1", "pregnant-t2", "pregnant-t3",
+  "pregnancy", "pregnant-t1", "pregnant-t2", "pregnant-t3",
   "postpartum",
   "perimenopause", "menopause", "post-menopause",
 ]);
@@ -84,7 +84,12 @@ function computeNextPhase({ phase, cycleDay, cycleLen, periodLen, daysUntilPerio
   return { nextPhase, daysToTransition };
 }
 
-export default function JessPhasePrep({ user, profile }) {
+export default function JessPhasePrep({ user }) {
+  return user?.id ? <VerifiedCard key={user.id} user={user} /> : null;
+}
+
+function VerifiedCard({ user }) {
+  const profile = useSecondaryProfile(user.id);
   const cycle = useCycleDay(profile);
   const [text, setText]       = useState("");
   const [visible, setVisible] = useState(true);
@@ -100,7 +105,7 @@ export default function JessPhasePrep({ user, profile }) {
     : null;
 
   useEffect(() => {
-    if (!cacheKey || ranRef.current) return;
+    if (!profile || !cacheKey || ranRef.current) return;
     if (suppressed) { setVisible(false); ranRef.current = true; return; }
     if (!profile?.last_period_start_date) { setVisible(false); ranRef.current = true; return; }
     ranRef.current = true;
@@ -108,13 +113,6 @@ export default function JessPhasePrep({ user, profile }) {
     const cached = loadDailyCache(cacheKey);
     if (cached?.suppress) { setVisible(false); return; }
     if (cached?.shown) { setVisible(false); return; }
-    if (cached?.text && cached?.next) {
-      setNext(cached.next);
-      setText(cached.text);
-      saveDailyCache(cacheKey, { ...cached, shown: true });
-      return;
-    }
-
     const computed = computeNextPhase(cycle);
     if (!computed) { setVisible(false); return; }
     const { nextPhase, daysToTransition } = computed;
@@ -128,35 +126,11 @@ export default function JessPhasePrep({ user, profile }) {
 
     const fallback = FALLBACK[nextPhase] || FALLBACK.follicular;
 
-    const system =
-      "You are Jess, a warm UK-based women's health companion. " +
-      "The user's next cycle phase is approaching in a few days. " +
-      "Write ONE warm 2-sentence message that names the phase, says when " +
-      "(in days), and offers ONE practical, gentle prep tip — not medical advice. " +
-      "Max 220 chars. No greeting, no sign-off, no quotation marks.";
-
-    const userPrompt =
-      `Current phase: ${cycle.phase}.\n` +
-      `Next phase: ${nextPhase}.\n` +
-      `Days until transition: ${daysToTransition}.\n` +
-      `Life stage: ${lifeStage}.\n\n` +
-      `Write the prep message.`;
-
-    callJessAgent({ system, user: userPrompt })
-      .then(({ text: raw }) => {
-        const cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
-        const final = cleaned && cleaned.length > 12 ? cleaned : fallback;
-        setNext({ nextPhase, daysToTransition });
-        setText(final);
-        saveDailyCache(cacheKey, { next: { nextPhase, daysToTransition }, text: final, shown: true });
-      })
-      .catch(() => {
-        setNext({ nextPhase, daysToTransition });
-        setText(fallback);
-        saveDailyCache(cacheKey, { next: { nextPhase, daysToTransition }, text: fallback, shown: true });
-      });
+    setNext({ nextPhase, daysToTransition });
+    setText(fallback);
+    saveDailyCache(cacheKey, { next: { nextPhase, daysToTransition }, text: fallback, shown: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey, suppressed, profile?.last_period_start_date, cycle.phase, cycle.cycleDay]);
+  }, [cacheKey, suppressed, profile, cycle.phase, cycle.cycleDay]);
 
   function close() {
     setDismiss(true);
@@ -167,7 +141,7 @@ export default function JessPhasePrep({ user, profile }) {
     }
   }
 
-  if (!visible || !text || !next) return null;
+  if (!profile || suppressed || !visible || !text || !next) return null;
 
   const phaseLabel = PHASE_LABEL[next.nextPhase] || next.nextPhase;
 

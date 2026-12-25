@@ -13,6 +13,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Sparkles, Copy, Check, RefreshCw } from "lucide-react";
+import { withTimeout } from "@/utils/safeEntity";
+import { allowsJessMemory } from "@/services/jessMemoryService";
+import useSecondaryJess, { useSecondaryProfile } from "./useSecondaryJess";
 import {
   callJessAgent,
   loadDailyCache,
@@ -20,21 +23,21 @@ import {
   weekKey,
 } from "@/services/jessAgentService";
 
-function fallbackSummary({ recentSym, recentMood }) {
-  const symPart = recentSym.length
-    ? `Most-logged symptoms in the last week were ${recentSym.slice(0, 3).join(", ")}.`
-    : "No prominent symptoms were logged in the last week.";
-  const moodPart = recentMood
-    ? ` Average mood was ${recentMood.mood}/5 and average energy ${recentMood.energy}/5.`
-    : "";
-  return `${symPart}${moodPart} See the sections below for detail.`;
+export default function JessPatientSummary({ user, checkins, symptoms }) {
+  if (!user?.id || ![checkins, symptoms].every(rows =>
+      Array.isArray(rows) && rows.every(row => row?.id && row.user_id === user.id))) return null;
+  return <PatientCard key={user.id} user={user} checkins={checkins} symptoms={symptoms} />;
 }
 
-export default function JessPatientSummary({ user, profile, checkins, symptoms }) {
+function PatientCard({ user, checkins, symptoms }) {
+  const profile = useSecondaryProfile(user.id);
+  const { guard, permission, active } = useSecondaryJess(user.id);
+  const [error, setError] = useState("");
+  const timer = useRef(null);
   const [summary, setSummary] = useState("");
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
-  const triedRef = useRef(false);
+  const busy = useRef(false);
 
   const cacheKey = useMemo(() => {
     if (!user?.id) return null;
@@ -47,13 +50,13 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
     const recentC = (checkins || [])
       .filter((c) => {
         const d = c?.date || c?.created_date;
-        return d && new Date(d).getTime() >= cutoff;
+        return d && new Date(d).getTime() >= cutoff && new Date(d).getTime() <= Date.now();
       })
       .slice(-7);
     const recentS = (symptoms || [])
       .filter((s) => {
         const d = s?.date || s?.created_date;
-        return d && new Date(d).getTime() >= cutoff;
+        return d && new Date(d).getTime() >= cutoff && new Date(d).getTime() <= Date.now();
       })
       .slice(-20);
     const symCounts = {};
@@ -85,32 +88,21 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
   }, [checkins, symptoms]);
 
   useEffect(() => {
-    if (!cacheKey || triedRef.current) return;
-    triedRef.current = true;
-
+    if (!profile || !cacheKey) return;
     const cached = loadDailyCache(cacheKey);
-    if (cached?.summary) { setSummary(cached.summary); return; }
+    if (allowsJessMemory(profile) && typeof cached?.summary === "string" && cached.summary.trim()) setSummary(cached.summary);
+    return () => clearTimeout(timer.current);
+  }, [cacheKey, profile]);
 
-    runAgent();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey]);
+  const hasData = digest.checkinCount > 0 || digest.symptomCount > 0;
 
-  function runAgent() {
-    if (!cacheKey || loading) return;
-    const fb = fallbackSummary({
-      recentSym: digest.topSym,
-      recentMood: digest.mood != null ? { mood: digest.mood, energy: digest.energy ?? "—" } : null,
-    });
-
-    // If we have basically no data, render the fallback and skip the call.
-    if (digest.checkinCount === 0 && digest.symptomCount === 0) {
-      setSummary(fb);
-      saveDailyCache(cacheKey, { summary: fb });
-      return;
-    }
-
+  async function runAgent() {
+    if (!profile || !cacheKey || !hasData || busy.current) return;
+    busy.current = true;
     setLoading(true);
-
+    setError("");
+    try {
+      const currentProfile = await permission();
     const system =
       "You are Jess, a UK-based women's wellness companion drafting a clinical-tone summary the user " +
       "can share with their GP or nurse. Output rules: " +
@@ -123,8 +115,8 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
       "(7) no preambles, no sign-offs, no quotation marks.";
 
     const userPrompt =
-      `Life stage: ${profile?.life_stage || "reproductive"}.\n` +
-      `Conditions on file: ${(profile?.condition_flags || []).join(", ") || "none recorded"}.\n` +
+      `Life stage: ${currentProfile?.life_stage || "reproductive"}.\n` +
+      `Conditions on file: ${(currentProfile?.condition_flags || []).join(", ") || "none recorded"}.\n` +
       `Last 7 days digest:\n` +
       `- check-ins logged: ${digest.checkinCount}\n` +
       `- symptom events logged: ${digest.symptomCount}\n` +
@@ -134,42 +126,37 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
       `- average sleep: ${digest.sleep == null ? "N/A (not logged)" : `${digest.sleep} hours`}\n\n` +
       `Draft the summary.`;
 
-    callJessAgent({ system, user: userPrompt })
-      .then(({ text }) => {
-        setLoading(false);
-        const cleaned = String(text || "")
-          .trim()
-          .replace(/^["']|["']$/g, "");
-        const final = cleaned && cleaned.length > 20 ? cleaned : fb;
-        setSummary(final);
-        saveDailyCache(cacheKey, { summary: final });
-      })
-      .catch(() => {
-        setLoading(false);
-        setSummary(fb);
-        saveDailyCache(cacheKey, { summary: fb });
-      });
-  }
-
-  function handleCopy() {
-    if (!summary) return;
-    const text = `${summary}\n\nNot medical advice. Generated by FemWell.`;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch { /* swallow */ }
-  }
-
-  function handleRefresh() {
-    if (cacheKey && typeof window !== "undefined") {
-      try { window.localStorage.removeItem(cacheKey); } catch { /* swallow */ }
+      const { text, error: failure } = await callJessAgent({ system, user: userPrompt, guard });
+      await permission();
+      const cleaned = text?.trim().replace(/^["']|["']$/g, "");
+      if (failure || !cleaned) throw new Error("Summary unavailable");
+      setSummary(cleaned);
+      if (allowsJessMemory(currentProfile)) saveDailyCache(cacheKey, { summary: cleaned });
+    } catch {
+      if (active()) setError("We couldn’t confirm this summary. Please try again.");
+    } finally {
+      busy.current = false;
+      if (active()) setLoading(false);
     }
-    triedRef.current = false;
-    setSummary("");
-    runAgent();
   }
 
+  async function handleCopy() {
+    if (!summary || !profile) return;
+    setCopied(false);
+    setError("");
+    try {
+      await permission();
+      await withTimeout(navigator.clipboard.writeText(`${summary}\n\nNot medical advice. Generated by FemWell.`), 5000, "Clipboard");
+      await guard();
+      setCopied(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      if (active()) setError("We couldn’t confirm the copy. Please try again.");
+    }
+  }
+
+  if (!profile || !hasData) return null;
   return (
     <article style={{
       background: "var(--surface, #FBF6E6)",
@@ -192,9 +179,9 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
         </div>
         <button
           type="button"
-          onClick={handleRefresh}
+          onClick={runAgent}
           disabled={loading}
-          aria-label="Regenerate summary"
+          aria-label={summary ? "Regenerate summary" : "Generate summary"}
           style={{
             width: 28, height: 28, borderRadius: 9999,
             background: "transparent",
@@ -218,7 +205,7 @@ export default function JessPatientSummary({ user, profile, checkins, symptoms }
           <span style={{ color: "#9B8B7A", fontStyle: "italic" }}>
             Drafting your 7-day summary…
           </span>
-        ) : (summary || "—")}
+        ) : (summary || "Ask Jess to prepare a 7-day summary.")}
       </p>
       <div style={{
         display: "flex", alignItems: "center", justifyContent: "space-between",

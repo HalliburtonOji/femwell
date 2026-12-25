@@ -86,9 +86,9 @@
   },
   "current": {
     "section": "Lifestyle / Good life, Listen and secondary visual (manual)",
-    "atom": "LC44 live. Finish the cycle, Life Stage Care and Care Bridge returns, followed by the Jess consent and history checks.",
-    "status": "Main 726b1a8 deployed as index-mArkp0Ok.js on both origins. 2,038 distinct tests passed. Scheduler PAUSED.",
-    "report": "claude-state/critique/lifestyle-lc44-2026-12-25.md"
+    "atom": "LC45 live. Finish the Jess consent and conversation checks, then reader progress, playback and mobile loading.",
+    "status": "Main 5facd4a deployed as index-CQINt5CP.js on both origins. 2,091 distinct tests passed. Scheduler PAUSED.",
+    "report": "claude-state/critique/lifestyle-lc45-2026-12-25.md"
   },
   "lastCompleted": {
     "run": 5,

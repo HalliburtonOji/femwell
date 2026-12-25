@@ -1,32 +1,13 @@
-// JessEliteShell — the LIVE elite Jess surface (flipped onto /Jess and /Assistant).
-//
-// Promoted from the APPROVED JessClipboardDemo. The brief: keep the WORKING assistant
-// (JessDemoPanel, on the `personal_assistant` agent) 100% intact, but brand the SHELL
-// — which was on the legacy plum/CSS-var palette — to the v4 Brand Bible.
-//
-// This shell:
-//   • SIGNATURE TOP (§6.8): FwFloraHero (generic "Jess" — OXBLOOD #7A1A12 title, carved
-//     heart, foxglove bloom) + ONE SummaryCard.
-//   • An ON-BRAND CHAT SURFACE: cream paper, a botanical sigil avatar, Jess's voice in
-//     Cormorant italic, brand bubbles + suggestion chips + a branded composer.
-//   • WIRED FOR REAL: the composer (type + Enter/Send), every suggestion chip, and the
-//     "Open the live Jess" CTA all mount the REAL <AssistantOverlay/> SEEDED with the
-//     text — JessDemoPanel auto-sends it and the live agent replies. So Jess genuinely
-//     answers from this page; nothing is stripped (chat · history · settings · voice ·
-//     Today's-brief / Insights / For-you all live in the preserved panel).
-//   • Honours the Ask-Jess deep-link: if a surface stored a prompt in sessionStorage
-//     before navigating here (SavedItemCard / AICoachTab), we auto-open the live panel
-//     seeded with it — so those flows still answer.
-//   • Surfaces what Jess can do as the §6.7 CARD SYSTEM (a clipboard deck of branded cards).
-//
-// Brand: PAPER_BG, Ephesis/Cormorant, brand tokens, Lucide/SVG, no emoji, reduced-motion-safe.
-// Does NOT touch flora.jsx / BRAND_IDENTITY.md / JessDemoPanel internals.
-// One-line revert: pages.config "Assistant" → Assistant (and drop the "Jess" entry).
+// /Jess and /Assistant share a verified launcher. Only a chosen question,
+// Send or Enter starts a turn. Other actions leave the composer editable.
 
-import { useEffect, useState } from "react";
-import { Sparkles, Mic, Heart as HeartIcon, Compass, Send, MessageCircle } from "lucide-react";
+import { useEffect } from "react";
+import { ArrowLeft, Sparkles, Mic, Heart as HeartIcon, Compass, Send, MessageCircle } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { useJessLaunch } from "./useJessLaunch";
+import { C, CLEAN_BG, CLEAN_CSS, CLEAN_PAGE_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import {
-  PAPER_BG, T, SERIF, UI, Eyebrow, Heart, Script, InkFilter, EditorialFooter, useEditorialFonts,
+  T, SERIF, UI, Eyebrow, Heart, Script, EditorialFooter, useEditorialFonts,
 } from "@/components/journal/Editorial";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { SummaryCard } from "@/components/brand/Card";
@@ -61,8 +42,8 @@ function Bubble({ who, text }) {
       {!me && <JessSigil size={30} />}
       <div style={{
         maxWidth: "80%", padding: "10px 13px", borderRadius: me ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
-        background: me ? `${T.crimson}12` : T.paperHi,
-        border: `1px solid ${me ? `${T.crimson}55` : T.paperDeep}`,
+        background: me ? `${C.crimson}12` : C.sunk,
+        border: `1px solid ${me ? `${C.crimson}55` : C.hair}`,
         fontFamily: SERIF, fontStyle: me ? "normal" : "italic", fontSize: 16, color: T.ink, lineHeight: 1.5,
       }}>{text}</div>
     </div>
@@ -97,35 +78,25 @@ function Cap({ Icon, title, line, accent }) {
 }
 
 export default function JessEliteShell() {
+  const { user } = useAuth();
+  return <JessSurface key={user?.id} ownerId={user?.id} />;
+}
+
+function JessSurface({ ownerId }) {
   useEditorialFonts();
-  const [openLive, setOpenLive] = useState(false);
-  const [seed, setSeed] = useState(null);
-  const [draft, setDraft] = useState("");
-
-  // Open the REAL working assistant, seeded with a prompt (auto-sends → live agent replies).
-  const openWith = (prompt) => {
-    const p = (prompt || draft).trim();
-    setSeed(p || null);
-    setOpenLive(true);
-  };
-
-  // Honour Ask-Jess deep-links: a surface (SavedItemCard / AICoachTab) may have stored a
-  // prompt before navigating here. Auto-open the live panel seeded with it so it answers.
+  const { draft, setDraft, launch, opening, failed, open, close, send, back } = useJessLaunch(ownerId);
   useEffect(() => {
-    let p = null;
-    try {
-      p = sessionStorage.getItem("jess_initial_prompt") || sessionStorage.getItem("jess_chat_prompt");
-      sessionStorage.removeItem("jess_initial_prompt");
-      sessionStorage.removeItem("jess_chat_prompt");
-      sessionStorage.removeItem("jess_open_chat");
-    } catch (_) { /* private mode */ }
-    if (p) { setSeed(p); setOpenLive(true); }
+    document.body.classList.add("fw-clean-page");
+    return () => document.body.classList.remove("fw-clean-page");
   }, []);
 
   return (
-    <div style={{ ...PAPER_BG, minHeight: "100vh", fontFamily: SERIF, color: T.ink, paddingBottom: 120, position: "relative", overflowX: "clip" }}>
-      <InkFilter />
+    <div className="fw-clean fw-jess-home" style={{ ...CLEAN_BG, minHeight: "100vh", fontFamily: SERIF, color: C.ink, paddingBottom: 120, position: "relative", overflowX: "clip" }}>
+      <style>{CLEAN_CSS + CLEAN_PAGE_CSS + ".fw-jess-home :focus-visible{outline:2px solid #BC2E27;outline-offset:2px}"}</style>
       <div style={{ maxWidth: 460, margin: "0 auto", padding: "26px 20px 50px", position: "relative" }}>
+        <button type="button" aria-label="Back" onClick={back} style={{ width: 44, height: 44, borderRadius: 999, background: C.surface, color: C.ink, display: "grid", placeItems: "center" }}>
+          <ArrowLeft size={20} aria-hidden />
+        </button>
 
         {/* 1 — SIGNATURE TOP (§6.8) — generic "Jess", OXBLOOD title */}
         <FwFloraHero
@@ -143,14 +114,14 @@ export default function JessEliteShell() {
             rows={[
               { Icon: Sparkles, label: "Today's brief", text: "A gentle read on your day — mood, energy, where you are in your cycle." },
               { Icon: Compass,  label: "Ask anything", text: "Your day, a hard conversation, what to cook — life, not just health." },
-              { Icon: Mic,      label: "Voice note", text: "Say it out loud; Jess logs it for you, hands-free." },
+              { Icon: Mic,      label: "Voice mode", text: "Talk through what’s on your mind." },
             ]}
           />
         </div>
 
         {/* 3 — THE ON-BRAND CHAT SURFACE (wired to the real agent) */}
-        <SectionLabel sub="Type below and Jess answers — the real conversation, in her voice.">Talk to Jess</SectionLabel>
-        <div style={{ position: "relative", background: `linear-gradient(165deg, ${T.paperHi} 0%, ${T.crimson}0E 100%)`, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${T.crimson}`, borderRadius: 20, padding: "16px 16px 14px", boxShadow: "0 4px 20px rgba(58,44,26,0.12), 0 1px 4px rgba(58,44,26,0.08)" }}>
+        <SectionLabel>Talk to Jess</SectionLabel>
+        <div style={{ position: "relative", background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 20, padding: "16px 16px 14px", boxShadow: CLEAN_SHADOW }}>
           {/* header */}
           <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
             <JessSigil size={44} />
@@ -165,25 +136,33 @@ export default function JessEliteShell() {
 
           {/* a glimpse of her voice (illustrative) */}
           <div style={{ marginTop: 12 }}>
+            <span style={{ fontFamily: UI, color: C.slate, fontSize: 13 }}>Example conversation</span>
             {THREAD.map((m, i) => <Bubble key={i} who={m.who} text={m.text} />)}
           </div>
-          <p style={{ fontFamily: UI, fontSize: 11, color: T.muted, fontStyle: "italic", margin: "8px 2px 0", opacity: 0.85 }}>
-            A glimpse of how she sounds. Ask her anything below to start your own.
-          </p>
 
           {/* suggestion chips — each opens the live chat seeded */}
           <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 14 }}>
             {CHIPS.map((c) => (
-              <button key={c} onClick={() => openWith(c)} style={{ fontFamily: UI, fontSize: 13, fontWeight: 700, color: T.ink, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 999, padding: "7px 13px", cursor: "pointer" }}>{c}</button>
+              <button key={c} disabled={opening} onClick={event => open({ initialPrompt: c }, event.currentTarget)} style={{ minHeight: 44, fontFamily: UI, fontSize: 14, fontWeight: 600, color: C.ink, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 999, padding: "7px 13px", cursor: "pointer" }}>{c}</button>
             ))}
           </div>
 
           {/* composer — sends to the real agent */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, background: T.paper, border: `1px solid ${T.paperDeep}`, borderRadius: 14, padding: "6px 6px 6px 14px" }}>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") openWith(); }} placeholder="Tell Jess how you are…"
-              style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none", fontFamily: SERIF, fontSize: 16, color: T.ink }} />
-            <button onClick={() => openWith()} aria-label="Voice" style={{ width: 38, height: 38, borderRadius: 999, background: "transparent", border: `1px solid ${T.paperDeep}`, color: T.muted, display: "grid", placeItems: "center", cursor: "pointer" }}><Mic size={16} /></button>
-            <button onClick={() => openWith()} aria-label="Send" style={{ width: 38, height: 38, borderRadius: 999, background: T.crimson, border: "none", color: T.paper, display: "grid", placeItems: "center", cursor: "pointer" }}><Send size={16} /></button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, background: C.sunk, border: `1px solid ${C.hair}`, borderRadius: 14, padding: "6px 6px 6px 14px" }}>
+            <input aria-label="Message for Jess" readOnly={opening} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === "Enter") send(e); }} placeholder="Tell Jess how you are…"
+              style={{ flex: 1, minWidth: 0, minHeight: 44, background: "transparent", border: "none", fontFamily: SERIF, fontSize: 16, color: C.ink }} />
+            <button disabled={opening} onClick={event => open({ initialView: "voice" }, event.currentTarget)} aria-label="Voice" style={{ width: 44, height: 44, borderRadius: 999, background: C.surface, border: `1px solid ${C.hair}`, color: C.ink, display: "grid", placeItems: "center", cursor: "pointer" }}><Mic size={16} /></button>
+            <button disabled={opening || !draft.trim()} onClick={send} aria-label="Send" style={{ width: 44, height: 44, borderRadius: 999, background: C.crimson, border: "none", color: C.surface, display: "grid", placeItems: "center", cursor: "pointer", opacity: draft.trim() ? 1 : 0.5 }}><Send size={16} /></button>
+          </div>
+          {opening && <p role="status">Opening Jess…</p>}
+          {failed && <p role="alert">We couldn’t verify your account. Try again.</p>}
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            {["history", "settings"].map(view => (
+              <button key={view} disabled={opening} onClick={event => open({ initialView: view }, event.currentTarget)}
+                style={{ minHeight: 44, flex: 1, color: C.ink, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 999, fontFamily: UI, fontSize: 14 }}>
+                {view === "history" ? "Past conversations" : "Jess settings"}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -196,21 +175,21 @@ export default function JessEliteShell() {
             <Cap Icon={MessageCircle} accent={T.crimson} title="Memory" line="What you've told her carries over — vegetarian, low-energy in luteal, TTC since March." />
           </Clipboard>
           <Clipboard title="Does things for you" sub="The action layer" accent={T.gold} flower="sunflower" idx="cb-jess-2" titleColor={OXBLOOD}>
-            <Cap Icon={Mic} accent={T.gold} title="Voice logging" line="Speak it; Jess writes the symptom, meal or mood for you, hands-free." />
+            <Cap Icon={Mic} accent={T.gold} title="Voice mode" line="Speak to Jess when you’d rather talk than type." />
             <Cap Icon={Compass} accent={T.gold} title="Ask anything, life-wide" line="A hard conversation, what to cook, a money worry — she holds the whole of life, not just health." />
             <Cap Icon={Send} accent={T.gold} title="For you" line="A pick that fits today — a read, a recipe, a wind-down — with the reason why." />
           </Clipboard>
         </ClipboardSlider>
 
         {/* 5 — the full working assistant, one tap away */}
-        <div style={{ marginTop: 30, background: T.paperHi, border: `1px solid ${T.paperDeep}`, borderRadius: 18, padding: "18px 16px", textAlign: "center" }}>
+        <div style={{ marginTop: 30, background: C.surface, border: `1px solid ${C.hair}`, borderRadius: 18, padding: "18px 16px", textAlign: "center" }}>
           <Eyebrow color={T.muted} mb={6}>The full assistant</Eyebrow>
           <p style={{ fontFamily: SERIF, fontSize: 15, color: T.ink, lineHeight: 1.5, margin: "0 0 14px" }}>
             Live chat, conversation history, settings &amp; memory, voice mode, and the
             Today's-brief / Insights / For-you tabs — all here.
           </p>
-          <button onClick={() => openWith()} style={{
-            display: "inline-flex", alignItems: "center", gap: 8, background: T.crimson, color: T.paper, border: "none",
+          <button disabled={opening} onClick={event => open({ initialDraft: draft }, event.currentTarget)} style={{
+            display: "inline-flex", alignItems: "center", gap: 8, background: C.crimson, color: C.surface, border: "none",
             borderRadius: 999, padding: "13px 22px", cursor: "pointer", fontFamily: UI, fontSize: 14, fontWeight: 700, letterSpacing: 0.4,
           }}>
             <MessageCircle size={16} /> Open the live Jess
@@ -221,7 +200,7 @@ export default function JessEliteShell() {
       </div>
 
       {/* the REAL working assistant overlay (preserved verbatim, seeded → live agent replies) */}
-      <AssistantOverlay open={openLive} onClose={() => setOpenLive(false)} initialPrompt={seed} />
+      <AssistantOverlay open={!!launch} onClose={close} {...launch} />
     </div>
   );
 }

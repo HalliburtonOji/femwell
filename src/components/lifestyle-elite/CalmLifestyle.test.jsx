@@ -256,10 +256,13 @@ describe("calmer lists preserve exact source tasks", () => {
   it("keeps one direct watch alternative and the remaining exact media behind Browse", () => {
     const onOpen=vi.fn();
     const audio=[0,1,2].map(i=>({id:`audio-${i}`,type:"audio",title:`Episode ${i}`,audioSrc:`https://example.test/${i}.mp3`,duration:2400,meta:[["Clock","40 min"]],actions:[]}));
-    const videos=[0,1].map(i=>({id:`video-${i}`,type:"video",title:`Film ${i}`,youtubeId:`film-${i}`,meta:[],actions:[]}));
+    const videos=[0,1].map(i=>({id:`video-${i}`,type:"video",title:`Film ${i}`,youtubeId:`fixture000${i}`,meta:[],actions:[]}));
     const {container}=render(<ListenFocus calmLayout presentation="focused" audioCards={audio} videoCards={videos} onOpen={onOpen}/>);
     fireEvent.click(screen.getByRole("button",{name:"Play Film 0"}));
     expect(container.querySelector('iframe[title="Film 0"]')).toBeInTheDocument();
+    fireEvent(window,new Event("fw-audio-start"));
+    expect(container.querySelector('iframe[title="Film 0"]')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Play Film 0"}));
     fireEvent.click(within(container.querySelector(".fw-calm-watch-choice")).getByRole("button",{name:"Details & tools"}));
     expect(onOpen).toHaveBeenLastCalledWith(videos[0]);
     expect(screen.getByText("Episode 2")).not.toBeVisible();

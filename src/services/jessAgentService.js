@@ -16,6 +16,7 @@
 //   weekKey()                        → "YYYY-Www"
 
 import { base44 } from "@/api/base44Client";
+import { withTimeout } from "@/utils/safeEntity";
 
 // Sprint 2 S2-3 — shared Jess persona.
 //
@@ -209,7 +210,7 @@ export function withJessActionEnvelope(surfacePrompt, memoryLine = "", profile =
   return parts.join("\n\n---\n\n");
 }
 
-export async function callJessAgent({ system, user }) {
+export async function callJessAgent({ system, user, guard }) {
   if (!system || !user) return { text: "", error: "missing-input" };
   // Sprint 2 S2-3 + Sprint 3 S3-1 — always prepend the locked Jess
   // persona + crisis escalation line. This is non-negotiable: every
@@ -221,24 +222,39 @@ export async function callJessAgent({ system, user }) {
   system = withJessPersona(system);
 
   let convo = null;
+  // Voice sessions can close or switch accounts between SDK calls.
+  const request = async (operation, sendsText = false) => {
+    if (!guard) return operation();
+    const owner = await guard(!sendsText);
+    const result = await withTimeout(operation(), 6000, "Jess");
+    await guard(true);
+    if (result?.error || result?.ok === false || result?.success === false ||
+        (result?.user_id != null && result.user_id !== owner) ||
+        (result?.agent_name != null && result.agent_name !== "personal_assistant")) {
+      throw new Error("Conversation unavailable");
+    }
+    return result;
+  };
   try {
-    convo = await base44.agents.createConversation({ agent_name: "personal_assistant" }).catch(() => null);
+    convo = await request(() => base44.agents.createConversation({ agent_name: "personal_assistant" }));
   } catch { /* swallow */ }
   if (!convo?.id) return { text: "", error: "no-convo" };
 
   let fullText = "";
   try {
-    const c = await base44.agents.getConversation(convo.id);
-    await base44.agents.addMessage(c, {
+    const c = await request(() => base44.agents.getConversation(convo.id));
+    if (guard && c?.id !== convo.id) return { text: "", error: "wrong-conversation" };
+    await request(() => base44.agents.addMessage(c, {
       role: "user",
       content: `[SYSTEM]\n${system}\n\n[USER]\n${user}`,
-    });
+    }), true);
     for (let attempt = 1; attempt <= 10; attempt++) {
       // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => window.setTimeout(r, 2000));
+      await new Promise((r) => globalThis.setTimeout(r, 2000));
       try {
         // eslint-disable-next-line no-await-in-loop
-        const updated = await base44.agents.getConversation(convo.id);
+        const updated = await request(() => base44.agents.getConversation(convo.id));
+        if (guard && updated?.id !== convo.id) return { text: "", error: "wrong-conversation" };
         const messages = Array.isArray(updated?.messages)
           ? updated.messages
           : (Array.isArray(updated?.messages?.items) ? updated.messages.items : []);
@@ -246,11 +262,16 @@ export async function callJessAgent({ system, user }) {
         for (let i = messages.length - 1; i >= 0; i--) {
           const m = messages[i];
           if (m?.role !== "assistant") continue;
+          if (guard && (m.hidden || m.is_hidden || m.internal || m.is_private || m.is_deleted ||
+            m.visibility === "private" || m.visibility === "hidden" || m.tool_call_id || m.tool_calls?.length ||
+            typeof m.content !== "string")) continue;
           const txt = String(m?.content || "").trim();
-          if (txt.length > 10) { assistantMsg = m; break; }
+          if (txt.length > 10 || (guard && txt)) { assistantMsg = m; break; }
         }
         if (assistantMsg) { fullText = String(assistantMsg.content); break; }
-      } catch { /* swallow tick errors */ }
+      } catch {
+        if (guard) return { text: "", error: "conversation-unavailable" };
+      }
     }
   } catch (e) {
     return { text: "", error: String(e?.message || e) };
@@ -273,9 +294,9 @@ const _memCache = new Map();
 
 export function safeLocalStorageGet(key) {
   if (!key) return null;
-  if (typeof window !== "undefined") {
+  if (typeof globalThis.window !== "undefined") {
     try {
-      const raw = window.localStorage?.getItem(key);
+      const raw = globalThis.localStorage?.getItem(key);
       if (raw != null) return raw;
     } catch { /* fall through to memory */ }
   }
@@ -288,8 +309,8 @@ export function safeLocalStorageSet(key, value) {
   // when localStorage works, so a subsequent get can fall back to it
   // if the storage layer goes sideways mid-session.
   _memCache.set(key, value);
-  if (typeof window !== "undefined") {
-    try { window.localStorage?.setItem(key, value); }
+  if (typeof globalThis.window !== "undefined") {
+    try { globalThis.localStorage?.setItem(key, value); }
     catch { /* swallow quota / private mode */ }
   }
 }
@@ -297,8 +318,8 @@ export function safeLocalStorageSet(key, value) {
 export function safeLocalStorageRemove(key) {
   if (!key) return;
   _memCache.delete(key);
-  if (typeof window !== "undefined") {
-    try { window.localStorage?.removeItem(key); }
+  if (typeof globalThis.window !== "undefined") {
+    try { globalThis.localStorage?.removeItem(key); }
     catch { /* swallow */ }
   }
 }

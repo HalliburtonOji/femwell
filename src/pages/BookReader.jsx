@@ -7,6 +7,9 @@ import { dailyReadClubKey } from "@/components/community/clubsConfig";
 import { loadBookClubPick } from "@/components/community/bookClubConfig";
 import { checkCommunityOwner } from "@/components/community/communityRooms";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { withTimeout } from "@/utils/safeEntity";
+import { readerKey } from "@/components/lifestyle/readerStorage";
 import DailyStoryReader from "@/components/lifestyle/DailyStoryReader";
 import ChapterEndCard from "@/components/community/ChapterEndCard";
 import ChapterHeadsUp from "@/components/community/ChapterHeadsUp";
@@ -167,12 +170,15 @@ function smartReflectPrompt(bookId, chapterIndex, heading, title, cleanPreview =
 
 export default function BookReader({ cleanPreview: ideasPreview = false } = {}) {
   const location = useLocation();
+  const { user, isAuthenticated } = useAuth();
+  const ownerId = isAuthenticated && user?.id ? user.id : null;
   // App retains the page component when only its query changes. A new edition
   // must retire pending source/club reads, chapter sheets and old marks together.
-  return <BookReaderEdition key={location.search} routeSearch={location.search} ideasPreview={ideasPreview} />;
+  return <BookReaderEdition key={JSON.stringify([location.search, ownerId])}
+    ownerId={ownerId} routeSearch={location.search} ideasPreview={ideasPreview} />;
 }
 
-function BookReaderEdition({ routeSearch, ideasPreview }) {
+function BookReaderEdition({ routeSearch, ideasPreview, ownerId }) {
   const navigate = useNavigate();
   const { state } = useLocation();
   const route = new URLSearchParams(routeSearch);
@@ -229,7 +235,7 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   const [retryTick, setRetryTick] = useState(0);   // bump → re-run the fetch (manual retry)
   const [club, setClub] = useState({ status: "loading", pick: null });
   const [clubRetryTick, setClubRetryTick] = useState(0);
-  const [me, setMe] = useState(null);
+  const [me, setMe] = useState(ownerId ? undefined : null);
   // Phase-1 Books — the chapter-end card (projective prompt + guess + cohort) and a crisis sheet.
   const [cardChapter, setCardChapter] = useState(null);   // 0-based index, or null = closed
   const [crisisOpen, setCrisisOpen] = useState(false);
@@ -248,7 +254,7 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   const gutenbergId = useMemo(() => {
     const p = new URLSearchParams(routeSearch).get("gutenberg_id");
     const n = Number(p);
-    return Number.isFinite(n) && n > 0 ? n : null;
+    return /^[1-9]\d*$/.test(p) && Number.isSafeInteger(n) ? n : null;
   }, [routeSearch]);
 
   // bookId for reading-activity + prompts is the Gutenberg id as a string. A read is "in the
@@ -282,15 +288,20 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
 
   // smart (schedule) mark — the daily read advances ~1 chapter/day from the day she first
   // opened this book (device-local; no backend). "Where the daily read expects you today."
-  const startKey = bookId ? `fw_dailyread_start_${bookId}` : null;
-  const expectedChapter = useMemo(() => {
-    if (!startKey || !chapters.length) return 0;
-    let start;
+  const startKey = readerKey(me?.id, bookId, "schedule");
+  const [expectedChapter, setExpectedChapter] = useState(0);
+  useEffect(() => {
+    if (!startKey || !chapters.length) return;
     try {
-      start = localStorage.getItem(startKey);
-      if (!start) { start = todayISO(); localStorage.setItem(startKey, start); }
-    } catch { start = todayISO(); }
-    return Math.min(chapters.length - 1, daysSince(start));
+      const start = localStorage.getItem(startKey);
+      const valid = start && /^\d{4}-\d{2}-\d{2}$/.test(start) && start <= todayISO() &&
+        Number.isFinite(Date.parse(start)) && new Date(start).toISOString().slice(0, 10) === start;
+      if (!valid) {
+        localStorage.setItem(startKey, todayISO());
+        return;
+      }
+      setExpectedChapter(Math.min(chapters.length - 1, daysSince(start)));
+    } catch { /* Device storage may be unavailable. The book remains readable. */ }
   }, [startKey, chapters.length]);
 
   // physical bookmark — the place she set by hand (most recent bookmark).
@@ -300,10 +311,13 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   }, [liveBookmarks]);
 
   useEffect(() => {
+    if (!ownerId) return;
     let cancelled = false;
-    base44.auth.me().then((u) => { if (!cancelled) setMe(u || null); }).catch(() => {});
+    withTimeout(base44.auth.me({ fresh: true }), 4500, "Reading account")
+      .then(u => { if (!cancelled) setMe(u?.id === ownerId ? u : null); })
+      .catch(() => { if (!cancelled) setMe(null); });
     return () => { cancelled = true; };
-  }, []);
+  }, [ownerId]);
 
   // refs read inside the (stable) chapter-reached callback
   const firstReachRef = useRef(true);
@@ -324,7 +338,7 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   // chapter behind today's daily-read schedule defers the prompt; it returns when she's current).
   const onChapterReached = useCallback((chapterIndex) => {
     if (bookId == null || typeof chapterIndex !== "number") return;
-    if (!cleanPreview) recordProgress(bookId, chapterIndex, me?.id);
+    if (!cleanPreview && me?.id) recordProgress(bookId, chapterIndex, me.id);
 
     // Phase-2 content heads-up — shown the moment a WARNED chapter is REACHED (before its heavy
     // content). Non-blocking; once per chapter per session + once-per-device.
@@ -356,8 +370,8 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
   }, [bookId, me?.id, cleanPreview]);
 
   const onChapterFinished = useCallback((chapterIndex) => {
-    if (!cleanPreview || bookId == null || !Number.isSafeInteger(chapterIndex) || chapterIndex < 0) return;
-    recordProgress(bookId, chapterIndex, me?.id);
+    if (!cleanPreview || !me?.id || bookId == null || !Number.isSafeInteger(chapterIndex) || chapterIndex < 0) return;
+    recordProgress(bookId, chapterIndex, me.id);
   }, [cleanPreview, bookId, me?.id]);
 
   useEffect(() => {
@@ -377,9 +391,13 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
           const res = await base44.functions.invoke("fetchGutenbergBook", { gutenberg_id: gutenbergId });
           if (cancelled) return;
           const data = res?.data || res || {};
-          if (data.error) { setError(data.error); setLoading(false); return; }   // structured error — real, no retry
+          if (data.error || (data.gutenberg_id != null && String(data.gutenberg_id) !== bookId)) {
+            setError(data.error || "This edition could not be verified.");
+            setLoading(false);
+            return;
+          }
           const { chapters: ch, real } = splitChapters(data.text || "", { separateFrontMatter: cleanPreview });
-          const sourceUrl = data.source_url || `https://www.gutenberg.org/ebooks/${gutenbergId}`;
+          const sourceUrl = `https://www.gutenberg.org/ebooks/${gutenbergId}`;
           const attribution = `From Project Gutenberg · ${sourceUrl}`;
           const withAttr = ch.map((c) => ({ ...c, attribution, series_title: data.title || "Public-domain book", cliffhanger: "" }));
           setBook({ title: data.title || "", author: data.author || "", source_url: sourceUrl });
@@ -406,27 +424,28 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [gutenbergId, retryTick, cleanPreview]);
+  }, [gutenbergId, bookId, retryTick, cleanPreview]);
 
   const onMarks = useCallback(({ currentIndex, bookmarks }) => {
     if (typeof currentIndex === "number") { setLiveCurrent(currentIndex); setMarksReady(true); }
-    if (Array.isArray(bookmarks)) setLiveBookmarks(bookmarks);
-  }, []);
+    if (Array.isArray(bookmarks)) setLiveBookmarks(bookmarks.filter(mark =>
+      Number.isSafeInteger(mark?.chapterIndex) && mark.chapterIndex >= 0 && mark.chapterIndex < chapters.length));
+  }, [chapters.length]);
   // Reflect icon → open a context-aware reflection for wherever she currently is.
   const onReflectNow = useCallback(() => {
     const idx = liveCurrent || 0;
     setReflectNow({ chapterIndex: idx, prompt: smartReflectPrompt(bookId, idx, chapters[idx]?.heading, book?.title, cleanPreview) });
   }, [liveCurrent, chapters, book?.title, bookId, cleanPreview]);
-  const jumpTo = useCallback((index) => {
+  const jumpTo = useCallback((index, mark) => {
     jumpNonceRef.current += 1;
-    setJump({ index, nonce: jumpNonceRef.current });
+    setJump({ ...mark, index, nonce: jumpNonceRef.current });
   }, []);
 
-  if (loading) {
+  if (loading || me === undefined) {
     return (
       <Frame onBack={returnToLifestyle} cleanPreview={cleanAppearance} ideasPreview={ideasPreview}>
         <div className="fw-book-empty" style={emptyStyle}>
-          <p style={{ marginBottom: 10 }}>{loadingMsg}</p>
+          <p role="status" style={{ marginBottom: 10 }}>{loading ? loadingMsg : "Checking your reading account…"}</p>
         </div>
       </Frame>
     );
@@ -486,7 +505,8 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
         </section>
       )}
       {/* Two marks — your physical bookmark + the smart (daily-read schedule) mark. */}
-      {chaptersReal && (
+      {!me && <p role="status" className="fw-book-catchup">Sign in to save your place and bookmarks.</p>}
+      {chaptersReal && me && (
         <MarksBar
           cleanPreview={cleanPreview}
           cleanAppearance={cleanAppearance}
@@ -494,7 +514,6 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
           current={liveCurrent}
           expected={expectedChapter}
           physical={physicalMark}
-          total={chapters.length}
           onJump={jumpTo}
         />
       )}
@@ -509,6 +528,7 @@ function BookReaderEdition({ routeSearch, ideasPreview }) {
         seriesKey="gutenberg_book"
         totalCount={chapters.length}
         bookId={bookId}
+        ownerId={me?.id}
         onChapterReached={onChapterReached}
         onChapterFinished={cleanPreview ? onChapterFinished : undefined}
         goToChapter={jump}
@@ -572,7 +592,7 @@ const emptyStyle = {
   color: "#2E261B",
 };
 // ── Two marks bar — physical bookmark + smart (daily-read schedule) mark ───────
-function MarksBar({ current, expected, physical, total, onJump, cleanPreview = false, cleanAppearance = false, marksReady = true }) {
+function MarksBar({ current, expected, physical, onJump, cleanPreview = false, cleanAppearance = false, marksReady = true }) {
   const UI = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif';
   const GOLD = "#A8893F", PLUM = "#0B0805", MUTED = "#2E261B", SAGE = "#8FAF8F";
   const bmIndex = physical ? physical.chapterIndex : null;
@@ -617,8 +637,8 @@ function MarksBar({ current, expected, physical, total, onJump, cleanPreview = f
             ? <span style={{ color: PLUM, fontWeight: 700 }}>Your bookmark · Chapter {bmIndex + 1}</span>
             : <span>{cleanPreview ? "No bookmark yet — use the ribbon below." : "No bookmark yet — tap the ribbon in the reader to mark your place."}</span>}
         </span>
-        {bmIndex != null && current !== bmIndex && (
-          <button type="button" style={jumpBtn} onClick={() => onJump(bmIndex)}>{cleanPreview ? "Open marked chapter" : "Go to your mark"}</button>
+        {bmIndex != null && (
+          <button type="button" style={jumpBtn} onClick={() => onJump(bmIndex, physical)}>{cleanPreview ? "Open marked chapter" : "Go to your mark"}</button>
         )}
       </div>
     </div>

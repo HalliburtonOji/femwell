@@ -6,14 +6,17 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ picks: vi.fn(), checkpoints: vi.fn(), invoke: vi.fn(), me: vi.fn(), progress: vi.fn() }));
+const auth = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/AuthContext", () => ({ useAuth: auth }));
 vi.mock("@/api/base44Client", () => ({ base44: {
   auth: { me: api.me }, functions: { invoke: api.invoke },
-  entities: { BookClubPick: { filter: api.picks }, ClubCheckpoint: { filter: api.checkpoints } },
+  entities: { BookClubPick: { filter: api.picks }, ClubCheckpoint: { filter: api.checkpoints },
+    ConnectionPref: { filter: async () => [] } },
 } }));
 // Exercise the actual route and actual reflection card. This reader boundary lets tests
 // drive chapter/marks events without relying on jsdom's nonexistent pagination layout.
 vi.mock("@/components/lifestyle/DailyStoryReader", async (importOriginal) => ({ ...(await importOriginal()), default: (props) => (
-  <article aria-label="Controlled book reader" data-book-id={props.bookId} data-clean-preview={props.cleanPreview ? "true" : "false"} data-finish-progress={props.onChapterFinished ? "true" : "false"}>
+  <article aria-label="Controlled book reader" data-owner={props.ownerId} data-book-id={props.bookId} data-clean-preview={props.cleanPreview ? "true" : "false"} data-finish-progress={props.onChapterFinished ? "true" : "false"}>
     {props.source.items.map(item => <section key={item.id}><h3>{item.heading}</h3><p>{item.body}</p><small>{item.attribution}</small></section>)}
     <button onClick={() => props.onChapterReached(0)}>Reach first chapter</button>
     <button onClick={() => props.onChapterReached(1)}>Reach second chapter</button>
@@ -30,6 +33,8 @@ vi.mock("@/components/community/readingActivity", () => ({
 vi.mock("@/components/community/communityConfig", () => ({ crisisCheck: () => ({ intercept: false }) }));
 
 import BookReader, { splitChapters } from "./BookReader";
+import { readerKey } from "@/components/lifestyle/readerStorage";
+import { confirmAdult } from "@/components/safety/ageAssurance";
 import { promptFor } from "@/components/community/chapterPrompts";
 import { dailyReadClubKey } from "@/components/community/clubsConfig";
 
@@ -56,7 +61,8 @@ beforeEach(() => {
     setItem: (key, value) => storage.set(key, String(value)),
     removeItem: key => storage.delete(key),
   });
-  api.me.mockResolvedValue(null);
+  auth.mockReturnValue({ isAuthenticated: true, user: { id: "reader" } });
+  api.me.mockResolvedValue({ id: "reader" });
   api.picks.mockResolvedValue([active]);
   api.checkpoints.mockResolvedValue([]);
   api.invoke.mockImplementation(async (_name, { gutenberg_id }) => ({ data: {
@@ -68,6 +74,35 @@ beforeEach(() => {
 describe("daily marks at British summer-time midnight", () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
+  it("keeps a public edition readable without adopting another account’s place or marking it read", async () => {
+    api.me.mockResolvedValue({ id: "other" });
+    open(105);
+    const reader = await screen.findByRole("article", { name: "Controlled book reader" });
+    expect(reader).not.toHaveAttribute("data-owner");
+    expect(screen.queryByText("Your two marks")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reach first chapter" }));
+    expect(api.progress).not.toHaveBeenCalled();
+    expect(localStorage.getItem(readerKey("reader", "105", "schedule"))).toBeNull();
+    expect(localStorage.getItem(readerKey("other", "105", "schedule"))).toBeNull();
+  });
+
+  it("keeps each account’s schedule separate when the reader changes", async () => {
+    localStorage.setItem("fw_dailyread_start_105", "2020-01-01");
+    const view = open(105);
+    const reader = await screen.findByRole("article", { name: "Controlled book reader" });
+    expect(reader).toHaveAttribute("data-owner", "reader");
+    expect(screen.getByText("Today's daily read · Chapter 1")).toBeVisible();
+    const old = localStorage.getItem(readerKey("reader", "105", "schedule"));
+    auth.mockReturnValue({ isAuthenticated: true, user: { id: "other" } });
+    api.me.mockResolvedValue({ id: "other" });
+    localStorage.setItem(readerKey("other", "105", "schedule"), "2020-01-01");
+    view.rerender(<MemoryRouter initialEntries={["/BookReader?gutenberg_id=105"]}><BookReader /></MemoryRouter>);
+    expect(await screen.findByText("Today's daily read · Chapter 2")).toBeVisible();
+    expect(screen.getByRole("article")).toHaveAttribute("data-owner", "other");
+    expect(localStorage.getItem(readerKey("reader", "105", "schedule"))).toBe(old);
+    expect(localStorage.getItem("fw_dailyread_start_105")).toBe("2020-01-01");
+  });
+
   it.each([false, true])("starts a fresh reader on chapter one at 00:15 BST (clean=%s)", async (cleanPreview) => {
     vi.stubEnv("TZ", "Europe/London");
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -76,7 +111,7 @@ describe("daily marks at British summer-time midnight", () => {
     expect(new Date().getDate()).toBe(8);
     open(37106, false, cleanPreview);
     await screen.findByRole("article", { name: "Controlled book reader" });
-    expect(localStorage.getItem("fw_dailyread_start_37106")).toBe("2026-10-08");
+    expect(localStorage.getItem(readerKey("reader", "37106", "schedule"))).toBe("2026-10-08");
     expect(screen.getByText(`${cleanPreview ? "Daily read" : "Today's daily read"} · Chapter 1`)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Mark second chapter" }));
     expect(screen.getByText(cleanPreview ? "Your place: chapter 2 · 1 chapter beyond the daily mark." : "You're ahead of the daily read — lovely.")).toBeVisible();
@@ -86,11 +121,11 @@ describe("daily marks at British summer-time midnight", () => {
     vi.stubEnv("TZ", "Europe/London");
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-07T23:15:00Z"));
-    localStorage.setItem("fw_dailyread_start_37106", "2026-10-07");
+    localStorage.setItem(readerKey("reader", "37106", "schedule"), "2026-10-07");
     open(37106, false, true);
     await screen.findByRole("article", { name: "Controlled book reader" });
     expect(screen.getByText("Daily read · Chapter 2")).toBeVisible();
-    expect(localStorage.getItem("fw_dailyread_start_37106")).toBe("2026-10-07");
+    expect(localStorage.getItem(readerKey("reader", "37106", "schedule"))).toBe("2026-10-07");
   });
 });
 
@@ -155,7 +190,7 @@ describe("Ideas-only reader margin preview", () => {
     fireEvent.click(screen.getByRole("button",{name:"Reach first chapter"}));
     expect(api.progress).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"Finish first chapter"}));
-    expect(api.progress).toHaveBeenCalledExactlyOnceWith("1342",0,undefined);
+    expect(api.progress).toHaveBeenCalledExactlyOnceWith("1342",0,"reader");
   });
   it("does not turn opening or entering a classic chapter into Garden progress", async () => {
     open(1342, false, true);
@@ -164,7 +199,7 @@ describe("Ideas-only reader margin preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reach second chapter" }));
     expect(api.progress).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Finish first chapter" }));
-    expect(api.progress).toHaveBeenCalledExactlyOnceWith("1342", 0, undefined);
+    expect(api.progress).toHaveBeenCalledExactlyOnceWith("1342", 0, "reader");
   });
   it("starts chapter one at the story while preserving the complete title pages in a named disclosure", async () => {
     const text = "TITLE PAGE\nA complete preface.\n\nCHAPTER I\nThe first true scene.\n\nCHAPTER II\nThe second scene.";
@@ -234,7 +269,7 @@ describe("Ideas-only reader margin preview", () => {
     expect(reader.closest(".fw-book-preview")).not.toBeNull();
     expect(screen.queryByText("Ideas · reader preview")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reach first chapter" }));
-    expect(api.progress).toHaveBeenCalledWith("37106", 0, undefined);
+    expect(api.progress).toHaveBeenCalledWith("37106", 0, "reader");
     fireEvent.click(screen.getByRole("button", { name: "Reflect on where you are" }));
     expect(screen.getByText(/You're in Chapter 1 of Persuasion/)).toBeVisible();
   });
@@ -413,6 +448,7 @@ describe("BookReader canonical club identity", () => {
   });
 
   it("preserves real chapter-boundary reflections for the book edition, independently of the current pick", async () => {
+    confirmAdult("reader");
     open(514); await waitFor(() => expect(cornerLink()).not.toBeNull());
     const now = vi.spyOn(Date, "now").mockReturnValue(100000);
     fireEvent.click(screen.getByRole("button", { name: "Reach first chapter" }));
@@ -420,8 +456,8 @@ describe("BookReader canonical club identity", () => {
     now.mockReturnValue(140000);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reach second chapter" })));
     expect(screen.getByText(promptFor("514", 1).prompt)).toBeInTheDocument();
-    expect(api.progress).toHaveBeenLastCalledWith("514", 1, undefined);
-    expect(screen.getByText("Guess what comes next")).toBeInTheDocument();
+    expect(api.progress).toHaveBeenLastCalledWith("514", 1, "reader");
+    expect(await screen.findByText("Guess what comes next")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add to the room" })).toBeNull();
   });
 
