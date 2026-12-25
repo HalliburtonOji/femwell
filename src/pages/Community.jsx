@@ -753,7 +753,7 @@ function RoomComposer({ room, circle, club, user, onCrisis, onPosted, onCancel, 
 function QotdCard({ user, onCrisis }) {
   const qotd = useMemo(() => qotdForDay(), []);
   const { blocked, ready } = useContext(CommunitySafetyContext);
-  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day));
+  const [answered, setAnswered] = useState(() => answeredQotd(qotd.day, user?.id));
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [answers, setAnswers] = useState(null);
@@ -805,7 +805,7 @@ function QotdCard({ user, onCrisis }) {
       if (d?.intercept) { onCrisis(); return; }
       if (d?.ok !== true || (!d.response?.id && d.already !== true)) throw new Error("Answer unconfirmed");
       await checkCommunityOwner(user.id);
-      markQotd(qotd.day); setAnswered(true); setDraft("");
+      markQotd(qotd.day, user.id); setAnswered(true); setDraft("");
     } catch { setError("We couldn’t confirm your answer. Your words are still here."); }
     finally { setBusy(false); }
   };

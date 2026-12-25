@@ -58,8 +58,16 @@ export function unmarkReacted(targetId, kind) { const s = readSet(REACTED_KEY); 
 export function hasReported(targetId) { return readSet(REPORTED_KEY).has(targetId); }
 export function markReported(targetId) { const s = readSet(REPORTED_KEY); s.add(targetId); writeSet(REPORTED_KEY, s); }
 
-export function answeredQotd(day) { return readSet(QOTD_KEY).has(day); }
-export function markQotd(day) { const s = readSet(QOTD_KEY); s.add(day); writeSet(QOTD_KEY, s); }
+export function answeredQotd(day, userId) {
+  return Boolean(userId) && readSet(QOTD_KEY + "_" + userId).has(day);
+}
+export function markQotd(day, userId) {
+  if (!userId) return;
+  const key = QOTD_KEY + "_" + userId;
+  const days = readSet(key);
+  days.add(day);
+  writeSet(key, days);
+}
 
 // Canonical botanical alias — a warm, stable, NON-identifying handle derived purely from the
 // anonymous author_hash (FNV-1a, same arrays as the rooms so aliases match across every surface:

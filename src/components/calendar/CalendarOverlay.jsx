@@ -307,6 +307,14 @@ export default function CalendarOverlay() {
       includeProfile ? withTimeout(loadProfile(id), CALENDAR_READ_TIMEOUT_MS) : null,
     ]);
     if (generation !== openGeneration.current || read !== readGeneration.current || authOwner.current !== id) return;
+    const verified = await freshOwner(generation, read);
+    if (generation !== openGeneration.current || read !== readGeneration.current) return;
+    if (verified !== id) {
+      setEntries({});
+      setLiveProfile(null);
+      setReadStatus("unavailable");
+      return;
+    }
     const [markers, profile] = results;
     if (markers.status === "fulfilled") setEntries(markers.value);
     if (includeProfile) {

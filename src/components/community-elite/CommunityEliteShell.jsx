@@ -103,7 +103,7 @@ function CommunityEliteInner() {
       const me = await base44.auth.me().catch(() => null);
       if (!alive) return;
       setUser(me);
-      try { setAnswered(answeredQotd(qotd.day)); } catch { /* noop */ }
+      try { setAnswered(answeredQotd(qotd.day, me?.id)); } catch { /* noop */ }
       if (me?.id) {
         const [prof, posts, prefRows] = await Promise.all([
           base44.entities.UserProfile.filter({ user_id: me.id }).catch(() => []),
@@ -132,14 +132,16 @@ function CommunityEliteInner() {
   const [qBusy, setQBusy] = useState(false);
   const submitQotd = async () => {
     const body = qDraft.trim(); if (!body || qBusy) return;
-    if (crisisCheck(body)) { go("Community"); return; }   // crisis → the real Community crisis flow
+    if (crisisCheck(body).intercept) { go("Community"); return; }
     setQBusy(true);
     try {
-      const author_hash = await communityHash();
-      await withTimeout(base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash, prompt_day: qotd.day, prompt_key: qotd.key, body }), 8000, "qotd");
-      try { markQotd(qotd.day); } catch { /* noop */ }
+      const author_hash = await communityHash(user?.id);
+      const result = await withTimeout(base44.functions.invoke("answerQotd", { user_id: user?.id, author_hash, prompt_day: qotd.day, prompt_key: qotd.key, body }), 8000, "qotd");
+      const data = result?.data ?? result;
+      if (data?.ok !== true || (!data.response?.id && !data.already)) throw new Error("Answer unconfirmed");
+      markQotd(qotd.day, user?.id);
       setAnswered(true); setQotdOpen(false); setQDraft("");
-    } catch { setAnswered(true); setQotdOpen(false); } finally { setQBusy(false); }
+    } catch { setAnswered(false); } finally { setQBusy(false); }
   };
 
   // Connection prefs → real ConnectionPref persistence (optimistic + persist)

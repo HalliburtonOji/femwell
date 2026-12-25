@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Community from "./Community";
+import { answeredQotd, markQotd } from "@/components/community/communityAnon";
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), posts: vi.fn(), preferences: vi.fn(), other: vi.fn(), invoke: vi.fn(),
@@ -32,6 +33,12 @@ beforeEach(() => {
   api.posts.mockResolvedValue([]);
   api.invoke.mockResolvedValue({ data: {} });
   window.history.replaceState({}, "", "/Community");
+});
+
+it("does not share the daily answer marker across accounts", () => {
+  markQotd("today", "owner");
+  expect(answeredQotd("today", "owner")).toBe(true);
+  expect(answeredQotd("today", "another")).toBe(false);
 });
 
 it("holds the entire peer surface until an explicit confirmation and successful block-list read", async () => {
