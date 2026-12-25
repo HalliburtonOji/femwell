@@ -1,22 +1,38 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import AgeGate from "@/components/safety/AgeGate";
-import { C } from "@/components/brand/cleanTokens";
+import { C, CLEAN_BG } from "@/components/brand/cleanTokens";
 import { CommunitySafetyContext } from "./CommunitySafetyContext";
 import { checkCommunityOwner, readConnectionPrefs } from "./communityRooms";
 
 // Mount only at a peer entry point. A private journal or a sealed letter can
 // stay open without loading other people's posts or connection settings.
-export default function PeerBoundary({ ownerId, onDecline, surfaceName = "the Community", clean, children }) {
+const nestedLayer = 11000;
+
+export default function PeerBoundary({ ownerId, onDecline, surfaceName = "the Community", clean, nested = false, children }) {
+  const opener = useRef(typeof document !== "undefined" ? document.activeElement : null);
+  function decline() {
+    onDecline?.();
+    // For an editor that stays mounted, return to its actual sharing button.
+    // A launcher removed with its sheet is restored by the owning screen.
+    const target = opener.current;
+    if (target && target !== document.body) {
+      queueMicrotask(() => {
+        if (target.isConnected) target.focus({ preventScroll: true });
+      });
+    }
+  }
   return (
-    <AgeGate key={ownerId} surfaceName={surfaceName} onDecline={onDecline} clean={clean}>
-      <VerifiedPeers ownerId={ownerId} onDecline={onDecline}>
+    <AgeGate key={ownerId} surfaceName={surfaceName} onDecline={decline} clean={clean}
+      zIndex={nested ? nestedLayer : undefined}>
+      <VerifiedPeers ownerId={ownerId} onDecline={decline} nested={nested}>
         {children}
       </VerifiedPeers>
     </AgeGate>
   );
 }
 
-function VerifiedPeers({ ownerId, onDecline, children }) {
+function VerifiedPeers({ ownerId, onDecline, nested, children }) {
   const [access, setAccess] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const retryButton = useRef(null);
@@ -56,18 +72,35 @@ function VerifiedPeers({ ownerId, onDecline, children }) {
     ...access, ready: true, ownerId, refresh,
   }), [access, ownerId, refresh]);
 
-  if (!safety) return (
-    <div className="mx-auto max-w-sm space-y-3 px-5 py-12" style={{ color: C.ink }}>
-      {access === false ? (
-        <>
-          <p role="alert">We couldn’t check your Community settings. Please try again.</p>
-          <button ref={retryButton} type="button" className="min-h-11 rounded-full px-4"
-            style={{ background: C.ink, color: C.surface }} onClick={refresh}>Try again</button>
-        </>
-      ) : <p role="status">Checking your Community settings…</p>}
-      <button type="button" onClick={onDecline} className="min-h-11 px-4 underline">Back</button>
-    </div>
-  );
+  if (!safety) {
+    const status = (
+      <div className="mx-auto max-w-sm space-y-3 px-5 py-12" style={{ color: C.ink }}>
+        {access === false ? (
+          <>
+            <p role="alert">We couldn’t check your Community settings. Please try again.</p>
+            <button ref={retryButton} type="button" className="min-h-11 rounded-full px-4"
+              style={{ background: C.ink, color: C.surface }} onClick={refresh}>Try again</button>
+          </>
+        ) : <p role="status">Checking your Community settings…</p>}
+        <button type="button" onClick={onDecline} className="min-h-11 px-4 underline">Back</button>
+      </div>
+    );
+    if (!nested) return status;
+    // The journal editor is already a modal. Keep its controls inert while
+    // this second dialog checks access, without losing the entry underneath.
+    return (
+      <Dialog.Root open onOpenChange={open => { if (!open) onDecline?.(); }}>
+        <Dialog.Portal>
+          <Dialog.Content aria-describedby={undefined}
+            onCloseAutoFocus={event => event.preventDefault()}
+            style={{ ...CLEAN_BG, position: "fixed", inset: 0, zIndex: nestedLayer, overflowY: "auto" }}>
+            <Dialog.Title className="sr-only">Community settings</Dialog.Title>
+            {status}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
   return (
     <CommunitySafetyContext.Provider value={safety}>
       {typeof children === "function" ? children(safety) : children}

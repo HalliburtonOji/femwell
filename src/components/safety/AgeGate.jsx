@@ -18,7 +18,7 @@ import { PAPER_BG, T, UI, Script, Hand, Eyebrow, Rule, Z } from "../journal/Edit
 import { useScrollLock } from "@/utils/useScrollLock";
 import { isAdultConfirmed, confirmAdult } from "./ageAssurance";
 
-export default function AgeGate({ children, surfaceName = "this space", onDecline, clean = false }) {
+export default function AgeGate({ children, surfaceName = "this space", onDecline, clean = false, zIndex = Z.gate }) {
   const [ok, setOk] = useState(() => isAdultConfirmed());
   const intro = useRef(null);
   // An explicit Ideas route previews the clean gate at this owner. Existing
@@ -33,7 +33,7 @@ export default function AgeGate({ children, surfaceName = "this space", onDeclin
         <Dialog.Content aria-describedby={undefined} aria-label="Adults only — age check" className="fw-sheet-safe"
           onOpenAutoFocus={event => { event.preventDefault(); intro.current?.focus({ preventScroll: true }); }}
           onCloseAutoFocus={event => event.preventDefault()}
-          style={{ position: "fixed", inset: 0, zIndex: Z.gate, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...(calmPreview ? { background: "#F5F4F1", backgroundImage: "none", color: "#191510" } : PAPER_BG) }}>
+          style={{ position: "fixed", inset: 0, zIndex, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", ...(calmPreview ? { background: "#F5F4F1", backgroundImage: "none", color: "#191510" } : PAPER_BG) }}>
       <Dialog.Title ref={intro} tabIndex={-1} className="sr-only">Adults only — age check</Dialog.Title>
       <div style={{ maxWidth: 480, margin: "0 auto", padding: calmPreview ? "clamp(44px,10vh,90px) 24px 60px" : "56px 24px 60px" }}>
         {calmPreview ? <>
