@@ -37,7 +37,14 @@ export async function readMoneyIntentions(owner, active, title) {
       }
       rows.set(row.id, row);
     }
-    if (page.length < size) return [...rows.values()];
+    if (page.length < size) {
+      const results = [...rows.values()];
+      for (const row of results) {
+        const expected = pending.get(keyFor(owner, row.title))?.id;
+        if (expected && expected !== row.id) throw new Error("Unconfirmed intention");
+      }
+      return results;
+    }
   }
   throw new Error("Incomplete intentions");
 }
@@ -54,9 +61,11 @@ export async function keepMoneyIntention(owner, title, accent, active) {
     pending.set(key, attempt);
     const payload = { user_id: owner, title, type: "short", domain: "Money", stage: "seed",
       status: "active", flower: "sunflower", accent, next_action: "" };
-    const request = base44.entities.Goal.create(payload);
+    const request = base44.entities.Goal.create(payload).then(receipt => {
+      if (validId(receipt?.id)) attempt.id = receipt.id;
+      return receipt;
+    });
     const receipt = await withTimeout(request, 6000, "Keep intention");
-    if (validId(receipt?.id)) attempt.id = receipt.id;
     if (!complete(receipt) || !attempt.id ||
         Object.entries(payload).some(([key, value]) => receipt[key] != null && receipt[key] !== value)) {
       throw new Error("Unconfirmed intention");
