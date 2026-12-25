@@ -1,15 +1,17 @@
-import { format, parseISO } from "date-fns";
+import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns";
 import { Droplet } from "lucide-react";
 
 function computeNextPeriod(profile) {
   if (!profile?.last_period_start_date) return null;
-  const last = new Date(profile.last_period_start_date);
-  const cycle = profile.cycle_avg_length || 28;
+  const last = parseISO(profile.last_period_start_date);
+  const cycle = Number(profile.cycle_avg_length ?? 28);
   const today = new Date();
-  let next = new Date(last);
-  while (next <= today) next = new Date(next.getTime() + cycle * 86400000);
-  const daysUntil = Math.round((next - today) / 86400000);
-  return { date: next.toISOString().split("T")[0], daysUntil };
+  const elapsed = differenceInCalendarDays(today, last);
+  if (!Number.isFinite(elapsed) || elapsed < 0 || !Number.isSafeInteger(cycle) || cycle <= 0) return null;
+  const daysUntil = cycle - elapsed % cycle;
+  const next = addDays(today, daysUntil);
+  if (!Number.isFinite(next.getTime())) return null;
+  return { date: format(next, "yyyy-MM-dd"), daysUntil };
 }
 
 export default function PeriodCountdownCard({ profile }) {

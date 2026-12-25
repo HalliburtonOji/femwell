@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import { addDays, format, parseISO, differenceInDays } from "date-fns";
 import { Link } from "react-router-dom";
-import { createPageUrl } from "@/utils";
 
 const PHASE_COLORS = {
   menstrual:  "#C4849A",
@@ -163,11 +162,12 @@ export default function PredictiveAnalysisCard({ profile, checkins }) {
           No cycle data yet
         </p>
         <p style={{ fontSize: "13px", color: "var(--mauve)", lineHeight: 1.6 }}>
-          Log your period start date in the Track tab to unlock cycle-based predictions.
+          Use the calendar to record a period start.
         </p>
-        <Link to={createPageUrl("Today")} style={{ display: "inline-block", marginTop: "12px", backgroundColor: "var(--plum)", color: "white", borderRadius: "9999px", padding: "8px 18px", fontSize: "12px", fontWeight: 600, textDecoration: "none" }}>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("fw_open_calendar"))}
+          style={{ minHeight: 44, marginTop: 12, backgroundColor: "#51444e", color: "white", borderRadius: 999, padding: "8px 18px", fontSize: 14, fontWeight: 600 }}>
           Log cycle data
-        </Link>
+        </button>
       </div>
     );
   }

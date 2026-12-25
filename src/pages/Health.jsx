@@ -775,7 +775,7 @@ const NEWS_BY_TAB = {
 // JESS OBSERVATION CARD (top of each letter)
 // ════════════════════════════════════════════════════════════════════════════
 function getJessObservations(letterId, profile, recentSymptoms, cycle, phase) {
-  const cycleDay = phase ? cycle.cycleDay : null;
+  const cycleDay = phase ? cycle?.cycleDay : null;
   const topSymptom = (recentSymptoms || [])[0]?.symptom_name || (recentSymptoms || [])[0]?.symptom_type;
   const obs = {
     cycle: [
@@ -1103,7 +1103,7 @@ export default function Health() {
   const baseOpener = OPENERS[activeTab]?.[phase] || `Here’s your letter on ${currentLetter.title.toLowerCase()}.`;
 
   // ── Data-aware opener (Feature 2) — appended to phase opener when data exists ──
-  const cycleDay = phase ? cycle.cycleDay : null;
+  const cycleDay = phase ? cycle?.cycleDay : null;
   const topSymptomName = useMemo(() => {
     if (!recentSymptoms?.length) return null;
     const counts = recentSymptoms.reduce((acc, x) => {
@@ -1343,8 +1343,8 @@ export default function Health() {
         <div style={{
           background: C.surface,
           borderBottom: `1px solid ${C.hair}`,
-          padding: "10px 16px",
-          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12,
+          padding: "10px 66px 10px 16px",
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
         }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{
@@ -1378,7 +1378,7 @@ export default function Health() {
               <rect x="6" y="14" width="12" height="8" rx="1" stroke={T.ink} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-          {/* Shared "Jump to" pill — identical chrome across Journal/Community/Nutrition/Health */}
+          {/* Leave the top right clear for the global calendar. */}
           <JumpToButton onClick={() => setShowLibrary(true)} />
         </div>
         {/* Row 2 — phase / day / life stage strip (cream, phase-tinted) */}
@@ -2242,7 +2242,7 @@ const TILE_LABEL = {
   color: "#2E261B", marginBottom: 12,
 };
 function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, recentSymptoms, habits, hydration }) {
-  const cycleDay = phase ? cycle.cycleDay : null;
+  const cycleDay = phase ? cycle?.cycleDay : null;
   const cycleLen = cycle?.cycleLen || cycle?.cycleLength || 28;
   const periodLen = profile?.period_length || profile?.menstrual_length || 5;
   // Build 27-day phase strip centred on today
@@ -2460,7 +2460,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            No check-ins logged yet. Today is a good day to start.
+            {loadStatus === "partial" ? "Check-ins unavailable." : loadStatus === "loading" ? "Loading…" : "No check-ins logged yet. Today is a good day to start."}
           </div>
         )}
         <div style={{ display: "flex", gap: 18, marginTop: 10, fontSize: 12, color: "#2E261B", fontWeight: 600 }}>
@@ -2491,7 +2491,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            No symptoms logged yet — start tracking to see patterns.
+            {loadStatus === "partial" ? "Symptom entries unavailable." : loadStatus === "loading" ? "Loading…" : "No symptoms logged yet — start tracking to see patterns."}
           </div>
         )}
       </div>
@@ -2533,7 +2533,7 @@ function StoryDashboard({ profile, cycle, phase, loadStatus, recentCheckins, rec
           </div>
         ) : (
           <div style={{ fontSize: 14, fontStyle: "italic", color: "#2E261B" }}>
-            No active streaks — build one today.
+            {loadStatus === "partial" ? "Habit entries unavailable." : loadStatus === "loading" ? "Loading…" : "No active streaks — build one today."}
           </div>
         )}
       </div>

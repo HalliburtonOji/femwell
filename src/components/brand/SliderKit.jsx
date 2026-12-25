@@ -7,6 +7,8 @@
 // (#7A1A12 == bible --fw-heading-color) script headings, paper surfaces, Lucide only, no emoji.
 import { useState, useRef, forwardRef, useImperativeHandle, Children, useEffect } from "react";
 import { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, X, Grid2x2, CalendarRange } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { C, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
 import { T, UI, SERIF } from "@/components/journal/Editorial";
 import { cwOf } from "@/components/brand/flora";
 
@@ -157,18 +159,41 @@ export function SheetShell({ title, eyebrowText, accent, onClose, children }) {
 }
 
 // JumpSheet — lists the page's boards; tapping calls onJump(idx) (scrolls the slider)
-export function JumpSheet({ boards, onClose, onJump }) {
+export function JumpSheet({ boards, onClose, onJump, clean = false }) {
+  const opener = useRef(document.activeElement);
   const accents = [cwOf("gold").petal, cwOf("sage").petal, cwOf("crimson").petal, cwOf("plum").petal, cwOf("blush").petal];
-  return (
-    <SheetShell title="Jump to" eyebrowText="This page" accent={cwOf("gold").petal} onClose={onClose}>
+  const entries = (
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>{boards.map((b, i) => (
-        <button key={b.t} onClick={() => onJump(i)} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "13px 14px", borderRadius: 14, background: T.paper, border: `1px solid ${T.paperDeep}`, borderLeft: `4px solid ${accents[i % accents.length]}`, cursor: "pointer", textAlign: "left" }}>
-          <span><span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 19, fontWeight: 600, color: OXBLOOD, display: "block", lineHeight: 1.1 }}>{b.t}</span><span style={{ fontFamily: UI, fontSize: 13, color: T.muted }}>{b.sub}</span></span>
+        <button key={b.t} onClick={() => onJump(i)} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "13px 14px", borderRadius: 14, background: clean ? C.surface : T.paper, border: `1px solid ${clean ? C.hair : T.paperDeep}`, borderLeft: `4px solid ${accents[i % accents.length]}`, cursor: "pointer", textAlign: "left" }}>
+          <span><span style={{ fontFamily: SERIF, fontStyle: "italic", fontSize: 19, fontWeight: 600, color: clean ? C.ink : OXBLOOD, display: "block", lineHeight: 1.1 }}>{b.t}</span><span style={{ fontFamily: UI, fontSize: 13, color: T.muted }}>{b.sub}</span></span>
           <ChevronRight size={16} color={T.muted} style={{ marginLeft: "auto", flexShrink: 0, alignSelf: "center" }} />
         </button>
       ))}</div>
-    </SheetShell>
   );
+  if (!clean) return <SheetShell title="Jump to" eyebrowText="This page" accent={cwOf("gold").petal} onClose={onClose}>
+    {entries}
+  </SheetShell>;
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay style={{ position: "fixed", inset: 0, zIndex: 9990, background: "rgba(25,21,16,.42)" }} />
+      <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={event => {
+        event.preventDefault();
+        opener.current?.focus({ preventScroll: true });
+      }} style={{
+        position: "fixed", bottom: 0, insetInline: 0, zIndex: 9991, margin: "auto", maxWidth: 460,
+        background: C.surface, borderRadius: "22px 22px 0 0", padding: "16px 18px max(24px, env(safe-area-inset-bottom))",
+        boxShadow: CLEAN_SHADOW, maxHeight: "88dvh", overflowY: "auto",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <Dialog.Title style={{ margin: 0, fontFamily: SERIF, fontSize: 22, color: C.ink }}>Jump to</Dialog.Title>
+          <button aria-label="Close" onClick={onClose} style={{ ...navBtn(false), width: 44, height: 44, background: C.sunk, borderColor: C.hair }}>
+            <X size={18} />
+          </button>
+        </div>
+        {entries}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }
 
 // CalendarOverlay — the UNIFIED app-wide calendar (same MonthlyCalendarCard + DayDetailSheet Today uses)

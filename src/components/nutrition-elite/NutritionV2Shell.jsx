@@ -28,7 +28,7 @@ import { base44 } from "@/api/base44Client";
 import { format, startOfWeek } from "date-fns";
 import { T as editorial, SERIF, UI } from "@/components/journal/Editorial";
 import { C, CLEAN_BG, CLEAN_CSS, CLEAN_SHADOW } from "@/components/brand/cleanTokens";
-import { pickProfile } from "@/utils/userProfile";
+import { pickProfile, readProfileRows } from "@/utils/userProfile";
 import * as Dialog from "@radix-ui/react-dialog";
 import { FwFloraHero } from "@/components/brand/PageTop";
 import { FwCard, FW_OXBLOOD } from "@/components/brand/Card";
@@ -682,7 +682,7 @@ export default function NutritionV2Shell() {
     const add = (name, action) => {
       if (!only || only.includes(name)) tasks.push(action());
     };
-    add("profile", () => read("profile", () => base44.entities.UserProfile.filter({ user_id: u.id }),
+    add("profile", () => read("profile", () => readProfileRows(u.id),
       rows => setProfile(pickProfile(rows.filter(row => row.user_id === u.id)))));
     add("preferences", () => read("preferences", () => base44.entities.NutritionProfile.filter({ user_id: u.id }),
       rows => setNutritionProfile(rows.find(row => row.user_id === u.id) || null)));

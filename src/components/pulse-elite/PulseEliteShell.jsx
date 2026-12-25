@@ -258,7 +258,7 @@ export default function PulseEliteShell() {
     const boards = [...track.children].filter((c) => c.offsetWidth > 40);
     const card = boards[i];
     if (card) track.scrollLeft = card.offsetLeft - track.offsetLeft;
-    wrap?.scrollIntoView({ behavior: "smooth", block: "start" });
+    wrap?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     setJumpOpen(false);
   }
 
@@ -376,7 +376,7 @@ export default function PulseEliteShell() {
         <p style={{ textAlign: "center", fontFamily: SERIF, fontStyle: "italic", fontSize: 15, color: T.muted, margin: "6px auto 0", maxWidth: 300, lineHeight: 1.55 }}>Patterns, not scores. Your body is always speaking — this is just listening back.</p>
       </div>
 
-      {jumpOpen && <JumpSheet boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
+      {jumpOpen && <JumpSheet clean boards={BOARDS} onClose={() => setJumpOpen(false)} onJump={jumpTo} />}
       {calOpen && <CalendarOverlay user={user} profile={profile} onClose={() => setCalOpen(false)} />}
     </div>
   );
@@ -449,7 +449,7 @@ function MetricControls({ dataSource, setDataSource, setSelectedMetric, metricLi
 const toggleBtn = (on) => ({ flex: 1, cursor: "pointer", fontFamily: UI, fontSize: 12, fontWeight: 700, padding: "8px 0", borderRadius: 10, border: `1px solid ${on ? T.ink : C.hair}`, background: on ? T.ink : "transparent", color: on ? C.surface : T.muted });
 
 function PhaseChart({ phaseData, hasPhaseData, hasCycleData, timeRange, patternInsight, currentLabel }) {
-  if (!hasCycleData) return <Empty title="No cycle data yet" line="Log your period in Today → Track to see phase correlations." />;
+  if (!hasCycleData) return <Empty title="No cycle data yet" line="Open the calendar and choose Log a period to see phase patterns." />;
   if (!hasPhaseData) return <Empty title="Not enough data yet" line="Keep logging daily check-ins and the phases fill in." />;
   return (
     <div>
